@@ -2025,6 +2025,28 @@ describe("talk realtime gateway relay", () => {
     ]);
   });
 
+  it("delivers a waiting middle answer when a blocking native call arrives late", async () => {
+    const fixture = await createForcedConsultFixture([]);
+    fixture.bridgeRequest?.onTranscript?.("assistant", "An earlier line", false);
+    const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
+    expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+    consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
+    expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+    fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
+    await middle;
+    const answers = () => [
+      ...fixture.sendUserMessage.mock.calls.map(([text]) => String(text)),
+      ...fixture.submitToolResult.mock.calls.map(([, result]) => JSON.stringify(result)),
+    ];
+    expect(answers().filter((text) => text.includes("forty-two"))).toHaveLength(1);
+    const final = fixture.submit({ result: "Original task complete" });
+    fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
+    await final;
+    expect(answers().filter((text) => text.includes("forty-two"))).toHaveLength(1);
+    expect(answers().filter((text) => text.includes("Original task complete"))).toHaveLength(1);
+    expect(eventPayloads(fixture.events, "toolCall")).toHaveLength(1);
+  });
+
   it("rejects unsupported suppression before submitting a relay result", async () => {
     const bridge = makeRelayTransport({ supportsToolResultSuppression: false });
     const { session } = await createMockRelay(bridge);
