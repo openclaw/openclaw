@@ -114,11 +114,14 @@ Responses and ChatGPT Responses endpoints. These stay on the built-in runtime:
 If you select `codex` explicitly for a model with custom request settings, it
 still runs on the built-in runtime, so those settings are not lost.
 
-Valid `fastMode` and `thinking` settings do not prevent Codex. Neither do
-`compat.supportsReasoningEffort: true` or a `compat.supportedReasoningEfforts`
-list of standard levels (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-`max`, `ultra`) with at least one other than `none`. Turning reasoning off, or
-using custom effort names, keeps the model on the built-in runtime.
+Valid `fastMode` and `thinking` settings do not prevent native runtimes.
+Neither do `compat.supportsReasoningEffort: true`, a
+`compat.supportedReasoningEfforts` list of standard levels (`none`, `minimal`,
+`low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`) with at least
+one other than `none`, a `compat.thinkingLevels` list of canonical thinking
+levels with at least one other than `off`, or a canonical
+`compat.defaultThinkingLevel`. Turning reasoning off, or using custom effort or
+thinking names, keeps the model on the built-in runtime.
 
 ### Claude CLI
 
