@@ -124,11 +124,7 @@ type DisabledSavedChannel = {
 };
 
 // Top-level keys that describe the channel or select an account, not a saved account.
-const DISABLED_DEFAULT_CHANNEL_METADATA_KEYS = new Set([
-  "enabled",
-  "accounts",
-  "defaultAccount",
-]);
+const DISABLED_DEFAULT_CHANNEL_METADATA_KEYS = new Set(["enabled", "accounts", "defaultAccount"]);
 // Shared account settings (policies, limits, streaming) do not define a saved account.
 const SHARED_CHANNEL_ACCOUNT_SETTING_KEYS = new Set(Object.keys(CommonChannelAccountSchema.shape));
 
