@@ -262,9 +262,7 @@ async function delegateInstalledPackageUpdate(
     timeoutMs: opts.timeoutMs ?? RUN_DEADLINE_MS,
     stdinFileDescriptor: process.stdin.fd,
     outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
-    onOutputChunk: (chunk, stream) => {
-      process[preparationJson ? "stderr" : stream].write(chunk);
-    },
+    onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
     killProcessTree: true,
   });
   process.exitCode = result.code ?? 1;
