@@ -74,9 +74,10 @@ function buildAgyContainedHooks(denyScriptPath: string): string {
   })}\n`;
 }
 
-function containmentError(detail: string): AgentHarnessPreflightError {
+function containmentError(detail: string, scope?: "harness"): AgentHarnessPreflightError {
   const message = `Google Antigravity could not start a contained session for this restricted turn: ${detail}`;
   return new AgentHarnessPreflightError(message, {
+    scope,
     desktopMessage: message,
     userMessage:
       "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
@@ -236,6 +237,7 @@ export async function prepareAgyContainedLaunch(params: {
   if (!isNativeAgyLaunch(params.command)) {
     throw containmentError(
       "it needs the Antigravity CLI launch (`agy acp`), not a configured antigravity command.",
+      "harness",
     );
   }
   const [cli = ""] = params.command;
