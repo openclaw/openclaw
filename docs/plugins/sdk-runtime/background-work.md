@@ -583,8 +583,9 @@ closes. This does not sandbox trusted in-process plugin code.
     defaults, operator-installed model routing hooks, and automatic model fallbacks
     retain their own selection policies.
 
-    For a background check that does not owe a result, pass `deliver: false` and
-    `replyExpectation: "optional"`. A completed `NO_REPLY` then ends the turn
+    For a background check that does not owe a result, pass
+    `replyExpectation: "optional"` and omit `deliver` or set it to `false`.
+    A completed `NO_REPLY` then ends the turn
     silently; ordinary text is still available and an empty or failed turn is
     not a silent success. Omitting `replyExpectation` keeps the normal policy.
     The option does not waive a spawned child's result, requester completion,

@@ -152,7 +152,7 @@ describe("plugin wake reply policy", () => {
     { sessionKey: top, request: { deliver: false }, silent: "missing" },
     { sessionKey: top, request: { ...wake, lane: "subagent" }, silent: "silent" },
     { sessionKey: top, request: { ...wake, deliver: true }, silent: "missing" },
-    { sessionKey: top, request: { replyExpectation: "optional" }, silent: "missing" },
+    { sessionKey: top, request: { replyExpectation: "optional" }, silent: "silent" },
     {
       sessionKey: top,
       request: { ...wake, completionDelivery: "current-requester" },
