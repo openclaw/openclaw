@@ -383,10 +383,11 @@ class ShellScreenLogicTest {
     val sessions =
       (1..51).map { index ->
         ChatSessionEntry(key = "session-$index", updatedAtMs = index.toLong())
-      }
+      } + ChatSessionEntry(key = "agent:main:dashboard:chat:active-memory:0123456789ab", updatedAtMs = 100)
+    val recent = overviewRecentSessions(sessions)
 
-    assertEquals(50, overviewRecentSessions(sessions).size)
-    assertEquals((51 downTo 2).map { "session-$it" }, overviewRecentSessions(sessions).map { it.key })
+    assertEquals(50, recent.size)
+    assertEquals((51 downTo 2).map { "session-$it" }, recent.map { it.key })
   }
 
   @Test
@@ -396,9 +397,17 @@ class ShellScreenLogicTest {
         ChatSessionEntry(key = "cron", updatedAtMs = 2),
         ChatSessionEntry(key = "main", updatedAtMs = 3),
         ChatSessionEntry(key = "telegram", updatedAtMs = 1),
+        ChatSessionEntry(key = "agent:main:cron:job", updatedAtMs = 4),
+        ChatSessionEntry(key = "system", updatedAtMs = 5, createdActorType = "system"),
+        ChatSessionEntry(key = "archived", updatedAtMs = 6, archived = true),
+        ChatSessionEntry(key = "snoozed", updatedAtMs = 7, snoozedUntil = Long.MAX_VALUE),
+        ChatSessionEntry(key = "agent:main:active-memory:notes", updatedAtMs = 8),
       )
 
-    assertEquals(listOf("main", "cron", "telegram"), overviewRecentSessions(sessions).map { session -> session.key })
+    assertEquals(
+      listOf("agent:main:active-memory:notes", "snoozed", "archived", "system", "agent:main:cron:job", "main", "cron", "telegram"),
+      overviewRecentSessions(sessions).map { session -> session.key },
+    )
   }
 
   @Test

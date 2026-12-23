@@ -879,7 +879,7 @@ internal fun overviewRecentSessions(sessions: List<ChatSessionEntry>): List<Chat
     threadActivity[root] = maxOf(threadActivity[root] ?: Long.MIN_VALUE, activity)
   }
   return sessions
-    .filter { it.key !in parentByKey }
+    .filter { it.key !in parentByKey && !isActiveMemorySessionKey(it.key) }
     .sortedWith(
       compareByDescending<ChatSessionEntry> { threadActivity[it.key] ?: Long.MIN_VALUE }
         .thenByDescending { it.lastActivityAt ?: it.updatedAtMs ?: Long.MIN_VALUE }
