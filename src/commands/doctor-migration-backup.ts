@@ -254,10 +254,12 @@ export async function backupDoctorMigrationDatabases(params: {
   if (postgresPaths.size > 0) {
     const { backupDoctorPostgresMigration } = await import("./doctor-postgres-migration.js");
     const changes: string[] = [];
+    const warnings: string[] = [];
     const postgresGenerations: Record<string, string> = {};
     for (const [pathname, input] of postgresPaths) {
       const backup = await backupDoctorPostgresMigration(pathname, input, maintenance);
       changes.push(...backup.changes);
+      warnings.push(...backup.warnings);
       if (backup.generation !== undefined) {
         postgresGenerations[pathname] = backup.generation;
       }
@@ -279,6 +281,7 @@ export async function backupDoctorMigrationDatabases(params: {
     return {
       ...native,
       changes: [...changes, ...native.changes],
+      warnings: [...warnings, ...native.warnings],
       versionMigrations: params.pendingMigrations,
       ...(Object.keys(postgresGenerations).length > 0 ? { postgresGenerations } : {}),
     };

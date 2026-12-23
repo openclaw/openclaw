@@ -61,14 +61,15 @@ For one Gateway with up to 13 agents, allow at least 40 connections for the runt
 
 ## Configure the engine
 
-| Key                                  | Type                                    | Default             | Meaning                                                                                                                                                          |
-| ------------------------------------ | --------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `database.engine`                    | `"sqlite"` \| `"postgres"`              | `"sqlite"`          | Default engine. Changing it does not move data.                                                                                                                  |
-| `database.families.<id>.engine`      | `"sqlite"` \| `"postgres"`              | Inherit             | Override for `state`, `agent`, `workboard`, `logbook` or `team-reports`. See [mixed engines](#mixed-engines).                                                    |
-| `database.postgres.connection`       | DSN string or env/file/exec SecretRef   | None                | Required when any family uses PostgreSQL.                                                                                                                        |
-| `database.postgres.schemaPrefix`     | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
-| `database.postgres.recoveryCaptures` | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
-| `database.postgres.ownership`        | `"state-directory"` \| `"installation"` | `"state-directory"` | See [Gateway ownership](#gateway-ownership-in-postgresql).                                                                                                       |
+| Key                                          | Type                                    | Default             | Meaning                                                                                                                                                          |
+| -------------------------------------------- | --------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `database.engine`                            | `"sqlite"` \| `"postgres"`              | `"sqlite"`          | Default engine. Changing it does not move data.                                                                                                                  |
+| `database.families.<id>.engine`              | `"sqlite"` \| `"postgres"`              | Inherit             | Override for `state`, `agent`, `workboard`, `logbook` or `team-reports`. See [mixed engines](#mixed-engines).                                                    |
+| `database.postgres.connection`               | DSN string or env/file/exec SecretRef   | None                | Required when any family uses PostgreSQL.                                                                                                                        |
+| `database.postgres.schemaPrefix`             | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
+| `database.postgres.recoveryCaptures`         | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
+| `database.postgres.recoveryCaptureRetention` | `{ maxEntries?, maxAgeDays? }`          | Keep all            | How many Doctor [server copies](#server-recovery-captures) to keep per store, and for how many days.                                                             |
+| `database.postgres.ownership`                | `"state-directory"` \| `"installation"` | `"state-directory"` | See [Gateway ownership](#gateway-ownership-in-postgresql).                                                                                                       |
 
 ```json5
 {
@@ -465,6 +466,7 @@ With `database.postgres.recoveryCaptures: "server"`, the rows are copied into a 
 
 - If you lose the server, you lose the copy. Run `openclaw backup create` as well.
 - Copies use database disk space. A successful update deletes its own. To delete a Doctor copy, delete its local directory.
+- To limit Doctor copies, set `database.postgres.recoveryCaptureRetention`. After each new copy, Doctor removes older copies of that store beyond `maxEntries` (2 or more; the new copy counts) or older than `maxAgeDays`, and drops their schemas. It always keeps the newest copy and never touches live store schemas.
 - Shared-state update copies stay local.
 - Remove this setting before you downgrade to a version that does not support it.
 

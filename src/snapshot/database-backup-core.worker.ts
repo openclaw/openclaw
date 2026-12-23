@@ -292,7 +292,7 @@ export async function discardPostgresNamespace(client: Client, namespace: string
 
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
-  params: { storeId: string; directoryPrefix: string },
+  params: { storeId: string; namespace: string; directoryPrefix: string },
 ) {
   const marked = await client.query<{ schema: string; note: string }>(
     "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
@@ -300,6 +300,9 @@ export async function pruneOrphanedPostgresCaptures(
   const dropped: string[] = [];
   const prefixHash = createHash("sha256").update(params.directoryPrefix).digest("hex");
   for (const { schema, note } of marked.rows) {
+    if (schema === params.namespace) {
+      continue;
+    }
     let marker: unknown;
     try {
       marker = JSON.parse(note);

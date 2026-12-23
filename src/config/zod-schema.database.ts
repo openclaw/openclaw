@@ -56,6 +56,16 @@ export const DatabaseConfigSchema = z
           label: "PostgreSQL Recovery Captures",
           help: "Where update and Doctor rollback captures keep PostgreSQL rows (default: portable). portable writes a local SQLite export image. server keeps the rows in a restore_ schema on the same database and writes only the anchor and manifest locally; it saves local disk and export time but does not survive loss of the server. User backups stay portable.",
         }),
+        recoveryCaptureRetention: z
+          .strictObject({
+            maxEntries: z.number().int().min(2).optional(),
+            maxAgeDays: z.number().int().positive().optional(),
+          })
+          .optional()
+          .register(configUiMetadata, {
+            label: "PostgreSQL Recovery Capture Retention",
+            help: "Limits for Doctor's server recovery captures (default: keep all). After each new server capture, Doctor removes older captures of the same store beyond maxEntries (2 or more, counting the new one, so a run that makes a migration and a repair copy keeps both) or older than maxAgeDays, and drops their restore_ schemas. A cleanup failure is a warning; the next Doctor capture of that store retries it. The newest capture and live store schemas are always kept. Update captures and portable copies are not affected.",
+          }),
         ownership: z
           .enum(["state-directory", "installation"])
           .optional()

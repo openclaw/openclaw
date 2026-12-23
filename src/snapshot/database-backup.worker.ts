@@ -53,7 +53,11 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
     if (task.operation === "prune") {
       const { directoryPrefix } = task.params;
       return withDatabasePortConnection(task.params.config, (client) =>
-        pruneOrphanedPostgresCaptures(client, { storeId: anchor.storeId, directoryPrefix }),
+        pruneOrphanedPostgresCaptures(client, {
+          storeId: anchor.storeId,
+          namespace: anchor.namespace,
+          directoryPrefix,
+        }),
       );
     }
     if (task.operation === "fingerprint") {

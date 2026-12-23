@@ -109,6 +109,23 @@ describe("host database engine selection", () => {
     },
   );
 
+  it("passes recovery capture retention to the engine input", async () => {
+    const database = {
+      engine: "postgres" as const,
+      postgres: {
+        connection,
+        recoveryCaptures: "server" as const,
+        recoveryCaptureRetention: { maxEntries: 3 },
+      },
+    };
+    await expect(input(database)).resolves.toEqual({
+      connection,
+      schemaPrefix: "openclaw",
+      serverRecoveryCaptures: true,
+      recoveryCaptureRetention: { maxEntries: 3 },
+    });
+  });
+
   it.each([undefined, "state-directory", "installation"] as const)(
     "keeps server captures independent of ownership: %s",
     async (ownership) => {

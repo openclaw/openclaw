@@ -70,6 +70,13 @@ describe("database config", () => {
     { engine: "postgres", postgres: { ownership: "installation", recoveryCaptures: "server" } },
     {
       engine: "postgres",
+      postgres: {
+        recoveryCaptures: "server",
+        recoveryCaptureRetention: { maxEntries: 3, maxAgeDays: 30 },
+      },
+    },
+    {
+      engine: "postgres",
       postgres: { ownership: "state-directory", recoveryCaptures: "server" },
       families: familyEngines(["postgres", "sqlite", "postgres", "postgres", "postgres"]),
     },
@@ -114,6 +121,9 @@ describe("database config", () => {
       postgres: { ownership: "installation" },
     },
     { engine: "postgres", postgres: { ownership: "none" } },
+    { postgres: { recoveryCaptureRetention: { maxEntries: 1 } } },
+    { postgres: { recoveryCaptureRetention: { maxAgeDays: 1.5 } } },
+    { postgres: { recoveryCaptureRetention: { keep: 3 } } },
     {
       engine: "postgres",
       postgres: { ownership: "installation" },

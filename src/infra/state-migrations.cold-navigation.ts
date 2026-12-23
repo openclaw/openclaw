@@ -180,6 +180,7 @@ export async function migrateSessionColdNavigation(
                     assertAdmission: assertCurrent,
                   });
                   changes.push(...backup.changes);
+                  warnings.push(...backup.warnings);
                 } else {
                   changes.push(
                     `Saved pre-repair SQLite backup: ${await backupDoctorSqliteRepair(target.path, "cold-navigation")}`,
