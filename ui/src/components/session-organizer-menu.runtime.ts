@@ -158,6 +158,64 @@ async function promoteFromMenu(
   }
 }
 
+// A pinned move removes the source row and renders the destination from another section, so the
+// menu's trigger is gone by the time a refusal arrives. Reuse the promotion recovery: restore the
+// equivalent control only when focus fell back to the document and the user has not moved on.
+async function moveToGroupFromMenu(
+  organizer: SessionOrganizer,
+  session: SidebarRecentSession,
+  category: string | null,
+  trigger?: HTMLElement | null,
+) {
+  const unpin = category !== null && organizer.isPersonalSessionPin(session.key);
+  const doc = trigger?.ownerDocument;
+  if (!unpin || !trigger || !doc || !session.sessionId) {
+    return organizer.assignSessionCategory(session, category, unpin);
+  }
+  const lifetime = new AbortController();
+  const cancel = () => lifetime.abort();
+  for (const event of ["pointerdown", "keydown", "focusin"]) {
+    listen(doc, event, cancel, { capture: true, signal: lifetime.signal });
+  }
+  const control = trigger.matches("[data-sidebar-session-menu]") ? "menu" : "link";
+  let replacement: HTMLElement | undefined;
+  let refused = false;
+  const restore = () => {
+    if (
+      refused &&
+      replacement?.isConnected &&
+      !lifetime.signal.aborted &&
+      !trigger.isConnected &&
+      doc.activeElement === doc.body
+    ) {
+      replacement.focus({ preventScroll: true });
+    }
+  };
+  const mounted: NonNullable<SessionOrganizer["restorePromotionFocus"]> = (row, controls) => {
+    if (row.key === session.key && row.sessionId === session.sessionId) {
+      replacement = controls[control];
+      restore();
+    }
+  };
+  organizer.restorePromotionFocus = mounted;
+  try {
+    await organizer.assignSessionCategory(session, category, unpin, () => {
+      refused = true;
+      restore();
+    });
+    if (refused && !lifetime.signal.aborted && doc.defaultView) {
+      await new Promise<void>((resolve) => {
+        doc.defaultView?.requestAnimationFrame(() => resolve());
+      });
+    }
+  } finally {
+    cancel();
+    if (organizer.restorePromotionFocus === mounted) {
+      delete organizer.restorePromotionFocus;
+    }
+  }
+}
+
 export async function runSessionAction(
   organizer: SessionOrganizer,
   session: SidebarRecentSession,
@@ -195,11 +253,7 @@ export async function runSessionAction(
         promoteFromMenu(organizer, session, scope, operations.promoteSession, trigger),
       );
     case "move-to-group":
-      return organizer.assignSessionCategory(
-        session,
-        action.category,
-        action.category !== null && organizer.isPersonalSessionPin(session.key),
-      );
+      return moveToGroupFromMenu(organizer, session, action.category, trigger);
     case "new-group":
       return createSessionGroup(organizer, [session]);
     case "wake":

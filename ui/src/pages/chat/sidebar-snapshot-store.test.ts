@@ -219,6 +219,18 @@ it("retires only legacy owner-scoped pins and restores the recaptured pin order"
   expect(sidebarPinnedSessionRows(restored.zone).map((row) => row.key)).toEqual([last, first]);
   expect(restored.zone.sidebarEntries).toEqual(legacy.entries);
   expect(restored.zone.entries).toContainEqual({ type: "session", key: parent, rail: true });
+
+  // A pending pin move hides a roster row from Pinned, but an off-page pin has no destination
+  // section to render it, so hiding it there would make the chat disappear mid-move.
+  const offPage = { ...restored.zone, sessionRows: new Map(restored.zone.sessionRows) };
+  const pendingMove = (row: { key: string }) => row.key === last || row.key === first;
+  offPage.sessionRows.set(first, { ...offPage.sessionRows.get(first)!, offPageRoot: true });
+  offPage.sessionRows.set(last, { ...offPage.sessionRows.get(last)!, offPageRoot: false });
+  expect(
+    sidebarPinnedSessionRows(offPage, undefined, Date.now(), pendingMove).map((row) => row.key),
+  ).toEqual([first]);
+  offPage.sessionRows.set(first, { ...offPage.sessionRows.get(first)!, offPageRoot: false });
+  expect(sidebarPinnedSessionRows(offPage, undefined, Date.now(), pendingMove)).toEqual([]);
 });
 
 it("prunes oldest records by count, UTF-8 bytes, and age", async () => {

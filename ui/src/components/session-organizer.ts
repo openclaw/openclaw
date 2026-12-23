@@ -474,10 +474,14 @@ export class SessionOrganizer {
     session: SidebarRecentSession,
     category: string | null,
     unpinOnMove = false,
+    onRefused?: () => void,
   ): Promise<void> {
     return this.runOperation(
       (operations, scope) =>
-        operations.assignSessionCategory(this.deps, session, category, scope, { unpinOnMove }),
+        operations.assignSessionCategory(this.deps, session, category, scope, {
+          unpinOnMove,
+          onRefused,
+        }),
       true,
     );
   }

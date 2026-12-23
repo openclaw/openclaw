@@ -11,6 +11,7 @@ import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
 import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { isRejectedSessionMutation } from "../lib/sessions/session-mutation-operations.runtime.ts";
 import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import {
   formatPreservedWorktreeConfirmation,
@@ -422,7 +423,11 @@ export async function assignSessionCategory(
   session: SessionActionRow,
   category: string | null,
   scope: SidebarSessionMutationScope,
-  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
+  options: {
+    resolveSession?: () => SessionActionRow | null;
+    unpinOnMove?: boolean;
+    onRefused?: () => void;
+  } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -456,6 +461,12 @@ export async function assignSessionCategory(
   return patchSession(deps, currentSession, groupAssignment(session, category), scope, {
     onConfirmed: unpin,
     previewPinnedMove: Boolean(unpin) && Boolean(currentSession.sessionId),
+    handleError(error) {
+      if (unpin && isRejectedSessionMutation(error)) {
+        options.onRefused?.();
+      }
+      return false;
+    },
   });
 }
 

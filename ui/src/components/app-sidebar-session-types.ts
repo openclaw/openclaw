@@ -657,10 +657,10 @@ export function sidebarPinnedSessionRows(
   return zone.entries.flatMap((entry) => {
     const row =
       entry.type === "session" && !entry.rail ? zone.sessionRows.get(entry.key) : undefined;
-    return row &&
-      isVisibleSavedPin(row, now) &&
-      !archiveVisibility?.(row.key) &&
-      !isMovePreviewed?.(row)
+    // An off-page pin is resolved outside the roster, so no destination section can render it;
+    // hiding it here would make the chat disappear while the move is pending.
+    const hiddenForMove = Boolean(row && isMovePreviewed?.(row) && row.offPageRoot !== true);
+    return row && isVisibleSavedPin(row, now) && !archiveVisibility?.(row.key) && !hiddenForMove
       ? [row]
       : [];
   });

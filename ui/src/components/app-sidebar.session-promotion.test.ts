@@ -225,4 +225,38 @@ it("moves a demoted saved child out of Pinned without forgetting its pin", async
   expect(await placementsAfter(true)).toEqual(["pinned"]);
   expect(await placementsAfter(false)).toEqual(["ungrouped"]);
   expect(await placementsAfter(true)).toEqual(["pinned"]);
+
+  // Moving the pin into a group detaches its original control before the outcome, so a refused
+  // move must land focus on the remounted row rather than the document body.
+  const pending = Promise.withResolvers<void>();
+  const refused = await mountFamily({ activeParent: true, beforePatch: pending.promise });
+  const pinnedKey = refused.family.child.key;
+  refused.sidebar.sidebarEntries = [`session:${pinnedKey}`];
+  refused.sidebar.onUpdateSidebarEntries = (entries) => {
+    refused.sidebar.sidebarEntries = entries;
+  };
+  await refused.sidebar.updateComplete;
+  const control = () =>
+    refused.sidebar.querySelector<HTMLElement>(
+      `[data-session-key="${pinnedKey}"] [data-sidebar-session-menu]`,
+    );
+  control()!.focus();
+  const move = runSessionAction(
+    refused.sidebar.sessionOrganizer,
+    refused.sidebar.findSidebarMenuSessionByKey(pinnedKey)!,
+    { kind: "move-to-group", category: "Projects" },
+    control(),
+  );
+  await expect
+    .poll(() => refused.sidebar.querySelectorAll(`[data-session-key="${pinnedKey}"]`).length)
+    .toBe(1);
+  pending.reject(
+    new GatewayProtocolRequestError({
+      code: "FORBIDDEN",
+      message: "This session could not be moved.",
+    }),
+  );
+  await move.catch(() => undefined);
+  await refused.sidebar.updateComplete;
+  expect(document.activeElement).toBe(control());
 });
