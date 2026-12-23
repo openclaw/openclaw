@@ -5,7 +5,10 @@ import {
   nativeHookRelayTesting,
   type NativeHookRelayRegistrationHandle,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
+import {
+  onInternalDiagnosticEvent,
+  type DiagnosticEventPayload,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
   createMockPluginRegistry,
@@ -15,7 +18,6 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { describe, expect, it, vi } from "vitest";
 import * as approvalBridge from "./approval-bridge.js";
 import { CodexAppServerRpcError } from "./client.js";
-import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import * as nativeHookRelay from "./native-hook-relay.js";
 import {

@@ -3,10 +3,10 @@ import type { NativeHookRelayRegistrationHandle } from "openclaw/plugin-sdk/agen
 import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
+  type DiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import {
   assertCodexNativeHookRelayAllowed,
   buildCodexNativeHookRelayConfig,

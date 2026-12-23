@@ -73,7 +73,7 @@ function parseOptions(argv: string[], repoRoot = process.cwd()): RuntimeOptions 
 }
 
 function isTargetModelCallEvent(
-  event: Parameters<Parameters<typeof onInternalDiagnosticEvent>[0]>[0],
+  event: Parameters<Parameters<typeof onTrustedInternalDiagnosticEvent>[0]>[0],
 ): event is ModelCallEvent {
   return (
     (event.type === "model.call.started" ||

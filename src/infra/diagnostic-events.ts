@@ -777,7 +777,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 }>;
 
 type DiagnosticEventListener = (
-  evt: DiagnosticEventPayload,
+  evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
 ) => void;
 
@@ -907,7 +907,10 @@ function dispatchDiagnosticEvent(
           continue;
         }
         try {
-          listener(eventForListener(), metadata);
+          const event = eventForListener();
+          if (event.type !== "audit.health") {
+            listener(event, metadata);
+          }
         } catch (err) {
           const errorMessage =
             err instanceof Error ? formatErrorStackWithMessage(err) : String(err);
@@ -1399,10 +1402,13 @@ function registerDiagnosticEventListener<
 
 export function onInternalDiagnosticEvent(
   listener: DiagnosticEventListener,
-  filter?: InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]>,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
 ): () => void {
   const state = diagnosticEventsState;
-  return registerDiagnosticEventListener(state, state.listeners, listener, filter);
+  return registerDiagnosticEventListener(state, state.listeners, listener, {
+    ...filter,
+    exclude: [...(filter?.exclude ?? []), "audit.health"],
+  });
 }
 
 export function onTrustedInternalDiagnosticEvent(
@@ -1426,11 +1432,14 @@ export function onTrustedToolExecutionEvent(
 }
 
 export function hasPendingInternalDiagnosticEvent(
-  predicate: (event: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) => boolean,
+  predicate: (event: PublicDiagnosticEventPayload, metadata: DiagnosticEventMetadata) => boolean,
 ): boolean {
   const state = diagnosticEventsState;
   for (const entry of state.asyncQueue) {
-    let event: DiagnosticEventPayload;
+    if (entry.event.type === "audit.health") {
+      continue;
+    }
+    let event: PublicDiagnosticEventPayload;
     try {
       event = cloneDiagnosticValueForListener(entry.event);
     } catch {
@@ -1446,14 +1455,11 @@ export function hasPendingInternalDiagnosticEvent(
 export function onDiagnosticEvent(
   listener: (evt: PublicDiagnosticEventPayload) => void,
 ): () => void {
-  return onInternalDiagnosticEvent(
-    (event) => {
-      if (event.type !== "audit.health") {
-        listener(event);
-      }
-    },
-    { includeTrusted: [], exclude: PUBLIC_EXCLUDED_DIAGNOSTIC_EVENT_NAMES },
-  );
+  const state = diagnosticEventsState;
+  return registerDiagnosticEventListener(state, state.listeners, (event) => listener(event), {
+    includeTrusted: [],
+    exclude: PUBLIC_EXCLUDED_DIAGNOSTIC_EVENT_NAMES,
+  });
 }
 
 export function resetDiagnosticEventsForTest(): void {

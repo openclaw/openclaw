@@ -710,16 +710,11 @@ export function startDiagnosticStabilityRecorder(): void {
     return;
   }
   state.unsubscribe = onInternalDiagnosticEvent(
-    (event) => {
-      if (event.type !== "audit.health") {
-        appendRecord(sanitizeDiagnosticEvent(event));
-      }
-    },
+    (event) => appendRecord(sanitizeDiagnosticEvent(event)),
     {
       includePromptStats: false,
       includeTrusted: ["model.call.started", "model.call.completed", "model.call.error"],
       exclude: [
-        "audit.health",
         "log.record",
         "telemetry.exporter",
         "gateway.rpc",

@@ -92,9 +92,15 @@ it("coalesces diagnostic heartbeats after sleep", async () => {
 });
 
 it("samples quiet audit buffers on heartbeat without public events or early persistence", async () => {
-  const { clock, scheduler, events } = heartbeatFixture(true);
-  const publicEvents: DiagnosticEventPayload[] = [];
-  cleanups.push(onDiagnosticEvent((event) => publicEvents.push(event)));
+  const { clock, scheduler, events: publicEvents } = heartbeatFixture();
+  const events: DiagnosticEventPayload[] = [];
+  cleanups.push(
+    onTrustedInternalDiagnosticEvent(
+      (event) => events.push(event),
+      { include: ["audit.health"] },
+      { includePrivateData: false },
+    ),
+  );
   let monotonic = 100;
   vi.spyOn(performance, "now").mockImplementation(() => monotonic);
   const record = vi.fn(() => true);

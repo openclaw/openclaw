@@ -1,6 +1,6 @@
 import { expect, onTestFinished, vi } from "vitest";
 import {
-  onInternalDiagnosticEvent,
+  onTrustedInternalDiagnosticEvent,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 
@@ -8,13 +8,14 @@ export type AuditHealthEvent = Extract<DiagnosticEventPayload, { type: "audit.he
 
 export function observeAuditHealth() {
   const events: AuditHealthEvent[] = [];
-  const stop = onInternalDiagnosticEvent(
+  const stop = onTrustedInternalDiagnosticEvent(
     (event) => {
       if (event.type === "audit.health") {
         events.push(event);
       }
     },
     { include: ["audit.health"] },
+    { includePrivateData: false },
   );
   onTestFinished(stop);
   return {

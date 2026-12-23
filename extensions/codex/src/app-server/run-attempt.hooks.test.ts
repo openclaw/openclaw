@@ -19,7 +19,6 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import type { CodexAppServerClient } from "./client.js";
-import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
   assistantMessage,
@@ -198,6 +197,9 @@ async function heldAttempt(overrides: Partial<ReturnType<typeof createTestParams
 }
 
 function captureDiagnostics(publicOnly = false) {
+  type DiagnosticEventPayload = Parameters<
+    Parameters<typeof onTrustedInternalDiagnosticEvent>[0]
+  >[0];
   const events: DiagnosticEventPayload[] = [];
   const content = new Map<string, DiagnosticEventPrivateData>();
   const stop = publicOnly
