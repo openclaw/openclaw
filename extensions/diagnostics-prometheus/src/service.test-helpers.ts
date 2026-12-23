@@ -6,10 +6,11 @@ import { expect } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type {
   DiagnosticEventMetadata,
-  InternalDiagnosticEventPayload,
+  DiagnosticEventPayload,
   OpenClawPluginHttpRouteHandler,
   OpenClawPluginServiceContext,
 } from "../api.js";
+import type { AuditHealthListener } from "./service-audit.js";
 import { createDiagnosticsPrometheusExporter } from "./service.js";
 
 export const trusted: DiagnosticEventMetadata = Object.freeze({ trusted: true });
@@ -27,9 +28,8 @@ export function expectMetrics(actual: string | readonly string[]) {
 export function expectExcludes(actual: string, ...samples: string[]) {
   samples.forEach((sample) => expect(actual).not.toContain(sample));
 }
-type EventInput<T = InternalDiagnosticEventPayload> = T extends InternalDiagnosticEventPayload
-  ? Omit<T, "seq" | "ts">
-  : never;
+type ExporterEvent = DiagnosticEventPayload | Parameters<AuditHealthListener>[0];
+type EventInput<T = ExporterEvent> = T extends ExporterEvent ? Omit<T, "seq" | "ts"> : never;
 export type ExporterHealthReport = {
   signal: "metrics";
   transport: "prometheus-scrape";
@@ -42,7 +42,7 @@ export type TrustedExporterInternalDiagnostics = NonNullable<
   reportExporterHealth?: (update: ExporterHealthReport) => void;
 };
 
-export function baseEvent(): Pick<InternalDiagnosticEventPayload, "seq" | "ts"> {
+export function baseEvent(): Pick<DiagnosticEventPayload, "seq" | "ts"> {
   return { seq: 1, ts: 1700000000000 };
 }
 
@@ -67,9 +67,10 @@ export function createMetricsHarness(
   collectAgentCleanupMetrics?: TrustedExporterInternalDiagnostics["collectAgentCleanupMetrics"],
 ) {
   const exporter = createDiagnosticsPrometheusExporter();
+  let auditListener: AuditHealthListener | undefined;
   let listener:
     | ((
-        event: InternalDiagnosticEventPayload,
+        event: DiagnosticEventPayload,
         metadata: DiagnosticEventMetadata,
         privateData: DiagnosticEventPrivateData,
       ) => void)
@@ -107,10 +108,12 @@ export function createMetricsHarness(
         pluginListener = undefined;
       };
     },
-    onEvent(nextListener) {
+    onEvent(nextListener, _filter, options) {
+      auditListener = options?.onAuditHealth;
       listener = nextListener;
       return () => {
         listener = undefined;
+        auditListener = undefined;
       };
     },
     reportExporterHealth() {},
@@ -172,6 +175,13 @@ export function createMetricsHarness(
           event.queueWaitMs,
           event.durationMs,
           event.timing,
+        );
+        return;
+      }
+      if (event.type === "audit.health") {
+        expectDefined(auditListener, "Prometheus audit listener")(
+          { ...baseEvent(), ...event },
+          metadata,
         );
         return;
       }

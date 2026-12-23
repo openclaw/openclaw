@@ -782,12 +782,18 @@ type DiagnosticEventListener = (
 ) => void;
 
 type TrustedDiagnosticEventListener = (
-  evt: DiagnosticEventPayload,
+  evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
   privateData: DiagnosticEventPrivateData,
 ) => void;
 
-type TrustedDiagnosticEventListenerOptions = Readonly<{ includePrivateData?: boolean }>;
+type TrustedDiagnosticEventListenerOptions = Readonly<{
+  includePrivateData?: boolean;
+  onAuditHealth?: (
+    event: DiagnosticBaseEvent & DiagnosticAuditHealthFields,
+    metadata: DiagnosticEventMetadata,
+  ) => void;
+}>;
 type TrustedDiagnosticEventInterest = InternalDiagnosticEventInterest<
   DiagnosticEventPayload["type"]
 > &
@@ -930,6 +936,10 @@ function dispatchDiagnosticEvent(
       }
       try {
         const event = eventForListener();
+        if (event.type === "audit.health") {
+          interest?.onAuditHealth?.(event, metadata);
+          continue;
+        }
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
@@ -1068,7 +1078,10 @@ function emitDiagnosticEventWithTrust(
   if (!state.enabled) {
     return;
   }
-  if (event.type === "security.event" && options.allowSecurityEvent !== true) {
+  if (
+    (event.type === "security.event" && options.allowSecurityEvent !== true) ||
+    (event.type === "audit.health" && !options.internal)
+  ) {
     return;
   }
 
@@ -1417,9 +1430,13 @@ export function onTrustedInternalDiagnosticEvent(
   options?: TrustedDiagnosticEventListenerOptions,
 ): () => void {
   const state = diagnosticEventsState;
+  const onAuditHealth =
+    typeof options?.onAuditHealth === "function" ? options.onAuditHealth : undefined;
   return registerDiagnosticEventListener(state, state.trustedListeners, listener, {
     ...filter,
+    exclude: onAuditHealth ? filter?.exclude : [...(filter?.exclude ?? []), "audit.health"],
     includePrivateData: options?.includePrivateData,
+    onAuditHealth,
   });
 }
 

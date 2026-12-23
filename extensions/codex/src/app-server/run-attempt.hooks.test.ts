@@ -6,6 +6,7 @@ import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-r
 import {
   onInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
   type DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -197,9 +198,6 @@ async function heldAttempt(overrides: Partial<ReturnType<typeof createTestParams
 }
 
 function captureDiagnostics(publicOnly = false) {
-  type DiagnosticEventPayload = Parameters<
-    Parameters<typeof onTrustedInternalDiagnosticEvent>[0]
-  >[0];
   const events: DiagnosticEventPayload[] = [];
   const content = new Map<string, DiagnosticEventPrivateData>();
   const stop = publicOnly

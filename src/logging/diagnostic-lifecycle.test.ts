@@ -96,9 +96,9 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
   const events: DiagnosticEventPayload[] = [];
   cleanups.push(
     onTrustedInternalDiagnosticEvent(
-      (event) => events.push(event),
+      () => {},
       { include: ["audit.health"] },
-      { includePrivateData: false },
+      { includePrivateData: false, onAuditHealth: (event) => events.push(event) },
     ),
   );
   let monotonic = 100;

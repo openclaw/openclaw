@@ -11,10 +11,10 @@ import {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  onTrustedInternalDiagnosticEvent,
+  createExporterDiagnosticsForTest,
   registerDiagnosticTracePropagationBridge,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type { ExporterHealthUpdate } from "./service-exporter-health.js";
 import { createDiagnosticsOtelService } from "./service.js";
@@ -119,9 +119,11 @@ export function createOtelContext(
   flags: OtelContextFlags = {},
 ): OpenClawPluginServiceContext {
   const reports: ReportedExporterHealth[] = [];
+  const { diagnostics, lease } = createExporterDiagnosticsForTest("diagnostics-otel");
+  onTestFinished(() => lease.revoke());
   const internalDiagnostics = {
     emit: emitTrustedDiagnosticEventWithPrivateData,
-    onEvent: onTrustedInternalDiagnosticEvent,
+    onEvent: diagnostics.onEvent,
     registerTracePropagationBridge: registerDiagnosticTracePropagationBridge,
     reportExporterHealth: (update: ReportedExporterHealth) => reports.push(update),
   };
@@ -165,10 +167,12 @@ export async function startOtelService({
 }
 
 export async function startOtelServiceWithHostUsage() {
-  const onEvent = vi.fn(onTrustedInternalDiagnosticEvent);
+  const onEvent =
+    vi.fn<NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>["onEvent"]>();
   const started = await startOtelService({
     traces: true,
     configure: (ctx) => {
+      onEvent.mockImplementation(ctx.internalDiagnostics!.onEvent);
       ctx.internalDiagnostics!.onEvent = onEvent;
     },
   });

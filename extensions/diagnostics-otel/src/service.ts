@@ -35,7 +35,7 @@ import {
 import { createDiagnosticsLogExporter } from "./service-logs.js";
 import { createDiagnosticsMetrics } from "./service-metrics.js";
 import { registerOwnedSdkRuntime } from "./service-propagation.js";
-import { createAuditHealthRecorders } from "./service-recorders-audit.js";
+import { createAuditHealthRecorder } from "./service-recorders-audit.js";
 import { createHarnessRecorders } from "./service-recorders-harness.js";
 import { createModelRecorders } from "./service-recorders-model.js";
 import { createOperationsRecorders } from "./service-recorders-operations.js";
@@ -556,7 +556,6 @@ export function createDiagnosticsOtelService(
         diagnosticsTrace.stopActiveTrustedSpans();
       };
       const recorders = {
-        ...createAuditHealthRecorders(recorderRuntime),
         ...createUsageRecorders(recorderRuntime),
         ...createOperationsRecorders(recorderRuntime, dispatchSpans),
         ...createHarnessRecorders(recorderRuntime),
@@ -581,7 +580,6 @@ export function createDiagnosticsOtelService(
           : tracesActive
             ? {
                 exclude: [
-                  "audit.health",
                   "gateway.event_loop.sample",
                   "diagnostic.gc",
                   "gateway.ws.event",
@@ -593,6 +591,7 @@ export function createDiagnosticsOtelService(
                 ],
               }
             : { include: ["log.record", "security.event"] },
+        metricsActive ? { onAuditHealth: createAuditHealthRecorder(recorderRuntime) } : undefined,
       );
       if (tracesActive) {
         active.unregisterTracePropagationBridge =

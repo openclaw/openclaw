@@ -9,13 +9,9 @@ export type AuditHealthEvent = Extract<DiagnosticEventPayload, { type: "audit.he
 export function observeAuditHealth() {
   const events: AuditHealthEvent[] = [];
   const stop = onTrustedInternalDiagnosticEvent(
-    (event) => {
-      if (event.type === "audit.health") {
-        events.push(event);
-      }
-    },
+    () => {},
     { include: ["audit.health"] },
-    { includePrivateData: false },
+    { includePrivateData: false, onAuditHealth: (event) => events.push(event) },
   );
   onTestFinished(stop);
   return {

@@ -7,7 +7,11 @@ import {
   emitTrustedDiagnosticEventWithPrivateData,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { emitInternalDiagnosticEventForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  emitInternalDiagnosticEventForTest,
+  onTrustedInternalDiagnosticEvent,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, expectTypeOf, onTestFinished, test } from "vitest";
 import {
   collectTestMetrics,
@@ -32,6 +36,15 @@ test("exports internal audit snapshots without recounting replay or same-meter s
   >().toEqualTypeOf<DiagnosticEventPayload>();
   expectTypeOf<
     Parameters<Parameters<typeof hasPendingInternalDiagnosticEvent>[0]>[0]
+  >().toEqualTypeOf<DiagnosticEventPayload>();
+  expectTypeOf<
+    Parameters<Parameters<typeof onTrustedInternalDiagnosticEvent>[0]>[0]
+  >().toEqualTypeOf<DiagnosticEventPayload>();
+  type TrustedSubscription = NonNullable<
+    OpenClawPluginServiceContext["internalDiagnostics"]
+  >["onEvent"];
+  expectTypeOf<
+    Parameters<Parameters<TrustedSubscription>[0]>[0]
   >().toEqualTypeOf<DiagnosticEventPayload>();
   const received: string[] = [];
   onTestFinished(

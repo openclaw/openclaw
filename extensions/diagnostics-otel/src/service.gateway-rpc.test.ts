@@ -11,7 +11,7 @@ import {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import {
   emitInternalDiagnosticEventForTest,
-  onTrustedInternalDiagnosticEvent,
+  createExporterDiagnosticsForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, onTestFinished, test } from "vitest";
 import {
@@ -70,11 +70,24 @@ function observeEvents(
     const bridge = serviceContext.internalDiagnostics!;
     serviceContext.internalDiagnostics = {
       ...bridge,
-      onEvent(listener, filter) {
-        return bridge.onEvent((event, metadata, privateData) => {
-          observe(event.type);
-          listener(event, metadata, privateData);
-        }, filter);
+      onEvent(listener, filter, options) {
+        const audit = options?.onAuditHealth;
+        return bridge.onEvent(
+          (event, metadata, privateData) => {
+            observe(event.type);
+            listener(event, metadata, privateData);
+          },
+          filter,
+          {
+            ...options,
+            onAuditHealth:
+              audit &&
+              ((event, metadata) => {
+                observe(event.type);
+                audit(event, metadata);
+              }),
+          },
+        );
       },
     };
   };
@@ -238,15 +251,12 @@ test.each([
       configure: observeEvents((type) => delivered.push(type)),
     });
     const auditSamples: number[] = [];
-    onTestFinished(
-      onTrustedInternalDiagnosticEvent(
-        (event) => {
-          if (event.type === "audit.health") {
-            auditSamples.push(event.rows.accepted);
-          }
-        },
-        { include: ["audit.health"] },
-      ),
+    const peer = createExporterDiagnosticsForTest("diagnostics-prometheus");
+    onTestFinished(() => peer.lease.revoke());
+    peer.diagnostics.onEvent(
+      () => {},
+      { include: ["audit.health"] },
+      { onAuditHealth: (event) => auditSamples.push(event.rows.accepted) },
     );
     emitInternalDiagnosticEventForTest(auditHealthSample(6));
     emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
