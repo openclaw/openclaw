@@ -257,6 +257,12 @@ export function isGenericProviderInternalError(raw: string): boolean {
   );
 }
 
+// The transport appends timing after a complete body. Leave the original
+// diagnostic intact for retry scheduling and parse just the JSON here.
+function stripRetryTiming(candidate: string): string {
+  return candidate.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
+}
+
 export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (!raw) {
     return undefined;
@@ -265,11 +271,7 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (response && response.code !== 400) {
     return undefined;
   }
-  const candidate = response?.rest ?? raw.trim();
-  const body = candidate.replace(
-    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
-    "",
-  );
+  const body = stripRetryTiming(response?.rest ?? raw.trim());
   if (!body.startsWith("{") || !body.endsWith("}")) {
     return undefined;
   }
@@ -296,7 +298,7 @@ export function parseApiErrorInfo(raw?: string) {
     candidate = httpPrefix.rest;
   }
 
-  let payload = parseApiErrorPayload(candidate);
+  let payload = parseApiErrorPayload(stripRetryTiming(candidate));
   if (!payload) {
     return null;
   }
@@ -321,14 +323,16 @@ export function parseApiErrorInfo(raw?: string) {
       ? readStringField(payload, "error")
       : undefined;
   const code = errorCode ?? readStringField(payload, "code");
+  // A proxy can reject different parameters on successive attempts. Keep
+  // the parameter on the same object as the selected message.
+  const message = readStringField(error, "message");
+  const param = readStringField(message === undefined ? payload : error, "param");
   return {
     httpCode,
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
-    message:
-      readStringField(error, "message") ??
-      readStringField(payload, "message") ??
-      readStringField(payload, "error"),
+    ...(param === undefined ? {} : { param }),
+    message: message ?? readStringField(payload, "message") ?? readStringField(payload, "error"),
     requestId: readStringField(payload, "request_id") ?? readStringField(payload, "requestId"),
   };
 }

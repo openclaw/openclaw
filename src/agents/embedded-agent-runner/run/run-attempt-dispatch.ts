@@ -36,7 +36,7 @@ import { preparePluginHarnessWorkspace, resolveHarnessWorkspace } from "../../wo
 import { log } from "../logger.js";
 import { remapExplicitSkillSelectionPath, remapSkillReferencePaths } from "../sandbox-skills.js";
 import { preparePluginHarnessSkills } from "../skill-runtime.js";
-import { mapThinkingLevelForProvider } from "../utils.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { readDispatchAccessPrograms } from "./access-program.js";
 import { createAttemptContinuationRetryCount } from "./attempt-continuation-retry.js";
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
@@ -154,6 +154,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.prompt);
   }
+  const preparedThinking =
+    runtime.thinking.kind === "resolved"
+      ? prepareEmbeddedThinking(runtime.thinking.level, effectiveModel)
+      : undefined;
   const runtimePlan = buildAgentRuntimePlan({
     provider,
     modelId,
@@ -170,10 +174,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     workspaceDir,
     agentDir,
     agentId: workspaceResolution.agentId,
-    thinkingLevel:
-      runtime.thinking.kind === "native"
-        ? undefined
-        : mapThinkingLevelForProvider(runtime.thinking.level, effectiveModel),
+    thinkingLevel: preparedThinking?.providerThinkingLevel,
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms,
     permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
@@ -855,6 +856,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   continuationRetryCount.applyTo(rawAttempt);
   return {
     dispatchedAttempt: { rawAttempt, preparedAttempt: attemptParams },
+    runtime,
+    providerThinkingLevel: preparedThinking?.providerThinkingLevel,
     runtimePlan,
     startupStagesEmitted: true,
   };

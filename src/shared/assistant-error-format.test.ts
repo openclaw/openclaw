@@ -105,6 +105,7 @@ it("preserves distinct validation type and code after HTTP 502", () => {
 it("extracts the final upstream rejection from a proxy failure envelope", () => {
   const error = {
     type: "invalid_request_error",
+    param: "cache_control",
     message: "A maximum of 4 blocks with cache_control may be provided. Found 5.",
   };
   const attempts = [attempt(503, "api_error", "Unavailable"), { status: 400, details: { error } }];
