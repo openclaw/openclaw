@@ -108,7 +108,7 @@ export function getUserTurnTranscriptAdmissionOwner(
   return admissionOwners.get(recorder);
 }
 
-export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
+export function readRecordingDestination(recorder: UserTurnTranscriptRecorder | undefined) {
   if (!recorder) {
     return undefined;
   }
@@ -119,9 +119,13 @@ export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undef
     return undefined;
   }
   const owner = admissionOwners.get(recorder);
-  return owner?.sentToProvider()
-    ? undefined
-    : { recorder, revision, queuedRevision: owner?.queuedRecordingRevision };
+  return { recorder, revision, queuedRevision: owner?.queuedRecordingRevision };
+}
+
+export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
+  return recorder && !admissionOwners.get(recorder)?.sentToProvider()
+    ? readRecordingDestination(recorder)
+    : undefined;
 }
 
 export function isDispatchedUserTurnFallback(attempt: {

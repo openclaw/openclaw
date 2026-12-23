@@ -130,6 +130,7 @@ export const ChatPendingInputsPageSchema = closedObject({
   ),
   total: Type.Integer({ minimum: 0 }),
   hasQueuedInput: Type.Optional(Type.Boolean()),
+  waitingFor: Type.Optional(stringLiteralUnion(["automation", "background"])),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });

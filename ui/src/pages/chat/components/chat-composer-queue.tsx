@@ -342,6 +342,12 @@ function ChatQueueItem(rowProps: {
     if (item().cancelled) {
       return t("chat.queue.notSent");
     }
+    if (item().waitingFor === "automation") {
+      return t("chat.queue.states.waitingForAutomation");
+    }
+    if (item().waitingFor === "background") {
+      return t("chat.queue.states.waitingForBackground");
+    }
     if (item().serverQueued) {
       return t("chat.queue.states.followup");
     }

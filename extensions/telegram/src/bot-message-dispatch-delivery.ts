@@ -305,6 +305,10 @@ export async function sendPayload(
       transcriptMirror: options?.durable ? transcriptMirror : undefined,
       replies: [effectivePayload],
       onMediaAccepted: options?.onMediaAccepted,
+      onMediaFailed: (mediaUrls) => {
+        mediaUrls.forEach((url) => turn.failedMediaUrls.add(url));
+        options?.onMediaAccepted?.(mediaUrls);
+      },
       onVoiceRecording: turn.context.sendRecordVoice,
       silent,
       mediaLoader: loadWebMedia,

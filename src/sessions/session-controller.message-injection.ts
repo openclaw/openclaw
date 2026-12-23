@@ -40,7 +40,6 @@ import {
 } from "./session-controller.contracts.js";
 import { resolveReplyBackendMessageInjectionRejection } from "./session-controller.message-injection-backend.js";
 import { resolveReplyMessageInjectionFailure } from "./session-controller.message-injection-failure.js";
-import { noteSteerSource } from "./session-controller.original-reply.js";
 import {
   getSessionControllerOperation,
   getAttachedBackendAttachment,
@@ -178,7 +177,6 @@ export function captureReplyMessageInjectionTarget(
         getAttachedBackendAttachment(operation) === backendAttachment
           ? resolveReplyMessageInjectionRejection({ ...params, operation, childReport })
           : { reason: "no_active_run" },
-      recordSteerSource: (profileId) => noteSteerSource(operation, profileId),
       recordAccepted: (options) => {
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
@@ -391,6 +389,7 @@ async function beginPreparedReplyMessageInjectionTarget(
   }
   const {
     canAdmit,
+    waitForAutomation,
     toolAuthorityOverlay: incomingOverlay,
     allowCollaborativeSteering,
     requesterToolAuthority,
@@ -400,7 +399,6 @@ async function beginPreparedReplyMessageInjectionTarget(
     assertCurrent,
     allowPendingUserInputAnswer: requestedPendingUserInputAnswer,
     inboundAudio,
-    orchestratorProfileId,
     ...backendOptions
   } = options ?? {};
   const incomingRequester = incomingOverlay
@@ -501,8 +499,9 @@ async function beginPreparedReplyMessageInjectionTarget(
           : {}),
       }
     : undefined;
-  const resolved: ReplyMessageInjectionResolution =
-    canAdmit?.() === false
+  const resolved: ReplyMessageInjectionResolution = waitForAutomation
+    ? { reason: "input_visibility_mismatch" }
+    : canAdmit?.() === false
       ? { reason: "injection_unavailable" }
       : owner.resolve({
           options: queueOptions,
@@ -637,9 +636,6 @@ async function beginPreparedReplyMessageInjectionTarget(
       return;
     }
     acceptanceSettled = true;
-    if (accepted) {
-      owner.recordSteerSource?.(orchestratorProfileId);
-    }
     if (accepted && queueOptions?.isInboundUserMessage && queueOptions.userTurnTranscriptRecorder) {
       owner.recordUserInput(queueOptions.userTurnTranscriptRecorder);
     }

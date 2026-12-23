@@ -3,12 +3,20 @@ import { findMenuShortcut, registerMenuShortcuts } from "../../../components/men
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
 import {
   chatModelSearchState,
-  modelProviderTab,
   type createChatModelSearch,
   type ChatModelSearchCatalog,
   type ChatModelSearchRow,
   type ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
+
+const acpProviderTabs = new Map([
+  ["acp-copilot", "github-copilot"],
+  ["acp-opencode", "opencode"],
+  ["acp-qwen", "qwen"],
+  ["acp-vibe", "mistral"],
+]);
+
+export const modelProviderTab = (provider: string) => acpProviderTabs.get(provider) ?? provider;
 
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 

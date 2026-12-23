@@ -655,6 +655,32 @@ async function materializeAudioFact(
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
 }
 
+export async function materializeCurrentInputAudio(
+  media: readonly MediaFact[],
+  options: Omit<PromptMediaOptions, "model" | "provider" | "supportsNativeAudio">,
+) {
+  const budget = { remaining: MAX_AUDIO_BYTES };
+  const clips: { mimeType: string; data: string }[] = [];
+  for (const fact of media) {
+    if (!fact.nativeAudio) {
+      continue;
+    }
+    const block = await materializeAudioFact(
+      fact,
+      { ...options, model: {}, supportsNativeAudio: true },
+      budget,
+      true,
+    );
+    if (block.type === "audio") {
+      clips.push({ mimeType: block.mimeType, data: block.data });
+    }
+  }
+  if (!clips.length) {
+    throw new Error("Unable to load the recording. Attach the original audio again.");
+  }
+  return clips;
+}
+
 async function materializeVideoFact(
   fact: MediaFact,
   budget: { remaining: number },

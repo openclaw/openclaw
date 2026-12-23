@@ -30,6 +30,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntries,
+  hasReplyOperationExecutionStarted,
   type SessionControllerEntry,
 } from "../../sessions/session-controller.state.js";
 import { chatRunBelongsToAgent, resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
@@ -291,7 +292,18 @@ export function resolveVisibleActiveSessionRunState(
       : localOperations.every((operation) => operation.phase === "waiting_for_global_lane")
         ? "queued"
         : "running";
+  const quietOwnerRunning =
+    trackedQueued &&
+    owners.some(
+      (entry) =>
+        entry.active &&
+        !entry.active.result &&
+        matchesGateway(entry.active) &&
+        entry.attachment?.projectSessionActive === false &&
+        hasReplyOperationExecutionStarted(entry.active),
+    );
   const running =
+    quietOwnerRunning ||
     ((hasLiveSubagent || hasQueuedSubagent) && !subagentCapacityWait) ||
     trackedRunning ||
     projectedRunState === "running" ||
