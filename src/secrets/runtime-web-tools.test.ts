@@ -802,23 +802,21 @@ describe("runtime web tools resolution", () => {
     expect(readFetchKey(resolvedConfig)).toBe("firecrawl-runtime-key");
   });
 
-  it.each(["brave", "other"])(
-    "shares resolved search refs only with the owning plugin (%s)",
-    async (pluginId) => {
-      const search = createTestProvider({ provider: "brave", pluginId: "brave", order: 10 });
-      const provider = {
-        ...search,
-        pluginId,
-        createTool: () => null,
-        resolveRuntimeMetadata: undefined,
-      };
-      explicitFetch.mockReturnValueOnce([provider]);
+  it.each([
+    { pluginId: "brave", search: { provider: "brave" } },
+    { pluginId: "brave", search: { enabled: false } },
+    { pluginId: "brave", search: { provider: "duckduckgo" } },
+    { pluginId: "other", search: { provider: "brave" } },
+  ])(
+    "resolves a shared key only for its owning plugin ($pluginId, $search)",
+    async ({ pluginId, search }) => {
+      const descriptor = createTestProvider({ provider: "brave", pluginId: "brave", order: 10 });
+      explicitFetch.mockReturnValueOnce([
+        { ...descriptor, pluginId, createTool: () => null, resolveRuntimeMetadata: undefined },
+      ]);
       const config = createProviderSecretRefConfig("brave", "TEAM_SEARCH_KEY");
       const result = runRuntimeWebTools({
-        config: {
-          ...config,
-          tools: { web: { search: { provider: "brave" }, fetch: { provider: "brave" } } },
-        },
+        config: { ...config, tools: { web: { search, fetch: { provider: "brave" } } } },
         env: { TEAM_SEARCH_KEY: "configured-key", BRAVE_API_KEY: "env-key" },
       });
       if (pluginId !== "brave") {

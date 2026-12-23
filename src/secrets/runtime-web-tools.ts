@@ -19,6 +19,7 @@ import {
 } from "../plugins/web-provider-public-artifacts.explicit.js";
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
+import { getPath } from "./path-utils.js";
 import { secretRefKey } from "./ref-contract.js";
 import {
   describeSecretResolutionError,
@@ -409,7 +410,6 @@ export async function resolveRuntimeWebTools(params: {
   let migrationReadiness: ReturnType<typeof readPluginStateMigrationReadinessAsync> | undefined;
   const loadMigrationReadiness = () =>
     (migrationReadiness ??= readPluginStateMigrationReadinessAsync({ env }));
-  let searchCredential: (RuntimeWebSecretOwner & { pluginId: string }) | undefined;
   for (const kind of ["search", "fetch"] as const) {
     const toolConfig = kind === "search" ? search : fetch;
     const rawProvider = normalizeLowercaseStringOrEmpty(toolConfig?.provider);
@@ -617,61 +617,57 @@ export async function resolveRuntimeWebTools(params: {
 
         if (kind === "fetch" && ref.source === "env" && !envVars.includes(ref.id)) {
           const provider = providers.find((entry) => entry.id === providerId);
-          if (
+          const sharedRef =
             provider &&
             path === provider.credentialPath &&
             path === `plugins.entries.${provider.pluginId}.config.webSearch.apiKey`
-          ) {
-            if (
-              searchCredential?.resolvedValue &&
-              searchCredential.pluginId === provider.pluginId &&
-              searchCredential.providerId === providerId &&
-              searchCredential.path === path &&
-              searchCredential.refKey === secretRefKey(ref)
-            ) {
-              return {
-                value: searchCredential.resolvedValue,
-                source: "secretRef",
-                secretRef: ref,
-                secretRefKey: searchCredential.refKey,
-                secretRefConfigured: true,
-              };
-            }
-            if (!rawProvider) {
-              return { source: "missing", secretRefConfigured: true };
-            }
+              ? coerceSecretRef(
+                  getPath(sourceConfig, [
+                    "plugins",
+                    "entries",
+                    provider.pluginId,
+                    "config",
+                    "webSearch",
+                    "apiKey",
+                  ]),
+                  defaults,
+                )
+              : undefined;
+          if (!sharedRef || secretRefKey(sharedRef) !== secretRefKey(ref)) {
+            throw new Error(`${path} SecretRef is not allowed for this provider.`);
           }
-          throw new Error(`${path} SecretRef is not allowed for this provider.`);
-        } else {
-          try {
-            const resolved = await resolveSecretRefValues([ref], {
-              config: sourceConfig,
-              env: context.env,
-              cache: context.cache,
-              manifestRegistry: context.manifestRegistry,
+          if (!rawProvider && webTools.search.selectedProvider !== providerId) {
+            return { source: "missing", secretRefConfigured: true };
+          }
+        }
+        try {
+          const resolved = await resolveSecretRefValues([ref], {
+            config: sourceConfig,
+            env: context.env,
+            cache: context.cache,
+            manifestRegistry: context.manifestRegistry,
+          });
+          const resolvedValue = resolved.get(secretRefKey(ref));
+          if (!isExpectedResolvedSecretValue(resolvedValue, "string")) {
+            const error = new Error(`${path} resolved to a non-string or empty value.`);
+            associateFailure(error, "resolved secret value was invalid");
+            throw error;
+          }
+          resolvedFromRef = normalizeSecretInput(resolvedValue);
+        } catch (error) {
+          const reason = describeSecretResolutionError(error);
+          if (!reason || !isRetryableSecretDegradationReason(reason)) {
+            if (reason) {
+              associateFailure(error, reason);
+            }
+            throw error;
+          }
+          unresolvedRefReason = reason;
+          if (isProviderScopedSecretResolutionError(error)) {
+            providerFailuresByRefKey.set(secretRefKey(ref), {
+              source: error.source,
+              provider: error.provider,
             });
-            const resolvedValue = resolved.get(secretRefKey(ref));
-            if (!isExpectedResolvedSecretValue(resolvedValue, "string")) {
-              const error = new Error(`${path} resolved to a non-string or empty value.`);
-              associateFailure(error, "resolved secret value was invalid");
-              throw error;
-            }
-            resolvedFromRef = normalizeSecretInput(resolvedValue);
-          } catch (error) {
-            const reason = describeSecretResolutionError(error);
-            if (!reason || !isRetryableSecretDegradationReason(reason)) {
-              if (reason) {
-                associateFailure(error, reason);
-              }
-              throw error;
-            }
-            unresolvedRefReason = reason;
-            if (isProviderScopedSecretResolutionError(error)) {
-              providerFailuresByRefKey.set(secretRefKey(ref), {
-                source: error.source,
-                provider: error.provider,
-              });
-            }
           }
         }
 
@@ -741,12 +737,6 @@ export async function resolveRuntimeWebTools(params: {
       warnDegradedSecretOwner(degradationContext, owner);
     }
     for (const owner of selection.secretOwners) {
-      if (isSearch && owner.resolvedValue && !owner.reason) {
-        const provider = providers.find((entry) => entry.id === owner.providerId);
-        if (provider && provider.credentialPath === owner.path) {
-          searchCredential = { ...owner, pluginId: provider.pluginId };
-        }
-      }
       secretOwners.push(toWebSecretOwnerRefState(kind, owner));
     }
   }
