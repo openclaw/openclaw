@@ -29,7 +29,6 @@ import { isDefaultInstallIdentity } from "../config/paths.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
-import { agentConfiguredPathsCheck } from "./doctor-agent-configured-paths-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
 import { bootstrapSizeCheck } from "./doctor-core-bootstrap-size-check.js";
 import { legacyCronStoreCheck } from "./doctor-cron-checks.js";
@@ -629,7 +628,6 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     gatewayAuthCheck,
     legacyStateCheck,
     removedWorkspacesStateCheck,
-    agentConfiguredPathsCheck,
     sessionArchiveCacheCheck,
     legacyWhatsAppCrontabCheck,
     legacyCronStoreCheck,

@@ -14,32 +14,13 @@ import type { HealthCheck, HealthFinding } from "./health-checks.js";
 const CHECK_ID = "core/doctor/agent-configured-paths";
 
 type ConfiguredPath = {
-  /** Config field the value came from, e.g. `agents.entries.<id>.workspace`. */
   label: string;
-  /** Agent whose path this is, absent for `agents.defaults.workspace`. */
   agentId?: string;
-  /** Path the codebase will actually use for this config value. */
   resolved: string;
 };
 
-/**
- * Collects the configured paths worth inspecting, resolved through the same accessors the
- * rest of the codebase uses.
- *
- * Resolving rather than reading the raw string keeps the warning pointed at the directory
- * an agent will really open: the accessors normalize the agent id, expand `~`/home-relative
- * values and strip null bytes exactly as the runtime does. They never substitute a
- * different directory — a configured value comes back as itself, resolved — so the message
- * still names what the operator wrote.
- *
- * Only explicitly configured values are collected. A workspace or agentDir an agent derives
- * from the state dir is created on first run, so warning about it would be noise.
- */
 function collectConfiguredPaths(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): ConfiguredPath[] {
   const paths: ConfiguredPath[] = [];
-  // `agents.defaults.workspace` has no agent id of its own. Agents either inherit it
-  // verbatim or derive `<defaults>/<id>` from it, so the configured value itself is what
-  // an operator has to fix, and no accessor adds information beyond `resolveUserPath`.
   const defaultsWorkspace = cfg.agents?.defaults?.workspace?.trim();
   if (defaultsWorkspace) {
     paths.push({

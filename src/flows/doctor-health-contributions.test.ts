@@ -14,6 +14,7 @@ import {
 } from "./doctor-health-contribution.js";
 import {
   resolveDoctorContributionHealthChecks,
+  runDoctorAfterRestartContributions,
   runDoctorHealthContributions,
 } from "./doctor-health-contributions.js";
 import {
@@ -726,6 +727,25 @@ function setRegisteredHealthChecks(
 }
 
 describe("doctor health contributions", () => {
+  it("holds configured path checks until restart and omits them during updates", async () => {
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    using run = vi.spyOn(contribution, "run");
+    const stopped = createDoctorContext({
+      env: {},
+      shouldRepair: true,
+      gatewayMaintenanceActive: true,
+      afterRestartContributions: [],
+    });
+    await runDoctorHealthContributionList(stopped, [contribution]);
+    expect(run).not.toHaveBeenCalled();
+    await runDoctorAfterRestartContributions(stopped);
+    expect(run).toHaveBeenCalledOnce();
+
+    const update = createDoctorContext({ env: { OPENCLAW_UPDATE_IN_PROGRESS: "1" } });
+    await runDoctorHealthContributionList(update, [contribution]);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("shows missing configured paths in plain Doctor and registers the lint check", async () => {
     const contribution = requireDoctorContribution("doctor:agent-configured-paths");
     expect(contribution.healthCheckIds).toContain("core/doctor/agent-configured-paths");
