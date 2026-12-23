@@ -327,7 +327,7 @@ export function createOpenAIHostedWebSearchWrapper(
     options?: Parameters<StreamFn>[2] &
       Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
   ) => {
-    if (!shouldPatch({ model, context, options })) {
+    if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {

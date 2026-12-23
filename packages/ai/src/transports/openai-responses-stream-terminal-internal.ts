@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ResponseOutputItem,
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
+import {
+  applyProviderReportedUsageCost,
+  calculateCost,
+  markUnpricedHostedSearch,
+} from "../model-utils.js";
 import {
   extendResponsesMessageText,
   renderResponsesMessageText,
@@ -399,11 +404,6 @@ export function createResponsesTerminalController(params: {
       output.usage.usageReport = { state: "unavailable" };
       output.usage.contextUsage = { state: "unavailable" };
     }
-    const toolUsage = asOptionalRecord(asOptionalRecord(response)?.tool_usage);
-    const requests = asOptionalRecord(toolUsage?.web_search)?.num_requests;
-    if (typeof requests === "number" && Number.isSafeInteger(requests) && requests >= 0) {
-      output.usage.webSearchRequests = requests;
-    }
     calculateCost(model, output.usage);
     applyResponsesCacheWritePricing(output.usage, response.usage, options?.promptCacheTtl);
     if (options?.applyServiceTierPricing) {
@@ -415,6 +415,16 @@ export function createResponsesTerminalController(params: {
     const billedTicks = asOptionalRecord(response.usage)?.cost_in_usd_ticks;
     if (typeof billedTicks === "number") {
       applyProviderReportedUsageCost(output.usage, billedTicks / 1e10);
+    }
+    const toolUsage = asOptionalRecord(asOptionalRecord(response)?.tool_usage);
+    const requests = asSafeIntegerInRange(asOptionalRecord(toolUsage?.web_search)?.num_requests, {
+      min: 0,
+    });
+    if (requests !== undefined) {
+      output.usage.webSearchRequests = requests;
+      if (requests > 0) {
+        markUnpricedHostedSearch(output.usage);
+      }
     }
   };
   const finalizeResponse = (

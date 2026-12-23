@@ -244,6 +244,7 @@ Microsoft Web IQ for Azure GPT**, or set `tools.web.search.azureWebIQ.enabled: t
 Web IQ searches Microsoft's index, not the live internet. Queries may leave the Azure compliance
 boundary, Microsoft [bills per search request](https://learn.microsoft.com/en-us/web-iq/resources/pricing),
 and a subscription administrator can [block the tool](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/web-search#manage-web-search-tool).
+OpenClaw records the search request count Microsoft reports and marks a token-cost estimate as partial when it excludes the search fee.
 
 Without this choice, including after an upgrade, Azure uses a managed provider or no search.
 With it enabled, only an eligible GPT deployment on an Azure resource's `/openai/v1` Responses endpoint

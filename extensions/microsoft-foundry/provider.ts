@@ -54,7 +54,7 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
   return createOpenAIHostedWebSearchWrapper(
     stream,
     ({ model }) =>
-      ctx.nativeWebSearchAllowedByToolPolicy !== false &&
+      ctx.nativeWebSearchAllowedByToolPolicy === true &&
       resolveNativeWebSearch({
         config: ctx.config,
         provider: model.provider,

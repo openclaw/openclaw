@@ -18,7 +18,9 @@ const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
 
 export function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
   return (
-    ctx.nativeWebSearchAllowedByToolPolicy !== false &&
+    (model.api === "azure-openai-responses"
+      ? ctx.nativeWebSearchAllowedByToolPolicy === true
+      : ctx.nativeWebSearchAllowedByToolPolicy !== false) &&
     resolveNativeWebSearch({
       config: ctx.config,
       provider: model.provider,

@@ -234,7 +234,7 @@ function wrapStream(
   streamFn: StreamFn,
   model = makeModel(),
   config: OpenClawConfig = {},
-  nativeWebSearchAllowedByToolPolicy = true,
+  nativeWebSearchAllowedByToolPolicy?: boolean,
 ) {
   return registerProvider().wrapStreamFn?.({
     streamFn,
@@ -839,6 +839,8 @@ describe("microsoft-foundry plugin", () => {
   it.each([
     { name: "upgraded install with no Web IQ choice", untouched: true },
     { name: "mapped GPT deployment", hosted: true },
+    { name: "tool-free deployment", toolFree: true },
+    { name: "utility call without a chat search grant", utility: true },
     { name: "non-GPT backing model", backing: "DeepSeek-V4", id: "gpt-5.5" },
     { name: "unidentified deployment", backing: "prod-primary" },
     { name: "manual reasoning-family placeholder", backing: "gpt-5" },
@@ -855,7 +857,19 @@ describe("microsoft-foundry plugin", () => {
     { name: "tool-policy denial", denied: true },
   ])(
     "selects the search tool for $name",
-    async ({ id, backing, api, url, hosted, managed, denied, config, untouched }) => {
+    async ({
+      id,
+      backing,
+      api,
+      url,
+      hosted,
+      managed,
+      denied,
+      config,
+      untouched,
+      toolFree,
+      utility,
+    }) => {
       const model = {
         ...makeModel({
           id: id ?? "prod-primary",
@@ -863,6 +877,7 @@ describe("microsoft-foundry plugin", () => {
           baseUrl: url ?? baseUrl,
         }),
         params: { canonicalModelId: backing ?? "gpt-5.5" },
+        ...(toolFree ? { compat: { supportsTools: false } } : {}),
       };
       const lookup = { type: "function", name: "lookup" };
       const search = { type: "function", name: "web_search" };
@@ -880,7 +895,12 @@ describe("microsoft-foundry plugin", () => {
               web: { search: { azureWebIQ: { enabled: true }, ...config?.tools.web.search } },
             },
           };
-      await wrapStream(stream, model, runConfig, !denied)?.(model, { messages: [] }, {});
+      await wrapStream(
+        stream,
+        model,
+        runConfig,
+        utility ? undefined : !denied,
+      )?.(model, { messages: [] }, {});
       expect(payload.tools).toEqual(
         hosted ? [lookup, { type: "web_search" }] : managed ? [lookup, search] : [lookup],
       );

@@ -102,14 +102,23 @@ describe("anthropic stream wrappers", () => {
   const fetch = { name: "web_fetch", input_schema: { type: "object" } };
   const hosted = { name: "web_search", type: "web_search_20250305" };
 
-  it("puts one versioned server tool on the Messages request and preserves local fetch", () => {
-    expect(
-      captureStream({
-        policy: { nativeWebSearchAllowedByToolPolicy: true },
-        payload: { tools: [fetch, managed] },
-      }).payload?.tools,
-    ).toEqual([fetch, hosted]);
-  });
+  it.each([undefined, false, true])(
+    "keeps the native Messages tool and local fetch independent of Azure consent (%s)",
+    (enabled) => {
+      expect(
+        captureStream({
+          policy: {
+            nativeWebSearchAllowedByToolPolicy: true,
+            config:
+              enabled === undefined
+                ? {}
+                : { tools: { web: { search: { azureWebIQ: { enabled } } } } },
+          },
+          payload: { tools: [fetch, managed] },
+        }).payload?.tools,
+      ).toEqual([fetch, hosted]);
+    },
+  );
 
   it("does not add or admit search on a tool-free Messages model", () => {
     const allowed = new Set<string>();

@@ -2,6 +2,7 @@ import {
   asFiniteNumber,
   asNonNegativeFiniteNumber,
   asPositiveFiniteNumber,
+  asSafeIntegerInRange,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createZeroUsage } from "../../packages/ai/src/utils/usage.js";
@@ -200,12 +201,8 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
   if (!raw) {
     return undefined;
   }
-  const searchUsage =
-    typeof raw.webSearchRequests === "number" &&
-    Number.isSafeInteger(raw.webSearchRequests) &&
-    raw.webSearchRequests >= 0
-      ? { webSearchRequests: raw.webSearchRequests }
-      : {};
+  const webSearchRequests = asSafeIntegerInRange(raw.webSearchRequests, { min: 0 });
+  const searchUsage = webSearchRequests === undefined ? {} : { webSearchRequests };
   if (raw.usageReport?.state === "unavailable") {
     return {
       ...searchUsage,
