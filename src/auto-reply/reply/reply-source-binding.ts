@@ -196,9 +196,12 @@ export async function prepareReplySourceInput(
     return { options: { ...prepared, abortSignal: signal }, created: false };
   }
   signal?.throwIfAborted();
-  const preparation = waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal });
+  const preparation = waitForInputOrStop(
+    () => waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal }),
+    { ctx, sessionKey, agentId, readConfig: () => cfg },
+  );
   if (preparation) {
-    await waitForInputOrStop(preparation, ctx, () => cfg);
+    await preparation;
     signal?.throwIfAborted();
   }
   const resolvingControl = classifyControl();

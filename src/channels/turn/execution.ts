@@ -185,11 +185,15 @@ export async function runPreparedChannelTurnCore<
           if (!agentId) {
             continue;
           }
-          const preparation = waitForAgentInputAdmission(agentId, {
-            storePath: params.storePath,
-            sessionKey,
-            signal: getPluginServiceSchedulerBinding()?.().signal,
-          });
+          const preparation = waitForInputOrStop(
+            () =>
+              waitForAgentInputAdmission(agentId, {
+                storePath: params.storePath,
+                sessionKey,
+                signal: getPluginServiceSchedulerBinding()?.().signal,
+              }),
+            { ctx: params.ctxPayload, sessionKey, agentId, readConfig: getRuntimeConfig },
+          );
           if (preparation) {
             log.info("channel message waiting for agent database preparation", {
               agentId,
@@ -201,7 +205,7 @@ export async function runPreparedChannelTurnCore<
               event: "start",
               reason: "agent-database-preparation-pending",
             });
-            await waitForInputOrStop(preparation, params.ctxPayload, getRuntimeConfig);
+            await preparation;
           }
         }
         params.assertAuthority?.();

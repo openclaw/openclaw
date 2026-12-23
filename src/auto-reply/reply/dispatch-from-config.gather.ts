@@ -172,13 +172,13 @@ export async function gatherDispatchRequest(
     fallbackAgentId: ctx.AgentId,
   });
   await waitForInputOrStop(
-    waitForAgentInputAdmission(targetAgentId, {
-      cfg,
-      sessionKey: targetSessionKey,
-      signal: params.replyOptions?.abortSignal,
-    }),
-    ctx,
-    () => cfg,
+    () =>
+      waitForAgentInputAdmission(targetAgentId, {
+        cfg,
+        sessionKey: targetSessionKey,
+        signal: params.replyOptions?.abortSignal,
+      }),
+    { ctx, sessionKey: targetSessionKey, agentId: targetAgentId, readConfig: () => cfg },
   );
   const refusal = readAgentDatabaseAdmissionRefusal(targetAgentId);
   if (refusal) {

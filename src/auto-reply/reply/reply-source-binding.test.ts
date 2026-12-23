@@ -14,6 +14,7 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
+import { registerWaitingRestartTurn } from "../../sessions/session-restart-waiting-turns.js";
 import {
   withAgentDatabasePreparationContext,
   withAgentInputRecovery,
@@ -85,23 +86,33 @@ it("lets restart recovery claim its session before a fresh input reserves FIFO c
   );
 });
 
-it("lets only Stop through while a turn waits for access after a restart", async () => {
+it("lets only an authorized Stop through while a turn waits for access after a restart", async () => {
   const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
   const unavailable = new GatewayOperatorAccessUnavailableError();
+  const resume = vi.fn(() => Promise.reject(unavailable));
   owner.registerInputRecovery("main", {
     sessions: new Map([[key, Promise.resolve()]]),
     completion: new Promise(() => {}),
-    deferred: new Map([[key, () => Promise.reject(unavailable)]]),
+    deferred: new Map([[key, resume]]),
   });
+  const unregister = registerWaitingRestartTurn(
+    { agentId: "main", sessionKey: key, stop: async () => {} },
+    undefined,
+  );
   await withAgentDatabasePreparationContext(
     () => owner,
     async () => {
-      await expect(prepare({ SessionKey: key, Body: "Hello" })).rejects.toBe(unavailable);
-      const stop = await prepare({ SessionKey: key, Body: "/stop" });
+      const send = (Body: string, CommandAuthorized: boolean) =>
+        prepare({ SessionKey: key, Provider: "telegram", SenderId: "42", Body, CommandAuthorized });
+      await expect(send("Hello", true)).rejects.toBe(unavailable);
+      await expect(send("/stop", false)).rejects.toBe(unavailable);
+      resume.mockClear();
+      const stop = await send("/stop", true);
       expect(stop.input).toBeDefined();
+      expect(resume).not.toHaveBeenCalled();
       retireUnadoptedReplySource(stop.input);
     },
-  );
+  ).finally(unregister);
 });
 
 it("marks who wrote an input, whether or not its place was reserved first", async () => {
