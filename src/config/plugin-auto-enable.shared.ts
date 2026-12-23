@@ -163,6 +163,7 @@ function resolveRelevantSetupAutoEnablePluginIds(
   cfg: OpenClawConfig,
   registry: PluginManifestRegistry,
   env: NodeJS.ProcessEnv,
+  scopedAllowlist = false,
 ): string[] {
   const pluginIds = new Set(
     Object.keys(asOptionalObjectRecord(cfg.plugins?.entries) ?? {})
@@ -181,7 +182,7 @@ function resolveRelevantSetupAutoEnablePluginIds(
       const plugin = registry.plugins.find((record) => record.id === pluginId);
       return (
         policy.entries[pluginId]?.enabled !== true ||
-        needsPluginAllowlistRepair(cfg, policy, pluginId) ||
+        (!scopedAllowlist && needsPluginAllowlistRepair(cfg, policy, pluginId)) ||
         !plugin ||
         (plugin.origin === "bundled" && plugin.channels.length > 0) ||
         resolveAutoEnablePreferOverIds(plugin, pluginId, env).length > 0
@@ -202,6 +203,7 @@ export async function preparePluginAutoEnableSetup(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   manifestRegistry?: PluginManifestRegistry;
+  scopedAllowlist?: boolean;
   assertCurrent?: () => void;
 }): Promise<void> {
   if (
@@ -215,7 +217,12 @@ export async function preparePluginAutoEnableSetup(params: {
   await resolvePluginSetupRegistryAsync({
     ...params,
     manifestRegistry: registry,
-    pluginIds: resolveRelevantSetupAutoEnablePluginIds(params.config, registry, env),
+    pluginIds: resolveRelevantSetupAutoEnablePluginIds(
+      params.config,
+      registry,
+      env,
+      params.scopedAllowlist,
+    ),
   });
 }
 
@@ -446,6 +453,7 @@ export function resolveConfiguredPluginAutoEnableCandidates(
       params.config,
       params.registry,
       params.env,
+      params.scopedAllowlist,
     ).filter((pluginId) => !manifestMatchedPluginIds.has(pluginId));
     for (const entry of resolvePluginSetupAutoEnableReasons({
       config: params.config,

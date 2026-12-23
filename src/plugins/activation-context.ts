@@ -20,6 +20,7 @@ type PluginActivationParams = {
   env?: NodeJS.ProcessEnv;
   workspaceDir?: string;
   applyAutoEnable?: boolean;
+  scopedAllowlist?: boolean;
   discovery?: PluginDiscoveryResult;
   manifestRegistry?: PluginManifestRegistry;
 };
@@ -140,6 +141,7 @@ export function resolveBundledCompatActivationInputs(params: BundledCompatActiva
       env,
       manifestRegistry: currentManifestRegistry,
       discovery,
+      ...(params.scopedAllowlist ? { scopedAllowlist: true } : {}),
       ...(runtimePreparation ? { runtimePreparation } : {}),
     });
     resolvedConfig = autoEnabled.config;
