@@ -1501,10 +1501,14 @@ it.each([
         mutation === "update"
           ? await request("cron.update", { id, patch: { schedule } })
           : await request("cron.add", { ...input, schedule });
-      expect(response[0], response[2]?.message).toBe(mutation === "declaration");
+      const createsOwnJob = mutation === "declaration" && surface === "agent";
+      expect(response[0], response[2]?.message).toBe(createsOwnJob);
+      if (mutation === "declaration" && surface === "direct") {
+        expect(response[2]?.message).toBe("missing scope: operator.admin");
+      }
       const after = (await readJobs()).jobs;
       expect(after.find((job) => job.id === id)).toEqual(before);
-      expect(after.filter((job) => job.id !== id)).toHaveLength(mutation === "declaration" ? 1 : 0);
+      expect(after.filter((job) => job.id !== id)).toHaveLength(createsOwnJob ? 1 : 0);
     });
   },
 );
