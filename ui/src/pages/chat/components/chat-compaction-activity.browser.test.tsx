@@ -39,13 +39,24 @@ it("keeps idle compaction visible with tools hidden and preserves its disclosure
   const row = (await view.findByText("Compacting")).closest<HTMLDetailsElement>("details")!;
   expect(row.open).toBe(false);
   expect(row.querySelector(".chat-tool-kv")).toBeNull();
+  // The disclosure label updates before the lazy details module renders.
+  const detailsReady = new Promise<void>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (row.querySelector(".chat-tool-kv")) {
+        observer.disconnect();
+        resolve();
+      }
+    });
+    observer.observe(row, { childList: true, subtree: true });
+  });
   row.open = true;
   complete();
   flush();
   expect(view.container.querySelector(".chat-compaction-activity")).toBe(row);
   expect(row.open).toBe(true);
   expect(row.textContent).toContain("Compacted context");
-  await expect.poll(() => row.textContent).toContain("saved 60k tokens (75%)");
+  await detailsReady;
+  expect(row.textContent).toContain("saved 60k tokens (75%)");
   expect(row.textContent).toContain("Duration: 2.5s");
   expect(view.container.querySelector(".chat-divider")).toBeNull();
 });
