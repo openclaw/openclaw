@@ -13,7 +13,6 @@ export type IsolatedCompletionResult = {
   text: string;
   provider: string;
   model: string;
-  stopReason?: AssistantMessage["stopReason"];
   owner: { kind: "cli" | "harness"; id: string };
   usage?: UsageLike;
   diagnosticUsage?: UsageLike;

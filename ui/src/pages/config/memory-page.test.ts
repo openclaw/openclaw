@@ -75,7 +75,7 @@ it("hands off one switch request and leaves the saved choice alone when Settings
       if (requests.length === 2) {
         throw new Error("Settings changed");
       }
-      return { blocked: requests.length === 1 ? "notes" : null };
+      return { blocked: requests.length === 1 ? "sessions" : null };
     },
   });
   Object.assign(context.runtimeConfig, { canPatch: true });
@@ -88,7 +88,7 @@ it("hands off one switch request and leaves the saved choice alone when Settings
   await waitText(element, "Switching to Knowledge");
   expect.soft(element.textContent).not.toContain("You can close this page");
   pendingWrites.resolve();
-  await waitText(element, "Keep Memory Core to search them");
+  await waitText(element, "Keep Memory Core to search past conversations");
   expect(button()).toBeNull();
   context.runtimeConfig.state.configSnapshot = configSnapshot({}, "stale-settings");
   element.configObject = {};

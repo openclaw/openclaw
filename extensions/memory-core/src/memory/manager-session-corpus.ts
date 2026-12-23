@@ -11,12 +11,12 @@ import { isMemorySessionIndexable } from "./manager-session-sync-state.js";
 export async function listMemorySessionCorpusEntries(params: {
   config: OpenClawConfig;
   agentId: string;
-  target?: NonNullable<Parameters<typeof listSessionTranscriptCorpusEntriesForAgent>[1]>["target"];
+  selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
   onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
 }) {
-  const { config, agentId, target, onExcluded } = params;
-  const entries = (
-    await listSessionTranscriptCorpusEntriesForAgent(agentId, { config, readOnly: true, target })
+  const { config, agentId, selectTargets, onExcluded } = params;
+  let entries = (
+    await listSessionTranscriptCorpusEntriesForAgent(agentId, { config, readOnly: true })
   ).filter((entry) => {
     const included = isMemorySessionIndexable(
       entry,
@@ -27,6 +27,7 @@ export async function listMemorySessionCorpusEntries(params: {
     }
     return included;
   });
+  entries = selectTargets ? selectTargets(entries) : entries;
   const forgotten = await findForgottenMemorySessionIds({
     agentId: params.agentId,
     sessionIds: entries.map((entry) => entry.sessionId),

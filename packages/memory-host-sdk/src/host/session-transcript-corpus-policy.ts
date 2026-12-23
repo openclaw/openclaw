@@ -40,7 +40,7 @@ export function classifySessionEntry(
   };
 }
 
-export function readParentSessionKeys(entry: SessionEntry | undefined): string[] {
+function readParentSessionKeys(entry: SessionEntry | undefined): string[] {
   const keys = new Set<string>();
   for (const value of [entry?.parentSessionKey, entry?.spawnedBy]) {
     if (typeof value !== "string") {

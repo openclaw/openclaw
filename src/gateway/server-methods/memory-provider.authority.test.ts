@@ -82,13 +82,6 @@ afterEach(resetPluginRuntimeStateForTest);
 
 describe("memory provider reads through Gateway dispatch", () => {
   it("serves v2 search, get, and status to a token-authenticated operator.read client", async () => {
-    provider.close.mockImplementation(async () => {
-      const context = open.mock.calls.at(-1)?.[0].context;
-      if (!context) {
-        throw new Error("The provider context was not captured.");
-      }
-      expect(() => context.assertCurrent()).toThrow("Memory request ended");
-    });
     const client = cliClient();
     const search = await call("memory.search", { ...searchParams, sources: ["memory"] }, client);
     expect(provider.search).toHaveBeenCalledExactlyOnceWith({

@@ -157,7 +157,6 @@ it("reads selected raw history without embedding secrets while honoring source s
             search.sources.some((source) => source === "sessions"))
         ) {
           expect(await reader.listSources()).toContain(sourcePath);
-          using directoryReads = vi.spyOn(fs, "readdir");
           const source = await reader.open(sourcePath);
           const lines: string[] = [];
           await expect(
@@ -168,13 +167,6 @@ it("reads selected raw history without embedding secrets while honoring source s
             lineCount: 1,
           });
           expect(lines).toEqual(["User: Keep the blue notebook."]);
-          const roots = new Set([
-            path.dirname(storePath),
-            resolveSessionTranscriptsDirForAgent("main"),
-          ]);
-          expect(
-            directoryReads.mock.calls.filter(([directory]) => roots.has(String(directory))),
-          ).toEqual([]);
           if (search.sources.some((source) => source === "sessions")) {
             expect(await reader.listSources()).toContain(groupPath);
             const groupSource = await reader.open(groupPath);
@@ -241,33 +233,11 @@ it("keeps failed and disappeared partial history pending through the scribe bind
       f.complete
         .mockImplementationOnce(f.complete.getMockImplementation()!)
         .mockRejectedValueOnce(new Error("extraction unavailable"));
-      await expect(f.run()).resolves.toMatchObject({ historyComplete: false });
+      await expect(f.run()).rejects.toThrow("extraction unavailable");
       expect(work.report()).toMatch(/^Scribe status: failed/);
       const hidden = path.join(tempDirs.make("history-unavailable-"), "partial.jsonl");
       await fs.rename(archive, hidden);
-      await expect(f.run()).resolves.toMatchObject({ historyComplete: false });
-      const workspaceDir = tempDirs.make("history-note-");
-      const noteWork = new MemoryScribeWork(["sessions", "memory-md"]);
-      await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "Keep the blue notebook.\n");
-      await expect(
-        withMemoryOperatorRequest(cfg, () =>
-          f.service.memory_import_progress(
-            { operation: "check" },
-            {
-              ...f.tool,
-              tool: {
-                ...f.tool.tool,
-                workspaceDir,
-                toolBindings: {
-                  knowledge_scribe: { kind: "memory", sources: noteWork.sources },
-                  knowledge_memory_import_progress: noteWork.observe,
-                },
-              },
-            },
-          ),
-        ),
-      ).resolves.toMatchObject({ historyComplete: false, files: [{ path: "MEMORY.md" }] });
-      expect(noteWork.report()).toMatch(/^Scribe status: failed.*past conversations/u);
+      await expect(f.run()).rejects.toThrow("unavailable");
       expect(work.report()).toMatch(/^Scribe status: failed/);
       await fs.rename(hidden, archive);
       const publications = (await f.service.history({}, f.tool)).mutations;
@@ -306,7 +276,7 @@ it("keeps failed and disappeared partial history pending through the scribe bind
     }
   }));
 
-it("continues independent configured history after a source failure without changing originals (fake model control flow)", () =>
+it("imports both independent configured histories under self visibility without changing originals", () =>
   withChildAudience(true, async ({ root, child, write, storePath }) => {
     const otherKey = "agent:main:independent";
     const other = {
@@ -370,21 +340,8 @@ it("continues independent configured history after a source failure without chan
       knowledge_memory_import_progress: completion.observe,
     };
     try {
-      const extract = f.complete.getMockImplementation()!;
-      f.complete.mockImplementation((input) => {
-        if (input.messages.some((message) => message.content.includes("Synthetic alpha root"))) {
-          return Promise.reject(new Error("source extraction unavailable"));
-        }
-        return extract(input);
-      });
-      await expect(f.run()).resolves.toMatchObject({ historyComplete: false });
-      expect(completion.report()).toMatch(/^Scribe status: failed/u);
-      expect((await f.claims()).records).toMatchObject([
-        { title: expect.stringContaining("Synthetic beta root") },
-      ]);
-      f.complete.mockImplementation(extract);
       const progress = await f.run();
-      expect(progress).toMatchObject({ historyComplete: true, files: [], completed: [] });
+      expect(progress).toMatchObject({ files: [], completed: [] });
       const claims = await f.claims();
       expect(claims.total).toBe(2);
       const text = claims.records.map((record: { title: string }) => record.title).join("\n");

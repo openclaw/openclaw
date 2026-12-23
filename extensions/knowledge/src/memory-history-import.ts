@@ -163,11 +163,10 @@ export async function importMemoryHistorySource(params: {
     },
   });
   using _ = { [Symbol.dispose]: () => reader.close() };
-  let publicationPending = false;
   const importSource = async (selectedPath: string) => {
     const source = await reader.open(selectedPath);
     if (!source) {
-      return;
+      return { complete: true };
     }
     const sourceCall = <T>(work: () => Promise<T>) =>
       runtime.enqueue(
@@ -205,16 +204,16 @@ export async function importMemoryHistorySource(params: {
     });
     assertCurrent();
     if (validationRead === null) {
-      return;
+      return { complete: true };
     }
     if (!verified) {
       throw changed();
     }
     if (validationRead.lineCount === 0) {
-      return;
+      return { complete: true };
     }
     if (saved?.sourceWindow.complete && scanned === saved.sourceWindow.end) {
-      return;
+      return { complete: true };
     }
     const prefix = historyPrefix();
     let start = saved?.sourceWindow.end ?? 0;
@@ -311,7 +310,6 @@ export async function importMemoryHistorySource(params: {
       }
       assertCurrent();
       await source.assertUnchanged();
-      publicationPending = true;
       const receipt = await sourceCall(() =>
         runtime.client.call("finishConversation", access, {
           input,
@@ -325,40 +323,50 @@ export async function importMemoryHistorySource(params: {
           "History lessons and checkpoint are not published; retry the original window.",
         );
       }
-      publicationPending = false;
       saved = { through, sourceWindow: { end, prefixHash: window.prefixHash, complete } };
       start = end;
       fragments = [];
     };
-    const read = await source.read(async (page) => {
-      assertCurrent();
-      for (const line of historyLines(page)) {
-        if (fragments.length === 24) {
-          await publish(false);
-        }
-        prefix.append(line);
-        end += line.text.length;
-        if (end <= start) {
-          if (end === start && prefix.digest() !== saved?.sourceWindow.prefixHash) {
-            throw changed();
+    try {
+      const read = await source.read(async (page) => {
+        assertCurrent();
+        for (const line of historyLines(page)) {
+          if (fragments.length === 24) {
+            await publish(false);
           }
-          continue;
+          prefix.append(line);
+          end += line.text.length;
+          if (end <= start) {
+            if (end === start && prefix.digest() !== saved?.sourceWindow.prefixHash) {
+              throw changed();
+            }
+            continue;
+          }
+          fragments.push(line);
+          through = Math.max(through, line.timestamp);
         }
-        fragments.push(line);
-        through = Math.max(through, line.timestamp);
+      });
+      assertCurrent();
+      if (
+        !read ||
+        read.lineCount !== validationRead.lineCount ||
+        prefix.digest() !== validation.digest()
+      ) {
+        throw new Error(
+          "The selected history source changed or was not completely read; completion was not published.",
+        );
       }
-    });
-    assertCurrent();
-    if (
-      !read ||
-      read.lineCount !== validationRead.lineCount ||
-      prefix.digest() !== validation.digest()
-    ) {
-      throw new Error(
-        "The selected history source changed or was not completely read; completion was not published.",
-      );
+      await publish(true);
+      return { complete: true };
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === "History continuation changed; refresh saved progress."
+      ) {
+        return { complete: false };
+      }
+      throw error;
     }
-    await publish(true);
   };
   const sources = new Set(await reader.listSources());
   for (const [id, saved] of Object.entries(imported.sources ?? {})) {
@@ -366,20 +374,13 @@ export async function importMemoryHistorySource(params: {
       sources.add(id);
     }
   }
-  let complete = true;
   for (const sourcePath of sources) {
     reader.assertCurrent();
-    try {
-      await importSource(sourcePath);
-    } catch (error) {
-      assertCurrent();
-      reader.assertCurrent();
-      if (publicationPending) {
-        throw error;
-      }
-      complete = false;
+    const result = await importSource(sourcePath);
+    if (!result.complete) {
+      return result;
     }
   }
   reader.assertCurrent();
-  return { complete };
+  return { complete: true };
 }

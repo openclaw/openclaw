@@ -192,12 +192,7 @@ export function readSessionActorMemoryUsage(
   );
   return selected.flatMap(({ sessionKey, window, historical }): SessionTranscriptCorpusEntry[] => {
     const entry = window.hot.entry;
-    const target = query.input.options.target;
-    if (
-      !entry ||
-      (historical && !query.input.options.includeRetainedSqlite) ||
-      (target && (target.artifactPath || entry.sessionId !== target.sessionId))
-    ) {
+    if (!entry || (historical && !query.input.options.includeRetainedSqlite)) {
       return [];
     }
     const stats = readSessionActorMemoryTranscriptStats(window);

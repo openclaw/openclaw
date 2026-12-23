@@ -692,7 +692,6 @@ async function runIsolatedCompletionOwned(
         text,
         provider: assistant.provider,
         model: assistant.model,
-        stopReason: assistant.stopReason,
         owner: { kind: "harness", id: harness.id },
         usage: assistant.usage,
         ...(assistant.stopReason === "length" && { truncated: true as const }),

@@ -269,7 +269,7 @@ it.each(["text", "provenance"])(
     }
     f.state.revision = "sqlite:changed";
     f.complete.mockClear();
-    await expect(f.run()).resolves.toEqual({ complete: false });
+    await expect(f.run()).rejects.toThrow("published history prefix changed");
     expect(f.complete).not.toHaveBeenCalled();
     expect((await f.progress()).sources?.[f.sourcePath]).toEqual(saved);
   },
@@ -295,11 +295,7 @@ it.each(["source changed", "cancelled", "access lost"])(
         };
       }
     };
-    if (failure === "source changed") {
-      await expect(f.run()).resolves.toEqual({ complete: false });
-    } else {
-      await expect(f.run()).rejects.toThrow(failure);
-    }
+    await expect(f.run()).rejects.toThrow(failure);
     f.owner.tool.assertInvocationCurrent = assertInvocationCurrent;
     const storage = new KnowledgeStorage(f.config);
     const progress = await storage.historyImportProgress(accessFor(f.owner, true));

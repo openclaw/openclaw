@@ -93,8 +93,9 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     });
     let calls = 0;
     const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
-      calls += 1;
-      expect(input.execution?.mode).toBe("isolated-agent-runtime");
+      if (++calls === 2) {
+        throw new Error("interrupted extraction");
+      }
       const { fragments }: Prompt = JSON.parse(input.messages[0]!.content);
       expect(fragments.length).toBeLessThanOrEqual(24);
       expect(
@@ -125,7 +126,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         usage: {},
         execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
         audit: { caller: { kind: "plugin", id: "knowledge" } },
-        stopReason: calls === 2 ? "length" : "stop",
+        stopReason: "stop",
       };
     });
     f.api.runtime.llm = {
@@ -142,7 +143,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         f.service.memory_import_progress({ operation: "check" }, f.tool),
       );
     try {
-      await expect(run()).resolves.toMatchObject({ historyComplete: false });
+      await expect(run()).rejects.toThrow("interrupted extraction");
       expect(complete).toHaveBeenCalledTimes(2);
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(5);
       await live.stop();

@@ -349,30 +349,21 @@ describe("Memory export from the session actor", () => {
         expect((await buildSessionEntry(other.sessionKey, other))?.content).toContain(
           "Current discussion",
         );
-        const inventory = (
-          target?: Parameters<typeof readSessionTranscriptCorpusInWorker>[1]["target"],
-        ) =>
-          readSessionTranscriptCorpusInWorker(
-            {
-              cfg: {},
-              env,
-              normalizedAgentId: other.agentId,
-              storePath: other.storePath,
-              isSharedFixedStore: false,
-              artifactDirs: [],
-            },
-            { target },
-            async () => {
-              throw new Error("Memory inventory tried to read archive files");
-            },
-          );
-        const entries = await inventory();
+        const entries = await readSessionTranscriptCorpusInWorker(
+          {
+            cfg: {},
+            env,
+            normalizedAgentId: other.agentId,
+            storePath: other.storePath,
+            isSharedFixedStore: false,
+            artifactDirs: [],
+          },
+          {},
+          async () => {
+            throw new Error("Memory inventory tried to read archive files");
+          },
+        );
         expect(entries).toMatchObject([{ agentId: "other", sessionId: "other-window" }]);
-        expect(await inventory({ sessionId: other.sessionId })).toEqual(entries);
-        expect(await inventory({ sessionId: "missing-window" })).toEqual([]);
-        expect(
-          await inventory({ sessionId: other.sessionId, artifactPath: "unused.jsonl.deleted" }),
-        ).toEqual([]);
       },
     );
     const missing = {

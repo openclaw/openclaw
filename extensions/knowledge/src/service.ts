@@ -473,13 +473,18 @@ export function createKnowledgeService(
                 "The selected memory file is no longer available. Check the source files before continuing.",
               );
             }
-            let historyComplete: boolean | undefined;
             if (history) {
               const { importMemoryHistorySource } = await import("./memory-history-import.js");
               const imported = await importMemoryHistorySource({ api, tool, runtime, access });
-              historyComplete = imported.complete;
               if (typeof observe === "function") {
-                await observe({ completed: [], historyComplete });
+                await observe({ completed: [], historyComplete: imported.complete });
+              }
+              if (!imported.complete) {
+                return {
+                  completed: [],
+                  nextAction:
+                    "Continue importing past conversations by checking import progress again.",
+                };
               }
             }
             let workspaceCursor: string | undefined;
@@ -670,7 +675,6 @@ export function createKnowledgeService(
               }
               return {
                 ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
-                ...(historyComplete === undefined ? {} : { historyComplete }),
                 files,
                 completed,
               };
@@ -678,6 +682,9 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
+        if (history && "nextAction" in result) {
+          return result;
+        }
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             {

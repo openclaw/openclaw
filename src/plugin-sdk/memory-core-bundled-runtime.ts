@@ -9,7 +9,6 @@ import type {
   MemoryEmbeddingProviderRuntime,
 } from "./memory-core-host-engine-embeddings.js";
 import type {
-  listSessionTranscriptCorpusEntriesForAgent,
   SessionEntryPage,
   SessionEntrySummary,
   SessionTranscriptCorpusEntry,
@@ -29,9 +28,7 @@ type RuntimeFacadeModule = {
   listMemorySessionCorpusEntries: (params: {
     config: OpenClawConfig;
     agentId: string;
-    target?: NonNullable<
-      Parameters<typeof listSessionTranscriptCorpusEntriesForAgent>[1]
-    >["target"];
+    selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
     onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
   }) => Promise<SessionTranscriptCorpusEntry[]>;
   readMemorySessionSource: (
