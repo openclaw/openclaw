@@ -139,9 +139,7 @@ const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_QUOTA = /^⚠️? *individual quota reached\b/i;
 const AGY_QUOTA_DETAIL =
-  /^[.!: –-]*(?:please upgrade your subscription to increase your limits[.!] *)?resets? in ((?:\d{1,4}[dhms]){1,4})[.!]?(?:\r?\nError ID: [\w-]+)?$/i;
-const AGY_QUOTA_ERROR_ID =
-  /^⚠️? *individual quota reached\b[^\n]*\n(?:E|Er|Err|Erro|Error|Error I|Error ID|Error ID:(?: [\w-]*)?)$/i;
+  /^[.!: –-]*(?:please upgrade your subscription to increase your limits[.!] *)?resets? in ((?:\d{1,4}[dhms]){1,4})[.!]?$/i;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -1849,8 +1847,7 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
-            const quotaPending = antigravity && AGY_QUOTA_ERROR_ID.test(joinedText().trim());
-            if (!segmentMayBeSilent && !quotaPending) {
+            if (!segmentMayBeSilent) {
               await publishText(visibleText());
             }
           }
