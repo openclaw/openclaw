@@ -39,7 +39,7 @@ If you link your personal WhatsApp to OpenClaw, every message to you becomes "ag
 1. Pair WhatsApp Web (shows QR; scan with the assistant phone):
 
 ```bash
-openclaw channels login
+openclaw channels login --channel whatsapp
 ```
 
 2. Start the Gateway (leave it running):
@@ -48,14 +48,13 @@ openclaw channels login
 openclaw gateway --port 18789
 ```
 
-3. Put a minimal config in `~/.openclaw/openclaw.json`:
+3. Set the WhatsApp allowlist in your existing config (use your own number):
 
-```json5
-{
-  gateway: { mode: "local" },
-  channels: { whatsapp: { allowFrom: ["+15555550123"] } },
-}
+```bash
+openclaw config set channels.whatsapp.allowFrom '["+15555550123"]' --strict-json
 ```
+
+This updates `~/.openclaw/openclaw.json` in place, keeping the model, provider, and Gateway settings saved during onboarding.
 
 Now message the assistant number from your allowlisted phone.
 
