@@ -77,20 +77,23 @@ it.each([false, true])(
   },
 );
 
-it("sends unpriced usage in a form released Gateways accept", () => {
-  const original = assistantWithReplay();
-  const { cost, ...tokens } = original.usage;
-  const message = {
-    ...original,
-    usage: { ...tokens, cost: { ...cost, total: 0.111, totalOrigin: "unpriced" as const } },
-  };
-  // The released schema allows only "provider-billed", and reads a missing cost as unknown.
-  for (const purpose of ["launch", "transcript"] as const) {
-    const projected = toWorkerTranscriptMessage(message, purpose);
-    if (projected?.kind !== "complete") {
-      throw new Error("Expected a complete message");
-    }
-    expect(Value.Check(WorkerTranscriptMessageSchema, projected.message)).toBe(true);
-    expect(projected.message).toHaveProperty("usage", tokens);
-  }
-});
+it.each([undefined, true] as const)(
+  "sends the known subtotal only to a Gateway that accepts unpriced costs (%s)",
+  async (acceptUnpricedCost) => {
+    const original = assistantWithReplay();
+    const { cost, ...tokens } = original.usage;
+    const message = {
+      ...original,
+      usage: { ...tokens, cost: { ...cost, total: 0.111, totalOrigin: "unpriced" as const } },
+    };
+    const commit = vi.fn<WorkerTranscriptClient["commit"]>(async () => {});
+    const runtime = createWorkerTranscriptRuntime({ commit, acceptUnpricedCost });
+    runtime.onMessagePersisted(message);
+    await runtime.withSessionWriteSettlement(() => undefined);
+    const sent = commit.mock.calls[0]?.[0][0];
+    expect(sent).toHaveProperty("usage", acceptUnpricedCost ? message.usage : tokens);
+    expect(Value.Check(WorkerTranscriptMessageSchema, sent)).toBe(true);
+    // History for a launch can reach an older worker, so it never carries the marker.
+    expect(toWorkerTranscriptMessage(message, "launch")).toHaveProperty("message.usage", tokens);
+  },
+);

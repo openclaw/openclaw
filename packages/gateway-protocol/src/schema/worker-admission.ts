@@ -81,6 +81,7 @@ export const WORKER_PROTOCOL_METHODS = [
   WORKER_GATEWAY_TOOL_METHODS.cancel,
 ] as const;
 export const WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE = "worker-transcript-commit-v1";
+export const WORKER_UNPRICED_COST_PROTOCOL_FEATURE = "worker-unpriced-cost-v1";
 export const WORKER_LIVE_EVENT_PROTOCOL_FEATURE = "worker-live-event-v1";
 export const WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE = "worker-tool-attempts-v1";
 export const WORKER_LAUNCH_V2_PROTOCOL_FEATURE = "worker-launch-v2";
@@ -107,6 +108,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   "worker-heartbeat-v1",
   WORKER_GITHUB_REFRESH_PROTOCOL_FEATURE,
   WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE,
+  WORKER_UNPRICED_COST_PROTOCOL_FEATURE,
   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
   WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
@@ -224,6 +226,7 @@ const WorkerHelloOkSchema = closedObject({
     }),
   ),
   reportExecReviewEnvOrigin: Type.Optional(Type.Literal(true)),
+  acceptUnpricedCost: Type.Optional(Type.Literal(true)),
   policy: closedObject({
     heartbeatIntervalMs: Type.Integer({ minimum: 1 }),
     maxPayload: Type.Integer({ minimum: 1 }),

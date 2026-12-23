@@ -17,7 +17,6 @@ import { getSteeringMessageIdentity } from "../agents/sessions/steering-message-
 import type {
   AssistantHistoryMessage,
   AssistantMessage,
-  HistoryUsage,
   ProviderReplayState,
 } from "../llm/types.js";
 import {
@@ -150,15 +149,9 @@ function projectWorkerProviderReplay<TMessage extends WorkerTranscriptAssistantM
   return { kind: "complete", message: candidate };
 }
 
-function projectWorkerAssistantUsage(usage: HistoryUsage) {
-  return {
-    ...projectWorkerTokenUsage(usage),
-    ...(usage.contextUsage ? { contextUsage: usage.contextUsage } : {}),
-  };
-}
-
 function toWorkerAssistantMessage(
   message: AssistantHistoryMessage,
+  acceptUnpricedCost: boolean,
 ): WorkerTranscriptAssistantMessage {
   return {
     role: "assistant",
@@ -171,7 +164,10 @@ function toWorkerAssistantMessage(
     ...(message.diagnostics
       ? { diagnostics: message.diagnostics.map(projectWorkerDiagnostic) }
       : {}),
-    usage: projectWorkerAssistantUsage(message.usage),
+    usage: {
+      ...projectWorkerTokenUsage(message.usage, acceptUnpricedCost),
+      ...(message.usage.contextUsage ? { contextUsage: message.usage.contextUsage } : {}),
+    },
     stopReason: message.stopReason,
     ...(message.errorMessage
       ? { errorMessage: redactWorkerDiagnosticText(message.errorMessage) }
@@ -191,10 +187,12 @@ export function toWorkerTranscriptMessage(
 export function toWorkerTranscriptMessage(
   message: AgentMessage,
   purpose: "transcript" | "launch",
+  acceptUnpricedCost?: boolean,
 ): WorkerMessageProjection<WorkerTranscriptMessage> | undefined;
 export function toWorkerTranscriptMessage(
   message: AgentMessage,
   purpose: WorkerMessageProjectionPurpose,
+  acceptUnpricedCost = false,
 ): WorkerMessageProjection<WorkerTranscriptMessage> | undefined {
   if (
     message.role === "custom" &&
@@ -229,7 +227,7 @@ export function toWorkerTranscriptMessage(
   }
   if (message.role === "assistant") {
     return projectWorkerProviderReplay({
-      message: toWorkerAssistantMessage(message),
+      message: toWorkerAssistantMessage(message, acceptUnpricedCost),
       providerReplay: message.providerReplay,
       purpose,
     });
@@ -253,12 +251,6 @@ export function toWorkerTranscriptMessage(
   return undefined;
 }
 
-export function isWorkerTranscriptMessageFrameSafe(
-  message: WorkerTranscriptMessage | AssistantMessage,
-): boolean {
-  const candidate =
-    message.role === "assistant"
-      ? { ...message, usage: projectWorkerAssistantUsage(message.usage) }
-      : message;
-  return isWorkerTranscriptFrameWithinBudget(workerTranscriptMessageFrame(candidate));
+export function isWorkerTranscriptMessageFrameSafe(message: WorkerTranscriptMessage): boolean {
+  return isWorkerTranscriptFrameWithinBudget(workerTranscriptMessageFrame(message));
 }

@@ -52,6 +52,11 @@ export class WorkerTranscriptCommitClient {
     return this.nextSeqValue;
   }
 
+  get acceptUnpricedCost(): boolean {
+    const { state } = this.connection;
+    return state.kind === "ready" && state.hello.acceptUnpricedCost === true;
+  }
+
   admitInput(baseLeafId: string | null): void {
     this.baseLeafIdValue = baseLeafId;
   }

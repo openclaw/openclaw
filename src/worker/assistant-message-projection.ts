@@ -37,7 +37,7 @@ export function projectWorkerAssistantContent(part: AssistantMessage["content"][
   };
 }
 
-export function projectWorkerTokenUsage(usage: HistoryUsage) {
+export function projectWorkerTokenUsage(usage: HistoryUsage, acceptUnpricedCost = false) {
   const { cost } = usage;
   return {
     input: usage.input,
@@ -46,9 +46,9 @@ export function projectWorkerTokenUsage(usage: HistoryUsage) {
     cacheWrite: usage.cacheWrite,
     totalTokens: usage.totalTokens,
     ...(usage.usageReport ? { usageReport: { ...usage.usageReport } } : {}),
-    // Released Gateways reject "unpriced". Without a cost, every Gateway prices
-    // the tokens itself instead of recording a partial total as complete.
-    ...(cost && cost.totalOrigin !== "unpriced"
+    // An older peer rejects "unpriced". Without a cost it prices the tokens
+    // itself instead of recording a partial total as complete.
+    ...(cost && (cost.totalOrigin !== "unpriced" || acceptUnpricedCost)
       ? {
           cost: {
             input: cost.input,

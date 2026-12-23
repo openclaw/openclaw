@@ -152,7 +152,15 @@ export const WorkerInferenceUsageSchema = closedObject({
 
 const WorkerTranscriptUsageSchema = closedObject({
   ...WorkerInferenceUsageSchema.properties,
-  cost: Type.Optional(WorkerInferenceUsageSchema.properties.cost),
+  cost: Type.Optional(
+    closedObject({
+      ...WorkerInferenceUsageSchema.properties.cost.properties,
+      // Send "unpriced" only when the Gateway's hello sets acceptUnpricedCost.
+      totalOrigin: Type.Optional(
+        Type.Union([Type.Literal("provider-billed"), Type.Literal("unpriced")]),
+      ),
+    }),
+  ),
 });
 
 const WorkerTranscriptAssistantDiagnosticSchema = closedObject({

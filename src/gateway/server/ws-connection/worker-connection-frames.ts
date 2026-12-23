@@ -10,6 +10,7 @@ import {
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKER_UNPRICED_COST_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import {
   type WorkerInferenceErrorReason,
@@ -52,6 +53,9 @@ export function buildWorkerHello(identity: WorkerConnectionIdentity): WorkerHell
     protocolFeatures: [...identity.protocolFeatures],
     ...(identity.protocolFeatures.includes(WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE)
       ? { reportExecReviewEnvOrigin: true }
+      : {}),
+    ...(identity.protocolFeatures.includes(WORKER_UNPRICED_COST_PROTOCOL_FEATURE)
+      ? { acceptUnpricedCost: true }
       : {}),
     credentialExpiresAtMs: identity.credentialExpiresAtMs,
     policy: {
