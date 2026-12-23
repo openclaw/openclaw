@@ -30,6 +30,7 @@ import { formatExactDuration } from "../../infra/format-time/format-duration-exa
 import { formatDurationHuman } from "../../infra/format-time/format-duration.ts";
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { formatTimestamp } from "../../logging/timestamps.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { defaultRuntime, ExitError, type RuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
@@ -59,6 +60,16 @@ export function parseCronStringOption(value: unknown, flag: string): string | un
     throw new CronCliError(`${flag} must not be blank`);
   }
   return parsed;
+}
+
+export function requireCronAgentId(value: string): string {
+  const id = normalizeAgentIdSelectorStrict(value);
+  if (!id.ok) {
+    throw new CronCliError(
+      `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+    );
+  }
+  return id.value;
 }
 
 export function parseCronThinkingOption(value: unknown): string | undefined {

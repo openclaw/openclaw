@@ -5,7 +5,6 @@ import {
 import type { Command } from "commander";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
@@ -32,6 +31,7 @@ import {
   parseCronStringList,
   parseCronStringOption,
   parseCronThinkingOption,
+  requireCronAgentId,
   printCronJson,
   printCronList,
   warnIfCronSchedulerDisabled,
@@ -70,7 +70,7 @@ export function registerCronListCommand(cron: Command) {
           };
           const agentId = parseCronStringOption(opts.agent, "--agent");
           if (agentId) {
-            listParams.agentId = sanitizeAgentId(agentId);
+            listParams.agentId = requireCronAgentId(agentId);
           }
           const query = normalizeOptionalString(opts.query);
           if (query) {
@@ -134,8 +134,8 @@ export function registerCronAddCommand(cron: Command) {
               throw new CronCliError("--wake must be now or next-heartbeat");
             }
 
-            const rawAgentId = normalizeOptionalString(opts.agent);
-            const agentId = rawAgentId ? sanitizeAgentId(rawAgentId) : undefined;
+            const rawAgentId = parseCronStringOption(opts.agent, "--agent");
+            const agentId = rawAgentId ? requireCronAgentId(rawAgentId) : undefined;
 
             const hasAnnounce = Boolean(opts.announce) || opts.deliver === true;
             const hasNoDeliver = opts.deliver === false;

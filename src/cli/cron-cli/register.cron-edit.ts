@@ -6,7 +6,6 @@ import {
 import type { Command } from "commander";
 import type { CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
@@ -35,6 +34,7 @@ import {
   parseCronNoOutputTimeoutOption,
   parseCronStringList,
   parseCronThinkingOption,
+  requireCronAgentId,
   getCronChannelOptions,
   handleCronCliError,
   parseCronIntegerOption,
@@ -268,7 +268,7 @@ export function registerCronEditCommand(cron: Command) {
             throw new CronCliError("Use --agent or --clear-agent, not both");
           }
           if (agentId || opts.clearAgent) {
-            patch.agentId = agentId ? sanitizeAgentId(agentId) : null;
+            patch.agentId = agentId ? requireCronAgentId(agentId) : null;
           }
           const sessionKey = parseCronStringOption(opts.sessionKey, "--session-key");
           if (sessionKey && opts.clearSessionKey) {
