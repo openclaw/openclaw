@@ -316,7 +316,17 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           orphanProvenance?.kind === "inter_session" &&
           orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
-        if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
+        // An internal continuation reads saved session mail in place; merging would repeat it.
+        const savedMail =
+          attempt.skipPreparedUserTurnMessage === true &&
+          orphanProvenance?.sourceTool === "sessions_send";
+        if (
+          reconciledCurrentUser ||
+          preserveUnansweredUser ||
+          resumeChildResult ||
+          foreignOrphan ||
+          savedMail
+        ) {
           return undefined;
         }
         if (candidate?.removeLeaf) {

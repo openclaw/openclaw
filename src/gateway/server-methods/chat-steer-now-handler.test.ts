@@ -162,7 +162,7 @@ async function fixture(
           undefined,
           undefined,
           undefined,
-          { closedSignal: steeringClosed.signal, withdrawnYieldMail: [] },
+          { closedSignal: steeringClosed.signal, withdrawnMail: [] },
         );
       },
       steerNow: createPendingSteerToolControl(activeSession, () => !operation.result),

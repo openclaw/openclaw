@@ -3,6 +3,7 @@ import {
   bindMessageInjectionAdmission,
   MessageInjectionAcceptedUnconfirmedError,
 } from "../../../auto-reply/reply/message-injection-authority.js";
+import type { UserMessage } from "../../../llm/types.js";
 import { resolveReplyMessageInjectionFailure } from "../../../sessions/session-controller.message-injection-failure.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../../sessions/user-turn-transcript.test-support.js";
@@ -221,7 +222,7 @@ it.each([
       undefined,
       undefined,
       undefined,
-      { closedSignal: closed.signal, withdrawnYieldMail: [] },
+      { closedSignal: closed.signal, withdrawnMail: [] },
     ),
   );
   await vi.advanceTimersByTimeAsync(0);
@@ -250,6 +251,44 @@ it.each([
   });
   expect(f.queue).toEqual([]);
   expect(f.listeners).toHaveLength(0);
+});
+
+it("collects accepted session mail before closing returns and refuses a send still in flight", async () => {
+  const { session } = await createTestSession();
+  const closed = new AbortController();
+  const withdrawnMail: UserMessage[] = [];
+  const send = (text: string) =>
+    steerActiveSessionWithOptionalDeliveryWait(
+      session,
+      text,
+      {
+        waitForTranscriptCommit: false,
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          input: { text, provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
+          target: createTestUserTurnTranscriptTarget(),
+        }),
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { closedSignal: closed.signal, withdrawnMail },
+    );
+  await send("first");
+  await send("second");
+  const inFlight = observe(send("in flight"));
+
+  closed.abort();
+  // No await in between: the attempt saves this list once, right after closing.
+  expect(withdrawnMail.map((entry) => JSON.stringify(entry.content))).toEqual([
+    expect.stringContaining("first"),
+    expect.stringContaining("second"),
+  ]);
+  await inFlight.done;
+  expect(inFlight.result.error).toBeInstanceOf(Error);
+  expect(withdrawnMail).toHaveLength(2);
+  expect(session.getSteeringMessages()).toEqual([]);
 });
 
 it("retains real enqueued input when admission cleanup fails", async () => {
