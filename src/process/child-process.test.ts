@@ -27,7 +27,7 @@ function startDrain(alreadyExited = false) {
 
 describe.skipIf(process.platform === "win32")("releaseChildProcessOutputAfterExit", () => {
   let runningChild: ResultPromise | undefined;
-  const spawn = (command: string, buffer = true) =>
+  const spawn = (command: string, buffer: boolean) =>
     (runningChild = execa("/bin/sh", ["-c", command], {
       buffer,
       detached: true,

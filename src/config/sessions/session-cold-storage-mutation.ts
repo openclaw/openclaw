@@ -6,6 +6,7 @@ import {
   captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
+import type { AgentBackgroundWriteBudget } from "../../state/openclaw-agent-write-admission.js";
 import { runSqliteTranscriptArchiveWorkerOperation } from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
 import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
@@ -31,7 +32,13 @@ export async function runColdMutation(
   source: SessionColdSource,
   assertCurrent?: (operation?: RetainedWorkerTransactionAdmission) => void,
   callerSignal?: AbortSignal,
-  acceptSourceValidation?: SessionColdReadPreparation["acceptSourceValidation"],
+  {
+    acceptSourceValidation,
+    cleanupBudget,
+  }: {
+    acceptSourceValidation?: SessionColdReadPreparation["acceptSourceValidation"];
+    cleanupBudget?: AgentBackgroundWriteBudget;
+  } = {},
 ): Promise<SessionColdMutationResult> {
   const sourceMatches =
     plan.kind === "cold-restore" && plan.guard?.sources
@@ -86,7 +93,7 @@ export async function runColdMutation(
             },
             "session.cold.sweep",
             { kind: "cold-sweep" },
-            "worker",
+            cleanupBudget ?? "worker",
             signal,
           );
         }
@@ -124,6 +131,24 @@ export async function runColdMutation(
           assertRequestCurrent();
           assertCurrent?.(operation);
         };
+        const reclaimFreePages = () =>
+          withSqliteSessionPageReclamation(
+            plan.databaseOptions,
+            (reclaimPages) =>
+              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
+                reclaimPages,
+                maxPages: 64 * 512,
+                maxElapsedMs: 1_000,
+                assertCurrent: assertAllowed,
+              }),
+            assertAllowed,
+            source,
+            signal,
+          );
+        if (plan.kind === "cold-maintain" && !("cleanupMarks" in plan)) {
+          await reclaimFreePages();
+          return { archivedTranscripts: 0, externalizedTranscripts: 0, restored: false };
+        }
         const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
         const [completed] = await withSqliteReclamationAuthorization(
           commitGate,
@@ -163,7 +188,6 @@ export async function runColdMutation(
           (authorize) =>
             runSqliteTranscriptArchiveWorkerOperation<{
               result: SessionColdMutationResult;
-              cleanupIncomplete?: boolean;
             }>({
               diagnostics,
               signal,
@@ -195,7 +219,7 @@ export async function runColdMutation(
                   },
                   "session.reclamation.worker-commit",
                   { ...diagnostics, reclamationAdmission },
-                  "worker",
+                  plan.kind === "cold-batch" ? "background-worker" : (cleanupBudget ?? "worker"),
                   signal,
                 ),
               workerData: {
@@ -207,7 +231,7 @@ export async function runColdMutation(
               } satisfies SessionColdWorkerData,
             }),
         );
-        if (!completed || completed.cleanupIncomplete) {
+        if (!completed) {
           throw new Error(
             "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
           );
@@ -222,18 +246,7 @@ export async function runColdMutation(
           );
         }
         if (plan.kind === "cold-maintain") {
-          await withSqliteSessionPageReclamation(
-            plan.databaseOptions,
-            (reclaimPages) =>
-              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
-                reclaimPages,
-                maxPages: 64 * 512,
-                assertCurrent: assertAllowed,
-              }),
-            assertAllowed,
-            source,
-            signal,
-          );
+          await reclaimFreePages();
         } else if (
           completed.result.restored &&
           completed.result.sessionKey !== undefined &&

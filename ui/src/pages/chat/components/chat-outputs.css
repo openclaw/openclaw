@@ -68,7 +68,6 @@
 
 .chat-outputs__file {
   flex: 1;
-  white-space: pre;
 }
 
 .chat-outputs__file > :last-child {

@@ -267,6 +267,36 @@ export function ensureRepoNodeModulesLink(
   return localNodeModules;
 }
 
+export function resolveConfiguredModulesDir(checkoutRoot: string): string | undefined {
+  const modulesDir =
+    (process.env.PNPM_CONFIG_MODULES_DIR ?? process.env.pnpm_config_modules_dir) ||
+    process.env.npm_config_modules_dir;
+  return modulesDir ? path.resolve(checkoutRoot, modulesDir) : undefined;
+}
+
+export function resolveTsxImport(checkoutRoot: string): string {
+  const localModulesDir = path.resolve(checkoutRoot, "node_modules");
+  const configuredModulesDir = resolveConfiguredModulesDir(checkoutRoot);
+  const candidates = configuredModulesDir
+    ? [configuredModulesDir, localModulesDir]
+    : [localModulesDir];
+  for (const selectedModulesDir of candidates) {
+    const tsxManifest = path.join(selectedModulesDir, "tsx", "package.json");
+    if (!fs.existsSync(tsxManifest)) {
+      continue;
+    }
+    const require = createRequire(tsxManifest);
+    const importUrl = pathToFileURL(require.resolve("tsx/esm")).href;
+    if (selectedModulesDir === configuredModulesDir) {
+      ensureRepoNodeModulesLink(selectedModulesDir, { cwd: checkoutRoot });
+    }
+    return importUrl;
+  }
+  throw new Error(
+    `Repository dependencies are missing from ${localModulesDir}. Run pnpm install --frozen-lockfile in an independently owned checkout.`,
+  );
+}
+
 function hasFlag(args: readonly string[], name: string) {
   return args.some((arg) => arg === name || arg.startsWith(`${name}=`));
 }
@@ -300,7 +330,7 @@ export function applyLocalTsgoPolicy(
   args: string[],
   env: Env,
   hostResources: Resources,
-  productionProject?: "core" | "extensions",
+  boundedProject?: "core" | "extensions" | "test",
 ) {
   const nextEnv = { ...env };
   const nextArgs = [...args];
@@ -323,13 +353,13 @@ export function applyLocalTsgoPolicy(
   if (localCheckEnabled && nextEnv.OPENCLAW_TSGO_PPROF_DIR && !hasFlag(nextArgs, "--pprofDir")) {
     insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
   }
-  const productionTsrs =
-    productionProject !== undefined &&
+  const boundedTsrs =
+    boundedProject !== undefined &&
     resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
-  // Preserve host-based Go and profiling limits for extensions. The extension
-  // process capacity probe qualifies only the production Rust checker.
+  // The extension and test capacity probes only qualify the Rust checker.
+  // Keep the existing host-based limits for their Go and profiling paths.
   const checkResources =
-    productionProject === "extensions" && !productionTsrs
+    boundedProject !== undefined && boundedProject !== "core" && !boundedTsrs
       ? { ...hostResources, memoryCapacityBytes: undefined }
       : hostResources;
   if (
@@ -337,7 +367,10 @@ export function applyLocalTsgoPolicy(
       nextEnv,
       checkResources,
       "auto",
-      productionTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+      boundedTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+      boundedProject === "test" && boundedTsrs
+        ? CI_PARALLEL_MIN_CPUS
+        : DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS,
     ) ||
     (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(checkResources))
   ) {
@@ -420,6 +453,7 @@ function shouldThrottleLocalChecks(
   hostResources: Resources | undefined,
   defaultMode: LocalCheckMode = "throttled",
   minimumMemoryBytes = DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+  minimumCpuCount = DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS,
 ) {
   if (!isLocalCheckEnabled(env)) {
     return false;
@@ -436,7 +470,7 @@ function shouldThrottleLocalChecks(
   const resolvedHostResources = resolveHostResources(hostResources);
   return (
     resolveCheckMemoryCapacityBytes(resolvedHostResources) < minimumMemoryBytes ||
-    resolvedHostResources.logicalCpuCount < DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS
+    resolvedHostResources.logicalCpuCount < minimumCpuCount
   );
 }
 

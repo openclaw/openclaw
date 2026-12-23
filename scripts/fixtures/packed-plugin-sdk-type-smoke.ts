@@ -1,5 +1,25 @@
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+import {
+  startWebSocketKeepalive,
+  type WebSocketKeepaliveSocket,
+} from "openclaw/plugin-sdk/websocket-runtime";
 import "./packed-plugin-sdk-setup-consumer.js";
+
+declare const legacySocket: {
+  readyState: number;
+  bufferedAmount: number;
+  ping(data?: undefined, mask?: undefined, callback?: (error?: Error) => void): void;
+  on(event: "pong", listener: () => void): void;
+  off(event: "pong" | "close", listener: () => void): void;
+  once(event: "close", listener: () => void): void;
+  terminate(): void;
+};
+startWebSocketKeepalive(legacySocket);
+declare const inputs: { [K in "ping" | "on" | "off"]: Parameters<WebSocketKeepaliveSocket[K]> };
+legacySocket.ping(...inputs.ping);
+legacySocket.on(...inputs.on);
+legacySocket.off(...inputs.off);
+
 type PublicPluginSdkModules = [
   typeof import("openclaw/plugin-sdk/core"),
   typeof import("openclaw/plugin-sdk/channel-entry-contract"),

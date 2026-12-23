@@ -8,6 +8,7 @@ import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
+  isInertAgentToolGate,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
@@ -31,7 +32,6 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
-import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import { filterToolEntries } from "../agents/tool-operation-policy.js";
 import {
@@ -39,6 +39,7 @@ import {
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../agents/tool-policy.js";
+import { listsFixedToolSet } from "../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
@@ -46,6 +47,7 @@ import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
@@ -78,6 +80,8 @@ export type McpLoopbackScopedTools = {
 type McpLoopbackScopeParams = {
   admittedRunContext?: AdmittedRunContext;
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
+  sessionEventSteerEligible?: true;
+  sessionEventSteerNarrowed?: true;
   context: Omit<McpLoopbackRequestContext, "senderIsOwner"> & { senderIsOwner?: boolean };
   cfg: OpenClawConfig;
   authProfileStore?: AuthProfileStore;
@@ -369,7 +373,9 @@ async function constructMcpLoopbackTools(
         }
       : {}),
     toolsAllow,
-    disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
+    disablePluginTools:
+      toolsAllow?.length === 0 &&
+      (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow]).some((cap) => cap.length === 0),
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
@@ -382,6 +388,8 @@ async function constructMcpLoopbackTools(
     surface: "loopback",
     admittedRunContext: params.admittedRunContext,
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    sessionEventSteerEligible: params.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
@@ -396,19 +404,18 @@ async function constructMcpLoopbackTools(
   const permissionTools = scoped.permissionTools ?? scoped.tools;
   const allowedTools = resolveAllowedLoopbackHandles(permissionTools, toolsAllow, mode);
   const tools =
-    params.admittedRunContext && toolsAllow?.length
+    params.admittedRunContext && toolsAllow?.length && listsFixedToolSet(context.sessionKey)
       ? permissionTools.map((tool) => {
           const allowed = allowedTools.get(tool);
           if (allowed) {
             return allowed;
           }
-          const refused =
-            readToolExecutionRefusal(tool.execute)?.pureGate === true
-              ? copyAgentToolMetadata(tool, { ...tool })
-              : gateAgentToolExecution(
-                  tool,
-                  `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
-                );
+          const refused = isInertAgentToolGate(tool)
+            ? copyAgentToolMetadata(tool, { ...tool })
+            : gateAgentToolExecution(
+                tool,
+                `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+              );
           return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
@@ -476,10 +483,12 @@ function resolveAllowedLoopbackHandles(
   const toolOf = ([, tool]: Entry) => tool;
   const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
   if (mode === "exact") {
-    const allowed = new Set(toolsAllow.map(normalizeConcreteToolName).filter(Boolean));
     return new Map(
-      filterToolEntries(entries, toolOf, withTool, (name) =>
-        allowed.has(normalizeConcreteToolName(name)),
+      filterToolEntries(
+        entries,
+        toolOf,
+        withTool,
+        createExactToolMatcher(exactToolGrant(toolsAllow)),
       ),
     );
   }

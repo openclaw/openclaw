@@ -1,7 +1,11 @@
 import { createServer, type ServerResponse } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import {
+  captureProfileDefaultSources,
+  restoreProfileDefaultBindings,
+} from "../plugins/provider-manifest-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import {
@@ -46,6 +50,108 @@ afterEach(() => {
 });
 
 describe("strict catalog acquisition", () => {
+  it("applies defaults after inference without changing the shared listing", async () => {
+    const providerId = "tencent-tokenhub";
+    const model = "hy4-flash";
+    const ids = [model, "hy4-flash-2030", "hy4-preview"];
+    const provider = {
+      ...seed,
+      models: [
+        buildCatalogModel(model, { reasoning: true, compat: { defaultThinkingLevel: "high" } }),
+        buildCatalogModel("hy4-preview"),
+        buildCatalogModel("unlisted"),
+      ],
+    };
+    const release = vi.fn(async () => {});
+    fetchGuard.mockImplementation(async ({ url }) => ({
+      response: Response.json({ data: ids.map((id) => ({ id })) }),
+      finalUrl: url,
+      release,
+    }));
+    for (const defaultThinkingLevel of ["high", "off"]) {
+      const source = {
+        profileId: "fixture/flash",
+        pluginId: "tencent",
+        provider: providerId,
+        model,
+        defaultThinkingLevel,
+      };
+      const compat = { defaultThinkingLevel };
+      restoreProfileDefaultBindings([source], [{ target: compat, sourceIndex: 0 }]);
+      const manifestModelDefaults = { models: [{ id: model, compat }] };
+      const params = {
+        providerId,
+        buildProvider: () => provider,
+        discoveryMode: "strict" as const,
+        ctx: {
+          config: {},
+          env: {},
+          manifestModelDefaults,
+          resolveProviderApiKey: () => ({ apiKey: "test-key", profileId: "account" }),
+          resolveProviderAuth: () => {
+            throw new Error("Do not reselect auth");
+          },
+        },
+      };
+      for (const enabled of [true, false]) {
+        const result = await buildOpenAICompatibleProviderCatalog({
+          ...params,
+          ...(enabled ? { manifestModelDefaults } : {}),
+        });
+        assert(result && "provider" in result);
+        expect(result.outcomes).toEqual([
+          {
+            provider: providerId,
+            profileId: "account",
+            status: "ready",
+            modelIdCatalog: { baseUrl: seed.baseUrl, modelIds: ids },
+          },
+        ]);
+        expect(result.provider.models.map((row) => row.id)).toEqual(ids);
+        const [exact, inferred, preview] = result.provider.models;
+        expect(exact?.compat?.defaultThinkingLevel).toBe(enabled ? defaultThinkingLevel : "high");
+        expect(captureProfileDefaultSources([exact?.compat])[0]).toBe(enabled ? source : undefined);
+        expect(inferred?.compat?.defaultThinkingLevel).toBe("high");
+        expect(preview?.compat?.defaultThinkingLevel).toBeUndefined();
+        expect(captureProfileDefaultSources([inferred?.compat, preview?.compat])).toEqual([]);
+      }
+    }
+    expect(fetchGuard).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("preserves missing auth, excluded providers and failed listings with defaults", async () => {
+    const params = {
+      providerId: "demo",
+      buildProvider: () => seed,
+      manifestModelDefaults: {
+        models: [{ id: "known", compat: { defaultThinkingLevel: "high" } }],
+      },
+      discoveryMode: "strict" as const,
+    };
+    const run = (apiKey?: string, providerIds?: string[]) =>
+      buildOpenAICompatibleProviderCatalog({
+        ...params,
+        ctx: {
+          config: {},
+          env: {},
+          providerIds,
+          resolveProviderApiKey: () => ({ apiKey, profileId: "account" }),
+          resolveProviderAuth: () => {
+            throw new Error("Do not reselect auth");
+          },
+        },
+      });
+    await expect(run()).resolves.toBeNull();
+    await expect(run("test-key", ["other"])).resolves.toBeNull();
+    expect(fetchGuard).not.toHaveBeenCalled();
+    fetchGuard.mockRejectedValueOnce(new Error("catalog unavailable"));
+    await expect(run("test-key")).resolves.toEqual({
+      providers: {},
+      outcomes: [{ provider: "demo", profileId: "account", status: "unavailable" }],
+    });
+  });
+
   it("keeps a shared upstream acquisition alive after one consumer cancels", async () => {
     const started = createDeferredCore();
     const responseReady = createDeferredCore();

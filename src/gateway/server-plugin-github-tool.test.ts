@@ -241,16 +241,12 @@ async function createFixture(allow?: string[], throughSearch = false) {
     );
   return {
     config,
-    context,
     client,
     scope,
     host,
-    captured,
     registry,
     record,
     assemble,
-    tool,
-    tools,
     fetcher,
     read,
     search,
@@ -261,7 +257,7 @@ function requestUrl(input: Parameters<typeof fetch>[0]): string {
   return input instanceof Request ? input.url : String(input);
 }
 
-function searchItem(number = 1, overrides: Record<string, unknown> = {}) {
+function searchItem(number: number, overrides: Record<string, unknown> = {}) {
   return {
     number,
     html_url: `https://github.com/octocat/reader/issues/${number}`,

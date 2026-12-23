@@ -48,11 +48,7 @@ function sourceCase(source: TemplateStringsArray) {
   return createSourceCase(source.join(""));
 }
 
-function importedSourceCase(
-  importStatement: string,
-  prefix: readonly string[] = [],
-  suffix: readonly string[] = [],
-) {
+function importedSourceCase(importStatement: string, prefix: readonly string[] = []) {
   return (source: TemplateStringsArray) => {
     const body = source.join("");
     const closingIndent = /\n([\t ]*)$/.exec(body);
@@ -60,14 +56,10 @@ function importedSourceCase(
       throw new Error("Source fixtures must end with an indented closing line.");
     }
 
-    // Restore each envelope at its original indentation so reported source lines stay identical.
     const indent = `${closingIndent[1]}  `;
     const renderLines = (lines: readonly string[]) =>
       lines.map((line) => `\n${indent}${line}`).join("");
-    const restored = `${renderLines([importStatement, ...prefix])}${body.slice(
-      0,
-      closingIndent.index,
-    )}${renderLines(suffix)}${body.slice(closingIndent.index)}`;
+    const restored = `${renderLines([importStatement, ...prefix])}${body}`;
     return createSourceCase(restored);
   };
 }
@@ -271,7 +263,6 @@ describe("check-database-first-legacy-stores", () => {
     ).toEqual([]);
   });
 
-  // Legacy paths and literal propagation.
   it.each(
     Object.entries({
       "allows the CLI preflight to detect exact legacy restart sentinel inputs": sourceCase`
@@ -396,7 +387,6 @@ describe("check-database-first-legacy-stores", () => {
         replace({ filePath: "plugin-state/state.sqlite", content: "" });
       `(filesystemWriteViolations(9, 10)),
 
-      // Object-backed wrapper discovery and alias tracking.
       "keeps fs-safe store aliases copied into their own descendant": privateStoreCase`
         const stores = { state: privateFileStore(stateDir) };
         stores.child = { ...stores };

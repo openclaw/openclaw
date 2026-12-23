@@ -4,6 +4,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { restoreDefaultedModelInputs } from "../config/model-provider-rows.js";
 import {
   copyConfigResolutionFacts,
   restoreConfigResolutionFacts,
@@ -12,6 +13,7 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import { drainWorkerRoutes, enableWorkerRouteDrain } from "../infra/worker-route-drain.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import type { Model } from "../llm/types.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
@@ -67,6 +69,7 @@ import { replaceRuntimeAuthProfileStoreSnapshotsAsync } from "./auth-profiles/ru
 import { loadAuthProfileStoreForCatalogAsync } from "./auth-profiles/store-runtime.js";
 import { preserveResolvedSecretBackedCredentials } from "./auth-profiles/store.js";
 import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { parseModelCatalogJson } from "./model-catalog-json.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog-context.js";
@@ -93,6 +96,10 @@ function restoreWorkerConfig(
   value: PreparedModelCatalogWorkerInput,
   config: WorkerGeneration["config"],
 ) {
+  restoreDefaultedModelInputs(
+    value.input.config.models?.providers,
+    value.defaultedModelInputs ?? [],
+  );
   restoreConfigResolutionFacts(value.input.config, value.configResolutionFacts);
   if (value.sourceConfigResolutionFacts === value.configResolutionFacts) {
     copyConfigResolutionFacts(value.input.config, value.sourceConfigForSecrets);
@@ -213,9 +220,13 @@ async function runCatalogRequest(
         { agentDir: value.input.agentDir, store: authStore },
       ]);
     }
+    const selectedProfileIds = new Map<string, string>();
     const credentials = {
       ...resolveSyntheticCredentials(request.providerIds ?? value.providerIds),
-      ...resolveAgentCredentialMapFromStore(authStore, { config: value.input.config }),
+      ...resolveAgentCredentialMapFromStore(authStore, {
+        config: value.input.config,
+        selectedProfileIds,
+      }),
     };
     if (request.kind === "auth-refresh") {
       return {
@@ -241,9 +252,11 @@ async function runCatalogRequest(
     const selectedIds = new Set(request.providerIds ?? discoveryIds);
     const exactAgentFacts = {
       ...value.catalogFacts,
+      authStore,
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
+      selectedProfileIds,
       credentials,
       providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
@@ -306,7 +319,7 @@ async function runCatalogRequest(
           authStore,
           resolveProviderAuth: createProviderAuthResolver(
             env,
-            authStore,
+            scopeModelCatalogAuth({ config, store: authStore, agentDir, env }),
             config,
             value.sourceConfigForSecrets,
             value.input.workspaceDir,
@@ -545,6 +558,7 @@ async function runCatalogRequest(
 }
 
 if (parentPort) {
+  enableWorkerRouteDrain();
   const data = workerData as PreparedModelCatalogWorkerData;
   if (data.directoryWatchPort) {
     installDirectoryWatchPort(data.directoryWatchPort);
@@ -566,6 +580,7 @@ if (parentPort) {
     async (input, channel) => {
       if (input === "retire") {
         await closeDefaultRetainedNativeWorkerSource();
+        await drainWorkerRoutes();
         return "retired";
       }
       // SAFETY: The typed catalog host is the sole producer of this private task envelope.

@@ -9,12 +9,7 @@ import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   createOperationalRunInstanceRef,
@@ -29,6 +24,7 @@ import {
   findClientToolNameConflicts,
   isClientToolNameConflictError,
 } from "./embedded-agent-runner/tool-name-allowlist.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
@@ -69,7 +65,7 @@ function toolFixture(name: string, execute: AgentTool["execute"]): AgentTool {
 function executeExec(
   options: Parameters<typeof createExecTool>[0],
   callId: string,
-  params: unknown = {},
+  params: unknown,
 ) {
   return executeTool(createExecTool(options), callId, params);
 }
@@ -256,7 +252,7 @@ describe("agent tool definition adapter", () => {
           });
         const admission = prepareAdmission();
         let replacement: ReturnType<typeof prepareAdmission> | undefined;
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const release = createDeferred();
         const file = path.join(dir, "protected-effect.txt");
         const write = async () => {
@@ -307,10 +303,7 @@ describe("agent tool definition adapter", () => {
               prepared.dispose();
             }
           });
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, execution, "Tool skipped preparation"),
-            signal,
-          );
+          await entered.waitBefore(execution, "Tool skipped preparation", signal);
           if (owner === "closed") {
             admission.close();
           } else if (owner === "replaced") {

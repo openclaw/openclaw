@@ -83,7 +83,16 @@ export function loadChangelogShippedBaseline(
   const tagRef = "refs/tags/" + ref;
   const commit = git(rootDir, ["rev-parse", "--verify", tagRef + "^{commit}"]);
   let changelog = loadChangelogCollection({ rootDir, ref: commit, recordsOnly: true });
-  if (commit === DOT_33) {
+  // Later maintenance tags carry the same miscounted 11.33 record. Match its
+  // exact bytes, not the version of the enclosing release or a mutable tag.
+  const dot33Record = git(rootDir, [
+    "ls-tree",
+    "--format=%(objectname)",
+    commit,
+    "--",
+    "CHANGELOG/records/2026.11.33.md",
+  ]);
+  if (dot33Record === "7ea0eb85f7d51853f4b06ac6f8c70e09d2eaf47f") {
     changelog = changelog.replace(
       "\nThis audited record covers the complete v2026.10.34..6beb8394835aa78372c29120ea6470839c6d102b history: 18,455 in-range PRs + 0 retained seed-only PRs = 18,455 unique PRs.",
       "\nThis audited record covers the complete v2026.10.34..249b543aaa6755d9a50f614f7707a01abf2a1a94 history: 18,454 in-range PRs + 0 retained seed-only PRs = 18,454 unique PRs.",
@@ -190,6 +199,11 @@ export function loadChangelogShippedBaseline(
         }
       }
     }
+  }
+  // The audited .11 release retains the Astra backport not listed in its record
+  // (c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3, Source PR #218671).
+  if (ref === "v2026.12.11" && commit === "15f856ab7c63f5817ca790b51c387292725127cb") {
+    pullRequests.add(218671);
   }
   return { ref, commit, pullRequests, diagnostics };
 }

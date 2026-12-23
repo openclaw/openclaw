@@ -9,10 +9,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import type { MemoryFileWatcher } from "./file-watcher.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -72,7 +69,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
   const managers: MemoryIndexManager[] = [];
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "memory-manager-observation-close" });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await fs.mkdir(path.join(state.workspaceDir, "memory"));
     await fs.writeFile(path.join(state.workspaceDir, "memory", "note.md"), "Alpha memory.");
   });
@@ -89,7 +86,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
   });
   afterAll(async () => {
     await Promise.allSettled(managers.map((manager) => manager.close()));
-    resetMemoryCoreDreamingStateForTests();
+    resetMemoryCoreStateForTests();
     await state.cleanup();
   });
 

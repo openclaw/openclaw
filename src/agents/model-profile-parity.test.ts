@@ -88,6 +88,20 @@ const routes = [
     extra: [undefined, undefined],
   },
   {
+    name: "Venice GPT-5.6 Sol",
+    provider: "venice",
+    modelId: "openai-gpt-56-sol",
+    api: "openai-completions",
+    baseUrl: "https://api.venice.ai/api/v1",
+    runtime: "openclaw",
+    authMode: "api-key",
+    authRequirement: "api-key",
+    personality: "off",
+    behavior: behaviorBytes,
+    style: friendlyBytes,
+    extra: [undefined, undefined],
+  },
+  {
     name: "OpenAI GPT-6",
     provider: "openai",
     modelId: "gpt-6-luna",
@@ -176,6 +190,7 @@ describe("model profile parity at attempt preparation", () => {
     expect(dynamic).toContain("fixture-node-1");
     expect(nextDynamic).toContain("fixture-node-2");
     expect(nextStable).toBe(stable);
+    expect(stable).toContain("Before finishing, check each deliverable against the request");
     expect(readRenderedProviderBlocks(stable, style, behavior)).toStrictEqual({
       style: row.style !== undefined,
       behavior: row.behavior !== undefined,

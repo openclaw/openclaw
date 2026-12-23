@@ -46,7 +46,6 @@ import {
   type ModelFallbackAttemptProvenance,
   type ModelFallbackResultClassification,
 } from "./model-fallback.types.js";
-import { modelKey } from "./model-ref-shared.js";
 import { isCliRuntimeAlias } from "./model-runtime-aliases.js";
 import { isCliProvider } from "./model-selection-cli.js";
 import {
@@ -86,6 +85,7 @@ export type ModelFallbackProbeOptions = {
 };
 
 export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
+  previousAttempts?: readonly FallbackAttempt[];
   isFinalFallbackAttempt?: boolean;
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -281,6 +281,7 @@ export async function runFallbackAttempt<T>(
         reason: chainStopReason,
         ...context,
         error: err,
+        abortSignal: params.abortSignal,
       });
       throw err;
     }
@@ -427,12 +428,14 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   return undefined;
 }
 
-export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
-  params: ModelFallbackRuntimeContext & ModelCandidate & { skipAuthProfileRuntime?: boolean },
-): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+type CandidateAuthContext = ModelFallbackRuntimeContext &
+  ModelCandidate & { skipAuthProfileRuntime?: boolean };
+
+export function planFallbackCandidateHarnessAuth(params: CandidateAuthContext) {
   const { agentHarnessRuntimeOverride, explicitAgentRuntime, runtime, runtimeSource } =
     resolveModelFallbackCandidateAgentRuntime(params);
-  const result = (skipsProviderAuthCooldown: boolean) => ({
+  const result = (skipsProviderAuthCooldown: boolean, requiredRuntime?: string) => ({
+    requiredRuntime,
     skipsProviderAuthCooldown,
     agentHarnessRuntimeOverride,
   });
@@ -452,17 +455,28 @@ export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
   ) {
     return result(false);
   }
+  return result(true, runtime);
+}
+
+export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
+  params: CandidateAuthContext,
+): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+  const { requiredRuntime: runtime, ...result } = planFallbackCandidateHarnessAuth(params);
+  if (!runtime) {
+    return result;
+  }
+  const { agentHarnessRuntimeOverride } = result;
   await params.prepareAgentHarnessRuntime?.({
     provider: params.provider,
     model: params.model,
     agentHarnessRuntimeOverride,
   });
   if (getRegisteredAgentHarness(runtime)) {
-    return result(true);
+    return result;
   }
   const cliRuntime = normalizeOptionalString(runtime);
   if (cliRuntime && (isCliRuntimeAlias(cliRuntime) || isCliProvider(cliRuntime, params.cfg))) {
-    return result(true);
+    return result;
   }
   throw new MissingAgentHarnessError(runtime);
 }
@@ -509,19 +523,24 @@ function resolveModelFallbackCandidateAgentRuntime(
 function buildFailedCandidateAttempt(
   candidate: ModelCandidate,
   described: ReturnType<typeof describeFailoverError>,
+  authProfileReason?: FallbackAttempt["authProfileReason"],
 ): FallbackAttempt {
+  const rawError =
+    !described.provider ||
+    (described.provider === candidate.provider &&
+      (!described.model || described.model === candidate.model))
+      ? described.rawError
+      : undefined;
   return {
     provider: candidate.provider,
     model: candidate.model,
-    error:
-      described.rawError &&
-      (!described.provider ||
-        (described.provider === candidate.provider &&
-          (!described.model || described.model === candidate.model)))
-        ? described.rawError
-        : described.message,
+    error: rawError || described.message,
+    ...(rawError ? { errorIsProviderDiagnostic: true } : {}),
     reason: described.reason ?? "unknown",
+    timeout: described.timeout,
+    cliTimeout: described.cliTimeout,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    ...(authProfileReason ? { authProfileReason } : {}),
     rateLimitResetAt: described.rateLimitResetAt,
     rateLimitAccounts: described.rateLimitAccounts,
     authMode: described.authMode,
@@ -534,6 +553,7 @@ export function recordFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
   error: unknown;
+  authProfileReason?: FallbackAttempt["authProfileReason"];
   runId?: string;
   sessionId?: string;
   lane?: string;
@@ -548,7 +568,11 @@ export function recordFailedCandidateAttempt(params: {
 }): ModelFallbackStepFields | undefined {
   const { attempts, error, ...observation } = params;
   const described = describeFailoverError(error);
-  const attempt = buildFailedCandidateAttempt(params.candidate, described);
+  const attempt = buildFailedCandidateAttempt(
+    params.candidate,
+    described,
+    params.authProfileReason,
+  );
   attempts.push(attempt);
   return logModelFallbackDecision({
     ...observation,
@@ -566,9 +590,12 @@ export function appendFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
   error: unknown;
+  authProfileReason?: FallbackAttempt["authProfileReason"];
 }): void {
   const described = describeFailoverError(params.error);
-  params.attempts.push(buildFailedCandidateAttempt(params.candidate, described));
+  params.attempts.push(
+    buildFailedCandidateAttempt(params.candidate, described, params.authProfileReason),
+  );
 }
 
 export function resolveLiveSessionModelSwitchRedirectIndex(params: {
@@ -576,9 +603,9 @@ export function resolveLiveSessionModelSwitchRedirectIndex(params: {
   candidates: ModelCandidate[];
   currentIndex: number;
 }): number | null {
-  const targetKey = modelKey(params.error.provider, params.error.model);
+  const { provider, model } = params.error;
   const targetIndex = params.candidates.findIndex(
-    (candidate) => modelKey(candidate.provider, candidate.model) === targetKey,
+    (candidate) => candidate.provider === provider && candidate.model === model,
   );
   if (targetIndex === -1) {
     throw params.error;

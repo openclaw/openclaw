@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -16,6 +16,9 @@ import {
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
+
+// Wait for the lazy renderer before starting content and interaction checks.
+beforeAll(() => import("./components/chat-attachment-preview-strip.tsx"));
 
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));

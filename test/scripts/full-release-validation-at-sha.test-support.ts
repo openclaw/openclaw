@@ -142,7 +142,7 @@ export function createDispatchFixture(
       plan?: unknown;
     }>;
     releaseNotes?: string;
-    npmLatest?: string;
+    npmLatest?: string | unknown[];
     notesBaseline?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;
@@ -478,6 +478,7 @@ if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))
   const name = publicationStage === 2 ? "plugin-npm-prepared-" + ${JSON.stringify(targetSha)} + "-" + publicationRun + "-1"
     : "full-release-artifact-receipt-" + publicationRun + "-1";
   console.log(JSON.stringify({total_count: 1, artifacts: [{id: publicationRun, name,
+    digest: "sha256:" + String(publicationRun).padStart(64, "0"),
     expired: publicationParent.id === 56, expires_at: "2099-01-01T00:00:00Z",
   }]}));
 } else if (publicationParent) {

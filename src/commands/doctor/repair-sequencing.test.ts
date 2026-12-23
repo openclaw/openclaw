@@ -1,15 +1,27 @@
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { isMainThread } from "node:worker_threads";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { canonicalizeProviderModelId } from "../../agents/provider-model-route.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   DEFERRED_UPDATE_MODEL_RETIREMENT_WARNING,
   recordUpdateModelRetirement,
 } from "../../infra/update-deferred-model-retirement.js";
+import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import {
+  bindPluginMetadataSnapshotCache,
+  createPluginCache,
+  retirePluginCache,
+  withPluginCache,
+} from "../../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import {
   createPluginManifestRecordFixture,
   createPluginMetadataSnapshotFixture,
 } from "../../plugins/plugin-metadata.test-support.js";
+import { resolveProviderModelPolicySurface } from "../../plugins/provider-model-routes.js";
+import { withInstalledOfficialProviderCustody } from "../../plugins/provider-policy-custody.test-support.js";
 import { createAuthProfileImportResult } from "./auth-profile-repair.test-support.js";
 import { mocks } from "./repair-sequencing-mocks.test-support.js";
 import { runDoctorRepairSequence } from "./repair-sequencing.js";
@@ -22,6 +34,8 @@ vi.mock(import("../../infra/update-deferred-model-retirement.js"), async (import
   hasDeferredUpdateModelRetirement: hasDeferredRetirement,
   recordUpdateModelRetirement: vi.fn(),
 }));
+
+const temp = useAutoCleanupTempDirTracker(afterEach);
 
 function runRepairs(
   cfg: OpenClawConfig = {},
@@ -673,6 +687,19 @@ describe("doctor repair sequencing", () => {
     const deferrals = () =>
       vi.mocked(recordUpdateModelRetirement).mock.calls.filter(([status]) => status === "deferred");
 
+    it.each(["path", "archive"] as const)(
+      "skips a second Doctor for an unchanged %s install",
+      async (source) => {
+        mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({
+          changes: [],
+          warnings: [],
+          records: { notes: { source, installPath: "notes" } },
+        });
+        await runRepairs(modelConfig(), { env: swapEnv });
+        expect(deferrals()).toStrictEqual([]);
+      },
+    );
+
     it("does not wait for plugin convergence when it has nothing to change", async () => {
       mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({
         changes: [],
@@ -804,5 +831,36 @@ describe("doctor repair sequencing", () => {
     expect(mocks.maybeRepairStalePluginConfig).toHaveBeenCalledOnce();
     expect(result.state.candidate.channels?.whatsapp).toEqual({ allowFrom: ["+15555550123"] });
     expect(result.warningNotes).toStrictEqual([warning]);
+  });
+
+  it("repairs model refs against provider policies prepared in the Doctor repair scope", async () => {
+    expect(isMainThread).toBe(true);
+    const repairScope = createPluginCache();
+    let surface: unknown;
+    try {
+      await withInstalledOfficialProviderCustody(temp.make("doctor-policy-"), async (snapshot) => {
+        bindPluginMetadataSnapshotCache(snapshot, repairScope);
+        mocks.repairStaleAgentModelRefs.mockImplementationOnce((cfg: OpenClawConfig) => {
+          canonicalizeProviderModelId("arcee", "arcee-ai/trinity-large-thinking");
+          surface = resolveProviderModelPolicySurface("arcee");
+          return unchangedWithWarnings(cfg);
+        });
+        const processSnapshot = { ...snapshot, plugins: [...snapshot.plugins] };
+        await withPluginMetadataSnapshotScope(processSnapshot, () =>
+          runRepairs(
+            {},
+            {
+              pluginMetadataSnapshotState: { current: snapshot },
+              runWithPluginMetadataSnapshot: (_scope, run) =>
+                withPluginCache(repairScope, () => withPluginMetadataSnapshotScope(snapshot, run)),
+            },
+          ),
+        );
+      });
+    } finally {
+      await retirePluginCache(repairScope);
+    }
+    expect(mocks.repairStaleAgentModelRefs).toHaveBeenCalledOnce();
+    expect(surface).not.toBeNull();
   });
 });

@@ -8,6 +8,7 @@ import {
 } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import { getChatHistoryLoadState, isChatHistoryRetrying } from "./chat-history-state.ts";
@@ -67,17 +68,14 @@ async function connectHistoryClient() {
   socket.emitConnectChallenge({ nonce: "fixture", ts: Date.now() });
   await vi.advanceTimersByTimeAsync(0);
   const connect = JSON.parse(socket.sent[0]!);
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, {
       type: "hello-ok",
       protocol: 4,
       auth: { role: "operator", scopes: [], recoveryScope: "fixture-owner" },
       policy: { tickIntervalMs: 60_000 },
-    },
-  });
+    }),
+  );
   expect(client.connected).toBe(true);
   const reads = () => socket.sent.map((frame) => JSON.parse(frame));
   const reply = (id: string, messages: unknown[]) =>
@@ -114,7 +112,7 @@ describe("shared chat history transient recovery", () => {
     const isCurrent = () => state.sessionKey !== "agent:main:replacement";
     const reads =
       kind === "older"
-        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" })]
+        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" }).then((read) => read?.result)]
         : [
             readHistory(state.client!, "shared", isCurrent),
             readHistory(state.client!, "shared", isCurrent),

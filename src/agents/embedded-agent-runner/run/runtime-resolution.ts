@@ -2,9 +2,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveThinkingSelectionForModel, type ThinkLevel } from "../../../auto-reply/thinking.js";
+import { prepareThinkingPolicy, type ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
+import { isCatalogOnlyProfileDefault } from "../../../plugins/provider-manifest-defaults.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { resolveRunModelFallbacksOverride } from "../../agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../defaults.js";
@@ -108,7 +109,7 @@ export function resolveAttemptTrajectoryAttribution(params: {
   };
 }
 
-export function resolveInitialThinkLevel(params: {
+type InitialThinkLevelParams = {
   requested?: ThinkLevel;
   config?: RunEmbeddedAgentParams["config"];
   agentId?: string;
@@ -117,12 +118,50 @@ export function resolveInitialThinkLevel(params: {
   model: Partial<
     Pick<
       ProviderRuntimeModel,
-      "api" | "baseUrl" | "compat" | "id" | "params" | "reasoning" | "thinkingLevelMap"
+      | "api"
+      | "baseUrl"
+      | "compat"
+      | "id"
+      | "parameterCount"
+      | "params"
+      | "reasoning"
+      | "thinkingLevelMap"
     >
   >;
   agentRuntime?: string;
   preparedModelProfile?: PreparedCandidateModelProfile;
-}): ThinkLevel {
+  policy?: ReturnType<typeof prepareThinkingPolicy>;
+};
+
+export function resolveAttemptThinkLevel(
+  params: InitialThinkLevelParams & {
+    admittedLevel?: ThinkLevel;
+    rotated: boolean;
+    modelSelectionChangedByHook: boolean;
+    policy: ReturnType<typeof prepareThinkingPolicy>;
+  },
+): ThinkLevel {
+  const { requested, admittedLevel, policy } = params;
+  const embedded = params.agentRuntime === "openclaw";
+  // A standalone call has no admitted catalog choice to discard on rotation.
+  // Reapply its own default, then constrain it to the active account.
+  const reselect = params.rotated && admittedLevel !== undefined;
+  if (params.modelSelectionChangedByHook || (embedded && (reselect || requested !== undefined))) {
+    return policy.select(
+      requested ??
+        resolveConfiguredThinkingDefault({
+          cfg: params.config ?? {},
+          agentId: params.agentId,
+          provider: params.provider,
+          model: params.modelId,
+        }),
+    ).level;
+  }
+  const initial = resolveInitialThinkLevel({ ...params, requested: admittedLevel });
+  return embedded ? policy.select(initial).level : initial;
+}
+
+export function resolveInitialThinkLevel(params: InitialThinkLevelParams): ThinkLevel {
   if (params.requested) {
     return params.requested;
   }
@@ -138,28 +177,37 @@ export function resolveInitialThinkLevel(params: {
         { provider: params.provider, id: params.modelId, reasoning: params.model.reasoning },
       ],
     });
-  if (!hasProfileDefault) {
+  const source = profile?.selection.source;
+  const explicitProfile = source === "agent-explicit" || source === "defaults-explicit";
+  if (
+    !hasProfileDefault ||
+    (!explicitProfile && isCatalogOnlyProfileDefault(params.model.compat))
+  ) {
     return resolveLegacyDefault();
   }
   const configured = resolveConfiguredThinkingDefault(defaults);
   if (configured !== undefined) {
     return configured;
   }
-  const thinking = resolveThinkingSelectionForModel({
-    ...identity,
-    agentRuntime: params.agentRuntime,
-    preparedModelProfile: params.preparedModelProfile,
-    catalogResolver: () => ({
-      provider: params.provider,
-      id: params.model.id ?? params.modelId,
-      api: params.model.api,
-      baseUrl: params.model.baseUrl,
-      compat: params.model.compat,
-      params: params.model.params,
-      reasoning: params.model.reasoning,
-      thinkingLevelMap: params.model.thinkingLevelMap,
-    }),
-  });
+  const policy =
+    params.policy ??
+    prepareThinkingPolicy({
+      ...identity,
+      agentRuntime: params.agentRuntime,
+      preparedModelProfile: params.preparedModelProfile,
+      catalogResolver: () => ({
+        provider: params.provider,
+        id: params.model.id ?? params.modelId,
+        api: params.model.api,
+        baseUrl: params.model.baseUrl,
+        compat: params.model.compat,
+        parameterCount: params.model.parameterCount,
+        params: params.model.params,
+        reasoning: params.model.reasoning,
+        thinkingLevelMap: params.model.thinkingLevelMap,
+      }),
+    });
+  const thinking = policy.select();
   return thinking.requestedProfileDefault ? thinking.level : resolveLegacyDefault();
 }
 

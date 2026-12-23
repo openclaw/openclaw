@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-// Maturity docs renderer tests cover evidence-backed generated-doc checks.
 import fs from "node:fs";
 import path from "node:path";
 import { Parser } from "htmlparser2";
@@ -236,6 +235,10 @@ function allProfileScorecardFixture(
   };
 }
 
+function readRenderedDoc(file: string): string {
+  return fs.readFileSync(file, "utf8").replace(/ {2,}/gu, " ").replace(/-{3,}/gu, "---");
+}
+
 function expectedMaturityScorePercent(): number {
   const scores = parseYaml(
     fs.readFileSync(path.join(repoRoot, "qa/maturity-scores.yaml"), "utf8"),
@@ -268,7 +271,6 @@ describe("maturity docs renderer CLI", () => {
     const passing = invocation.begin(0);
     invocation.complete(passing, { status: "pass", entries: legacy.entries });
     invocation.select(0, passing);
-    // The second instance never starts; each remaining selected attempt is rowless.
     for (const [index, status] of (["pass", "fail", "blocked", "skipped"] as const).entries()) {
       const observation = invocation.begin(index + 2);
       invocation.complete(observation, { status, entries: [] });
@@ -308,9 +310,8 @@ describe("maturity docs renderer CLI", () => {
 
     const allowed = runCli(...args, "--allow-failures");
     expect(allowed.status, allowed.stderr).toBe(0);
-    const scorecard = fs.readFileSync(path.join(outputDir, "maturity/scorecard.md"), "utf8");
-    expect(scorecard).toContain("<span>1 checks - 1 passed</span>");
-    expect(scorecard).toContain("<span>5 unresolved scheduled instances</span>");
+    const scorecard = readRenderedDoc(path.join(outputDir, "maturity/scorecard.md"));
+    expect(scorecard).toContain("| 1 checks: 1 passed; 5 unresolved scheduled instances |");
     expect(fs.readFileSync(evidencePath, "utf8")).toBe(raw);
   });
 
@@ -396,8 +397,8 @@ describe("maturity docs renderer CLI", () => {
       expect(result.status, result.stderr).toBe(status === "pass" ? 0 : 1);
       expect(result.stderr).not.toContain("(unresolved)");
       if (status === "pass") {
-        const scorecard = fs.readFileSync(path.join(outputDir, "maturity/scorecard.md"), "utf8");
-        expect(scorecard).toContain("<span>2 checks - 2 passed</span>");
+        const scorecard = readRenderedDoc(path.join(outputDir, "maturity/scorecard.md"));
+        expect(scorecard).toContain("| 2 checks: 2 passed |");
         expect(scorecard).not.toContain("unresolved scheduled");
       } else {
         expect(result.stderr).toContain("ownerless-diagnostic (fail)");
@@ -426,12 +427,12 @@ describe("maturity docs renderer CLI", () => {
     fs.writeFileSync(evidencePath, raw);
     const rendered = renderEvidence(outputDir, evidenceDir);
     expect(rendered.status, rendered.stderr).toBe(0);
-    const scorecard = fs.readFileSync(path.join(outputDir, "maturity/scorecard.md"), "utf8");
-    const evidenceCard = scorecard.match(
-      /<div className="maturity-evidence-card">[\s\S]*?<\/div>/,
-    )?.[0];
-    expect(evidenceCard).toContain("<span>1 checks - 1 passed</span>");
-    expect(evidenceCard).not.toContain("failed");
+    const scorecard = readRenderedDoc(path.join(outputDir, "maturity/scorecard.md"));
+    const evidenceRow = scorecard
+      .split("\n")
+      .find((line) => line.startsWith("| Full taxonomy validation |"));
+    expect(evidenceRow).toContain("| 1 checks: 1 passed |");
+    expect(evidenceRow).not.toContain("failed");
     expect(fs.readFileSync(evidencePath, "utf8")).toBe(raw);
   });
   it("rejects unresolved taxonomy routes and anchors while accepting published mirrors", () => {
@@ -581,6 +582,23 @@ describe("maturity docs renderer CLI", () => {
     expect(result.stdout).toContain("evidence-backed freshness check skipped");
   });
 
+  it("checks taxonomy drift without regenerating the evidence-backed scorecard", () => {
+    const dir = tempDirs.make("openclaw-taxonomy-only-");
+    const args = ["--output-dir", dir];
+    const taxonomy = path.join(dir, "maturity/taxonomy.md");
+    const scorecard = path.join(dir, "maturity/scorecard.md");
+    fs.mkdirSync(path.dirname(scorecard));
+    fs.writeFileSync(scorecard, "keep evidence");
+    fs.writeFileSync(taxonomy, "stale");
+    const stale = runCli(...args, "--check");
+    expect(stale.status).not.toBe(0);
+    expect(stale.stderr).toContain("taxonomy.md is stale");
+    expect(fs.readFileSync(taxonomy, "utf8")).toBe("stale");
+    expect(runCli(...args, "--taxonomy-only").status).toBe(0);
+    expect(runCli(...args, "--check").status).toBe(0);
+    expect(fs.readFileSync(scorecard, "utf8")).toBe("keep evidence");
+  });
+
   it("rejects mismatched historical identity before mutating strict output", () => {
     const outputDir = tempDirs.make("openclaw-maturity-identity-output-");
     const evidenceDir = tempDirs.make("openclaw-maturity-identity-evidence-");
@@ -643,21 +661,22 @@ describe("maturity docs renderer CLI", () => {
 
     expect(result.status).toBe(0);
     expect(result.stderr).toContain("semantic taxonomy identity is missing");
-    const scorecard = fs.readFileSync(path.join(outputDir, "maturity", "scorecard.md"), "utf8");
-    expect(scorecard).toContain("Coverage Unscored");
-    expect(scorecard).toContain("Historical evidence: taxonomy identity unknown");
+    const scorecard = readRenderedDoc(path.join(outputDir, "maturity", "scorecard.md"));
+    expect(scorecard).toContain("| Coverage | Unscored |");
+    expect(scorecard).toContain("| Historical (identity unknown) |");
     expect(scorecard).toContain("1 passed");
-    expect(scorecard).toContain(
-      `<span className="maturity-summary-value">${expectedMaturityScorePercent()}%</span>`,
+    expect(scorecard).toMatch(
+      new RegExp(
+        `\\| Maturity score \\(quality \\+ completeness\\) \\| \\w+ - ${expectedMaturityScorePercent()}% \\|`,
+        "u",
+      ),
     );
     expect(scorecard).not.toContain("Readiness by area");
-    expect(scorecard).toContain("Historical category evidence");
-    const historicalCategory = allProfileScorecardFixture().categoryReports[0]!;
-    expect(scorecard).toContain(historicalCategory.name);
-    expect(scorecard).toContain(historicalCategory.id);
-    expect(scorecard.replace(/ +\|/gu, " |")).toContain(
-      `| ${historicalCategory.name} | ${historicalCategory.id} | 0 of ${historicalCategory.features.total} (0%) | 0 of ${historicalCategory.coverageIds.total} (0%) |`,
+    const historical = allProfileScorecardFixture();
+    expect(scorecard).toContain(
+      `| ${historical.categories.fulfilled} of ${historical.categories.total} (0%) | 0 of ${historical.features.total} (0%) | 0 of ${historical.coverageIds.total} (0%) |`,
     );
+    expect(scorecard).not.toContain(historical.categoryReports[0]!.id);
   });
 
   it("marks same-category historical evidence mismatched after capability meaning changes", () => {
@@ -678,9 +697,9 @@ describe("maturity docs renderer CLI", () => {
     const result = renderEvidence(outputDir, evidenceDir, "--taxonomy", taxonomyPath);
     expect(result.status).toBe(0);
     expect(result.stderr).toContain("semantic taxonomy identity is mismatched");
-    const scorecard = fs.readFileSync(path.join(outputDir, "maturity", "scorecard.md"), "utf8");
-    expect(scorecard).toContain("Coverage Unscored");
-    expect(scorecard).toContain("Historical evidence: taxonomy identity mismatch");
+    const scorecard = readRenderedDoc(path.join(outputDir, "maturity", "scorecard.md"));
+    expect(scorecard).toContain("| Coverage | Unscored |");
+    expect(scorecard).toContain("| Historical (identity mismatch) |");
     expect(scorecard).toContain("1 passed");
   });
 
@@ -708,10 +727,13 @@ describe("maturity docs renderer CLI", () => {
     fs.writeFileSync(file, JSON.stringify(stale));
     const result = renderEvidence(outputDir, evidenceDir);
     expect(result.status).toBe(0);
-    const scorecard = fs.readFileSync(path.join(outputDir, "maturity", "scorecard.md"), "utf8");
-    expect(scorecard).toContain("Coverage Experimental - 0%");
-    expect(scorecard).toContain("Historical evidence: taxonomy identity mismatch");
+    const scorecard = readRenderedDoc(path.join(outputDir, "maturity", "scorecard.md"));
+    expect(scorecard).toContain("| Coverage | Experimental - 0% |");
+    expect(scorecard).toContain("| Historical (identity mismatch) |");
     expect(scorecard).toContain("Readiness by area");
+    expect(scorecard).toContain(
+      "| Surface | Areas | Ready | Partially reviewed | Needs review | Capability gaps |",
+    );
     expect(scorecard).toContain("## QA scorecard gaps");
     expect(scorecard).toContain("Profile: release. Taxonomy: current.");
     expect(scorecard).not.toContain("Profile: all. Taxonomy: current.");
@@ -732,18 +754,21 @@ describe("maturity docs renderer CLI", () => {
     }
     const result = renderEvidence(outputDir, evidenceDir);
     expect(result.status).toBe(0);
-    const scorecard = fs.readFileSync(path.join(outputDir, "maturity/scorecard.md"), "utf8");
+    const scorecard = readRenderedDoc(path.join(outputDir, "maturity/scorecard.md"));
     expect(scorecard).toContain("Profile: all. Taxonomy: current.");
     expect(scorecard).not.toContain("Profile: release. Taxonomy: current.");
-    expect(scorecard).toContain("UNKNOWN");
-    expect(scorecard).toContain("Coverage Experimental - 0%");
-    expect(scorecard).toContain(
-      `<span className="maturity-summary-value">${expectedMaturityScorePercent()}%</span>`,
+    expect(scorecard).toMatch(/\| UNKNOWN \| \d+ \|/u);
+    expect(scorecard).toContain("| Coverage | Experimental - 0% |");
+    expect(scorecard).toMatch(
+      new RegExp(
+        `\\| Maturity score \\(quality \\+ completeness\\) \\| \\w+ - ${expectedMaturityScorePercent()}% \\|`,
+        "u",
+      ),
     );
     expect(result.stderr).not.toContain("UNKNOWN");
   });
 
-  it("renders passing evidence with unique section jump targets", () => {
+  it("renders markdown summaries whose surface links resolve to taxonomy anchors", () => {
     const outputDir = tempDirs.make("openclaw-maturity-docs-output-");
     const evidenceDir = tempDirs.make("openclaw-maturity-docs-evidence-");
     writeQaEvidence({
@@ -784,18 +809,34 @@ describe("maturity docs renderer CLI", () => {
         id,
       ).toHaveLength(1);
     }
-    for (const [markdown, id] of [
-      [scorecard, "surface-explorer"],
-      [taxonomy, "product-areas"],
-    ]) {
-      const document = parseDocsDocument(markdown);
-      expect(document.links).toContain(`#${id}`);
-      expect(
-        document.ids.filter((candidate: string) => candidate === id),
-        id,
-      ).toHaveLength(1);
-      expect(document.collisions).toEqual([]);
+    const surfaceLinks = [
+      ...scorecard.matchAll(/^\| \[[^\]]+\]\(\/maturity\/taxonomy#([a-z0-9-]+)\)/gmu),
+    ].map((match) => match[1]);
+    const activeSurfaces = readQaMaturityTaxonomySource(
+      path.join(repoRoot, "taxonomy.yaml"),
+    ).surfaces.filter((surface) => !surface.archived);
+    expect(surfaceLinks).toHaveLength(activeSurfaces.length);
+    for (const id of surfaceLinks) {
+      expect(taxonomyDocument.ids, id).toContain(id);
     }
+    for (const [markdown, ids] of [
+      [scorecard, ["surfaces", "source-data"]],
+      [taxonomy, ["maturity-levels", "source-data"]],
+    ] as const) {
+      const document = parseDocsDocument(markdown);
+      for (const id of ids) {
+        expect(
+          document.ids.filter((candidate: string) => candidate === id),
+          id,
+        ).toHaveLength(1);
+      }
+      expect(document.collisions).toEqual([]);
+      expect(markdown).not.toMatch(/className=|<Tabs>|<Accordion/u);
+    }
+    expect(taxonomy).toContain("https://github.com/openclaw/openclaw/blob/main/taxonomy.yaml");
+    expect(scorecard).toContain(
+      "https://github.com/openclaw/openclaw/blob/main/qa/maturity-scores.yaml",
+    );
   });
 
   it("renders mismatched decision history without changing strict validation or current judgments", () => {
@@ -864,59 +905,41 @@ describe("maturity docs renderer CLI", () => {
     expect(result.stderr).toBe("");
     const scorecard = fs.readFileSync(path.join(dir, "maturity/scorecard.md"), "utf8");
     const taxonomy = fs.readFileSync(path.join(dir, "maturity/taxonomy.md"), "utf8");
-    for (const markdown of [scorecard, taxonomy]) {
-      expect(markdown).toContain("<summary>Decision context</summary>");
-      const decisionBlocks =
-        markdown.match(/<details>\s*<summary>Decision context<\/summary>[\s\S]*?<\/details>/gu) ??
-        [];
-      expect(decisionBlocks.length).toBeGreaterThan(0);
-      for (const block of decisionBlocks) {
-        // Native labelled flow avoids forbidden table elements and conflicting ARIA roles.
-        expect(block).not.toMatch(/<\/?(?:table|thead|tbody|tr|th|td)(?:\s|>)|\srole=/u);
-        expect(block).not.toMatch(/<p>(?:(?!<\/p>)[\s\S])*<div>/u);
-      }
-      expect(markdown).toContain("Coverage Experimental - 0%");
-      const md = createDocsMarkdown();
-      const document = parseDocsDocument(markdown, md);
-      expect(document.collisions).toEqual([]);
-      const visibleText: string[] = [];
-      const tags: string[] = [];
-      const parser = new Parser({
-        ontext: (value) => visibleText.push(value),
-        onopentag: (name) => {
-          tags.push(name);
-          if (name === "br") {
-            visibleText.push("\n");
-          }
-        },
-      });
-      parser.end(md.renderer.render(document.tokens, md.options, document.env));
-      const textContent = visibleText.join("");
-      for (const [label, value] of [
-        ["Level", "experimental"],
-        ["Quality", "70"],
-        ["Completeness", "80"],
-      ]) {
-        expect(textContent).toContain(`${label}Current value: ${value}Recorded decision: `);
-      }
-      expect(tags).not.toContain("review");
-      expect(markdown).toContain("Non-gating mismatch");
-      expect(markdown).not.toContain("Unknown (not recorded)");
-      for (const text of [
-        `Rationale: ${record(70).rationale}`,
-        "Reviewer: Fixture reviewer",
-        "Evidence: qa/fixture-one; qa/fixture-two",
-        "Revalidate when: The reviewed behavior changes",
-        "Recorded value: stable",
-        "Recorded value: 69",
-        "Recorded value: 79",
-      ]) {
-        expect(textContent).toContain(text);
-      }
+    expect(taxonomy).not.toContain("Recorded decisions");
+    expect(taxonomy).not.toContain("(LTS)");
+    expect(scorecard).toContain("## Recorded decisions");
+    expect(scorecard).not.toMatch(/<\/?(?:table|thead|tbody|tr|th|td|details|div)(?:\s|>)/u);
+    expect(readRenderedDoc(path.join(dir, "maturity/scorecard.md"))).toContain(
+      "| Maturity score (quality + completeness) | Beta - 75% |",
+    );
+    const md = createDocsMarkdown();
+    const document = parseDocsDocument(scorecard, md);
+    expect(document.collisions).toEqual([]);
+    const visibleText: string[] = [];
+    const tags: string[] = [];
+    const parser = new Parser({
+      ontext: (value) => visibleText.push(value),
+      onopentag: (name) => {
+        tags.push(name);
+        if (name === "br") {
+          visibleText.push("\n");
+        }
+      },
+    });
+    parser.end(md.renderer.render(document.tokens, md.options, document.env));
+    const textContent = visibleText.join("");
+    expect(tags).not.toContain("review");
+    for (const text of [
+      "Fixture tools / Level: current value experimental; recorded value stable (non-gating mismatch)",
+      "Fixture tools / Quality: current value 70; recorded value 69 (non-gating mismatch)",
+      "Fixture tools / Completeness: current value 80; recorded value 79 (non-gating mismatch)",
+      "Fixture tools / Review / LTS: current value false; recorded value true (non-gating mismatch)",
+      `Rationale: ${record(70).rationale}`,
+      "Reviewer: Fixture reviewer",
+      "Evidence: qa/fixture-one; qa/fixture-two",
+      "Revalidate when: The reviewed behavior changes",
+    ]) {
+      expect(textContent).toContain(text);
     }
-    expect(scorecard).toContain('<span className="maturity-summary-value">75%</span>');
-    expect(taxonomy).toContain("<span>Review / LTS</span>");
-    expect(taxonomy).toContain("<p>Current value: <span>false</span></p>");
-    expect(taxonomy).not.toContain(" / LTS-supported");
   });
 });

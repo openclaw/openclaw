@@ -176,7 +176,7 @@ function fixture(now: number) {
       byAgent: [],
       byChannel: [],
       daily: [],
-      byCreator: [usageCreator(maya, 400, 1, 1_100_000), usageCreator(priya, 19, 4, 260_000)],
+      byCreator: [usageCreator(maya, 400, 1, 1_100_000), usageCreator(priya, 27, 4, 260_000)],
     },
   };
   const profile = (person: typeof maya, role: string, createdDaysAgo: number) => ({
@@ -255,7 +255,7 @@ function fixture(now: number) {
     usage,
     pullRequests,
     images,
-    profiles: [profile(maya, "admin", 400), profile(priya, "member", 19)],
+    profiles: [profile(maya, "admin", 400), profile(priya, "member", 27)],
   };
 }
 
@@ -475,6 +475,132 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("returns from a profile to the filtered Activity list without reloading", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 540 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "dark");
+        const feed = page.locator(".activity-feed__main");
+        const search = page.locator(".activity-feed__toolbar .sessions-search__input");
+        await page.locator(".activity-feed__period-trigger").click();
+        await page.locator('[data-value="15d"]').click();
+        await search.fill("design");
+        const list = {
+          pathname: "/activity",
+          routeId: "activity",
+          search: "?time=15d&q=design",
+        } as const;
+        await waitForControlUiRoute(page, list);
+        await feed.evaluate((element) => {
+          element.scrollTop = 110;
+        });
+        const offset = () => feed.evaluate((element) => element.scrollTop);
+        await expect.poll(offset).toBe(110);
+        const origin = await page.evaluate(() => performance.timeOrigin);
+        const people = page.locator(".activity-feed__people-trigger");
+        await people.click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        const back = page.locator(".activity-profile__crumb a");
+        await back.waitFor();
+        expect.soft(await offset()).toBe(0);
+        expect.soft(await back.getAttribute("href")).toBe(list.pathname + list.search);
+        const recent = { includePeople: true, search: "design" };
+        await gateway.deferNext("sessions.list", recent);
+        await back.press("Enter");
+        await people.waitFor();
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+        await waitForControlUiRoute(page, list);
+        await gateway.waitForRequest("sessions.list", { match: recent });
+        await feed.locator(".activity-feed__day + .activity-feed__loading").waitFor();
+        expect(await offset()).toBe(110);
+        await gateway.resolveDeferred(
+          "sessions.list",
+          chatSessionListResponse(fixture(Date.now()).sessions),
+        );
+        await feed.locator('[data-activity-session="agent:scout:labels"]').waitFor();
+        await expect.poll(offset).toBe(110);
+        expect(await search.inputValue()).toBe("design");
+        expect(await people.evaluate((element) => element === document.activeElement)).toBe(true);
+        await page.goBack();
+        await back.waitFor();
+        const running = { activeOnly: true, search: "design" };
+        const after = await gateway.deferNext("sessions.list", running);
+        await page.goForward();
+        await waitForControlUiRoute(page, list);
+        await gateway.waitForRequest("sessions.list", { after, match: running });
+        await feed.locator('[data-activity-session="agent:scout:labels"]').waitFor();
+        await expect.poll(offset).toBe(110);
+        const extra = {
+          key: "agent:main:older-design",
+          label: "Older design project",
+          kind: "direct" as const,
+          updatedAt: Date.now() - 20 * DAY,
+          hasActiveRun: true,
+        };
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse([extra]));
+        await expect
+          .poll(() => feed.locator(`[data-activity-session="${extra.key}"]`).count())
+          .toBe(1);
+      },
+    ));
+
+  it("returns from a profile without losing scroll when Recent alone is too short", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 540 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        const feed = page.locator(".activity-feed__main");
+        const offset = () => feed.evaluate((element) => element.scrollTop);
+        await feed.evaluate((element) => {
+          element.scrollTop = 160;
+        });
+        await expect.poll(offset).toBe(160);
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        const back = page.locator(".activity-profile__crumb a");
+        await back.waitFor();
+        const recent = { source: "activity", includePeople: true };
+        const running = { source: "activity", activeOnly: true };
+        const after = await gateway.deferNext("sessions.list", recent);
+        await gateway.deferNext("sessions.list", running);
+        await back.click();
+        await gateway.waitForRequest("sessions.list", { after, match: recent });
+        const rows = fixture(Date.now()).sessions;
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse(rows.slice(-1)), {
+          match: recent,
+        });
+        await feed.locator("[data-activity-session]").first().waitFor();
+        expect.soft(await offset()).toBe(160);
+        const active = rows
+          .slice(0, -1)
+          .map((row) => Object.assign({}, row, { hasActiveRun: true }));
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse(active), {
+          match: running,
+        });
+        await expect.poll(() => feed.locator("[data-activity-session]").count()).toBe(rows.length);
+        expect(await offset()).toBe(160);
+      },
+    ));
+
+  it("returns from a profile to the outer Activity scroller in landscape", () =>
+    suite.withPage({ locale: "en-US", viewport: { width: 844, height: 390 } }, async ({ page }) => {
+      await openProfile(page, null, "dark");
+      const scroller = page.locator("main.content");
+      const offset = () => scroller.evaluate((element) => element.scrollTop);
+      await scroller.evaluate((element) => {
+        element.scrollTop = 32;
+      });
+      await page.locator(".activity-feed__people-trigger").click();
+      await expect.poll(offset).toBe(32);
+      await page.locator(`[data-activity-person="${maya.id}"]`).click();
+      const back = page.locator(".activity-profile__crumb a");
+      await back.waitFor();
+      expect.soft(await offset()).toBe(0);
+      await back.click();
+      await page.locator(".activity-feed__people-trigger").waitFor();
+      await expect.poll(offset).toBe(32);
+    }));
+
   it.each([null, maya.id])("scrolls from the bottom edge with person filter %s", (personId) =>
     suite.withPage(
       { locale: "en-US", viewport: { width: 1200, height: 600 } },
@@ -497,7 +623,6 @@ suite.define(() => {
         const activity = page.locator("openclaw-activity-page");
         expect(await activity.locator(".page-title").textContent()).toBe("Activity");
         expect(await activity.locator(".page-subtitle").isVisible()).toBe(false);
-        expect(await activity.locator(".activity-pulse").count()).toBe(0);
         expect(await activity.locator(".activity-feed__people-trigger").textContent()).toBe(
           "All sessions",
         );
@@ -739,7 +864,11 @@ suite.define(() => {
         await page.locator(".activity-profile__curve-line").waitFor();
         await expect
           .poll(() => page.locator(".activity-profile__joined").textContent())
-          .toMatch(/^Joined \w+ \d+$/);
+          .toMatch(/^\w+ \d+ \(joined\)$/);
+        await expect
+          .poll(() => page.locator(".activity-profile__usage-summary").textContent())
+          .toMatch(/in the last 30 days$/);
+        await page.locator(".activity-profile__usage-toggle").click();
         await expect
           .poll(() => page.locator(".activity-profile__usage-summary").textContent())
           .toMatch(/ since \w+ \d+$/);
@@ -818,6 +947,23 @@ suite.define(() => {
     }
   }
 
+  it("names the offline profile in search when a direct link has no matching chats", () =>
+    suite.withPage({ locale: "en-US", viewport: { width: 400, height: 900 } }, async ({ page }) => {
+      await openProfile(page, priya.id, "light");
+      await page.goto(
+        `${suite.server.baseUrl}activity/${priya.id}?type=automations&q=${encodeURIComponent(NO_MATCH)}`,
+      );
+      const profile = page.locator(".activity-profile");
+      await profile.locator(".activity-feed__empty").waitFor();
+      await expect
+        .poll(() => profile.locator(".activity-profile__label").textContent())
+        .toBe(names[priya.id]);
+      await expect
+        .poll(() => profile.getByRole("searchbox").getAttribute("aria-label"))
+        .toContain(names[priya.id]);
+      await capture(page, "offline-no-chats");
+    }));
+
   it("keeps the profile, its search and usage while a search matches nothing", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
@@ -868,6 +1014,55 @@ suite.define(() => {
       },
     ));
 
+  it("aligns Activity search and session groups with the person profile", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1500, height: 900 } },
+      async ({ page }) => {
+        await openProfile(page, null, "dark");
+        const edges = (selector: string) =>
+          page
+            .locator(selector)
+            .first()
+            .evaluate((element) => {
+              const { left, right } = element.getBoundingClientRect();
+              return [left, right];
+            });
+        const toolbar = await edges(".activity-feed__toolbar");
+        const group = await edges(".activity-feed__day");
+        expect((await edges(".hub-page-header .page-title"))[0]).toBe(toolbar[0]);
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await settleUsage(page);
+        const profile = await edges(".activity-profile__usage");
+        expect(profile[1]! - profile[0]!).toBe(840);
+        expect(toolbar).toEqual(profile);
+        expect(group).toEqual(profile);
+        const plot = page.locator(".activity-profile__plot");
+        const box = (await plot.boundingBox())!;
+        const joined = page.locator(".activity-profile__joined");
+        expect((await joined.boundingBox())!.x).toBe(profile[0]);
+        const line = plot.locator(".activity-profile__curve-line");
+        const firstX = await line.evaluate((element) => {
+          if (!(element instanceof SVGPathElement)) {
+            throw new Error("Expected a usage curve");
+          }
+          return element.getPointAtLength(0).matrixTransform(element.getScreenCTM()!).x;
+        });
+        expect(firstX).toBe(profile[0]);
+        expect(await plot.locator("svg").evaluate((svg) => getComputedStyle(svg).maskImage)).toBe(
+          "none",
+        );
+        await page.mouse.move(box.x + 1, box.y + box.height / 2);
+        const date = new Date(Date.now() - 27 * DAY);
+        const fullDate = (day: Date) =>
+          day.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+        const tip = plot.locator(".activity-profile__tip b");
+        await expect.poll(() => tip.textContent()).toBe(fullDate(date));
+        await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2);
+        await expect.poll(() => tip.textContent()).toBe(fullDate(new Date()));
+      },
+    ));
+
   it("keeps a person's search in place and shows sessions before usage arrives", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 400, height: 900 } },
@@ -882,8 +1077,8 @@ suite.define(() => {
         const profile = page.locator(".activity-profile");
         await profile.locator(".activity-profile__toolbar + .activity-feed__loading").waitFor();
         const search = profile.getByRole("searchbox");
-        const top = () => search.evaluate((input) => input.getBoundingClientRect().top);
-        const initial = await top();
+        const searchTop = () => search.evaluate((input) => input.getBoundingClientRect().top);
+        const initial = await searchTop();
         const data = fixture(Date.now());
         await gateway.resolveDeferred("sessions.list", {
           ...chatSessionListResponse(
@@ -894,10 +1089,34 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.usage");
         await profile.locator("[data-activity-session]").first().waitFor();
         expect(await profile.locator(".activity-profile__curve").count()).toBe(0);
-        expect(await top()).toBe(initial);
+        const placeholder = profile.locator(".activity-profile__plot svg[aria-hidden=true]");
+        expect(await placeholder.isVisible()).toBe(true);
+        expect(await searchTop()).toBe(initial);
         await gateway.resolveDeferred("sessions.usage", data.usage);
         await settleUsage(page);
-        expect(await top()).toBe(initial);
+        expect(await searchTop()).toBe(initial);
+        const plot = (await profile.locator(".activity-profile__plot").boundingBox())!;
+        const dates = await profile
+          .locator(".activity-profile__axis span:visible")
+          .evaluateAll((labels) =>
+            labels
+              .map((label) => {
+                const { left, right, top, bottom } = label.getBoundingClientRect();
+                return { left, right, top, bottom, text: label.textContent };
+              })
+              .toSorted((a, b) => a.left - b.left),
+          );
+        expect(dates[0]?.text).toMatch(/^\w+ \d+ \(joined\)$/);
+        expect(dates.at(-1)?.text).toBe("Today");
+        expect(dates[0]!.left).toBeGreaterThanOrEqual(plot.x);
+        expect(dates.at(-1)!.right).toBeLessThanOrEqual(plot.x + plot.width);
+        expect(dates[0]!.top).toBeGreaterThan(plot.y + plot.height);
+        for (const [i, date] of dates.entries()) {
+          expect(date.bottom).toBe(dates[0]!.bottom);
+          if (i > 0) {
+            expect(date.left - dates[i - 1]!.right).toBeGreaterThanOrEqual(6);
+          }
+        }
       },
     ));
 
@@ -925,6 +1144,7 @@ suite.define(() => {
         const failed = page.locator(".activity-profile__usage-failed");
         await failed.waitFor();
         expect(await failed.textContent()).toContain("Usage unavailable");
+        expect(await page.locator(".activity-profile__plot svg").count()).toBe(0);
         const reads = (await gateway.getRequests("sessions.usage")).length;
         expect(reads).toBe(1);
         await failed.getByRole("button", { name: "Retry" }).click();
@@ -939,11 +1159,10 @@ suite.define(() => {
     page: Page,
     gateway: Awaited<ReturnType<typeof openProfile>>,
     key: string,
-    deferList: boolean,
   ) {
-    if (deferList) {
-      await gateway.deferNext("artifacts.list", { sessionKey: key });
-    }
+    const match = { sessionKey: key };
+    const after = (await gateway.getRequests("artifacts.list", match)).length;
+    await gateway.deferNext("artifacts.list", match);
     await gateway.deferNext("artifacts.download", { artifactId: `${key}:sky` });
     const sessions = fixture(Date.now()).sessions.map((entry) =>
       entry.key === key ? Object.assign({}, entry, { sessionId: "inventory-2" }) : entry,
@@ -954,6 +1173,7 @@ suite.define(() => {
       reason: "reset",
       sessionKey: key,
     });
+    await gateway.waitForRequest("artifacts.list", { match, after });
     const rows = page.locator(".activity-feed__session-row");
     const row = rows.filter({ has: page.locator(`[data-activity-session="${key}"]`) });
     const nextIndex = await rows.evaluateAll(
@@ -981,7 +1201,7 @@ suite.define(() => {
               .count(),
           )
           .toBe(2);
-        const { rows, row, next } = await resetWithPendingThumbnails(page, gateway, key, true);
+        const { rows, row, next } = await resetWithPendingThumbnails(page, gateway, key);
         await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(0);
         const beforeList = (await next.boundingBox())?.y;
         await gateway.resolveDeferred("artifacts.list");
@@ -1025,7 +1245,7 @@ suite.define(() => {
             },
           ],
         });
-        const { row, next } = await resetWithPendingThumbnails(page, gateway, key, true);
+        const { row, next } = await resetWithPendingThumbnails(page, gateway, key);
         await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(0);
         const beforeList = (await next.boundingBox())?.y;
         await gateway.resolveDeferred("artifacts.list");
@@ -1104,7 +1324,6 @@ suite.define(() => {
         expect(media).toEqual([
           `/api/chat/media/outgoing/${encodeURIComponent(key)}/badge-attachment/thumbnail?mediaTicket=ticket-1&v=5&width=480`,
         ]);
-        expect(media.some((url) => url.includes("/full"))).toBe(false);
       },
     ));
 

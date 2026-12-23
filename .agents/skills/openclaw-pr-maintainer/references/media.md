@@ -14,7 +14,7 @@ Use this workflow for visual changes to web UI, macOS, iOS and Android. Leave st
    not implementation proof. Capture during focused verification rather than
    running the same flow again just for media.
 3. **Explain on copies.** Preserve the clean frames. Generate separate annotated
-   copies from those same frames using [measured annotations](../../proof-video/references/annotations.md).
+   copies from those same frames using [measured annotations](https://github.com/openclaw/agent-skills/blob/main/skills/proof-video/references/annotations.md).
    Mark the specific defect before and the resulting behavior after. Annotations
    explain the evidence; they do not replace behavior assertions or prove backend
    effects. Keep PR artifacts separate from store/release assets.
@@ -48,7 +48,7 @@ extra work required by this standard.
 ## Upload and delivery
 
 - Read only for authorized, inspected, sanitized capture publication.
-- Captions, narration cues, zooms, fast-forward idle time: [proof-video dev skill](../../proof-video/SKILL.md) first. Mocked Control UI/native captures + cue sidecar supported; raw proof preserved, burned-in MP4 output. Attach inspected polished MP4; never commit generated media.
+- Captions, narration cues, zooms, fast-forward idle time: read the [shared proof-video skill](https://github.com/openclaw/agent-skills/blob/main/skills/proof-video/SKILL.md) and run its examples from this checkout. Mocked Control UI/native captures + cue sidecar supported; raw proof preserved, burned-in MP4 output. Attach inspected polished MP4; never commit generated media.
 - PR/issue uploads: feature-detect repeatable `--attach` on `gh issue create`, `gh issue edit`, `gh issue comment`, matching `gh pr` commands. Example: `gh pr comment <pr> --repo openclaw/openclaw --body-file <comment.md> --attach <proof.mp4>`.
 - `gh --attach` videos: `.mp4`, `.mov`, `.webm`; local max 100 MB, GitHub account limit may be lower. No `#alt` on video path. Bare URL renders player; uploads permanent.
 - Missing `--attach` → `curl -s "https://uploads.github.com/user-attachments/assets?name=<file>&content_type=<mime>&repository_id=$(gh api repos/<owner>/<repo> --jq .id)" -X POST -H "Authorization: Bearer $(gh auth token)" -H "Accept: application/json" --data-binary @<file>`. Embed returned `.url`: image `![alt](url)`, video bare line. 422 = unsupported type; 404 = bad repo id/no push. `content_type`: `video/mp4`, `video/quicktime`, `video/webm`. `![]()` ≠ player. Playwright webm → `ffmpeg -i in.webm -c:v libx264 -pix_fmt yuv420p out.mp4`. Both routes: drag-drop CDN, repo visibility, no browser/computer use. Non-media: Crabbox artifact publishing + manifest URL.

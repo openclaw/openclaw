@@ -1,14 +1,20 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readArchiveEntry } from "../infra/archive.js";
+import { resolveExecutablePath } from "../infra/executable-path.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
+import type { NpmMetadataCommandRunner } from "../infra/update-check-package-target.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -26,7 +32,7 @@ import {
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
-import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
+import { fetchGitUpdateTarget, resolveChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -44,6 +50,10 @@ export type UpdateTarget = {
   | { kind: "git"; checkout: string; sha: string; replayedRoot?: string }
   | { kind: "package"; spec: string; archivePath?: string }
 );
+
+export function localGitCommit(opts: { sha?: string }) {
+  return opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
+}
 
 export function resolveGitReleaseTag({
   tag,
@@ -138,7 +148,7 @@ export async function gitTargetSupportsReleaseUpdates(
   const marker = "src/update/check-release.ts";
   const deadline = Date.now() + timeoutMs;
   const git = (args: string[]) =>
-    runCommandWithTimeout(["git", "-C", checkout, ...args], {
+    runCommandWithTimeout(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {
       timeoutMs: Math.max(1, deadline - Date.now()),
     });
   const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
@@ -163,6 +173,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
+  npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -178,31 +189,43 @@ export async function resolveTarget(params: {
       } else if (spec.startsWith(".") || path.isAbsolute(spec)) {
         spec = path.resolve(spec);
       }
-      const readTarget = async (cwd: string): Promise<UpdateTarget> => {
-        const packed = await packNpmSpecToArchive({
-          spec,
-          cwd,
-          timeoutMs,
-          workTimeoutMs: timeoutMs,
+      type Manifest = { name?: string; version?: string; engines?: { node?: string } };
+      const read = async (archivePath: string) => {
+        const entry = await readArchiveEntry(archivePath, "package/package.json", {
+          maxBytes: 1 << 20,
         });
-        if (!packed.ok) {
-          throw new Error(packed.error);
+        return { archivePath, manifest: JSON.parse(entry.toString("utf8")) as Manifest }; // SAFETY: name/version are checked below.
+      };
+      const readTarget = async (cwd: string): Promise<UpdateTarget> => {
+        const local = spec.replace(/^file:/u, "");
+        const staged = path.join(cwd, "openclaw.tgz");
+        let archive =
+          path.isAbsolute(local) && /\.(?:tgz|tar\.gz)$/iu.test(local)
+            ? await fs
+                .copyFile(local, staged)
+                .then(() => read(staged))
+                .catch(() => undefined)
+            : undefined;
+        if (!archive) {
+          const packed = await packNpmSpecToArchive({
+            spec,
+            cwd,
+            timeoutMs,
+            workTimeoutMs: timeoutMs,
+          });
+          if (!packed.ok) {
+            throw new Error(packed.error);
+          }
+          archive = await read(packed.archivePath);
         }
-        const manifest: { name?: string; version?: string; engines?: { node?: string } } =
-          JSON.parse(
-            (
-              await readArchiveEntry(packed.archivePath, "package/package.json", {
-                maxBytes: 1024 * 1024,
-              })
-            ).toString("utf8"),
-          );
+        const { archivePath, manifest } = archive;
         if (manifest.name !== "openclaw" || !manifest.version) {
           throw new Error("The update artifact must contain the openclaw package and a version.");
         }
         return {
           kind: "package",
           spec,
-          ...(params.staging ? { archivePath: packed.archivePath } : {}),
+          ...(params.staging ? { archivePath } : {}),
           version: manifest.version,
           engines: manifest.engines ?? {},
           schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
@@ -212,9 +235,16 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
+    const npm = params.npm ? [params.npm.command] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm?.node ?? process.execPath);
+    const runCommand: NpmMetadataCommandRunner | undefined =
+      params.npm || process.versions.bun || resolveExecutablePath("npm")
+        ? (argv, options) =>
+            runCommandWithTimeout([...npm, ...argv.slice(1)], { ...options, baseEnv })
+        : undefined;
     const selected = params.tag
-      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs })
-      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs });
+      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })
+      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand });
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");
     }
@@ -248,7 +278,7 @@ export async function resolveTarget(params: {
       killProcessTree: true,
     });
   const git = async (args: string[], allowMissing = false) => {
-    const result = await runCommand(gitCommandArgv(checkout, args), {});
+    const result = await runCommand(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
       if (result.code === 0) {
         return result.stdout.trim();
@@ -294,11 +324,14 @@ export async function resolveTarget(params: {
     explicit ??
     (params.channel === "dev"
       ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+      : await resolveChannelTag(runCommand, checkout, timeoutMs, params.channel));
   if (!ref) {
     throw new Error("No Git release is available for this channel.");
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
+  if (params.sha && isFullGitObjectId(params.sha) && upstream !== params.sha.toLowerCase()) {
+    throw new Error("The requested SHA must identify a Git commit.");
+  }
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
     const main = await git(
       ["rev-parse", "--verify", "--quiet", `refs/heads/${DEV_BRANCH}^{commit}`],

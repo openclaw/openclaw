@@ -6,7 +6,7 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -220,8 +220,7 @@ if (values.mode === "retention") {
     const wallMs = performance.now() - started;
     const cpu = process.threadCpuUsage(cpuStart);
     if (values.mode === "allocation") {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     }
     assert.equal(output.length, 40 * entriesPerAgent);
     assert(Object.isFrozen(output));

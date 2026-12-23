@@ -15,14 +15,15 @@ private struct RootSidebarSettledReader<Content: View>: View {
 
 /// Applies the settled drawer coverage to the chat. Reading it here keeps a toggle from
 /// re-evaluating the destination views that RootTabs builds.
-private struct RootSidebarObscuredEnvironment: ViewModifier {
+struct RootSidebarObscuredEnvironment: ViewModifier {
     let presentation: RootSidebarPresentation
     let isDrawerLayout: Bool
+    let isRootCovered: Bool
 
     func body(content: Content) -> some View {
         content.environment(
             \.openClawChatIsObscured,
-            self.isDrawerLayout && self.presentation.isSettledPresented)
+            self.isRootCovered || (self.isDrawerLayout && self.presentation.isSettledPresented))
     }
 }
 
@@ -57,6 +58,7 @@ struct RootTabs: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
     @AppStorage("screen.preventSleep") private var preventSleep: Bool = true
     @AppStorage("onboarding.requestID") private var onboardingRequestID: Int = 0
     @AppStorage("gateway.onboardingComplete") private var onboardingComplete: Bool = false
@@ -253,10 +255,16 @@ struct RootTabs: View {
                 onHide: self.hideSidebar,
                 sidebar: self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil),
                 detail: self.sidebarDetailNavigationShell
+                    .padding(
+                        .trailing,
+                        isDrawerLayout && self.selectedSidebarDestination == .chat
+                            ? -proxy.safeAreaInsets.trailing : 0)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
                     .modifier(RootSidebarObscuredEnvironment(
                         presentation: self.sidebarPresentation,
-                        isDrawerLayout: isDrawerLayout)),
+                        isDrawerLayout: isDrawerLayout,
+                        isRootCovered: self.presentedSheet != nil || self.showGatewayProblemDetails ||
+                            self.showOnboarding || self.isSearchPresented)),
                 contentSafeAreaInsets: proxy.safeAreaInsets)
                 .onChange(of: layoutMode, initial: true) { _, mode in
                     self.updateSidebarLayout(mode)
@@ -364,6 +372,9 @@ struct RootTabs: View {
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
                 selectLinkedSession: self.selectSidebarSession,
+                openSessionDashboard: self.openSessionDashboard,
+                isCurrentRoute: self.subagentChat == nil,
+                hasVerticalToolbar: self.hasVerticalToolbar,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -389,6 +400,7 @@ struct RootTabs: View {
                     .navigationDestination(item: self.$subagentChat) { child in
                         ChatProTab(
                             selectLinkedSession: self.selectSidebarSession,
+                            openSessionDashboard: self.openSessionDashboard,
                             childKey: child.key,
                             childName: child.name,
                             headerSidebarAction: nil,
@@ -490,8 +502,9 @@ struct RootTabs: View {
                 ? Self.sidebarHideButtonAccessibilityIdentifier
                 : Self.sidebarShowButtonAccessibilityIdentifier,
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
+            staysShownBesideDrawer: self.hasVerticalToolbar,
             hasApprovalAttention: self.hasApprovalInAnotherSession,
-            action: hidesSidebar ? { self.hideSidebar() } : { self.showSidebar() })
+            action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
     }
 
     static var sidebarHideLabel: OpenClawTextValue {
@@ -832,18 +845,13 @@ extension RootTabs {
     }
     #endif
 
+    private func openSessionDashboard(_ target: OpenClawChatSessionTarget) {
+        self.presentedSheet = .sessionDashboard(sessionKey: target.sessionKey, agentId: target.agentID)
+    }
+
     private func selectSidebarSession(_ session: OpenClawChatSessionEntry) {
-        switch Self.sidebarPresentation(for: session) {
-        case .chat:
-            self.appModel.openChat(sessionKey: session.key, preview: session)
-            self.selectSidebarDestination(.chat)
-        case .dashboard:
-            self.presentedSheet = .sessionDashboard(
-                sessionKey: session.key,
-                agentId: session.agentId)
-            guard self.isSidebarDrawerLayout else { return }
-            self.hideSidebar()
-        }
+        self.appModel.openChat(sessionKey: session.key, preview: session)
+        self.selectSidebarDestination(.chat)
     }
 
     /// The cover appears in place, without the sheet slide: search takes the sidebar's spot, it is not a new layer.

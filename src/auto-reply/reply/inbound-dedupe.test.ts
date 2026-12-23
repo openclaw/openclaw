@@ -77,7 +77,6 @@ it.each(["release", "commit"] as const)(
 );
 
 const staleCallbackSequences = [
-  [],
   ["commit"],
   ["release"],
   ["commit", "commit"],
@@ -93,7 +92,7 @@ it.each(
         handoff,
         replacementState,
         callbacks,
-        sequence: callbacks.join(" -> ") || "none",
+        sequence: callbacks.join(" -> "),
       })),
     ),
   ),

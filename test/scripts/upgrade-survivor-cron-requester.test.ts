@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { runProcess } from "./upgrade-survivor-shard.test-support.js";
+import { readJson, writeJson, runProcess } from "./upgrade-survivor-shard.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -68,15 +68,9 @@ it.skipIf(process.platform === "win32").each([true, false])(
     const commit = "a".repeat(40);
     const version = "2026.12.10";
     mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
-    writeFileSync(
-      path.join(packageRoot, "package.json"),
-      JSON.stringify({ name: "openclaw", version }),
-    );
+    writeJson(path.join(packageRoot, "package.json"), { name: "openclaw", version });
     writeFileSync(path.join(packageRoot, "openclaw.mjs"), "export {};\n");
-    writeFileSync(
-      path.join(packageRoot, "dist/build-info.json"),
-      JSON.stringify({ version, commit }),
-    );
+    writeJson(path.join(packageRoot, "dist/build-info.json"), { version, commit });
     execFileSync("tar", ["-czf", archive, "-C", root, "package"]);
     const result = runProcess(
       process.execPath,
@@ -102,9 +96,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
       return;
     }
     expect(result.status, result.stderr).toBe(0);
-    expect(
-      JSON.parse(readFileSync(path.join(root, "candidate-package-identity.json"), "utf8")),
-    ).toMatchObject({
+    expect(readJson(path.join(root, "candidate-package-identity.json"))).toMatchObject({
       sha256: createHash("sha256").update(readFileSync(archive)).digest("hex"),
       version,
       buildInfo: { version, commit },
@@ -295,7 +287,7 @@ it.skipIf(process.platform === "win32").each([
         outcome: { status: "succeeded" },
       },
     })) {
-      writeFileSync(path.join(root, name), JSON.stringify(value));
+      writeJson(path.join(root, name), value);
     }
     const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
     const start = source.indexOf("\nactivate_pending_update() {");
@@ -350,9 +342,10 @@ activate_pending_update "$UNIT_ROOT/update.json" "2026.12.6" "" "$UNIT_ROOT/cand
     );
     if (succeeds) {
       expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(
-        JSON.parse(readFileSync(path.join(root, "pending-activation.json"), "utf8")),
-      ).toMatchObject({ status: "passed", runId: prepared.runId });
+      expect(readJson(path.join(root, "pending-activation.json"))).toMatchObject({
+        status: "passed",
+        runId: prepared.runId,
+      });
     } else {
       expect(result.status).not.toBe(0);
     }
@@ -379,19 +372,13 @@ it.skipIf(process.platform === "win32").each([
     mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
     mkdirSync(path.join(packageRoot, "node_modules/ws"), { recursive: true });
     mkdirSync(path.join(state, "state"), { recursive: true });
-    writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: "openclaw" }));
-    writeFileSync(
-      path.join(packageRoot, "dist/build-info.json"),
-      JSON.stringify({
-        version: "2026.12.6",
-        commit: "dfd1af4f47939828f9d7ea9cd48bf8777d4580a4",
-        buildId: "candidate-build",
-      }),
-    );
-    writeFileSync(
-      path.join(root, "cron-requester-fixture.json"),
-      JSON.stringify({ jobId: "missing-job" }),
-    );
+    writeJson(path.join(packageRoot, "package.json"), { name: "openclaw" });
+    writeJson(path.join(packageRoot, "dist/build-info.json"), {
+      version: "2026.12.6",
+      commit: "dfd1af4f47939828f9d7ea9cd48bf8777d4580a4",
+      buildId: "candidate-build",
+    });
+    writeJson(path.join(root, "cron-requester-fixture.json"), { jobId: "missing-job" });
     const db = new DatabaseSync(path.join(state, "state/openclaw.sqlite"));
     try {
       db.exec(
@@ -452,16 +439,18 @@ it.skipIf(process.platform === "win32").each([false, true])(
       commit: "dfd1af4f47939828f9d7ea9cd48bf8777d4580a4",
       buildId: "candidate-build",
     };
-    writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: "openclaw" }));
-    writeFileSync(path.join(packageRoot, "dist/build-info.json"), JSON.stringify(installed));
-    writeFileSync(
-      path.join(root, "cron-requester-fixture.json"),
-      JSON.stringify({ jobId: "saved-job", profileId: "profile", effects: 0 }),
-    );
-    writeFileSync(
-      path.join(root, "cron-requester-service.json"),
-      JSON.stringify({ requests: 0, effects: 0, authorityResults: [] }),
-    );
+    writeJson(path.join(packageRoot, "package.json"), { name: "openclaw" });
+    writeJson(path.join(packageRoot, "dist/build-info.json"), installed);
+    writeJson(path.join(root, "cron-requester-fixture.json"), {
+      jobId: "saved-job",
+      profileId: "profile",
+      effects: 0,
+    });
+    writeJson(path.join(root, "cron-requester-service.json"), {
+      requests: 0,
+      effects: 0,
+      authorityResults: [],
+    });
     const db = new DatabaseSync(path.join(state, "state/openclaw.sqlite"));
     try {
       db.exec(
@@ -491,14 +480,13 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 const root = process.env.UNIT_ROOT;
 const scopes = ["operator.read", "operator.sessions.read", "operator.sessions.write", "operator.cron"];
-const refusal = "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
 const db = new DatabaseSync(path.join(root, "state/state/openclaw.sqlite"));
 let enabled = true, checked = true, revision = "initial", lastRunAtMs;
 let uiSocket, clickCount = 0, nextId = 0, enabledReads = 0, enabledRenderObserved = false;
 const events = [];
 const saveEvents = () => fs.writeFileSync(path.join(root, "events.json"), JSON.stringify(events));
 const hello = { auth: { scopes }, server: { version: "2026.12.6", commit: "dfd1af4", buildId: "candidate-build" } };
-const get = () => ({ id: "saved-job", enabled, configRevision: revision, state: lastRunAtMs ? { lastRunAtMs, lastRunStatus: "error", lastError: refusal } : {} });
+const get = () => ({ id: "saved-job", enabled, configRevision: revision, state: lastRunAtMs ? { lastRunAtMs, lastRunStatus: "ok" } : {} });
 const emit = (socket, event, frame) => socket.emit(event, event === "message" ? JSON.stringify(frame) : { payload: JSON.stringify(frame) });
 class WebSocket extends EventEmitter {
   static CLOSED = 3;
@@ -513,7 +501,10 @@ class WebSocket extends EventEmitter {
         return;
       }
       payload = get();
-    } else if (request.method === "cron.run" && !lastRunAtMs) { lastRunAtMs = 1; payload = {}; }
+    } else if (request.method === "cron.run" && !lastRunAtMs) {
+      lastRunAtMs = 1; payload = {};
+      fs.writeFileSync(path.join(root, "cron-requester-service.json"), JSON.stringify({ requests: 1, effects: 1, authorityResults: [] }));
+    }
     else throw Error("Unexpected fixture RPC " + request.method);
     queueMicrotask(() => emit(this, "message", { type: "res", id: request.id, ok: true, payload }));
   }
@@ -551,7 +542,7 @@ async function isChecked() {
 }
 const toggle = { waitFor: async () => {}, isChecked, click: async () => click(), uncheck: async () => { click(); throw Error("Clicking the checkbox did not change its state"); }, check: async () => { click(); throw Error("Clicking the checkbox did not change its state"); } };
 let onSocket;
-const page = { on: (event, callback) => { if (event === "websocket") onSocket = callback; }, goto: async () => { uiSocket = new EventEmitter(); onSocket(uiSocket); emit(uiSocket, "framesent", { type: "req", id: "hello", method: "connect" }); emit(uiSocket, "framereceived", { type: "res", id: "hello", ok: true, payload: hello }); }, locator: (selector) => selector.includes("cron-toggle-enabled") ? toggle : { click: async () => {}, textContent: async () => refusal }, screenshot: async () => {}, reload: async () => {} };
+const page = { on: (event, callback) => { if (event === "websocket") onSocket = callback; }, goto: async () => { uiSocket = new EventEmitter(); onSocket(uiSocket); emit(uiSocket, "framesent", { type: "req", id: "hello", method: "connect" }); emit(uiSocket, "framereceived", { type: "res", id: "hello", ok: true, payload: hello }); }, locator: (selector) => selector.includes("cron-toggle-enabled") ? toggle : { click: async () => {}, textContent: async () => "" }, screenshot: async () => {}, reload: async () => {} };
 globalThis.__cronUiFixture = { WebSocket, chromium: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } };
 const ws = pathToFileURL(path.join(root, "ws.cjs")).href;
 const browser = pathToFileURL(path.join(root, "browser.cjs")).href;
@@ -590,13 +581,11 @@ registerHooks({ resolve(specifier, context, nextResolve) { if (specifier === "ws
     expect(result.stderr).toContain(
       rejectPause ? "PAUSE_REJECTED" : "FIXTURE_AFTER_AUTHENTICATED_ENABLE",
     );
-    const updates = JSON.parse(
-      readFileSync(path.join(root, "cron-requester-ui-updates.json"), "utf8"),
-    );
+    const updates = readJson(path.join(root, "cron-requester-ui-updates.json"));
     expect(updates.map((item: { ok: boolean }) => item.ok)).toEqual(
       rejectPause ? [false] : [true, true],
     );
-    const events = JSON.parse(readFileSync(path.join(root, "events.json"), "utf8"));
+    const events = readJson(path.join(root, "events.json"));
     expect(
       events
         .filter((item: { event: string }) => item.event === "click")

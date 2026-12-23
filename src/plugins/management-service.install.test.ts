@@ -427,6 +427,7 @@ it.each([
     } else {
       const result = await install;
       expect(result.plugin.id).toBe("diffs");
+      expect(result.warnings).not.toContainEqual(expect.stringContaining("release is published"));
       expect(result.warnings).toContainEqual(
         expect.stringContaining("set agents.defaults.systemAgent.agentId"),
       );
@@ -452,9 +453,7 @@ it.each([
       ]),
     );
     if (versions.length === 2) {
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining("release is published; installing"),
-      );
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("release is published"));
     }
   },
 );
@@ -465,6 +464,27 @@ it("preserves an explicit digest instead of selecting the host cohort", async ()
   mockInstalledPlugin("perplexity", name);
   await installPlugin({ ...reviewedClawHub(name), version: "latest", expectedIntegrity });
   expectCall(mocks.clawhubInstall, { spec: `clawhub:${name}@latest`, expectedIntegrity });
+});
+
+it.each([
+  ["a ClawHub package", "install", "openclaw-welcome"],
+  ["an official plugin", "install", "openclaw-welcome"],
+  ["an update", "update", undefined],
+] as const)("labels the ClawHub download for %s", async (kind, mode, expected) => {
+  if (kind === "an official plugin") {
+    mockHostedOfficialCatalog(mocks.officialCatalog, [hostedFeedDiffsEntry]);
+    mockInstalledPlugin("diffs", diffsPackage);
+  } else {
+    mockInstalledPlugin("sonos", "sonos-kit");
+  }
+  await installPlugin(
+    {
+      ...(kind === "an official plugin" ? reviewedOfficial("diffs") : reviewedClawHub("sonos-kit")),
+      mode,
+    },
+    { clawhubInstallSource: "openclaw-welcome" },
+  );
+  expect(mocks.clawhubInstall.mock.calls[0]?.[0].clawhubInstallSource).toBe(expected);
 });
 
 it("approves every install-policy warning in an acknowledged Gateway install", async () => {

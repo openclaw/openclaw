@@ -122,6 +122,9 @@ export async function runLocalSessionsCleanup(
   params: { cfg: OpenClawConfig; opts: SessionsCleanupOptions; targets: SessionStoreTarget[] },
   runtime: RuntimeEnv,
 ): Promise<CleanupRunResult> {
+  if (params.opts.dryRun) {
+    return runSessionsCleanup(params);
+  }
   const run = async (): Promise<CleanupRunResult> => {
     const ownersByWorkspace = new Map<string, ReturnType<typeof prepareCleanupHarnessOwners>>();
     const results: CleanupRunResult[] = [];
@@ -137,7 +140,7 @@ export async function runLocalSessionsCleanup(
       let preview: CleanupRunResult["previewResults"][number] | undefined;
       try {
         result = await withPluginRuntimeRegistryScope(owners.registry, async () => {
-          if (owners.excludedOwners.length > 0 && !params.opts.dryRun) {
+          if (owners.excludedOwners.length > 0) {
             preview = (
               await runSessionsCleanup({
                 ...params,
@@ -175,17 +178,16 @@ export async function runLocalSessionsCleanup(
     }
     return {
       mode: first.mode,
-      previewResults: results.flatMap((result) => result.previewResults),
+      previewResults: [],
       appliedSummaries: results.flatMap((result) => result.appliedSummaries),
       ...(failure ? { failure } : {}),
     };
   };
   if (
-    params.opts.dryRun ||
-    (!params.opts.enforce &&
-      !params.opts.fixMissing &&
-      !params.opts.fixDmScope &&
-      resolveMaintenanceConfig().mode !== "enforce")
+    !params.opts.enforce &&
+    !params.opts.fixMissing &&
+    !params.opts.fixDmScope &&
+    resolveMaintenanceConfig().mode !== "enforce"
   ) {
     return await run();
   }

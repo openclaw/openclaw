@@ -64,6 +64,7 @@ function projectPendingApproval(
         nodeId: presentation.nodeId ?? null,
         warningText: presentation.warningText ?? null,
         streamProposal: presentation.streamProposal,
+        scope: presentation.scope ?? null,
       },
     };
   }
@@ -71,9 +72,11 @@ function projectPendingApproval(
     return {
       ...common,
       kind: "plugin",
+      request: { ...common.request, scope: presentation.scope ?? null },
       pluginTitle: presentation.title,
       pluginDescription: presentation.description,
       pluginDetail: presentation.detail,
+      pluginHasReviewEvidence: presentation.hasReviewEvidence === true,
       pluginSeverity: presentation.severity,
       pluginId: presentation.pluginId ?? null,
     };
@@ -165,14 +168,39 @@ export function currentInlineSessionApproval(
 ): ExecApprovalRequest | null {
   const pendingReplay = chatHistoryRequests(state).pendingApprovalReplay;
   const isPending = (id: string) => pendingReplay?.events.get(id)?.phase !== "terminal";
+  const session = state.chatSessionApprovalQueue?.find((approval) => isPending(approval.id));
+  if (session) {
+    if (session.kind !== "exec") {
+      return session;
+    }
+    const live = globalQueue?.find(
+      (entry) =>
+        entry.kind === "exec" &&
+        entry.id === session.id &&
+        entry.createdAtMs === session.createdAtMs &&
+        (session.sourceSessionKey
+          ? approvalStreamMatchesSession(
+              session.sourceSessionKey,
+              entry.request.sessionKey ?? "",
+              entry.request.agentId ?? undefined,
+            )
+          : matchesConversation(entry.request)),
+    )?.request;
+    if (!live?.envKeys?.length && !live?.acceptsNote) {
+      return session;
+    }
+    return {
+      ...session,
+      request: { ...session.request, envKeys: live.envKeys, acceptsNote: live.acceptsNote },
+    };
+  }
+  if (currentSessionApprovalReplay(state, agentId)?.complete) {
+    return null;
+  }
   return (
-    state.chatSessionApprovalQueue?.find((approval) => isPending(approval.id)) ??
-    (currentSessionApprovalReplay(state, agentId)?.complete
-      ? null
-      : globalQueue?.find(
-          (approval) => isPending(approval.id) && matchesConversation(approval.request),
-        )) ??
-    null
+    globalQueue?.find(
+      (approval) => isPending(approval.id) && matchesConversation(approval.request),
+    ) ?? null
   );
 }
 

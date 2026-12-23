@@ -106,13 +106,15 @@ export function createLoginSignIn(
     const kind = selected.kind;
     authProviderId = canonicalModelAuthProviderId(selected.authProvider);
     authProviderLabel = kind === "secret" ? undefined : selected.groupLabel;
-    const selectModel = allowSetup && kind !== "secret";
+    const selectModel = allowSetup && (kind !== "secret" || selected.requiresSetup === true);
     mode = selected.requiresSetup ? (selectModel ? "activate" : "access") : "auth";
     const { id, label, brandId } = selected;
+    const title =
+      kind === "secret" && selected.requiresSetup ? (selected.groupLabel ?? label) : label;
     lastSignIn = {
       selectModel,
       restart: () => {
-        runner.prepareSignIn(kind, label, brandId);
+        runner.prepareSignIn(kind, title, brandId);
         void host.run(() =>
           runner.start(id, "models.authLogin", selectModel ? { selectModel } : {}),
         );

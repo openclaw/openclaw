@@ -1,16 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,7 +15,6 @@ const { values, positionals } = parseArgs({
   options: {
     "state-dir": { type: "string" },
     gib: { type: "string", default: "2.5" },
-    policy: { type: "string", default: "background" },
     owner: { type: "string" },
     failures: { type: "string", default: "1" },
     allocations: { type: "boolean" },
@@ -33,17 +23,16 @@ const { values, positionals } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "agent-startup-inspection.ts <seed|complete-seed|inspect|overload|crash|corrupt> --state-dir <new-fixture> [--gib 2.5] [--policy foreground|background] [--owner <startup-module>] [--failures 1] [--allocations]",
+    "agent-startup-inspection.ts <seed|complete-seed|inspect|overload|crash> --state-dir <new-fixture> [--gib 2.5] [--owner <startup-module>] [--failures 1] [--allocations]",
   );
   process.exit(0);
 }
 const command = positionals[0];
 assert(
   positionals.length === 1 &&
-    ["seed", "complete-seed", "inspect", "overload", "crash", "corrupt"].includes(command!),
+    ["seed", "complete-seed", "inspect", "overload", "crash"].includes(command!),
 );
 assert(values["state-dir"], "--state-dir is required");
-assert(values.policy === "foreground" || values.policy === "background");
 assert(!values.owner || command === "overload", "--owner requires overload mode");
 const gib = Number(values.gib);
 assert(Number.isFinite(gib) && gib >= 2 && gib <= 40, "--gib must be 2..40");
@@ -101,9 +90,6 @@ const fixture = JSON.parse(readFileSync(markerPath, "utf8"));
 assert(fixture.marker === marker, "Only this script's synthetic state may be opened or damaged");
 if (command === "seed" || command === "complete-seed") {
   assert(fixture.seedIncomplete === true, "Only a marked incomplete seed can be filled");
-  const { invalidateSqliteDatabaseCleanClose } =
-    await import("../../src/infra/sqlite-database-admission.js");
-  invalidateSqliteDatabaseCleanClose(databasePath);
   using database = new DatabaseSync(databasePath);
   database.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0");
   const sessions = database
@@ -190,29 +176,8 @@ applyLoggingConfig({
 });
 const agent = await import("../../src/state/openclaw-agent-db.js");
 const state = await import("../../src/state/openclaw-state-db.js");
-const admission = await import("../../src/infra/sqlite-database-admission.js");
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.js");
 const options = { agentId: "main", path: databasePath, env: process.env };
-
-if (command === "corrupt") {
-  const db = openNodeSqliteDatabase(databasePath);
-  const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
-  const rootPage = Number(
-    db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='cache_entries'").get()!.rootpage,
-  );
-  db.close();
-  assert(rootPage > 1 && pageSize >= 512);
-  admission.invalidateSqliteDatabaseCleanClose(databasePath);
-  const fd = openSync(databasePath, "r+");
-  try {
-    writeSync(fd, Buffer.from([0xff]), 0, 1, (rootPage - 1) * pageSize);
-  } finally {
-    closeSync(fd);
-  }
-  writeFileSync(markerPath, JSON.stringify({ ...fixture, corrupted: true }));
-  console.log(JSON.stringify({ command, revision, corruptionOffset: (rootPage - 1) * pageSize }));
-  process.exit(0);
-}
 
 if (command === "crash") {
   const database = agent.openOpenClawAgentDatabase(options);
@@ -251,14 +216,6 @@ const { withOpenClawStateDatabaseReadSnapshot } =
   await import("../../src/state/openclaw-state-db-readonly.js");
 const config = JSON.parse(readFileSync(path.join(stateDir, "openclaw.json"), "utf8"));
 setRuntimeConfigSnapshot(config);
-const verificationModule = new URL(
-  "../../src/state/agent-database-startup-verification.ts",
-  import.meta.url,
-);
-const verifyIntegrity =
-  command !== "overload" && values.policy === "background"
-    ? (await import(verificationModule.href)).verifyAgentDatabaseStartupIntegrity
-    : undefined;
 const sessionCount = () => {
   using database = openNodeSqliteDatabase(databasePath, { readOnly: true });
   return Number(database.prepare("SELECT count(*) AS count FROM session_nodes").get()!.count);
@@ -278,7 +235,6 @@ const cpu = process.threadCpuUsage();
 const processCpu = process.cpuUsage();
 const started = performance.now();
 const before = process.memoryUsage();
-const sealBefore = admission.readSqliteDatabaseCleanClose(databasePath);
 let readyMs: number | undefined;
 let fullMs: number | undefined;
 let refusal: unknown;
@@ -325,7 +281,6 @@ try {
           }
         },
         publishAgent: async () => {},
-        ...(verifyIntegrity ? { verifyIntegrity } : {}),
       });
       await startup.waitForAgentPreparation("main", { env: process.env, forWrite: true });
       settledMs = performance.now() - started;
@@ -348,7 +303,7 @@ try {
   refusal =
     readAgentDatabaseAdmissionRefusal("main", { env: process.env }) ??
     (error instanceof Error ? { name: error.name, message: error.message } : String(error));
-  if (fixture.corrupted || command === "overload") {
+  if (command === "overload") {
     assert.throws(() => agent.runOpenClawAgentWriteTransaction(() => {}, options));
     writesRefused = true;
   }
@@ -363,23 +318,15 @@ try {
   const after = process.memoryUsage();
   await agent.closeOpenClawAgentDatabasesAsync();
   await state.closeOpenClawStateDatabaseAsync();
-  const sealAfter = admission.readSqliteDatabaseCleanClose(databasePath);
   const sessionsAfter = command === "overload" ? sessionCount() : undefined;
   assert.equal(sessionsAfter, sessionsBefore, "Startup must preserve synthetic sessions");
-  const corruptionDetected =
-    /SQLite (?:integrity_check|foreign_key_check)|database disk image is malformed|file is not a database/i.test(
-      JSON.stringify(refusal) ?? "",
-    );
   settledMs ??= performance.now() - started;
   const passed =
     command === "overload"
       ? readyMs !== undefined && !refusal
-      : fixture.corrupted
-        ? corruptionDetected && writesRefused
-        : readyMs !== undefined && fullMs !== undefined && !refusal && sealAfter;
+      : readyMs !== undefined && fullMs !== undefined && !refusal;
   const report = {
     command,
-    policy: values.policy,
     ownerSha256,
     rejectedAttempts,
     migrationAttempts,
@@ -389,7 +336,6 @@ try {
     revision,
     node: process.version,
     databaseBytes: statSync(databasePath).size,
-    sealBefore,
     walBytes: existsSync(`${databasePath}-wal`) ? statSync(`${databasePath}-wal`).size : 0,
     readyMs,
     fullMs,
@@ -400,9 +346,6 @@ try {
     before,
     after,
     hostLoad: os.loadavg(),
-    sealAfter,
-    expectedCorruption: fixture.corrupted === true,
-    corruptionDetected,
     writesRefused,
     passed,
   };

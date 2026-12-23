@@ -1,3 +1,4 @@
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -12,6 +13,7 @@ export type SharedCodexAppServerClientEntry = {
   activeLeases: number;
   anonymousLeases: number;
   pendingAcquires: number;
+  privateAcquireGuards?: Set<() => void>;
   closeWhenIdle: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasOwnedThreads?: () => boolean;
@@ -274,8 +276,7 @@ export async function retainSharedCodexAppServerClientByInstanceId(
   clientId: string | undefined,
   options?: {
     signal?: AbortSignal;
-    createAbortError?: (signal: AbortSignal) => Error;
-    waitForExit?: boolean;
+    waitForExit?: boolean | ((exit: Promise<void>, client: CodexAppServerClient) => Promise<void>);
   },
 ) {
   const id = clientId?.trim();
@@ -292,11 +293,12 @@ export async function retainSharedCodexAppServerClientByInstanceId(
       if (options?.waitForExit === false && client.getCloseError()) {
         return undefined;
       }
-      await racePromiseWithAbortSignal(
-        waitForCodexAppServerClientExit(client),
-        options?.signal,
-        options?.createAbortError,
-      );
+      const exit = waitForCodexAppServerClientExit(client);
+      if (typeof options?.waitForExit === "function") {
+        await options.waitForExit(exit, client);
+      } else {
+        await racePromiseWithAbortSignal(exit, options?.signal);
+      }
       return undefined;
     }
     const release = retainSharedClientEntry(entry);
@@ -340,12 +342,14 @@ function scheduleSharedClientIdleRetirement(entry: SharedCodexAppServerClientEnt
   ) {
     return;
   }
-  entry.idleTimer = setTimeout(() => {
-    entry.idleTimer = undefined;
-    if (entry.activeLeases === 0 && entry.pendingAcquires === 0 && !entry.hasOwnedThreads?.()) {
-      retireSharedCodexAppServerClientIfCurrent(entry.client);
-    }
-  }, CODEX_APP_SERVER_CLIENT_IDLE_GRACE_MS);
+  entry.idleTimer = runInDetachedAsyncContext(() =>
+    setTimeout(() => {
+      entry.idleTimer = undefined;
+      if (entry.activeLeases === 0 && entry.pendingAcquires === 0 && !entry.hasOwnedThreads?.()) {
+        retireSharedCodexAppServerClientIfCurrent(entry.client);
+      }
+    }, CODEX_APP_SERVER_CLIENT_IDLE_GRACE_MS),
+  );
   entry.idleTimer.unref?.();
 }
 

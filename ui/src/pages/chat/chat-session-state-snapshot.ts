@@ -4,7 +4,7 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { resolveSessionContextLimit } from "../../lib/sessions/context-budget.ts";
-import { resolveUiSessionNavigationParentKey } from "../../lib/sessions/session-key.ts";
+import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
 import * as json from "../../lib/snapshot-json.ts";
 
 export const chatSessionStateSnapshotSchema = json.object({
@@ -71,7 +71,7 @@ export function projectChatSessionStateSnapshot(
     sharingRole: session.sharingRole,
     invitedAccess: session.invitedAccess,
     parentSession:
-      resolveUiSessionNavigationParentKey(session) === previous?.parentSession?.key
+      resolveUiSessionPlacementParentKey(session) === previous?.parentSession?.key
         ? previous?.parentSession
         : null,
   };
