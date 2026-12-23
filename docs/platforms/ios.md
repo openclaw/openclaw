@@ -142,6 +142,10 @@ Chat is the single text-and-voice surface. Selecting a session opens its chat; t
 
 ### Attachments
 
+Touch and hold the microphone and choose **Record Voice Note**. Tap **Send** to send the audio on its own, or **Cancel** to discard it. Text and other attachments stay in your draft.
+
+There is no recording timer limit. Keep the app open while recording. If you leave the app, lock the screen, or lose microphone access, recording stops without sending. You can send or discard the recorded audio when you return. The Gateway's attachment size limit still applies.
+
 Chat accepts images from the photo picker, camera, Files, paste, and the share sheet. Choose **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP archives, and Office documents. The app uses the Gateway's advertised limits when available:
 
 | Limit                                                        | Value                                                  |
