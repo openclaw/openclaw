@@ -760,6 +760,6 @@ function prepareStream(
         ? finalPresentationCandidate.presentation
         : undefined,
     stopAcceptingSteerMessages: admission.stop,
-    withdrawnYieldMail: admission.withdrawnYieldMail,
+    withdrawnMail: admission.withdrawnMail,
   };
 }
