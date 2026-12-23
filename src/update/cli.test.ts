@@ -549,28 +549,45 @@ it.each(["status", "restart"] as const)(
   },
 );
 
-it("distinguishes completed plugin maintenance from an unconfirmed restart at expiry", async () => {
-  const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  const deadline = Date.now() + 5_000;
-  prepareReply.mockImplementationOnce(async () => {
-    vi.setSystemTime(deadline);
-    return { status: "current", version: VERSION, pluginsChanged: true };
-  });
-  await expect(
-    runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
-      yes: true,
-      tag: VERSION,
-      timeoutMs: 5_000,
-    }),
-  ).rejects.toThrow("Plugin maintenance completed, but the Gateway restart could not be confirmed");
-  expect(sent).toEqual([]);
-  expect(json).not.toHaveBeenCalled();
-  expect(prepared).toHaveLength(1);
-});
+it.each(["expired", "unavailable"] as const)(
+  "distinguishes completed plugin maintenance from an %s restart",
+  async (outcome) => {
+    const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const deadline = Date.now() + 5_000;
+    prepareReply.mockImplementationOnce(async () => {
+      if (outcome === "expired") {
+        vi.setSystemTime(deadline);
+      }
+      return { status: "current", version: VERSION, pluginsChanged: true };
+    });
+    if (outcome === "unavailable") {
+      restartReply.mockRejectedValueOnce(
+        new GatewayCredentialsRequiredError({
+          method: "gateway.restart.request",
+          configPath: path.join(home.home, "openclaw.json"),
+        }),
+      );
+    }
+    await expect(
+      runReleaseUpdateCli({
+        json: true,
+        restart: true,
+        runningRoot: root,
+        yes: true,
+        tag: VERSION,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toThrow(
+      "Plugin maintenance completed, but the Gateway restart could not be confirmed",
+    );
+    expect(sent).toEqual(
+      outcome === "expired" ? [] : [expect.objectContaining({ method: "gateway.restart.request" })],
+    );
+    expect(json).not.toHaveBeenCalled();
+    expect(prepared).toHaveLength(1);
+  },
+);
 
 it("gives a short --timeout budget to the update request", async () => {
   await expect(

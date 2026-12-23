@@ -416,14 +416,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
-        (error: unknown) => {
-          if (error === deadline.expired) {
-            return null;
-          }
-          throw error;
-        },
-      );
+      const connection = await requestLocalGatewayRestart(deadline, restartConnection);
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
@@ -547,7 +540,9 @@ async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
   prepared?: RestartConnection | null,
 ): Promise<RestartConnection | null> {
-  requireUpdateBudget(deadline);
+  if (remainingUpdateBudget(deadline) === 0) {
+    return null;
+  }
   const connection =
     prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
   if (!connection) {
@@ -566,7 +561,11 @@ async function requestLocalGatewayRestart(
     }
     return connection;
   } catch (error) {
-    if (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error)) {
+    if (
+      error === deadline.expired ||
+      isGatewayTransportError(error) ||
+      isGatewayCredentialsRequiredError(error)
+    ) {
       return null;
     }
     throw error;
@@ -779,14 +778,11 @@ async function updateWithoutGateway(
     return outcome.record;
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
-    await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-      if (error === deadline.expired) {
-        throw new Error(
-          "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
-        );
-      }
-      throw error;
-    });
+    if (!(await requestLocalGatewayRestart(deadline))) {
+      throw new Error(
+        "Plugin maintenance completed, but the Gateway restart could not be confirmed. Run `openclaw update status` before retrying the restart.",
+      );
+    }
   }
   return await getUpdateRunAsync(runId);
 }
