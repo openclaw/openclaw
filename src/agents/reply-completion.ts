@@ -1,7 +1,7 @@
 import { setReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { SessionAcpMeta, SessionEntry } from "../config/sessions/types.js";
 import { resolveSilentReplySettings } from "../config/silent-reply.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -76,7 +76,8 @@ export function resolveCompletionInputReplyExpectation(
 export function resolveCommandReplyExpectation(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
-  sessionEntry?: Pick<SessionEntry, "chatType" | "spawnDepth" | "spawnedBy">;
+  sessionEntry?: Pick<SessionEntry, "chatType" | "spawnDepth" | "spawnedBy" | "parentSessionKey">;
+  acpMeta?: SessionAcpMeta;
   messageChannel?: string;
   opts: {
     lane?: string;
@@ -88,7 +89,7 @@ export function resolveCommandReplyExpectation(params: {
   const inputExpectation = params.opts.replyExpectation;
   if (inputExpectation === "allow-authored-silence") {
     return params.opts.privateCompletion ||
-      isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry)
+      isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry, params.acpMeta)
       ? "result-required"
       : "required";
   }

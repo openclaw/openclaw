@@ -379,6 +379,7 @@ export async function runAcpAgentCommand(params: {
       cfg: params.cfg,
       sessionKey: params.sessionKey,
       sessionEntry: params.sessionEntry,
+      acpMeta: params.acpResolution.meta,
       messageChannel:
         params.opts.runContext?.messageChannel ??
         params.opts.messageProvider ??
