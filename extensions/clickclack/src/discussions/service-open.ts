@@ -133,6 +133,7 @@ export function assertChannelPatch(
 
 export async function renameDiscussionChannel(params: {
   client: ClickClackClient;
+  preparationClient: ClickClackClient;
   workspaceId: string;
   channelId: string;
   label: string;
@@ -146,6 +147,7 @@ export async function renameDiscussionChannel(params: {
       ...params.patch,
       name: await resolveAvailableChannelName({
         ...params,
+        client: params.preparationClient,
         ownChannelId: params.channelId,
       }),
     };

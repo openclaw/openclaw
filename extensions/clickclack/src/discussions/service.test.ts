@@ -208,6 +208,26 @@ describe("ClickClack discussion service", () => {
     expect(h.store.lookup(sessionKey)).toMatchObject({ label: "Renamed" });
   });
 
+  it("cancels a scheduled rename while channel-name preparation is still pending", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    await h.service.open(sessionKey);
+    h.setSessionEntry({ label: "Renamed" });
+    const lookupEntered = createDeferred<void>();
+    h.channels.mockImplementationOnce(async () => {
+      lookupEntered.resolve();
+      return await new Promise<ClickClackChannel[]>(() => {});
+    });
+
+    const operation = h.service.reconcile(sessionKey);
+    await lookupEntered.promise;
+    const cleanup = h.service.cleanup();
+
+    await cleanup;
+    await expect(operation).rejects.toThrow(/abort/i);
+    expect(h.updateChannel).not.toHaveBeenCalled();
+    expect(h.store.lookup(sessionKey)).toMatchObject({ label: "Title" });
+  });
+
   it.each(["disabled", "retargeted", "revoked", "replaced"] as const)(
     "does not update or resurrect a discussion after %s during binding preparation",
     async (change) => {

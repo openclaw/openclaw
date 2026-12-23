@@ -260,7 +260,7 @@ export class ClickClackDiscussionService {
     }
     const existing = await this.#store.getAsync(sessionKey);
     if (existing) {
-      const clientSignal = background ? undefined : null;
+      const clientSignal = background ? (this.#scheduler?.signal ?? null) : null;
       const resolved = await this.#resolveBindingForUse(existing, account, clientSignal);
       if (resolved.state === "retargeted") {
         if (!(await this.#revokeAndDeleteBinding(sessionKey, existing))) {
@@ -312,7 +312,12 @@ export class ClickClackDiscussionService {
         await this.#store.prepare();
         const binding = await this.#store.getAsync(sessionKey);
         if (binding) {
-          await this.#reconcileBinding(sessionKey, binding);
+          await this.#reconcileBinding(
+            sessionKey,
+            binding,
+            undefined,
+            this.#scheduler?.signal ?? null,
+          );
         }
         const pending = await getPendingDiscussionOpen(this.#runtime, sessionKey);
         if (pending) {
@@ -397,7 +402,7 @@ export class ClickClackDiscussionService {
     sessionKey: string,
     binding: ClickClackDiscussionBinding,
     resolvedAccount?: ResolvedClickClackAccount,
-    clientSignal?: AbortSignal | null,
+    clientSignal: AbortSignal | null = null,
   ): Promise<void> {
     await finalizePendingDiscussionBinding(this.#runtime, sessionKey, binding);
     if (
@@ -553,6 +558,7 @@ export class ClickClackDiscussionService {
       session = await prepareDiscussionSessionEntry(this.#runtime, sessionKey);
       const sessionAuthority = session;
       const client = this.#clientFactory(account, null);
+      const preparationClient = this.#clientFactory(account, clientSignal);
       const assertCurrentAuthority = () => {
         sessionAuthority.source();
         const bound = bindingFacts.read();
@@ -573,6 +579,7 @@ export class ClickClackDiscussionService {
         updated = await this.#withChannelMutationLock(() =>
           renameDiscussionChannel({
             client,
+            preparationClient,
             workspaceId: currentBinding.workspaceId,
             channelId: currentBinding.channelId,
             label,
