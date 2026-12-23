@@ -38,6 +38,7 @@ import {
   readAgentDatabaseAdmissionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
+import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -49,6 +50,7 @@ import {
   createOperatorRecoveryFixture,
   pairedOperator,
 } from "./operator-run-recovery.test-support.js";
+import * as queuedInputs from "./queued-chat-inputs.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -185,6 +187,92 @@ it.for(["authority", "session-event"] as const)(
       }
     }),
 );
+
+it("holds a fresh send behind the pending restart retry and the saved follow-up", ({ signal }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = {
+      agents: { entries: { main: {} } },
+      commands: { ownerAllowFrom: ["discord:111"] },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:restart-access-order",
+      sessionId: "restart-access-order",
+    };
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const queued = await stageSessionPendingInput(target, {
+      runId: "restart-access-follow-up",
+      message: {
+        role: "user",
+        content: "Queued before the restart",
+        timestamp: 1,
+        idempotencyKey: "restart-access-follow-up:user",
+      },
+      assertCurrent() {},
+    });
+    assert(queued, "Queued fixture input was not admitted");
+    (await captureSessionQueuedInputsForRestart(target, [target])).preserve();
+    queued.finish("interrupted", "failed");
+    await queued.settled?.();
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {
+        operatorSource: {
+          kind: "channel-owner",
+          sender: { channelId: "discord", accountId: "default", senderId: "111" },
+        },
+      },
+    });
+    rotateAgentEventLifecycleGeneration();
+    const order: string[] = [];
+    const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation(() => {
+      order.push("resume");
+      return {
+        accepted: Promise.resolve({ ok: true }),
+        id: "restart-access-order",
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+        cancel: () => false,
+      };
+    });
+    const replay = vi
+      .spyOn(queuedInputs, "continueSessionQueuedInputs")
+      .mockImplementation(async () => {
+        order.push("follow-up");
+        return undefined;
+      });
+    const admission = vi
+      .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+      .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError())
+      .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
+    const owner = createAgentDatabaseStartupObservation(new Map(), signal);
+    const context = createContext([], () => cfg);
+    context.agentDatabaseStartup = owner;
+    try {
+      await resumeMarkedSessions({ context, signal, log: { warn() {} } });
+      expect(order).toEqual([]);
+      await withinTest(
+        Promise.resolve(
+          waitForAgentInputAdmission("main", {
+            cfg,
+            sessionKey: target.sessionKey,
+            owner,
+            signal,
+          }),
+        ).then(() => order.push("fresh")),
+        signal,
+      );
+      await vi.waitFor(() => expect(order).toHaveLength(3));
+      expect(order).toEqual(["resume", "follow-up", "fresh"]);
+      expect(admission).toHaveBeenCalledTimes(3);
+    } finally {
+      admission.mockRestore();
+      enqueue.mockRestore();
+      replay.mockRestore();
+      queued.finish("cancelled", "failed");
+      await queued.settled?.();
+    }
+  }));
 
 it("limits restart discovery to the default store being admitted", ({ signal }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

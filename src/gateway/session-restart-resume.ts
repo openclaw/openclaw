@@ -542,6 +542,7 @@ async function resumeRestartStore(
   const entriesByKey = new Map(entries.map((row) => [row.sessionKey, row.entry]));
   const queuedByKey = new Map(orphaned.map((row) => [row.sessionKey, row]));
   const ended = new Set(outOfScope);
+  const heldForAuthority = new Set<PreparedRestartSession>();
   for (const { sessionKey } of entries) {
     summary.record(
       parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
@@ -1105,19 +1106,18 @@ async function resumeRestartStore(
         log.warn(`Skipped queued input recovery for ${session.sessionKey}: ${String(error)}`);
       }
     };
-    const retryResumeWhenAuthorityReturns = async (
+    const holdSessionUntilAuthorityReturns = (
       sessionKey: string,
+      session: PreparedRestartSession,
       entry: InternalSessionEntry,
       own: RestartCustodyPreparation,
       isHuman: () => boolean,
     ) => {
-      let delayMs = 250;
-      for (;;) {
-        await sleepWithAbort(delayMs, signal, { ref: false });
-        delayMs = Math.min(delayMs * 2, 8_000);
+      let wake = createDeferredCore();
+      const attempt = async () => {
         const release = await admissions.acquire(signal, isHuman);
         try {
-          const settled = await runWithGatewayIndependentRootWorkAdmission(
+          return await runWithGatewayIndependentRootWorkAdmission(
             () =>
               withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
                 const custody = await own.prepare();
@@ -1128,18 +1128,51 @@ async function resumeRestartStore(
                 if (queued) {
                   await replayQueuedInputs(queued, custody, isHuman);
                 }
+                await own.resume();
                 return true;
               }),
             "startup:agent-session-resume",
             signal,
           );
-          if (settled) {
-            return;
-          }
         } finally {
           release();
         }
-      }
+      };
+      const retry = async () => {
+        let delayMs = 250;
+        do {
+          await Promise.race([sleepWithAbort(delayMs, signal, { ref: false }), wake.promise]);
+          wake = createDeferredCore();
+          delayMs = Math.min(delayMs * 2, 8_000);
+        } while (!(await attempt()));
+      };
+      const waitForRetry = async () => {
+        wake.resolve();
+        await settled;
+        signal.throwIfAborted();
+        const remaining = deferred.get(sessionKey);
+        if (remaining && remaining !== waitForRetry) {
+          await remaining();
+        }
+      };
+      heldForAuthority.add(session);
+      deferred.set(sessionKey, waitForRetry);
+      const settled: Promise<void> = runInDetachedAsyncContext(() =>
+        withAgentInputRecovery(context.agentDatabaseStartup, target.physicalAgentId, retry),
+      )
+        .catch((error: unknown) => {
+          if (!signal.aborted) {
+            deferred.incomplete = true;
+            log.warn(`Skipped restart resume for ${sessionKey}: ${String(error)}`);
+          }
+        })
+        .finally(() => {
+          if (deferred.get(sessionKey) === waitForRetry) {
+            deferred.delete(sessionKey);
+          }
+          session.ready.resolve();
+        });
+      deferred.track(settled);
     };
     const pending: Promise<void>[] = [];
     for (const {
@@ -1173,16 +1206,7 @@ async function resumeRestartStore(
               entry &&
               (await resumeEntry(sessionKey, entry, custody)) === "authority-unavailable"
             ) {
-              deferred.track(
-                runInDetachedAsyncContext(() =>
-                  retryResumeWhenAuthorityReturns(sessionKey, entry, own, isHuman),
-                ).catch((error: unknown) => {
-                  if (!signal.aborted) {
-                    deferred.incomplete = true;
-                    log.warn(`Skipped restart resume for ${sessionKey}: ${String(error)}`);
-                  }
-                }),
-              );
+              holdSessionUntilAuthorityReturns(sessionKey, session, entry, own, isHuman);
               return;
             }
             const queued = queuedByKey.get(sessionKey);
@@ -1192,17 +1216,25 @@ async function resumeRestartStore(
           } finally {
             release();
           }
-        })().finally(session.ready.resolve),
+        })().finally(() => {
+          if (!heldForAuthority.has(session)) {
+            session.ready.resolve();
+          }
+        }),
       );
     }
     throwIfSettledRejected(await Promise.allSettled(pending), "Restart session recovery failed");
     summary.publish();
-    for (const { own } of preparations.values()) {
-      await own.resume();
+    for (const { session, own } of preparations.values()) {
+      if (!heldForAuthority.has(session)) {
+        await own.resume();
+      }
     }
   } finally {
-    for (const { ready } of sessions.values()) {
-      ready.resolve();
+    for (const session of sessions.values()) {
+      if (!heldForAuthority.has(session)) {
+        session.ready.resolve();
+      }
     }
     summary.publish();
   }
