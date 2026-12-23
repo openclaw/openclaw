@@ -78,6 +78,12 @@ export function projectRealtimeTalkConversation(
   });
   return {
     hasEntries: createMemo(() => entries().length > 0),
+    captionIds: () =>
+      new Set(
+        (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) =>
+          entry.transcriptId ? [entry.transcriptId] : [],
+        ),
+      ),
     blocks: createMemo(() =>
       anchors().map((afterMessageId) => ({
         afterMessageId,

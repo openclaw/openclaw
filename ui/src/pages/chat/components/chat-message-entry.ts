@@ -1,5 +1,7 @@
+import { untrack } from "solid-js";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
+import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { buildCachedChatItems } from "../chat-thread.ts";
 import { steerTargetRunId } from "../stream-causal-boundary.ts";
 
@@ -17,10 +19,16 @@ export class ChatMessageEntryAnimations {
     return this.projected;
   }
 
-  project(items: ReturnType<typeof buildCachedChatItems>): ReadonlyMap<string, string | null> {
+  // A message that replaces a live Talk caption was already on screen, so it does not enter.
+  project(
+    items: ReturnType<typeof buildCachedChatItems>,
+    readCaptionIds?: () => ReadonlySet<string>,
+  ): ReadonlyMap<string, string | null> {
     if (this.input === items) {
       return this.projected;
     }
+    // Read untracked: a replacing message changes the items, which already reruns this.
+    const captionIds = readCaptionIds && untrack(readCaptionIds);
     const entries = new Map<string, string | null>();
     for (const item of items) {
       if (
@@ -30,7 +38,11 @@ export class ChatMessageEntryAnimations {
         for (const source of item.messages) {
           entries.set(
             source.key,
-            item.role === "user" && !steerTargetRunId(source.message) ? source.key : null,
+            item.role === "user" &&
+              !steerTargetRunId(source.message) &&
+              !(captionIds?.size && captionIds.has(persistedMessageEntryId(source.message) ?? ""))
+              ? source.key
+              : null,
           );
         }
       } else if (item.kind === "stream") {
