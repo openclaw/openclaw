@@ -101,7 +101,7 @@ export function buildTestWebSearchProviders(): PluginWebSearchProviderEntry[] {
   );
 }
 
-export function createTestFetchProvider(id: string, pluginId: string): PluginWebFetchProviderEntry {
+function createTestFetchProvider(id: string, pluginId: string): PluginWebFetchProviderEntry {
   return baseProvider(id, pluginId, "webFetch");
 }
 

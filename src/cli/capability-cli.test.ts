@@ -2224,7 +2224,7 @@ describe("capability cli", () => {
         }),
       ),
     );
-    const args = ["web", "fetch", "--url", "https://93.184.216.34/readable", "--json"];
+    const args = ["web", "fetch", "--url", "https://93.184.216.34/readable", "--json"] as const;
     await expect(runCapability(...args, "--provider", "firecrawl")).rejects.toThrow("exit 1");
     expectRuntimeErrorContains("missing credential fixture");
     expect(order).toEqual(["credential"]);

@@ -56,7 +56,11 @@ describe("Firecrawl payloads", () => {
     });
     expect(result.count).toBe(1);
     expect(unavailable).not.toHaveBeenCalled();
-    const [[target, init]] = vi.mocked(globalThis.fetch).mock.calls;
+    const call = vi.mocked(globalThis.fetch).mock.calls[0];
+    if (!call) {
+      throw new Error("expected an unauthenticated Firecrawl search request");
+    }
+    const [target, init] = call;
     expect(String(target)).toBe("http://127.0.0.1:3002/v2/search");
     expect(new Headers(init?.headers).has("authorization")).toBe(false);
     await expect(runFirecrawlSearch({ cfg: searchConfig, query: "keyed" })).rejects.toThrow(

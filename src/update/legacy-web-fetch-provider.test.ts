@@ -13,7 +13,8 @@ vi.mock("../version.js", async (original) => ({
   ...(await original<typeof import("../version.js")>()),
   VERSION: "2026.12.26",
 }));
-vi.mock("../plugins/web-fetch-providers.runtime.js", () => ({
+vi.mock("../plugins/web-fetch-providers.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/web-fetch-providers.runtime.js")>()),
   resolvePluginWebFetchProvidersAsync: resolveProviders,
 }));
 

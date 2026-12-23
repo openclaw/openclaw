@@ -59,7 +59,8 @@ vi.mock("../../../config/plugin-auto-enable.js", () => ({
   detectPluginAutoEnableCandidates: mocks.detectPluginAutoEnableCandidates,
 }));
 
-vi.mock("../../../state/existing-state-writer.js", () => ({
+vi.mock("../../../state/existing-state-writer.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../state/existing-state-writer.js")>()),
   readExistingStateWriterVersion: mocks.readExistingStateWriterVersion,
 }));
 
