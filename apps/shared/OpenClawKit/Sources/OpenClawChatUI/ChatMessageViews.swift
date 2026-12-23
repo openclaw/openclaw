@@ -1194,6 +1194,7 @@ extension ChatMessageBubble {
                     shown.utf16.count == ChatUserMessageDisclosurePolicy.collapsedCharacterLimit * 2,
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
         if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
+            let accessible = fits ? text : ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown)
             let excerpt = self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
             rendered
                 .background {
@@ -1206,10 +1207,11 @@ extension ChatMessageBubble {
                         .hidden()
                 }
                 .accessibilityRepresentation {
-                    let accessible = fits ? text : ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown)
                     self.messageMarkdown(accessible, textColor: textColor, includeMentions: fits)
                 }
-                .environment(\.openClawChatFaviconHosts, fits ? nil : ChatMarkdownInlineChips.faviconHosts(in: prefix))
+                .environment(
+                    \.openClawChatFaviconHosts,
+                    fits ? nil : ChatMarkdownInlineChips.faviconHosts(in: accessible))
         } else {
             rendered
         }

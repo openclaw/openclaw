@@ -54,8 +54,9 @@ struct ChatUserMessageDisclosurePolicyTests {
     @Test func `accessible links keep destinations defined beyond the visible excerpt`() {
         let prefix = "[Trail][route] is open"
         let text = prefix + " past the ridge.\n\n[route]: https://example.org/trail"
-        #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text) ==
-            "[Trail](<https://example.org/trail>) is open")
+        let excerpt = ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text)
+        #expect(excerpt == "[Trail](<https://example.org/trail>) is open")
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: excerpt) == ["example.org"])
     }
 
     @Test func `accessible links keep parentheses and omit clipped label text`() {
