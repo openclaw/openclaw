@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,8 @@ import {
   createStandaloneRuntimeProcessEntrypoints,
   pluginRuntimeProcessManifest,
 } from "../../src/infra/runtime-process-manifest.js";
+import { loadPluginManifestRegistryCore } from "../../src/plugins/manifest-registry.js";
+import { resolveSecretProviderIntegrationConfig } from "../../src/secrets/provider-integrations.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -28,11 +31,15 @@ it("stages compiled process entries and retains genuinely static launchers", () 
   const names = new Set<string>();
   const plugins = new Set<string>();
   const expected = new Map<string, Buffer>();
-  const compiledNames: Record<string, true> = {
-    onePasswordSecretResolver: true,
-    vaultSecretResolver: true,
+  const compiledOutputs = new Map<string, string>();
+  // Compiled entry name -> its plugin and SecretRef integration id.
+  const compiledNames: Record<string, string> = {
+    onePasswordSecretResolver: "onepassword",
+    vaultSecretResolver: "vault",
   };
   fs.mkdirSync(path.join(runtimeRoot, "dist", "extensions"), { recursive: true });
+  // Emitted .js files are ES modules because the published package root says so.
+  fs.writeFileSync(path.join(rootDir, "package.json"), '{ "type": "module" }\n');
   for (const [name, entry] of Object.entries(pluginRuntimeProcessManifest)) {
     if (!("build" in entry)) {
       continue;
@@ -56,23 +63,70 @@ it("stages compiled process entries and retains genuinely static launchers", () 
       fs.mkdirSync(path.dirname(path.join(rootDir, file)), { recursive: true });
       fs.copyFileSync(path.join(checkoutRoot, file), path.join(rootDir, file));
     }
+    // Emitted entries import shared chunks relative to dist/extensions/<id>/.
     const contents = compiledNames[name]
-      ? Buffer.from("export const compiledProcess = true;\n")
+      ? Buffer.from(
+          'import { compiledProcess } from "../../compiled-process-chunk.mjs";\n' +
+            "process.stdout.write(String(compiledProcess));\n",
+        )
       : fs.readFileSync(path.join(checkoutRoot, asset.src));
     expected.set(output, contents);
-    if (compiledNames[name]) {
+    const pluginId = compiledNames[name];
+    if (pluginId) {
+      compiledOutputs.set(output, pluginId);
       const compiled = path.join(rootDir, output);
       fs.mkdirSync(path.dirname(compiled), { recursive: true });
       fs.writeFileSync(compiled, contents);
+      const overlayRoot = path.join(runtimeRoot, path.dirname(output));
+      fs.mkdirSync(overlayRoot, { recursive: true });
+      for (const file of ["package.json", "openclaw.plugin.json"]) {
+        fs.copyFileSync(
+          path.join(checkoutRoot, "extensions", entry.plugin, file),
+          path.join(overlayRoot, file),
+        );
+      }
+      // Earlier builds left a link here; staging must not write through it.
+      fs.symlinkSync(compiled, path.join(runtimeRoot, output));
     }
   }
+  fs.writeFileSync(
+    path.join(rootDir, "dist", "compiled-process-chunk.mjs"),
+    "export const compiledProcess = true;\n",
+  );
   copyStaticExtensionAssetsToRuntimeOverlay({
     rootDir,
     runtimeRoot: path.join(runtimeRoot, "dist"),
     assets: processAssets,
   });
   for (const [output, contents] of expected) {
-    expect(fs.readFileSync(path.join(runtimeRoot, output))).toEqual(contents);
+    const root = compiledOutputs.has(output) ? rootDir : runtimeRoot;
+    expect(fs.readFileSync(path.join(root, output))).toEqual(contents);
+  }
+  expect(compiledOutputs.size).toBe(Object.keys(compiledNames).length);
+  for (const [output, pluginId] of compiledOutputs) {
+    const overlayEntry = path.join(runtimeRoot, output);
+    const overlayRoot = path.dirname(overlayEntry);
+    const resolution = resolveSecretProviderIntegrationConfig({
+      manifestRegistry: loadPluginManifestRegistryCore({
+        candidates: [
+          { idHint: pluginId, source: overlayEntry, rootDir: overlayRoot, origin: "bundled" },
+        ],
+      }),
+      providerAlias: pluginId,
+      providerConfig: {
+        source: "exec",
+        pluginIntegration: { pluginId, integrationId: pluginId },
+      },
+      config: { plugins: { entries: { [pluginId]: { enabled: true } } } },
+    });
+    expect(resolution).toMatchObject({
+      ok: true,
+      providerConfig: { args: expect.arrayContaining([fs.realpathSync(overlayEntry)]) },
+    });
+    expect(fs.lstatSync(overlayEntry).isFile()).toBe(true);
+    const launched = spawnSync(process.execPath, [overlayEntry], { encoding: "utf8" });
+    expect(launched.stderr).toBe("");
+    expect(launched.stdout).toBe("true");
   }
   expect(names.size).toBeGreaterThan(0);
   const declarations = createStandaloneRuntimeProcessEntrypoints(import.meta.url, [...plugins]);
