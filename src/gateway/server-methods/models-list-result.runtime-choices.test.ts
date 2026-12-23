@@ -852,6 +852,9 @@ describe("cooperative models list preparation regressions", () => {
         await expect(pending).rejects.toBeInstanceOf(
           PreparedModelRuntimePublicationSupersededError,
         );
+        await expect(pending).rejects.toThrow(
+          "Model catalog changed while preparing this result. Retry the request.",
+        );
         expect(ticks).toBe(2);
         expect(observe.mock.calls.length).toBeLessThan(20);
       },

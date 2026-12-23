@@ -34,7 +34,9 @@ const CATALOG_SCAN_YIELD_BUDGET_MS = 8;
 
 function assertCatalogCurrent(current: boolean | undefined) {
   if (!current) {
-    throw new PreparedModelRuntimePublicationSupersededError("Model catalog superseded");
+    throw new PreparedModelRuntimePublicationSupersededError(
+      "Model catalog changed while preparing this result. Retry the request.",
+    );
   }
 }
 
