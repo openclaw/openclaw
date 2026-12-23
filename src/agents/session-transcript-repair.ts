@@ -16,7 +16,7 @@ import {
   createCompletedToolCallPredicateWithAdapter,
   isAllowedToolCallName,
   normalizeAllowedToolNames,
-  normalizeStoredFetchCalls,
+  normalizeStoredFetchHistory,
   replayToolResultIds,
   type ReplayToolResultUpdate,
   type ToolReplayAdapter,
@@ -119,7 +119,6 @@ export function collectFollowingToolResults(
 function sanitizeToolCallInputsWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
-  normalizeMessage: (message: Message) => Message,
   options?: ToolCallInputRepairOptions,
 ): Message[] {
   let changed = false;
@@ -135,9 +134,7 @@ function sanitizeToolCallInputsWithAdapter<Message, Block>(
     ? new Set<string>()
     : undefined;
 
-  for (const [index, original] of messages.entries()) {
-    const message = normalizeMessage(original);
-    changed ||= message !== original;
+  for (const [index, message] of messages.entries()) {
     if (!adapter.valid(message)) {
       changed = true;
       continue;
@@ -253,9 +250,8 @@ export function sanitizeToolCallInputs(
   options?: ToolCallInputRepairOptions,
 ): AgentMessage[] {
   return sanitizeToolCallInputsWithAdapter(
-    messages,
+    normalizeStoredFetchHistory(messages),
     agentMessageToolReplayAdapter,
-    normalizeStoredFetchCalls,
     options,
   );
 }

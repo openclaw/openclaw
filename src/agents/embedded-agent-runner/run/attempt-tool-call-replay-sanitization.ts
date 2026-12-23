@@ -27,7 +27,7 @@ import {
 } from "../../tool-call-id.js";
 import {
   createCompletedToolCallPredicate,
-  normalizeStoredFetchCalls,
+  normalizeStoredFetchHistory,
 } from "../../tool-call-shared.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { isRunnerToolCallBlock, type RunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
@@ -103,11 +103,7 @@ function sanitizeReplayToolCallInputs(
       ))(block),
     );
 
-  for (const [index, original] of messages.entries()) {
-    const message = normalizeStoredFetchCalls(original);
-    if (message !== original) {
-      out ??= messages.slice(0, index);
-    }
+  for (const [index, message] of messages.entries()) {
     if (!message) {
       out ??= messages.slice(0, index);
       continue;
@@ -359,7 +355,7 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
       },
     });
     const sanitized = sanitizeReplayToolCallInputs(
-      messages,
+      normalizeStoredFetchHistory(messages),
       allowedToolNames,
       allowProviderOwnedThinkingReplay,
     );

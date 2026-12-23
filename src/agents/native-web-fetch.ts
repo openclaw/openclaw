@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
+import { hasGatewayToolPolicyGate } from "./execution-authority.js";
 import { supportsModelTools } from "./model-tool-support.js";
 
 export function supportsNativeWebFetch(
@@ -15,7 +16,12 @@ export function supportsNativeWebFetch(
       }
     | undefined,
 ): boolean {
-  if (!model?.provider || model.api !== "anthropic-messages" || !supportsModelTools(model)) {
+  if (
+    !model?.provider ||
+    model.api !== "anthropic-messages" ||
+    !supportsModelTools(model) ||
+    hasGatewayToolPolicyGate("web_fetch")
+  ) {
     return false;
   }
   return (

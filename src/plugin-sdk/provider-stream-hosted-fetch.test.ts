@@ -16,6 +16,11 @@ import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.as
 import { wrapStreamFnSanitizeMalformedToolCalls } from "../agents/embedded-agent-runner/run/attempt-tool-call-replay-sanitization.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
 import { createCodexNativeWebSearchWrapper } from "../llm/providers/stream-wrappers/openai.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createAnthropicHostedWebFetchWrapper,
@@ -99,6 +104,48 @@ it("runs the wire alias through the canonical handler and hooks, and projects it
   await agent.prompt("Follow up");
   expect(request().tools).toMatchObject([{ name: "web_fetch", description: local.description }]);
   expect(request().messages[1].content).toMatchObject([{ type: "tool_use", name: "web_fetch" }]);
+});
+
+it.each([
+  { kind: "hook", name: "web_fetch", hosted: false },
+  { kind: "trusted policy", name: "web_fetch", hosted: false },
+  { kind: "hook", name: "read", hosted: true },
+])("keeps fetch local only for matching per-call policies: %j", async ({ kind, name, hosted }) => {
+  const registry = createMockPluginRegistry(
+    kind === "hook"
+      ? [{ hookName: "before_tool_call", matcher: [name], handler: () => ({ block: true }) }]
+      : [],
+  );
+  if (kind === "trusted policy") {
+    registry.trustedToolPolicies.push({
+      pluginId: "test",
+      source: "test",
+      policy: {
+        id: "veto",
+        description: "Block by URL",
+        matcher: [name],
+        evaluate: () => ({ block: true }),
+      },
+    });
+  }
+  initializeGlobalHookRunner(registry);
+  try {
+    const stream = createAnthropicHostedWebFetchWrapper(
+      createAnthropicMessagesTransportStreamFn(),
+      () => true,
+    );
+    const response = await stream(
+      model,
+      { messages: [question], tools: [local] },
+      { apiKey: "fixture", cacheRetention: "none" },
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(request().tools).toMatchObject(
+      hosted ? [alias, server] : [{ name: "web_fetch", description: local.description }],
+    );
+  } finally {
+    resetGlobalHookRunner();
+  }
 });
 
 it("does not offer either fetch tool when OpenClaw tool policy denies web_fetch", async () => {

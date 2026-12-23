@@ -23,7 +23,7 @@ import { isThinkingLikeBlock } from "./thinking-block.js";
 const TOOL_CALL_NAME_MAX_CHARS = 64;
 const TOOL_CALL_NAME_RE = /^[A-Za-z0-9_:.-]+$/;
 
-export function normalizeStoredFetchCalls(message: AgentMessage): AgentMessage {
+function normalizeStoredFetchCalls(message: AgentMessage): AgentMessage {
   if (
     message?.role !== "assistant" ||
     !isAnthropicFetchHistoryRoute(message) ||
@@ -44,6 +44,18 @@ export function normalizeStoredFetchCalls(message: AgentMessage): AgentMessage {
         ),
       }
     : message;
+}
+
+export function normalizeStoredFetchHistory(messages: AgentMessage[]): AgentMessage[] {
+  let out: AgentMessage[] | undefined;
+  for (const [index, message] of messages.entries()) {
+    const normalized = normalizeStoredFetchCalls(message);
+    if (normalized !== message) {
+      out ??= messages.slice();
+      out[index] = normalized;
+    }
+  }
+  return out ?? messages;
 }
 
 export function normalizeAllowedToolNames(allowedToolNames?: Iterable<string>): Set<string> | null {

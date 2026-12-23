@@ -24,6 +24,7 @@ import {
   type PlainTextToolCallMessageNormalization,
   type PlainTextToolCallProtectedRangeResolver,
 } from "../../packages/tool-call-repair/src/index.js";
+import { hasGatewayToolPolicyGate } from "../agents/execution-authority.js";
 import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { StreamFn } from "../agents/runtime/index.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
@@ -296,7 +297,8 @@ export function createAnthropicHostedWebFetchWrapper(
     if (
       !supportsModelTools(model) ||
       !context.tools?.some((tool) => tool.name === "web_fetch") ||
-      !shouldPatch({ model, context, options })
+      !shouldPatch({ model, context, options }) ||
+      hasGatewayToolPolicyGate("web_fetch")
     ) {
       return underlying(model, context, options);
     }

@@ -413,7 +413,7 @@ describe("sanitizeToolCallInputs allowed-name filtering", () => {
       },
       textToolResult("local", alias, "document"),
     ]);
-    const normalized = sanitizeToolCallInputs(messages, { allowedToolNames: ["web_fetch"] });
+    const normalized = sanitizeToolCallInputs(messages, { allowedToolNames: ["read"] });
     expect(sanitizeToolUseResultPairing(normalized)).toMatchObject([
       { content: [{ name: "web_fetch" }] },
       { toolName: "web_fetch" },
