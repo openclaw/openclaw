@@ -2830,11 +2830,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
+    uses: ./.github/workflows/full-release-state-watcher.yml
     with:
       mode: decision
       source_admitted: ${{ needs.resolve_target.result == 'success' }}
-      runner_label: boat
+      runner_label: ubuntu-24.04
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2844,9 +2844,6 @@ jobs:
       npm_qualification_result: ${{ needs.qualify_npm_package.result }}
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
-    secrets:
-      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
-      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
 
   diagnostic_drain:
     name: Diagnostic Drain
@@ -2861,11 +2858,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
+    uses: ./.github/workflows/full-release-state-watcher.yml
     with:
       mode: drain
       source_admitted: ${{ needs.resolve_target.result == 'success' }}
-      runner_label: boat
+      runner_label: ubuntu-24.04
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2875,9 +2872,6 @@ jobs:
       npm_qualification_result: ${{ needs.qualify_npm_package.result }}
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
-    secrets:
-      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
-      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
 
   summary:
     name: Verify full validation
