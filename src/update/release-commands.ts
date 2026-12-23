@@ -128,8 +128,7 @@ async function runReleaseCommand(
   timeoutMs: number,
   killGraceMs?: number,
 ) {
-  const childEnv = { ...env };
-  delete childEnv.OPENCLAW_LAUNCHER_IPC;
+  const childEnv = { ...env, OPENCLAW_LAUNCHER_IPC: undefined };
   const runReleaseChildCommand =
     args[0] === "plugins-on-boot"
       ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
