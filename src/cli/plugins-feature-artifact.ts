@@ -15,6 +15,10 @@ import {
   resolvePackageSetupSource,
   validatePackageExtensionEntriesForInstall,
 } from "../plugins/package-entry-resolution.js";
+import {
+  isTypeScriptPackageEntry,
+  pluginStateOperationStem,
+} from "../plugins/package-entrypoints.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { defaultRuntime } from "../runtime.js";
 import { shouldSyncSkillPath } from "../skills/loading/skill-paths.js";
@@ -139,9 +143,24 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       "openclaw.plugin.json",
       await source.readBytes("openclaw.plugin.json"),
     );
+    const sourceFamily = isTypeScriptPackageEntry(entry);
+    const operationDirectory = sourceFamily ? rootDir : path.dirname(entry);
+    const operations: Record<string, string> = {};
+    for (const file of await fs.readdir(operationDirectory, { withFileTypes: true })) {
+      const stem = pluginStateOperationStem(file.name);
+      if (!stem || isTypeScriptPackageEntry(file.name) !== sourceFamily) {
+        continue;
+      }
+      if (!file.isFile() || operations[stem]) {
+        throwExpectedCliError(
+          `Expected one regular plugin state operation module for ${stem} in ${operationDirectory}.`,
+        );
+      }
+      operations[stem] = path.join(operationDirectory, file.name);
+    }
     const files = await buildPluginBundle({
       absWorkingDir: rootDir,
-      entryPoints: { index: entry, ...(setupEntry ? { setup: setupEntry } : {}) },
+      entryPoints: { index: entry, ...operations, ...(setupEntry ? { setup: setupEntry } : {}) },
       outdir: "dist",
       splitting: true,
       platform: "node",

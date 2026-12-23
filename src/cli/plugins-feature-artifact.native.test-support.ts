@@ -141,6 +141,10 @@ void describe("plugin artifact authoring", () => {
     await fs.chmod(path.join(rootDir, "skills/demo/scripts/demo.sh"), 0o755);
     await fs.mkdir(path.join(rootDir, "skills/demo/node_modules"));
     await fs.writeFile(path.join(rootDir, "skills/demo/node_modules/local.js"), "local dependency");
+    await fs.writeFile(
+      path.join(rootDir, "dist/board-operation-api.js"),
+      'export const read = () => "ready";',
+    );
     const jsonOutput: unknown[] = [];
     defaultRuntime.writeJson = (value) => jsonOutput.push(value);
     const archive = path.join(await fs.realpath(rootDir), "draft-review.tgz");
@@ -163,6 +167,10 @@ void describe("plugin artifact authoring", () => {
     await fs.mkdir(extracted);
     await extract({ file: archive, cwd: extracted, strict: true });
     const packageRoot = path.join(extracted, "package");
+    const board = await import(
+      pathToFileURL(path.join(packageRoot, "dist/board-operation-api.js")).href
+    );
+    assert.equal(board.read(), "ready");
     const metadata = JSON.parse(await fs.readFile(path.join(packageRoot, "package.json"), "utf8"));
     assert.equal(metadata.dependencies, undefined);
     assert.equal(metadata.scripts, undefined);

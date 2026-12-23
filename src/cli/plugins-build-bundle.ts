@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse } from "acorn";
 import type { BuildOptions, BuildResult, PluginBuild } from "esbuild";
+import { pluginStateOperationStem } from "../plugins/package-entrypoints.js";
 import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { createSolidControlUiBuildPlugin } from "./plugins-build-solid.js";
 
@@ -151,8 +152,9 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   for (const file of result.outputFiles) {
     if (
       file.path.endsWith(".js") &&
-      hasUnbundledDynamicImport(
+      hasUnbundledReference(
         parse(file.text, { ecmaVersion: "latest", sourceType: "module" }),
+        backend,
         (specifier) =>
           (backend && isPluginBundleHostImport(specifier)) ||
           ((specifier.startsWith("./") || specifier.startsWith("../")) &&
@@ -167,8 +169,9 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   return result.outputFiles.toSorted((left, right) => left.path.localeCompare(right.path));
 }
 
-function hasUnbundledDynamicImport(
+function hasUnbundledReference(
   node: unknown,
+  backend: boolean,
   isBundled: (specifier: string) => boolean,
 ): boolean {
   const pending: unknown[] = [node];
@@ -176,6 +179,23 @@ function hasUnbundledDynamicImport(
     const current = pending.pop();
     if (!isRecord(current)) {
       continue;
+    }
+    if (
+      backend &&
+      current.type === "Property" &&
+      isRecord(current.key) &&
+      ((!current.computed && current.key.name === "moduleName") ||
+        current.key.value === "moduleName") &&
+      isRecord(current.value) &&
+      typeof current.value.value === "string"
+    ) {
+      const name = current.value.value;
+      const stem = pluginStateOperationStem(name);
+      if (stem && !isBundled(`./${stem}.js`)) {
+        throwExpectedCliError(
+          `Missing plugin state operation module ${name}. Build it beside the backend entry before packing.`,
+        );
+      }
     }
     if (current.type === "ImportExpression") {
       const source = current.source;

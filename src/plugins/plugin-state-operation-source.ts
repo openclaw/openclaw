@@ -7,6 +7,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import {
   isTypeScriptPackageEntry,
+  pluginStateOperationStem,
   PUBLIC_SURFACE_SOURCE_EXTENSIONS,
 } from "./package-entrypoints.js";
 import { relativePluginPathInsideRootSync } from "./path-safety.js";
@@ -53,8 +54,8 @@ export function bindPluginStateOperationModuleSource(params: {
       if (existing) {
         return existing;
       }
-      const match = /^([a-z0-9][a-z0-9.-]*-operation-api)\.[cm]?[jt]s$/u.exec(moduleName);
-      if (!match) {
+      const stem = pluginStateOperationStem(moduleName);
+      if (!stem) {
         throw new Error("Plugin state operations require a top-level operation-api filename");
       }
       const requestedExtension = path.extname(moduleName);
@@ -65,7 +66,7 @@ export function bindPluginStateOperationModuleSource(params: {
         ...extensions.filter((extension) => extension !== requestedExtension),
       ];
       for (const extension of candidates) {
-        const selected = path.join(familyDirectory, `${match[1]}${extension}`);
+        const selected = path.join(familyDirectory, `${stem}${extension}`);
         if (!artifact.hasSource(selected)) {
           continue;
         }
