@@ -10,6 +10,8 @@ export const PUBLIC_SURFACE_SOURCE_EXTENSIONS = [
   ".cjs",
 ] as const;
 
+export const PACKED_TYPESCRIPT_ENTRY_SUFFIX = ".openclaw-packed-ts";
+
 export function resolveOperationDirectory({
   rootDir,
   source,

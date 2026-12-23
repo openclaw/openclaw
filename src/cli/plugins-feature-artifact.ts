@@ -17,6 +17,7 @@ import {
 } from "../plugins/package-entry-resolution.js";
 import {
   isTypeScriptPackageEntry,
+  PACKED_TYPESCRIPT_ENTRY_SUFFIX,
   pluginStateOperationFiles,
   pluginStateOperationStem,
   resolveOperationDirectory,
@@ -122,20 +123,24 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       runtimeSetupEntry: _runtimeSetup,
       ...openclaw
     } = packageManifest.openclaw;
-    const entryPoints: Record<string, string> = { index: entry };
+    const entryPoints: Record<string, string> = {};
     const operationRoot = (file: string) => resolveOperationDirectory({ rootDir, source: file });
     const separateSetup =
       setupEntry &&
       (operationRoot(setupEntry) !== operationRoot(entry) ||
         isTypeScriptPackageEntry(setupEntry) !== isTypeScriptPackageEntry(entry));
-    const setupKey = separateSetup ? "setup/setup" : "setup";
-    if (setupEntry) {
+    const entryKey = (key: string, file: string) =>
+      isTypeScriptPackageEntry(file) ? `${key}${PACKED_TYPESCRIPT_ENTRY_SUFFIX}` : key;
+    const indexKey = entryKey("index", entry);
+    entryPoints[indexKey] = entry;
+    const setupKey = setupEntry && entryKey(separateSetup ? "setup/setup" : "setup", setupEntry);
+    if (setupKey && setupEntry) {
       entryPoints[setupKey] = setupEntry;
     }
     const groups = new Map<string, Record<string, string>>();
     const commonJsScopes = new Set<string>();
     for (const [key, file] of Object.entries(entryPoints)) {
-      if (key === "setup") {
+      if (key === setupKey && !separateSetup) {
         continue;
       }
       const directory = operationRoot(file);
@@ -143,7 +148,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       const operations = pluginStateOperationFiles(file, entries);
       const outputDirectory = path.posix.dirname(key);
       if (
-        operations.some(({ name }) => name.endsWith(".js")) &&
+        operations.some(({ name }) => /\.[jt]s$/u.test(name)) &&
         (await readPackageScope(source, path.relative(rootDir, directory) || ".")).type !== "module"
       ) {
         commonJsScopes.add(outputDirectory);
@@ -166,15 +171,15 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     }
     const backendExtension = commonJsScopes.size ? ".mjs" : ".js";
     groups.set(backendExtension, { ...entryPoints, ...groups.get(backendExtension) });
-    if (commonJsScopes.size) {
-      for (const directory of new Set(
-        Object.keys(entryPoints).map((key) => path.posix.dirname(key)),
-      )) {
-        const type = commonJsScopes.has(directory) ? "commonjs" : "module";
-        const scope = path.join("dist", directory);
-        await destination.mkdir(scope);
-        await destination.create(path.join(scope, "package.json"), JSON.stringify({ type }));
-      }
+    const scopes = new Set(commonJsScopes);
+    if (commonJsScopes.has(".") && groups.has(".js")) {
+      scopes.add("setup");
+    }
+    for (const directory of scopes) {
+      const type = commonJsScopes.has(directory) ? "commonjs" : "module";
+      const scope = path.join("dist", directory);
+      await destination.mkdir(scope);
+      await destination.create(path.join(scope, "package.json"), JSON.stringify({ type }));
     }
     const packedPackage = {
       name: packageManifest.name,
@@ -190,8 +195,8 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         : {}),
       openclaw: {
         ...openclaw,
-        extensions: [`./dist/index${backendExtension}`],
-        ...(setupEntry ? { setupEntry: `./dist/${setupKey}${backendExtension}` } : {}),
+        extensions: [`./dist/${indexKey}${backendExtension}`],
+        ...(setupKey ? { setupEntry: `./dist/${setupKey}${backendExtension}` } : {}),
       },
     };
     await destination.create("package.json", `${JSON.stringify(packedPackage, null, 2)}\n`);
@@ -208,6 +213,9 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         entryPoints: group,
         outdir: "dist",
         outExtension: { ".js": extension },
+        ...(format === ".js" && commonJsScopes.has(".")
+          ? { chunkNames: "setup/[name]-[hash]" }
+          : {}),
         splitting: !commonJs,
         format: commonJs ? "cjs" : "esm",
         platform: "node",
@@ -321,6 +329,9 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     }
     if (skillRoots.size > 0) {
       for (const file of files) {
+        if (!file.path.endsWith(".js")) {
+          continue;
+        }
         const directory = path.dirname(path.relative(rootDir, file.path));
         const expected = commonJsScopes.has(path.relative("dist", directory) || ".")
           ? "commonjs"
