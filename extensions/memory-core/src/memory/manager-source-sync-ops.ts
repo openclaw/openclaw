@@ -279,7 +279,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
       const activeCorpusPaths = new Set(
         corpusEntries
-          .filter((entry) => entry.artifactKind === "active-session")
+          .filter((entry) => entry.transcriptSource === "sqlite")
           .map((entry) => this.sessionPathForCorpusEntry(entry)),
       );
       const staleLivePaths = Array.from(targetArchiveFiles)
