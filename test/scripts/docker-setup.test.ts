@@ -723,9 +723,22 @@ describe("scripts/docker/setup.sh", () => {
     expect(gatewayStart).toBeGreaterThanOrEqual(0);
     expect(healthWait).toBeGreaterThan(gatewayStart);
     expect(firstRuntimeWrite).toBeGreaterThan(healthWait);
+    const composeHint = `docker compose -f ${path("docker-compose.yml")}`;
+    expect(result.stdout).toContain(
+      [
+        `Config: ${path("config")}`,
+        `Workspace: ${path("openclaw")}`,
+        "Token: stored in Docker environment/config (not printed).",
+        "",
+        "Commands:",
+        `  ${composeHint} logs -f openclaw-gateway`,
+        `  ${composeHint} exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token "$OPENCLAW_GATEWAY_TOKEN"'`,
+      ].join("\n"),
+    );
     if (health === "unhealthy") {
       expect(result.stdout).not.toContain("Gateway running");
       expect(result.stderr).toContain("Gateway did not report healthy within 180s");
+      expect(result.stderr.match(/WARNING: Gateway did not report healthy/gu)).toHaveLength(1);
       expect(result.stderr.trimEnd()).toMatch(/logs openclaw-gateway$/u);
     } else {
       expect(result.stdout).toContain("Gateway running with host port mapping.");
