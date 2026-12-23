@@ -610,9 +610,6 @@ export async function runAcpHarnessAttempt(params: {
       return joinedText();
     }
     const joined = joinedText().trimEnd();
-    if (AGY_QUOTA_ERROR_ID.test(joined.trimStart())) {
-      return "";
-    }
     const notice = AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
@@ -1852,7 +1849,8 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
-            if (!segmentMayBeSilent) {
+            const quotaPending = antigravity && AGY_QUOTA_ERROR_ID.test(joinedText().trim());
+            if (!segmentMayBeSilent && !quotaPending) {
               await publishText(visibleText());
             }
           }
