@@ -25,11 +25,15 @@ import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { model, providerConfig } from "../model-catalog-fixtures.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../model-profile-thinking.test-support.js";
 import {
   buildThinkingCatalog,
   resolveThinkingSelectionCore,
 } from "../model-thinking-default-core.js";
+import { resolveThinkingDefault } from "../model-thinking-default.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -41,7 +45,7 @@ import {
   createBundledStaticCatalogModelResolver,
   resolveManifestModelCatalogProviderAliasMetadata,
 } from "./model.static-catalog.js";
-import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
 const k3Profiles = [
@@ -192,16 +196,37 @@ it.each(requiredProfiles)("preserves $modelId omission and session intent", asyn
       policy.mockImplementation(({ context }) =>
         available ? owner.resolveThinkingProfile?.(context) : undefined,
       );
-      const initial = resolveInitialThinkLevel(startup);
-      expect(initial).toBe(available ? "off" : "medium");
+      const rawDefault = resolveThinkingDefault({
+        cfg: {},
+        provider: route.provider,
+        model: route.modelId,
+        catalog: [{ provider: route.provider, id: route.modelId, reasoning: normalized.reasoning }],
+      });
+      expect(rawDefault).toBe(available ? "off" : "medium");
+      const initial = resolveAttemptThinkLevel(prepareThinkingAttemptFixture(startup));
+      expect(initial).toBe(required);
       for (const preparedModelProfile of [automatic, alternate, masked]) {
-        expect(resolveInitialThinkLevel({ ...startup, preparedModelProfile })).toBe(initial);
+        expect(
+          resolveAttemptThinkLevel(
+            prepareThinkingAttemptFixture({ ...startup, preparedModelProfile }),
+          ),
+        ).toBe(initial);
       }
-      expect(resolveInitialThinkLevel({ ...startup, preparedModelProfile: named })).toBe(required);
       expect(
-        resolveInitialThinkLevel({ ...startup, preparedModelProfile: named, requested: "off" }),
-      ).toBe("off");
-      expect(resolveSupportedThinkingLevel({ ...catalog, level: initial })).toBe(required);
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...startup, preparedModelProfile: named }),
+        ),
+      ).toBe(required);
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            ...startup,
+            preparedModelProfile: named,
+            requested: "off",
+          }),
+        ),
+      ).toBe(required);
+      expect(resolveSupportedThinkingLevel({ ...catalog, level: rawDefault })).toBe(required);
     }
   }
 
@@ -238,11 +263,13 @@ it.each(requiredProfiles)("preserves $modelId omission and session intent", asyn
       supported: requestedLevel === required,
       ...(level === undefined ? { requestedProfileDefault: true } : {}),
     });
-    const initial = resolveInitialThinkLevel({
-      ...startup,
-      preparedModelProfile,
-      requested: selected.level,
-    });
+    const initial = resolveAttemptThinkLevel(
+      prepareThinkingAttemptFixture({
+        ...startup,
+        preparedModelProfile,
+        admittedLevel: selected.level,
+      }),
+    );
     expect(initial).toBe(required);
     const admitted = resolveSupportedThinkingLevel({
       ...catalog,
