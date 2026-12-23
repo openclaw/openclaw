@@ -244,6 +244,7 @@ async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Pr
       !worker ||
       worker.state !== "activated" ||
       registration.installing ||
+      registration.waiting ||
       navigator.serviceWorker.controller !== worker
     ) {
       return false;
@@ -262,6 +263,7 @@ async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Pr
         navigator.serviceWorker.controller === worker &&
         worker.state === "activated" &&
         !registration.installing &&
+        !registration.waiting &&
         message?.type === "sw-updated" &&
         message.version === buildId
       );
