@@ -661,7 +661,7 @@ async function resumeRestartStore(
       sessionKey: string,
       snapshotEntry: InternalSessionEntry,
       { assertCurrent: assertRecoveryCurrent, ownsInput }: RestartCompletionCustody,
-    ) => {
+    ): Promise<"authority-unavailable" | void> => {
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
       let requesterSignal: AbortSignal | undefined;
