@@ -109,6 +109,7 @@ export function isRecoveryDestinationReplaced(
 export function collectRecoveryInventory(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
+  scope?: "manifests" | "all";
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
   updateReceipts?: boolean;
@@ -436,7 +437,7 @@ export function collectRecoveryInventory(params: {
       refs.filter((ref) => ref.trusted).map((ref) => path.dirname(ref.target.sqlitePath)),
     ),
   ]);
-  for (const directory of recoveryDirectories) {
+  for (const directory of params.scope === "manifests" ? [] : recoveryDirectories) {
     if (
       !isPathInside(root, directory) ||
       !statMigrationPath(directory)?.isDirectory() ||
@@ -478,7 +479,7 @@ export function collectRecoveryInventory(params: {
       }
     }
   }
-  for (const directory of archiveDirs) {
+  for (const directory of params.scope === "manifests" ? [] : archiveDirs) {
     if (!statMigrationPath(directory)?.isDirectory() || hasSymbolicLinkInDirectoryPath(directory)) {
       continue;
     }

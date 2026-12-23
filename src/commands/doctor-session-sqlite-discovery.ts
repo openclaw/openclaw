@@ -80,7 +80,7 @@ export function collectHistoricalArchiveSources(params: {
   env: NodeJS.ProcessEnv;
 }) {
   const result: HistoricalArchiveSources = new Map();
-  const inventory = collectRecoveryInventory(params);
+  const inventory = collectRecoveryInventory({ ...params, scope: "manifests" });
   const claims = new Map<string, RecoveryArtifactReference[][]>();
   const completedArchives = new Map<SessionSqliteMigrationTargetManifest, Set<string>>();
   for (const refs of inventory.references.values()) {
