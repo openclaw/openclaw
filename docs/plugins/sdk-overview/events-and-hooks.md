@@ -8,8 +8,8 @@ read_when:
   - You are projecting Gateway cron state into an external scheduler
 ---
 
-The typed lifecycle hook registrars and the decision semantics core applies to
-each hook result. Part of the [Plugin SDK overview](/plugins/sdk-overview).
+How to subscribe to lifecycle hooks, and how core applies each hook result. Part
+of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Events and lifecycle
 
@@ -23,11 +23,21 @@ semantics.
 
 ## Published session cards
 
-Install and enable a card plugin to give published sessions a video preview. Without usable media the Gateway serves its existing image card. The plugin receives only the public title, agent ID and an opaque publication ID. OpenClaw owns share authorization and serves the poster, player and video from the same HTTPS origin.
+A card plugin gives published sessions a video preview. Without usable media, the Gateway serves its image card. The plugin receives only the public title, agent ID, and an opaque publication ID. OpenClaw handles share authorization and serves the poster, player, and video from the same HTTPS origin.
 
-Register `public_session_published` to assign a design and start rendering its public title when a new publication commits. The event contains `{ publicationId, title }`. Assign the design idempotently by publication ID and return promptly. Register `public_session_card_media` to return already-prepared bytes for that publication or return nothing for agents your plugin does not handle. Both hooks receive `{ agentId }` as context. The media event contains `{ publicationId, title, revision? }`.
+| Hook                        | Event                                 | What to do                                                                                                                                         |
+| --------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `public_session_published`  | `{ publicationId, title }`            | Start rendering the title and return promptly. The hook can repeat for the same publication ID.                                                    |
+| `public_session_card_media` | `{ publicationId, title, revision? }` | Return already-prepared media, or nothing for agents your plugin does not handle. For a requested revision, return exactly those bytes or nothing. |
 
-Return `{ video, poster, width, height, revision }`, optionally with a human-readable `title` and X handle `site`. Supply H.264 MP4 (up to 4 MiB) and PNG (up to 2 MiB) as `Uint8Array`. Both use the declared dimensions, at most 4096 pixels per side. Set `revision` to the lowercase SHA-256 hash of the MP4. For a requested revision return exactly those bytes or nothing. The first plugin result wins in priority order. Prepare custom titles in the background and return a ready generic clip with `pending: true` while they render. Readers can then refresh the preview without waiting for encoding.
+Both hooks receive `{ agentId }` as context. The first plugin result wins, in priority order.
+
+Return `{ video, poster, width, height, revision }`, optionally with a `title` and X handle `site`:
+
+- `video` is H.264 MP4 (up to 4 MiB) and `poster` is PNG (up to 2 MiB), both as `Uint8Array`.
+- Both use the declared dimensions, at most 4096 pixels per side.
+- `revision` is the lowercase SHA-256 hash of the MP4.
+- While a custom title renders, return a ready generic clip with `pending: true`.
 
 ## Hook decision semantics
 
@@ -37,33 +47,30 @@ chain; `[]` disables model fallback. The first defined value for each field wins
 descending priority order, with registration order breaking ties. See
 [Local model routing](/plugins/hooks/prompt-and-session#restrict-a-run-to-local-models).
 
-`before_install` is a plugin-runtime lifecycle hook, not the operator install
-policy surface. Use `security.installPolicy` when an allow/warn/block decision must
-cover CLI and Gateway-backed install or update paths.
+`before_install` runs only in the plugin runtime. For an allow, warn, or block
+decision that covers CLI and Gateway installs and updates, use
+`security.installPolicy`.
 
-- `before_tool_call`: returning `{ block: true }` is terminal. Once any handler sets it, lower-priority handlers are skipped.
-- `before_tool_call`: returning `{ block: false }` is treated as no decision (same as omitting `block`), not as an override.
-- `before_install`: returning `{ block: true }` is terminal. Once any handler sets it, lower-priority handlers are skipped.
-- `before_install`: returning `{ block: false }` is treated as no decision (same as omitting `block`), not as an override.
-- `reply_dispatch`: returning `{ handled: true, ... }` is terminal. Once any handler claims dispatch, lower-priority handlers and the default model dispatch path are skipped.
-- `message_sending`: returning `{ cancel: true }` is terminal. Once any handler sets it, lower-priority handlers are skipped.
-- `message_sending`: returning `{ cancel: false }` is treated as no decision (same as omitting `cancel`), not as an override.
-- `message_received`: use the typed `threadId` field when you need inbound thread/topic routing. Keep `metadata` for channel-specific extras.
-- `message_sending`: use typed `replyToId` / `threadId` routing fields before falling back to channel-specific `metadata`.
-- `gateway_start`: use `ctx.config`, `ctx.workspaceDir`, and `ctx.getCron?.()` for gateway-owned startup state instead of relying on internal `gateway:startup` hooks. Cron may still be loading at this point.
-- `cron_reconciled`: rebuild a full external cron projection after startup or scheduler reload. It includes `reason` and the effective `enabled` state, including `enabled: false`, while `ctx.getCron?.()` returns the exact reconciled scheduler. Pass `ctx.abortSignal` into durable projection work; it aborts when that scheduler snapshot is superseded or the Gateway closes.
-- `cron_changed`: observe gateway-owned cron lifecycle changes. `scheduled` and `removed` events are post-commit reconciliation hints, not an ordered delta log. A scheduled event's `event.nextRunAtMs` is absent when the job has no next wake; a removed event still carries the deleted job snapshot.
+These results are final: lower-priority handlers do not run. Returning `false`
+counts as no decision, not as an override.
 
-External wake schedulers should debounce or coalesce `cron_changed` events,
-then reread the full durable view from the scheduler last captured by
-`cron_reconciled`. Do not adopt the scheduler from a `cron_changed` context: a
-detached hint from an older scheduler can overlap a later reload.
+| Hook               | Final result                                                      |
+| ------------------ | ----------------------------------------------------------------- |
+| `before_tool_call` | `{ block: true }`                                                 |
+| `before_install`   | `{ block: true }`                                                 |
+| `message_sending`  | `{ cancel: true }`                                                |
+| `reply_dispatch`   | `{ handled: true, ... }`, which also skips default model dispatch |
 
-Use `cron_reconciled` as the full-snapshot trigger for durable state loaded at
-Gateway startup or scheduler replacement. It is not replayed for a plugin-only
-hot reload. Observation handlers run in parallel, and fire-and-forget
-dispatches can overlap, so consumers must not depend on event completion order.
-Keep OpenClaw as the source of truth for due checks and execution.
+- `message_received`: use the typed `threadId` field for thread or topic routing. Keep `metadata` for channel-specific extras.
+- `message_sending`: use the typed `replyToId` and `threadId` fields before channel-specific `metadata`.
+- `gateway_start`: use `ctx.config`, `ctx.workspaceDir`, and `ctx.getCron?.()` for startup state. Cron may still be loading.
+- `cron_reconciled`: rebuild your full external cron projection after startup or a scheduler reload. It includes `reason` and `enabled` (which can be `false`), and `ctx.getCron?.()` returns the current scheduler. Pass `ctx.abortSignal` to your work. A plugin-only hot reload does not repeat this event.
+- `cron_changed`: a job changed. Treat `scheduled` and `removed` as hints to read again, not as an ordered log. `event.nextRunAtMs` is absent when the job has no next wake, and a removed event still carries the deleted job.
 
-For a single-flight adapter with durable replacement, retry/backoff, and clean
-shutdown, see [Safe external cron projection](/plugins/hooks/lifecycle#safe-external-cron-projection).
+For an external wake scheduler, debounce `cron_changed`, then reread everything from
+the scheduler you captured in `cron_reconciled`, not from the `cron_changed`
+context. Handlers can overlap and finish in any order. Let OpenClaw decide what is
+due and run it.
+
+For a complete adapter with retry and shutdown, see
+[Safe external cron projection](/plugins/hooks/lifecycle#safe-external-cron-projection).

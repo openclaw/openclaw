@@ -24,6 +24,7 @@ import {
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -189,6 +190,13 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         workspaceDir,
         providers: [provider],
         modelCandidates: modelCandidatesFromConfig(cfg, scope.agentId),
+        onSetupKeyRecovered: () =>
+          broadcastChatMetadataChanged(context, {
+            agentId: scope.agentId,
+            authChanged: true,
+            modelCatalogChanged: true,
+            commandsChanged: false,
+          }),
         options: {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),

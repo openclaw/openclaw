@@ -44,8 +44,8 @@ the `show_widget` tool for visualizations.
 New OpenAI models can require a newer Codex than your OpenClaw release bundles.
 GPT-6.3 Astra needs Codex `0.177.0` or newer; see
 [Newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex).
-With a ChatGPT/Codex login, select the **Codex** runtime for your session.
-Installing Codex alone does not fix automatic routing or grant model access.
+If you sign in with ChatGPT, also select the **Codex** runtime for your session.
+Installing Codex does not change the runtime or grant model access.
 
 The signed-in Codex account controls app availability and workspace
 restrictions. See
@@ -107,12 +107,10 @@ with `marketplaceName: "company-tools"` and `pluginName: "security-review"`.
 
 Codex discovers repository marketplaces from `.agents/plugins/marketplace.json`
 in the conversation workspace. Other marketplaces depend on the signed-in Codex
-account and administrator policy. OpenClaw does not bypass Codex source,
-workspace, account, or connector-authentication requirements.
+account and administrator policy.
 
-Install these plugins in Codex first, then rerun the OpenClaw install command:
-remote plugins that require a Codex installation interstitial, or that do not
-report whether one is required.
+Some remote plugins show a confirmation screen in Codex during installation.
+Install those in Codex first, then rerun the OpenClaw install command.
 
 ### Connect hosted apps
 
@@ -120,7 +118,7 @@ Installing a plugin does not confirm its hosted app connections. When apps still
 need sign-in, OpenClaw shows up to five **Open &lt;app&gt; in ChatGPT** links.
 Sign in with the same ChatGPT account and workspace used by the Codex harness. If
 the browser shows a directory instead of the app, or there is no link, run
-`/apps` in Codex CLI and select the app there. Native MCP server setup is separate.
+`/apps` in Codex CLI and select the app there.
 
 An app can also request sign-in when you first use one of its tools. In the
 Control UI, choose **Open link**, complete the browser step, then select **I've
@@ -137,33 +135,24 @@ disable a plugin.
 
 ## Scheduled automations
 
-When an authenticated owner creates an automation from a Codex turn, OpenClaw
-captures the app IDs and approval limits callable on that thread, bound to the
-creator's Codex profile and account. Scheduled runs use the intersection of that
-capture and current policy and availability. They never gain new app IDs or a
-broader destructive, open-world, or approval limit.
+When an authenticated owner creates an automation from a Codex turn, the job
+records the app IDs and approval limits that were available. Scheduled runs use
+the narrower of those limits and your current policy. They never gain new apps or
+broader limits.
 
 - **Unattended calls:** an action must be allowed without a prompt both when the
-  job was created and when it runs. An action that still needs approval or
-  elicitation is declined. A native `enabled: true` cannot override a captured or
-  current destructive/open-world restriction.
-- **Approval modes:** `"prompt"` wins if either side requires it. `"approve"`
-  defers to the other side. `"auto"` combined with `"writes"` becomes `"prompt"`.
+  job was created and when it runs. An action that needs approval is declined.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
-  unavailable inventory stops app execution and reports how to restore access.
-  Model fallbacks cannot move this authority to another runtime or account.
-- **`toolsAllow`:** a finite list must match the creator's captured tools. If an
+  unavailable inventory stops app actions and reports how to restore access.
+- **`toolsAllow`:** a finite list must match the creator's available tools. If an
   app tool name cannot be carried, the create or edit is rejected and names the
   entry. Remove the entry only if the job works without that tool.
-- **Edits:** ordinary edits keep captured authority. The original owner can
-  capture a new app limit by replacing `toolsAllow` from a fresh authenticated
-  turn with the same session and account; without a fresh capture, that update
-  fails and asks you to recreate the automation. A manager who replaces another
-  owner's tool cap clears the captured authority, and the next run reports that
-  app access requires reauthorization.
-- **Older jobs:** jobs created before authority capture keep non-app work but
-  cannot use Codex apps. Recreate or reauthorize a job that needs app access from
-  a fresh authenticated owner turn.
+- **Edits:** to change a job's app limit, the original owner replaces `toolsAllow`
+  from a new authenticated turn with the same session and account. If that fails,
+  recreate the automation. If a manager replaces another owner's tool list, the
+  next run reports that app access requires reauthorization.
+- **Jobs without recorded app access:** they run without Codex apps. Recreate or
+  reauthorize the job from a new authenticated owner turn.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 
@@ -185,17 +174,13 @@ it searches the same catalogs and can suggest an install command.
 
 **Status** shows bundle installation, marketplace restrictions, Codex enablement,
 and OpenClaw app access separately, plus the `enabled` and `callable` flags Codex
-returns from `app/installed`. It does not infer a connection state or check skills
-and native MCP servers. A ChatGPT app link can appear while OpenClaw app access is
-disabled; opening it does not enable that access. ChatGPT workspace identity shows
-as unknown when Codex does not report it. **Check status** inspects without
-refreshing.
+reports. It does not check skills and native MCP servers. A ChatGPT app link can
+appear while OpenClaw app access is disabled; opening it does not enable that
+access. **Check status** inspects without refreshing.
 
-**Refresh** needs hosted-app support in the selected Codex account/runtime. It
-does not install, enable, or authenticate anything, refresh marketplace catalogs,
-reload native MCP servers, or change other conversations. A completed refresh does
-not prove a live tool call will succeed. The **Refresh hosted apps** button runs
-the same command.
+**Refresh** only rereads hosted app inventory. It does not install, enable, or
+authenticate anything, or refresh marketplace catalogs. The **Refresh hosted apps**
+button runs the same command.
 
 OpenClaw app-access changes take effect on the next message. If a plugin reports
 `auth_required`, authorize the app in Codex before starting a new conversation.
@@ -240,27 +225,18 @@ Migration checks the source Codex account before it plans app-backed plugins:
 
 ## App inventory and ownership
 
-OpenClaw caches plugin metadata and app inventory in memory for up to one hour.
-Restarting the gateway drops the cache. Installing a plugin or running
-`/codex plugins refresh` refreshes it immediately. When an app is missing or
-inaccessible, OpenClaw retries at most once per minute.
+Plugin and app inventory can be up to one hour old. Installing a plugin, running
+`/codex plugins refresh`, or restarting the gateway refreshes it immediately.
 
-A plugin app is exposed only when OpenClaw can map it to the configured plugin by
-exact app id, known MCP server name, or unique stable metadata. Apps matched only
-by display name stay hidden.
+Apps that match the configured plugin only by display name stay hidden.
 
-If an enabled plugin is not installed, OpenClaw searches for it by name and skips
-it unless exactly one match exists in the configured marketplace. Plugins from
-`workspace-directory` must already be installed. Missing plugins and marketplaces
-stay in your saved settings, log an error, and are checked again on the next
-inventory refresh; healthy plugins continue.
+If an enabled plugin is not installed, OpenClaw looks for it in the configured
+marketplace and skips it unless exactly one match exists. Plugins from
+`workspace-directory` must already be installed. Missing plugins stay in your
+settings and log an error; other plugins continue.
 
-Inventory, authentication, or transport failures never admit app tools. Ordinary
-turns continue with native apps disabled. Scheduled runs stop if their app policy
-cannot be revalidated in time.
-
-Use `/new` or `/reset` if a newly installed plugin does not appear in an existing
-conversation.
+If inventory or authentication fails, ordinary turns continue with native apps
+disabled, and scheduled runs stop.
 
 ## Connected account apps
 
@@ -291,9 +267,8 @@ that Codex confirms are enabled and callable. It does not install, authenticate,
 or enable apps. Existing threads keep their app set; use `/new`, `/reset`, or a
 gateway restart to pick up connected or revoked apps.
 
-An explicitly disabled plugin overrides account-wide access to its apps. If its
-app ownership cannot be established, or the inventory fails, account-wide access
-is blocked. Account apps inherit the global
+An explicitly disabled plugin overrides account-wide access to its apps. If
+OpenClaw cannot tell which apps the plugin owns, account-wide access is blocked. Account apps inherit the global
 `codexPlugins.allow_destructive_actions` value. A per-plugin policy overrides it
 for overlapping apps.
 
@@ -314,9 +289,8 @@ continues with the remaining tools.
 
 For an interactive Codex turn:
 
-1. **Admission:** OpenClaw selects the plugin and app identities allowed on the
-   thread.
-2. **Thread configuration:** OpenClaw overlays its app policy on the app-server's
+1. **Admission:** OpenClaw selects the plugins and apps allowed on the thread.
+2. **Thread configuration:** OpenClaw adds its app policy to the app-server's
    native configuration. Codex administrative requirements still apply.
 3. **Tool enablement:** Codex decides whether the tool is callable. Approving a
    prompt cannot enable a disabled tool.
@@ -414,8 +388,8 @@ same app, one read-only restriction is enough. Separate MCP servers use their ow
 `mcp_servers` configuration.
 
 Apps outside the admitted policy stay disabled even if native Codex settings
-enable them. Active legacy managed app settings prevent app admission; move them
-to a supported user or project configuration layer.
+enable them. Legacy managed app settings in Codex block all app access; move them
+to a user or project configuration file.
 
 ### Approval examples
 
@@ -451,21 +425,19 @@ ran or why no prompt appeared.
 | `plugin_detail_unavailable`                       | OpenClaw could not read the plugin's ownership details. Its apps stay hidden. | Inspect the app-server's `plugin/installed` and `plugin/read` responses for the exact marketplace and plugin identity. |
 | `plugin_disabled`                                 | The plugin is installed but disabled in Codex.                                | Enable it in Codex, or have the owner install and authorize it again.                                                  |
 | `plugin_activation_failed`                        | Plugin activation did not complete.                                           | Use the attached diagnostic to check marketplace, auth, refresh, or workspace readiness.                               |
-| `app_inventory_missing`, `app_inventory_stale`    | App readiness came from an empty or stale cache.                              | Wait for the automatic refresh. Plugin apps stay excluded until then.                                                  |
+| `app_inventory_missing`, `app_inventory_stale`    | App inventory is empty or out of date.                                        | Wait for the automatic refresh. Plugin apps stay excluded until then.                                                  |
 | `app_ownership_ambiguous`                         | Inventory matched the app only by display name.                               | The app stays hidden until a later refresh proves ownership.                                                           |
 
-**Workspace plugin is installed but not visible:** confirm `plugin/installed`
-reports the exact configured ID as installed and enabled, `app/installed` returns
-every owned app for the same account, and `app/read` returns its metadata. Repair
-revoked auth, disabled plugins, or workspace restrictions in Codex. Then run
-`/codex plugins refresh`, followed by `/new` or `/reset`.
+**Workspace plugin is installed but not visible:** run `/codex plugins status` for
+the exact identity. Repair revoked auth, disabled plugins, or workspace
+restrictions in Codex. Then run `/codex plugins refresh`, followed by `/new` or
+`/reset`.
 
 **Config changed but the agent cannot see the plugin:** run
 `/codex plugins list` to confirm the configured state, then `/new` or `/reset`.
 
 **Destructive action is declined:** check the global and per-plugin
-`allow_destructive_actions` values. Unsafe schemas and ambiguous plugin identity
-are always rejected.
+`allow_destructive_actions` values.
 
 ## Related
 

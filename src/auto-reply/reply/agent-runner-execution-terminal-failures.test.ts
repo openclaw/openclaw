@@ -7,6 +7,7 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
 import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
 } from "../../agents/reply-completion.js";
@@ -152,6 +153,59 @@ it.each([
     ]);
   },
 );
+
+it.each([
+  ["internal_system", "session_state", false, "", true],
+  ["internal_system", "session_state", true, GENERIC_RUN_FAILURE_TEXT, undefined],
+  ["inter_session", "subagent_settle", false, "", undefined],
+] as const)(
+  "reports an optional %s %s failure (delivered: %s)",
+  async (kind, sourceTool, delivered, text, suppressed) => {
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("Backend unavailable"));
+    const { runId, outcome } = await runRawTurn({
+      followupRun: createFollowupRun({
+        inputProvenance: { kind, sourceTool },
+        terminalReplyExpectation: "optional",
+      }),
+      resolveVisibleReplyDelivery: async () => delivered,
+    });
+    expect(outcome).toMatchObject({ kind: "rejected", payload: { text, isError: true } });
+    const terminals = terminalEvents(runId);
+    expect(terminals).toMatchObject([{ data: { phase: "error" } }]);
+    expect(terminals[0]?.data.suppressErrorNotice).toBe(suppressed);
+  },
+);
+
+it("keeps the unfinished-work warning when a tool-free summary follows a length stop", async () => {
+  const notice = CUT_OFF_SUMMARY_NOTICE_TEXT;
+  const summary = "The first file was saved.";
+  state.runWithModelFallbackMock.mockResolvedValueOnce({
+    result: {
+      payloads: [{ text: summary }, { text: notice }],
+      meta: {
+        stopReason: "length",
+        error: { kind: "incomplete_turn", message: notice, fallbackSafe: false },
+        terminalReply: { disposition: "visible", text: summary },
+      },
+    },
+    provider: "openai",
+    model: "test-model",
+    attempts: [],
+  });
+
+  const result = await runRawTurn(createRunAgentTurnParams(createFollowupRun()));
+  expect(terminalEvents(result.runId)).toMatchObject([
+    {
+      data: {
+        phase: "error",
+        stopReason: "length",
+        error: notice,
+        errorNotice: notice,
+        summaryAsTitle: true,
+      },
+    },
+  ]);
+});
 
 it("records a started harness failure's own explanation in chat history", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

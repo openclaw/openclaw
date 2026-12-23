@@ -153,7 +153,7 @@ const SessionsHistoryOutputSchema = Type.Union([
       pendingInputs: Type.Optional(
         Type.Object(
           {
-            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput"]).properties,
+            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput", "waitingFor"]).properties,
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,
@@ -188,7 +188,7 @@ type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "
 
 function sanitizeHistoryMessage(
   message: unknown,
-  { maxChars = SESSIONS_HISTORY_TEXT_MAX_CHARS, stripToolAndSignatureBlocks = false } = {},
+  { maxChars = SESSIONS_HISTORY_TEXT_MAX_CHARS, conversationOnly = false } = {},
 ): {
   message: unknown;
   truncated: boolean;
@@ -200,8 +200,7 @@ function sanitizeHistoryMessage(
   const meta = asOptionalRecord(entry["__openclaw"]);
   const discardedOnly =
     meta?.reason === "display-cap" &&
-    (meta.truncatedField === "details" ||
-      (stripToolAndSignatureBlocks && meta.truncatedField === "activity"));
+    (meta.truncatedField === "details" || (conversationOnly && meta.truncatedField === "activity"));
   let truncated = meta?.truncated === true && !discardedOnly;
   if (discardedOnly) {
     const retained = { ...meta };
@@ -217,11 +216,11 @@ function sanitizeHistoryMessage(
   const visibleTextMaxChars = isToolResultEnvelope(entry)
     ? SESSIONS_HISTORY_TEXT_MAX_CHARS
     : maxChars;
-  const sanitizeText = (text: string, fieldMaxChars = visibleTextMaxChars) => {
+  const sanitizeText = (text: string, fieldMaxChars = visibleTextMaxChars, counts = true) => {
     if (text.length <= fieldMaxChars) {
       return text;
     }
-    truncated = true;
+    truncated ||= counts;
     return `${truncateUtf16Safe(text, fieldMaxChars)}\n…(truncated)…`;
   };
   for (const field of ["details", "usage", "cost"]) {
@@ -242,7 +241,7 @@ function sanitizeHistoryMessage(
       }
       const record = block as Record<string, unknown>;
       if (
-        stripToolAndSignatureBlocks &&
+        conversationOnly &&
         (isChatHistoryToolActivityBlock(block) ||
           (isThinkingLikeBlock(record) &&
             !normalizeOptionalString(record.thinking) &&
@@ -253,7 +252,11 @@ function sanitizeHistoryMessage(
       const visibleText = isAssistantTextContentBlockType(record.type);
       const preview = visibleText ? undefined : sanitizeChatHistoryContentBlock(record);
       const content = { ...asOptionalRecord(preview?.block ?? record) };
-      if (preview?.truncated) {
+      const reasoningPreview =
+        conversationOnly &&
+        entry.role === "assistant" &&
+        (isThinkingLikeBlock(record) || record.type === "reasoning");
+      if (preview?.truncated && !reasoningPreview) {
         entry["__openclaw"] = markChatHistoryDisplayTruncated(
           entry["__openclaw"],
           isChatHistoryToolActivityBlock(record) ? "activity" : undefined,
@@ -266,7 +269,7 @@ function sanitizeHistoryMessage(
         if (typeof content[field] === "string") {
           const fieldMaxChars =
             visibleText && field === "text" ? visibleTextMaxChars : SESSIONS_HISTORY_TEXT_MAX_CHARS;
-          content[field] = sanitizeText(content[field], fieldMaxChars);
+          content[field] = sanitizeText(content[field], fieldMaxChars, !reasoningPreview);
         }
       }
       blocks.push(content);
@@ -754,10 +757,7 @@ export function createSessionsHistoryTool(opts?: {
             const sanitized =
               activity?.rows ??
               visible.map((message) =>
-                sanitizeHistoryMessage(message, {
-                  maxChars,
-                  stripToolAndSignatureBlocks: conversationOnly,
-                }),
+                sanitizeHistoryMessage(message, { maxChars, conversationOnly }),
               );
             const pending =
               !view && page.pendingInputs ? boundPendingInputs(page.pendingInputs) : undefined;

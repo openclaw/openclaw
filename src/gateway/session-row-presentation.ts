@@ -535,11 +535,13 @@ export function prepareProjectedSessionPresentation(
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
+    const run = active(record);
     const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
+      now,
+      run?.active,
     );
-    const run = active(record);
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
@@ -655,7 +657,8 @@ export function prepareProjectedSessionPresentation(
       facts[23] = yieldWait.background.count;
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
-      facts.length = 26;
+      facts[26] = yieldWait.goalRunState;
+      facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -927,7 +930,7 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
-      partitionsAvailable?: boolean,
+      sharePartitions?: boolean,
       // Computed only once the request can use the cache: it may build the model vocabulary.
       readSearchIdentity?: () => string | undefined,
     ) {
@@ -957,8 +960,7 @@ export function prepareProjectedSessionPresentation(
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const sharedPartitions =
-          partitionsAvailable &&
-          !opts.search &&
+          sharePartitions &&
           !activityFacetRevision &&
           !opts.includeOwnerSessionCounts &&
           publicationState !== undefined;

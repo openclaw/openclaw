@@ -320,8 +320,8 @@ export class ComposerDictationOwner extends EventTarget {
       recording ? "capture" : "start",
     ];
     try {
-      this.playback.prepare(client, () => this.cancel());
       if (recording) {
+        this.playback.prepare(client, () => this.cancel());
         const { createComposerAudioRecorder } = await retryControlUiImport(
           () => import("./components/chat-audio-recorder.ts"),
         );
@@ -357,15 +357,19 @@ export class ComposerDictationOwner extends EventTarget {
         await audio.start();
         return;
       }
+      this.playback.reserve(client, () => this.cancel());
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
+      const { ComposerDictationSessions, describeDictationStartError, showDictationUnavailable } =
+        await retryControlUiImport(() => import("./composer-dictation-session.ts"));
+      if (!canCapture()) {
+        return;
+      }
       const ready =
         this.options.prepareSession || !this.options.readDictationReady
           ? true
           : await this.options.readDictationReady();
-      const { ComposerDictationSessions, describeDictationStartError, showDictationUnavailable } =
-        await retryControlUiImport(() => import("./composer-dictation-session.ts"));
       if (!canCapture()) {
         return;
       }
@@ -374,6 +378,7 @@ export class ComposerDictationOwner extends EventTarget {
         await this.stop({ commit: false });
         return;
       }
+      this.playback.prepare(client);
       describeStartError = describeDictationStartError;
       this.dictation ??= new ComposerDictationSessions(
         this,
