@@ -3,6 +3,7 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
+import { consultRunResult } from "./consult.test-support.ts";
 // @vitest-environment jsdom
 import { createRealtimeTalkConversationState } from "./conversation-state.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
@@ -14,6 +15,7 @@ import {
   dispatchRealtimeEvent as emit,
   FakePeerConnection as Peer,
   requirePeer,
+  sentRealtimeEvents,
 } from "./webrtc.test-support.ts";
 
 useRealtimeTalkMicrophoneFixture();
@@ -52,8 +54,15 @@ function createCall(
   let conversation = createRealtimeTalkConversationState();
   let nextVoiceSession = 0;
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let transcriptResult = (_params: Record<string, unknown>): unknown => ({ ok: true });
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     requests.push({ method, params });
+    if (method === "talk.client.transcript") {
+      return transcriptResult(params);
+    }
+    if (method === "talk.client.toolCall") {
+      return consultRunResult();
+    }
     return method === "talk.client.create"
       ? {
           provider: "openai",
@@ -63,9 +72,16 @@ function createCall(
         }
       : { ok: true };
   });
+  let chatListener: ((event: { event: string; payload?: unknown }) => void) | undefined;
+  const addEventListener = (listener: typeof chatListener) => {
+    chatListener = listener;
+    return () => {
+      chatListener = undefined;
+    };
+  };
   const onStatus = vi.fn();
   const session = new RealtimeTalkSession(
-    { request } as unknown as GatewayBrowserClient,
+    { request, addEventListener } as unknown as GatewayBrowserClient,
     "agent:main:main",
     {
       onStatus,
@@ -87,6 +103,18 @@ function createCall(
     request,
     requests,
     onStatus,
+    answerTranscripts: (answer: typeof transcriptResult) => {
+      transcriptResult = answer;
+    },
+    finishConsult: (text: string) =>
+      chatListener?.({
+        event: "chat",
+        payload: {
+          runId: consultRunResult().runId,
+          state: "final",
+          message: { role: "assistant", content: [{ type: "text", text }] },
+        },
+      }),
     entries: () => conversation.entries.map(({ role, text }) => ({ role, text })),
     entryStates: () => conversation.entries,
     texts: () => conversation.entries.map(({ text }) => text),
@@ -118,7 +146,7 @@ describe("browser Talk provider item ordering", () => {
 
   useMockCleanup({ realTimers: true, unstubGlobals: true });
 
-  it.each([
+  const greetings = [
     {
       name: "public Live turns",
       speak: (peer: Peer) => {
@@ -138,21 +166,136 @@ describe("browser Talk provider item ordering", () => {
         final(peer, "a-1", "assistant", "Hi there.");
       },
     },
-  ])("tags $name captions with the id of their persisted message", async ({ speak }) => {
-    const { peer, entryStates, writes } = await start();
-    speak(peer);
-    await waitForFast(() => expect(writes()).toHaveLength(2));
-    const persistedIds = new Map(
-      writes().map(({ params }) => [
-        params.text,
-        `voice:${params.voiceSessionId}:${params.entryId}`,
-      ]),
+  ];
+
+  it.each(greetings)(
+    "tags $name captions with the id of their persisted message",
+    async ({ speak }) => {
+      const { peer, entryStates, writes } = await start();
+      speak(peer);
+      await waitForFast(() => expect(writes()).toHaveLength(2));
+      const persistedIds = new Map(
+        writes().map(({ params }) => [
+          params.text,
+          `voice:${params.voiceSessionId}:${params.entryId}`,
+        ]),
+      );
+      expect(entryStates().map(({ text, transcriptId }) => ({ text, transcriptId }))).toEqual([
+        { text: "Hi Tars", transcriptId: persistedIds.get("Hi Tars") },
+        { text: "Hi there.", transcriptId: persistedIds.get("Hi there.") },
+      ]);
+    },
+  );
+
+  it("tags only the reply that speaks a consult result", async () => {
+    const call = await start();
+    const runId = consultRunResult().runId;
+    const turn = (id: string, transcript: string) =>
+      emit(call.peer, { type: "turn.done", turn: { id, role: "assistant", transcript } });
+    const response = (id: string, phase: "created" | "done") =>
+      emit(call.peer, {
+        type: `response.${phase}`,
+        response: { id, status: "completed", output: [] },
+      });
+    response("response-1", "created");
+    turn("t-0", "Sure, I'll take a look in the workspace folder.");
+    dispatchCompletedToolCall(call.peer, {
+      callId: "consult-1",
+      name: "openclaw_agent_consult",
+      arguments: JSON.stringify({ question: "list the files" }),
+    });
+    await waitForFast(() =>
+      expect(call.requests.some(({ method }) => method === "talk.client.toolCall")).toBe(true),
     );
-    expect(entryStates().map(({ text, transcriptId }) => ({ text, transcriptId }))).toEqual([
-      { text: "Hi Tars", transcriptId: persistedIds.get("Hi Tars") },
-      { text: "Hi there.", transcriptId: persistedIds.get("Hi there.") },
+    response("filler", "created");
+    call.finishConsult("I found five files: AGENTS.md and USER.md.");
+    await waitForFast(() =>
+      expect(sentRealtimeEvents(call.peer).map(({ type }) => type)).toContain(
+        "conversation.item.create",
+      ),
+    );
+    turn("t-1", "Let me check.");
+    response("filler", "done");
+    response("delivery", "created");
+    emit(call.peer, { type: "output_transcript.added", item: { text: "I found five" } });
+    turn("t-2", "I found five files: AGENTS and USER, both Markdown.");
+    response("delivery", "done");
+    turn("t-3", "Anything else?");
+
+    await waitForFast(() => expect(call.writes()).toHaveLength(4));
+    expect(call.writes().map(({ params }) => [params.text, params.consultDelivery])).toEqual([
+      ["Sure, I'll take a look in the workspace folder.", undefined],
+      ["Let me check.", undefined],
+      ["I found five files: AGENTS and USER, both Markdown.", { runId }],
+      ["Anything else?", undefined],
     ]);
   });
+
+  it.each([
+    { name: "finishes", ackDoneBeforeAppend: true },
+    { name: "is still speaking", ackDoneBeforeAppend: false },
+  ])(
+    "tags the GPT Live turn after a delegation result when the acknowledgement $name",
+    async ({ ackDoneBeforeAppend }) => {
+      const call = await start();
+      const turn = (
+        phase: "created" | "done",
+        id: string,
+        role: "user" | "assistant",
+        transcript: string,
+      ) => emit(call.peer, { type: `turn.${phase}`, turn: { id, role, transcript } });
+      const ack = "Sure, I\u2019ll check what\u2019s there.";
+      const delivery =
+        "I found five files: AGENTS, BOOTSTRAP, IDENTITY, SOUL, and USER, all Markdown files. There are also two hidden folders: .git and .openclaw.";
+      const appendResult = () =>
+        emit(call.peer, {
+          type: "delegation.context.appended",
+          delegation_item_id: "item_delegation",
+          start_ms: 13400,
+          end_ms: 13600,
+        });
+      turn("created", "turn_user", "user", " Can you");
+      emit(call.peer, {
+        type: "delegation.created",
+        item: {
+          id: "item_delegation",
+          type: "delegation",
+          content: [
+            { type: "input_text", text: "Can you check what files are in your workspace folder" },
+          ],
+        },
+        handoff_id: "handoff_1",
+        target: "client",
+      });
+      turn("done", "turn_user", "user", " Can you check what files are in your workspace folder?");
+      turn("created", "turn_ack", "assistant", " Sure, I\u2019ll");
+      if (ackDoneBeforeAppend) {
+        turn("done", "turn_ack", "assistant", ` ${ack}`);
+        appendResult();
+      } else {
+        appendResult();
+        turn("done", "turn_ack", "assistant", ` ${ack}`);
+      }
+      // As recorded, the delivery's first words arrive before its turn.created.
+      emit(call.peer, { type: "output_transcript.added", item: { text: " I found" } });
+      turn("created", "turn_delivery", "assistant", " I found");
+      emit(call.peer, { type: "output_transcript.added", item: { text: " five files" } });
+      turn("done", "turn_delivery", "assistant", ` ${delivery}`);
+      turn("created", "turn_thanks", "user", " Thanks");
+      turn("done", "turn_thanks", "user", " Thanks.");
+      turn("created", "turn_welcome", "assistant", " You\u2019re welcome.");
+      turn("done", "turn_welcome", "assistant", " You\u2019re welcome.");
+
+      await waitForFast(() => expect(call.writes()).toHaveLength(5));
+      expect(call.writes().map(({ params }) => [params.text, params.consultDelivery])).toEqual([
+        ["Can you check what files are in your workspace folder?", undefined],
+        [ack, undefined],
+        [delivery, {}],
+        ["Thanks.", undefined],
+        ["You\u2019re welcome.", undefined],
+      ]);
+    },
+  );
 
   it.each([
     {
