@@ -67,6 +67,22 @@ export async function beginCodexAttemptSettlement(
   }
   let readRetainedNativeCommands: (() => ReadonlyMap<string, string>) | undefined;
   const settlement = drainNotificationQueue().then(async () => {
+    const { pendingOpenClawDynamicToolCompletionIds, openClawDynamicToolExecutions } = turnRuntime;
+    if (
+      activeProjector.settlement.terminalReceipt?.status === "completed" &&
+      pendingOpenClawDynamicToolCompletionIds.size > 0 &&
+      !runAbortController.signal.aborted
+    ) {
+      await Promise.allSettled(
+        Array.from(pendingOpenClawDynamicToolCompletionIds, (callId) =>
+          openClawDynamicToolExecutions.get({
+            threadId: resourceState.thread.threadId,
+            turnId: activeTurnId,
+            callId,
+          }),
+        ),
+      );
+    }
     const commands = activeProjector.getPendingNativeCommands();
     if (commands.size > 0 && !params.oneShotCliRun && !state.pluginRuntimeRefreshStop) {
       try {
