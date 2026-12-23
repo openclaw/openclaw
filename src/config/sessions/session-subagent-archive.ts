@@ -27,25 +27,27 @@ type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: Abo
 type ArchiveChild = SessionEntrySummary & { parentKey: string };
 
 export function shouldPreserveArchiveChild(
-  preservation: Awaited<ReturnType<typeof prepareSessionMaintenancePreservation>>,
+  preservation: Awaited<ReturnType<typeof prepareSessionMaintenancePreservation>> | undefined,
   agentId: string,
   sessionKey: string,
   current: SessionEntry,
 ) {
-  const snapshot = preservation.refreshCandidates([sessionKey]);
+  const snapshot = preservation?.refreshCandidates([sessionKey]);
   return (
     current.pinnedAt !== undefined ||
     current.pluginOwnerId !== undefined ||
     current.delivery?.kind === "external" ||
-    snapshot.archivingDeferred === true ||
+    snapshot?.archivingDeferred === true ||
     listChatRunningSessions({ agentId, sessionKey }).length > 0 ||
     shouldPreserveMaintenanceEntry({
       key: sessionKey,
       entry: current,
-      preserveKeys: resolveSessionMaintenancePreserveKeys({
-        snapshot,
-        store: { [sessionKey]: current },
-      }),
+      preserveKeys: snapshot
+        ? resolveSessionMaintenancePreserveKeys({
+            snapshot,
+            store: { [sessionKey]: current },
+          })
+        : undefined,
     })
   );
 }
@@ -181,7 +183,7 @@ export async function visitArchiveDescendants(params: {
         }
         seen.add(sessionKey);
         pending.push(sessionKey);
-        if (entry.archivedAt === undefined) {
+        if (entry.archivedAt === undefined || discovery) {
           active.push({ ...child, parentKey });
         }
       }

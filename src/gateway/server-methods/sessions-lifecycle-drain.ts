@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { peekSessionMcpRuntimeManager } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { listSessionExecProcesses } from "../../agents/bash-process-control.js";
+import { hasExecYieldWake } from "../../agents/bash-process-registry.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
@@ -223,12 +224,15 @@ export async function prepareIdleSessionArchive(
         throw new SessionLifecycleDrainError(
           errorShape(
             ErrorCodes.UNAVAILABLE,
-            "Cannot verify idle helpers in another session store. Archive those helpers separately first.",
+            "Cannot verify idle helpers in another session store, including archived helpers that could be restored.",
             { retryable: false },
           ),
         );
       }
       for (const { sessionKey: key, entry: child } of children) {
+        if (child.archivedAt !== undefined) {
+          continue;
+        }
         guard.targets.push({
           sessionKey: key,
           sessionId: child.sessionId,
@@ -369,6 +373,7 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
     listSessionExecProcesses(scopes, undefined, agentId).length > 0 ||
     sessionKeys.some(
       (key) =>
+        hasExecYieldWake({ agentId, sessionKey: key }) ||
         hasBatchedSessionEvent(agentId, key) ||
         (context.resolveGatewayContext &&
           hasRetainedSessionContinuation(key, agentId, context.resolveGatewayContext)) ||

@@ -20,6 +20,7 @@ import { shouldPreserveArchiveChild } from "../../config/sessions/session-subage
 import { prepareSessionMaintenancePreservation } from "../../config/sessions/store-maintenance-preserve.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -327,11 +328,14 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   ...target.initialTarget.storeKeys,
                 ]);
                 const helpers = idle?.targets.slice(1) ?? [];
-                preservation = helpers.length
-                  ? await prepareSessionMaintenancePreservation(first.storePath, {
-                      env: storage?.env,
-                    })
-                  : undefined;
+                const memory =
+                  first.initialEntry?.incognito || isIncognitoSessionKey(first.canonicalKey);
+                preservation =
+                  helpers.length && !memory
+                    ? await prepareSessionMaintenancePreservation(first.storePath, {
+                        env: storage?.env,
+                      })
+                    : undefined;
                 for (const helper of helpers) {
                   selectedSessionKeys.push(helper.sessionKey);
                 }
@@ -691,7 +695,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   const archivedAt = replacements[0]?.entry.archivedAt;
                   const snapshot = preservation;
                   if (
-                    snapshot &&
+                    helpers.length > 0 &&
                     archivedAt !== undefined &&
                     first.initialEntry?.archivedAt === undefined
                   ) {
