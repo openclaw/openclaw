@@ -377,6 +377,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
   if (!final) {
+    const pending = session.pendingWorkingToolResults.get(callId);
     const working = asOptionalRecord(params.result)?.status === "working";
     const text = readSpeakableRealtimeVoiceToolResult(params.result, {
       maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
@@ -427,18 +428,22 @@ export function submitForcedTalkRealtimeRelayToolResult(
                 working ? FORCED_CONSULT_CHECKING_PROMPT : buildForcedConsultSpeechPrompt(text!),
               ),
             ];
-    const completion = completeAfterToolResultSubmissions(session, submissions, () => {
-      if (session.harness.forcedConsults.isCancelled(forcedConsult)) {
-        return;
-      }
-      broadcastToolResultToOwner(session, {
-        callId,
-        turnId,
-        result: params.result,
-        forced: true,
-        final: false,
-      });
-    });
+    const completion = completeAfterToolResultSubmissions(
+      session,
+      [pending, ...submissions],
+      () => {
+        if (session.harness.forcedConsults.isCancelled(forcedConsult)) {
+          return;
+        }
+        broadcastToolResultToOwner(session, {
+          callId,
+          turnId,
+          result: params.result,
+          forced: true,
+          final: false,
+        });
+      },
+    );
     const tracked = trackToolResultCompletion(
       session.pendingWorkingToolResults,
       callId,
@@ -482,7 +487,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
       if (session.toolResultEpoch !== terminal.epoch) {
         return;
       }
-      session.harness.forcedConsults.markDelivered(forcedConsult);
       const hasNativeCalls = session.harness.forcedConsults
         .nativeCallIds(forcedConsult)
         .some((id) => !deliveredNativeCallIds.has(id));
@@ -497,6 +501,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
           if (session.toolResultEpoch !== terminal.epoch) {
             return;
           }
+          session.harness.forcedConsults.markDelivered(forcedConsult);
           clearRelayAgentToolCall(session, callId);
           if (!session.toolCalls.markAgentCompleted([callId])) {
             return;

@@ -512,7 +512,11 @@ export function createTalkRealtimeRelaySession(
           providerCallId,
         );
         if (forcedConsult.kind === "in_flight" || forcedConsult.kind === "already_delivered") {
-          if (forcedConsult.kind === "already_delivered") {
+          if (
+            forcedConsult.kind === "already_delivered" ||
+            (relay.pendingFinalToolResults.has(forcedConsult.handle.id) &&
+              !relay.forcedTerminalProviderResults.has(forcedConsult.handle.id))
+          ) {
             const result = relay.harness.forcedConsults.isCancelled(forcedConsult.handle)
               ? buildRealtimeVoiceAgentCancelProviderResult(
                   "OpenClaw cancelled this consult before completion. Do not restart it.",

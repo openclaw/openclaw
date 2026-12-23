@@ -1052,6 +1052,22 @@ describe("talk realtime gateway relay", () => {
     };
   }
 
+  async function createForcedRunRelay() {
+    vi.useFakeTimers();
+    const sendUserMessage = vi.fn();
+    const fixture = await createRunRelay(
+      { sendUserMessage },
+      { register: false, forceAgentConsult: true },
+    );
+    const request = fixture.captured.request;
+    request?.onTranscript?.("user", "Start the original task", true);
+    await vi.advanceTimersByTimeAsync(250);
+    const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
+    expect(callId).toMatch(/^forced-consult:/);
+    await registerRun(fixture.session, callId);
+    return { ...fixture, request, callId, sendUserMessage };
+  }
+
   function startRelayVoiceChange(voiceSessionId: string, ready = true) {
     const selected = resolveTalkVoiceSession({ kind: "client", connId: "conn-1", voiceSessionId });
     const send = vi.fn();
@@ -1630,18 +1646,8 @@ describe("talk realtime gateway relay", () => {
   it.each([false, true])(
     "delivers steered replies through the existing consult without overlapping speech (stop=%s)",
     async (stop) => {
-      vi.useFakeTimers();
-      const sendUserMessage = vi.fn();
-      const fixture = await createRunRelay(
-        { sendUserMessage },
-        { register: false, forceAgentConsult: true },
-      );
-      const request = fixture.captured.request;
-      request?.onTranscript?.("user", "Start the original task", true);
-      await vi.advanceTimersByTimeAsync(250);
-      const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
-      expect(callId).toMatch(/^forced-consult:/);
-      await registerRun(fixture.session, callId, "run-1", "agent:main:main");
+      const fixture = await createForcedRunRelay();
+      const { request, callId, sendUserMessage } = fixture;
       const segment = (itemId: string, text: string) => {
         emitAgentEvent({
           runId: "run-1",
@@ -1752,17 +1758,8 @@ describe("talk realtime gateway relay", () => {
   );
 
   it("keeps completed CLI reply boundaries across cumulative snapshots", async () => {
-    vi.useFakeTimers();
-    const sendUserMessage = vi.fn();
-    const fixture = await createRunRelay(
-      { sendUserMessage },
-      { register: false, forceAgentConsult: true },
-    );
-    const request = fixture.captured.request;
-    request?.onTranscript?.("user", "Start the original task", true);
-    await vi.advanceTimersByTimeAsync(250);
-    const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
-    await registerRun(fixture.session, callId, "run-1", "agent:main:main");
+    const fixture = await createForcedRunRelay();
+    const { request, callId, sendUserMessage } = fixture;
     request?.onTranscript?.("user", "What is the number?", true);
     emitAgentEvent({
       runId: "run-1",
