@@ -79,7 +79,8 @@ it("keeps tokens for missing cache-write rates, explicit zeros and mixed pricing
     cacheWrite: 0,
     total: 0.8,
   });
-  const tier = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, range: [0] as [number] };
+  // A request below the first tier still uses that tier's rates, never the base rates.
+  const tier = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, range: [2_000_000] as [number] };
   // SAFETY: config accepts tiers without base rates; the cost type requires both.
   const tierOnly = { tieredPricing: [tier] } as Parameters<typeof mergeModelCost>[1];
   const tiered = calculateUsageCost(writes, mergeModelCost(usd, tierOnly)!);

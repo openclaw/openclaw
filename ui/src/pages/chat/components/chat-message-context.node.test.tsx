@@ -71,11 +71,13 @@ it.each([
 });
 
 it.each([
-  { totalOrigin: "unpriced", expected: "≥ $0.250" },
-  { totalOrigin: "provider-billed", expected: "$0.250" },
-])("renders a sanitized $totalOrigin cost", ({ totalOrigin, expected }) => {
+  { name: "unpriced", marker: { totalOrigin: "unpriced" }, expected: "≥ $0.250" },
+  { name: "combined partial", marker: { status: "partial" }, expected: "≥ $0.250" },
+  { name: "combined complete", marker: { status: "complete" }, expected: "$0.250" },
+  { name: "billed", marker: { totalOrigin: "provider-billed" }, expected: "$0.250" },
+])("renders a sanitized $name cost", ({ marker, expected }) => {
   const container = renderHistory([
-    historyMessage({ input: 10, output: 1, cost: { total: 0.25, totalOrigin } }),
+    historyMessage({ input: 10, output: 1, cost: { total: 0.25, ...marker } }),
   ]);
   expect(container.querySelector(".msg-meta__cost")?.textContent).toBe(expected);
 });
