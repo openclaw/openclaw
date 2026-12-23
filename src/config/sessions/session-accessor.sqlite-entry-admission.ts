@@ -35,7 +35,6 @@ export type { SessionAdmissionDatabaseClaim } from "./session-admission-claim.ty
 
 type SessionAdmissionEntryIdentity = SessionAdmissionTransition["current"];
 
-/** Admission retains the exact owner that supplied its row across asynchronous policy work. */
 export async function loadSessionEntryForAdmission(
   input: SessionAccessScope,
   preparation: {
@@ -54,7 +53,6 @@ export async function loadSessionEntryForAdmission(
     authorize: assertCurrent,
   });
   if (captured) {
-    // Admission selects a namespace, but does not create a session entry.
     const owner = captured.owner ?? memorySessionActorOwners.get(captured);
     const sessionKey = resolveSqliteSessionKey(input.sessionKey, captured.agentId);
     const env = cloneEnvWithPlatformSemantics(input.env ?? process.env);
@@ -139,7 +137,6 @@ export async function loadSessionEntryForAdmission(
         return await runOpenClawAgentWorkerWrite(
           options,
           async () => {
-            // Discovery retains the file while queued; an earlier cancelled open may retire its executor.
             const execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {
               ...toAgentExecutionConstraints(observed),
               requestedPath: target.sourcePath,

@@ -1,6 +1,3 @@
-// Reef plugin module implements headless CLI behavior. Every command is
-// non-interactive so agents can register a claw and manage friendships when
-// asked to by their owner; --json emits machine-readable results.
 import type { Command } from "commander";
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
 import { mutateConfigFile } from "openclaw/plugin-sdk/config-mutation";
@@ -37,8 +34,6 @@ import type { ReefKeys } from "./types.js";
 
 const HANDLE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
-// Guard defaults are provider-coupled so `--guard-provider anthropic` alone
-// yields a working configuration instead of an OpenAI model/key pairing.
 const GUARD_DEFAULTS = {
   openai: { pinnedModel: "gpt-5.6-terra", apiKeyEnv: "REEF_GUARD_OPENAI_KEY" },
   anthropic: { pinnedModel: "claude-haiku-4-5-20251001", apiKeyEnv: "REEF_GUARD_ANTHROPIC_KEY" },
@@ -60,8 +55,6 @@ function reefCliAction<TOptions extends { json: boolean }, TArgs extends unknown
   run: (output: ReefCliOutput, options: TOptions, ...args: TArgs) => Promise<void>,
 ): (...args: [...TArgs, TOptions]) => Promise<void> {
   return async (...args: [...TArgs, TOptions]) => {
-    // Commander invokes actions as (positionals..., options, command); the
-    // trailing Command instance must not be mistaken for the options bag.
     const optionsIndex = args.length - 2;
     const options = args[optionsIndex] as TOptions;
     const positional = args.slice(0, optionsIndex) as TArgs;
@@ -87,9 +80,6 @@ async function loadOrCreateKeys(
   try {
     return await loadKeys(runtime);
   } catch (error) {
-    // Only a missing key file may mint a new identity. Replacing keys on
-    // corruption or I/O failures would orphan the relay handle and every
-    // pinned friendship bound to the old public keys.
     if (createMissing && (error as NodeJS.ErrnoException).code === "ENOENT") {
       await assertLegacyReefKeysMigrated(legacyStateDir);
       return await generateAndStoreKeys(runtime);
@@ -191,8 +181,6 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
   const relayUrl = parseReefRelayUrl(options.relay);
   const legacyStateDir = options.stateDir ?? currentReefConfig()?.stateDir;
   const explicitHandle = options.handle?.toLowerCase();
-  // One plugin-state identity may bind to one handle and relay. This check
-  // survives config deletion and prevents linking peers under reused keys.
   const runtime = getReefRuntime();
   const identity = await loadReefIdentityBinding(runtime);
   if (
@@ -225,19 +213,12 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
   }
 
   const bootstrap = new ReefTransportClient(relayUrl, requestedHandle ?? "pending", keys);
-  // A previously exchanged session is reused from plugin state so retries
-  // never need the single-use token again and the credential never appears in
-  // command output or automation logs. It is scoped to the relay and email it
-  // was minted for, and explicit --session/--token always take precedence, so
-  // stale state can never reach another account or origin.
   const stored = await loadReefSetupSession(runtime);
   const token = options.token?.trim();
   const storedSession =
     !options.session?.trim() && stored?.relayUrl === relayUrl && stored?.email === options.email
       ? stored.session
       : undefined;
-  // A scoped cached session beats a --token that a prior run already consumed,
-  // so rerunning the exact same command recovers instead of re-exchanging.
   const session = options.session?.trim() || storedSession;
   if (!session && !token) {
     const started = await bootstrap.authStart(options.email);
@@ -259,9 +240,6 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
     return;
   }
 
-  // Validate everything that completion needs BEFORE consuming the single-use
-  // token or mutating relay state, so a bad flag cannot burn the credential or
-  // claim a handle that a retry then finds taken.
   const handle = requestedHandle;
   if (!handle || !HANDLE_PATTERN.test(handle)) {
     throw new Error("A valid --handle is required (lowercase letters, digits, - or _).");
@@ -273,10 +251,6 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
     policyVersion: options.guardPolicy,
     timeoutMs: 30_000,
   };
-  // Validate the full provisional candidate before consuming the single-use
-  // token or touching relay state; the final candidate is re-parsed after the
-  // claim so a recovered handle keeps the RELAY's request policy instead of
-  // silently recording an unapplied one.
   const provisional = {
     enabled: true,
     relayUrl,
@@ -287,8 +261,6 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
     guard,
   };
   ReefChannelConfigSchema.parse(provisional);
-  // Reserve keys to this handle before consuming auth or mutating the relay.
-  // Retries are idempotent; mismatched concurrent registrations fail closed.
   const reservation = await reserveReefIdentityBinding(runtime, { handle, relayUrl });
 
   let resolvedSession = session;
@@ -319,10 +291,6 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
   try {
     await transport.createHandle(resolvedSession, options.policy);
   } catch (error) {
-    // The relay rejects duplicates outright, so a retried registration (or a
-    // config-write failure after a successful claim) hits handle_unavailable.
-    // A device-signed read only succeeds when OUR key owns the handle; treat
-    // that as the claim already being done instead of stranding the retry.
     const unavailable = error instanceof Error && error.message.includes("handle_unavailable");
     let owned = false;
     if (unavailable) {
@@ -333,8 +301,6 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
         if (isReefOwnershipRejection(verificationError)) {
           await releaseReefIdentityReservation(runtime, reservation);
         } else {
-          // A failed probe proves non-ownership only for the relay's explicit
-          // unknown-handle result. Keep all other outcomes bound to these keys.
           await finalizeReefIdentityBinding(runtime, reservation);
         }
         throw verificationError;
@@ -348,15 +314,10 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
       }
       throw error;
     }
-    // Signed access proves these keys already own the handle. Persist that
-    // invariant before the account-list request, which can fail ambiguously.
     await finalizeReefIdentityBinding(runtime, reservation);
     const { handles } = await transport.listOwnHandles(resolvedSession);
     const existingHandle = handles.find((entry) => entry.handle === handle);
     if (!existingHandle) {
-      // Our keys own the handle but this session's account does not list it:
-      // the supplied session belongs to a different relay account. Completing
-      // would record an email/policy the relay never associated with the claw.
       throw new Error(
         `Handle @${handle} is owned by this claw's keys, but the supplied session belongs to a different relay account. Use a session for the account that registered the handle.`,
         { cause: error },
@@ -487,9 +448,17 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--json", "Emit JSON", false)
     .action(
       reefCliAction<{ code?: string; json: boolean }, [string]>(async (output, options, handle) => {
-        const { manager } = await loadConfiguredManager();
         const peer = handle.replace(/^@/, "").toLowerCase();
-        const result = await manager.request(peer, options.code);
+        const { runWithLocalStateOwner } = await import("openclaw/plugin-sdk/cli-state-owner");
+        const result = await runWithLocalStateOwner<{ status: string }>({
+          method: "reef.friend.request",
+          target: "Reef friend request",
+          params: { peer, code: options.code },
+          runLocal: async ({ assertCurrent }) => {
+            const { manager } = await loadConfiguredManager();
+            return manager.request(peer, options.code, assertCurrent);
+          },
+        });
         emit(output, { peer, status: result.status }, [
           `Friend request to @${peer}: ${result.status}. Adopted automatically once the peer accepts.`,
         ]);

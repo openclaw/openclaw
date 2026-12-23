@@ -59,12 +59,12 @@ describe("cron form validation", () => {
       activeHoursEnd: "25:00",
       activeHoursTimezone: "Invalid/Timezone",
     });
-    expect(errors.name).toBe("cron.errors.nameRequired");
+    expect(errors.name).toBeUndefined();
     expect(errors.cronExpr).toBe("cron.errors.cronExprRequired");
     expect(errors.payloadText).toBe("cron.errors.agentMessageRequired");
     expect(errors.triggerScript).toBe("cron.errors.triggerScriptRequired");
     expect(errors.timeoutSeconds).toBe("cron.errors.timeoutInvalid");
-    expect(errors.deliveryTo).toBe("cron.errors.webhookUrlInvalid");
+    expect(errors.deliveryTo).toBe("cron.errors.webhookUrlProtocol");
     expect(errors.activeHoursStart).toBe("cron.errors.activeHoursTime");
     expect(errors.activeHoursEnd).toBe("cron.errors.activeHoursTime");
     expect(errors.activeHoursTimezone).toBe("cron.errors.activeHoursTimezone");

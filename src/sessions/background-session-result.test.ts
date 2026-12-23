@@ -6,6 +6,9 @@ import { transformMessages } from "../../packages/ai/src/transcript-transform.js
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sanitizeSessionHistory } from "../agents/embedded-agent-runner/replay-history.js";
+import { normalizeMessagesForLlmBoundary } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import type { Agent } from "../agents/runtime/index.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -93,6 +96,13 @@ async function createTarget() {
 const lookupCall = { role: "assistant", content: [{ type: "toolCall", id: "lookup-call" }] };
 const lookupResult = { role: "toolResult", toolCallId: "lookup-call", isError: false };
 const automationResult = { role: "assistant", model: "automation-result" };
+const BACKGROUND_RESULT_LABEL = "[OpenClaw background result]";
+
+function dispatchThroughLlmBoundary(agent: Agent) {
+  const convert = agent.convertToLlm.bind(agent);
+  agent.convertToLlm = (messages) =>
+    convert(normalizeMessagesForLlmBoundary(messages, { includeTimestamp: false }));
+}
 
 it("deduplicates background output without breaking live or replayed tool results", async ({
   signal,
@@ -130,6 +140,7 @@ it("deduplicates background output without breaking live or replayed tool result
       },
     ],
   });
+  dispatchThroughLlmBoundary(session.agent);
   const updates: unknown[] = [];
   const turn = withSessionTurn(target, () => session.prompt("Run lookup"));
   try {
@@ -157,7 +168,7 @@ it("deduplicates background output without breaking live or replayed tool result
       { role: "user" },
       lookupCall,
       lookupResult,
-      automationResult,
+      { role: "user", content: expect.stringContaining(BACKGROUND_RESULT_LABEL) },
     ]);
     const reopened = await SessionManager.openAsync(target.scope);
     const stored = reopened.buildSessionContext().messages;
@@ -209,7 +220,10 @@ it("deduplicates background output without breaking live or replayed tool result
         content: [{ type: "text", text: "Actual lookup result" }],
         isError: false,
       },
-      automationResult,
+      {
+        role: "user",
+        content: [{ type: "text", text: expect.stringContaining(BACKGROUND_RESULT_LABEL) }],
+      },
       { role: "assistant" },
     ]);
     const call = transformed[1];
@@ -227,7 +241,6 @@ it("deduplicates background output without breaking live or replayed tool result
 
 it("places a GitHub publication receipt that lands during a tool call after the tool result", async () => {
   const target = await createTarget();
-  // The receipt writer resolves its session store through the runtime config.
   setRuntimeConfigSnapshot(target.config);
   const manager = await SessionManager.openAsync(target.scope);
   const requests: Message[][] = [];
@@ -357,6 +370,7 @@ it.each(["tool", "stream"])(
       },
     ];
     const { session } = await createTestSession({ sessionManager: manager, customTools });
+    dispatchThroughLlmBoundary(session.agent);
     const turn = withSessionTurn(target, () => session.prompt("Run two lookups"));
     if (arrival === "stream") {
       try {
@@ -376,6 +390,7 @@ it.each(["tool", "stream"])(
 
     const reopened = await SessionManager.openAsync(target.scope);
     const { session: next } = await createTestSession({ sessionManager: reopened, customTools });
+    dispatchThroughLlmBoundary(next.agent);
     next.agent.state.messages = await sanitizeSessionHistory({
       messages: next.messages,
       sessionManager: reopened,
@@ -417,9 +432,10 @@ it.each(["tool", "stream"])(
     expect(
       JSON.stringify(
         await captureInput(
-          reopened
-            .buildSessionContext()
-            .messages.filter(
+          normalizeMessagesForLlmBoundary(reopened.buildSessionContext().messages, {
+            includeTimestamp: false,
+          })
+            .filter(
               (message): message is Message =>
                 message.role === "user" ||
                 message.role === "assistant" ||
@@ -503,17 +519,13 @@ it.each(["live", "full", "bounded", "model", "bounded-model"] as const)(
 
 it("cancels a background result queued behind a mutation without retaining custody", async () => {
   const target = await createTarget();
-  const entered = createDeferred();
-  const finish = createDeferred();
+  const enteredGate = createEnteredGate();
   const prior = runSessionMutation({
     scope: target.storePath,
     identities: [target.sessionKey, target.sessionId],
-    run: async () => {
-      entered.resolve();
-      await finish.promise;
-    },
+    run: enteredGate.wait,
   });
-  await entered.promise;
+  await enteredGate.entered;
   const controller = new AbortController();
   const prepareDisplayContent = vi.fn(async () => undefined);
   const completion = target.commit({ signal: controller.signal, prepareDisplayContent });
@@ -521,12 +533,12 @@ it("cancels a background result queued behind a mutation without retaining custo
     controller.abort();
     await expect(completion).rejects.toMatchObject({ name: "AbortError" });
     expect(prepareDisplayContent).not.toHaveBeenCalled();
-    finish.resolve();
+    enteredGate.release();
     await prior;
     expect(getSessionMutationCount()).toBe(0);
     expect(await loadTranscriptEvents(target.scope)).toEqual([]);
   } finally {
-    finish.resolve();
+    enteredGate.release();
     await Promise.allSettled([completion, prior]);
   }
 });
@@ -535,15 +547,11 @@ it("releases background-result write custody during suspension while the turn ru
   signal,
 }) => {
   const target = await createTarget();
-  const started = createDeferred();
-  const finishTurn = createDeferred();
+  const startedGate = createEnteredGate();
   const committed = createDeferred();
   const finishCommit = createDeferred();
-  const turn = withSessionTurn(target, async () => {
-    started.resolve();
-    await finishTurn.promise;
-  });
-  await started.promise;
+  const turn = withSessionTurn(target, startedGate.wait);
+  await startedGate.entered;
   const completion = target.commit({
     onMessageCommitted: (_message, acceptCompletion) => {
       acceptCompletion(async () => {
@@ -591,7 +599,7 @@ it("releases background-result write custody during suspension while the turn ru
     expect(commitStop).toHaveBeenCalledOnce();
   } finally {
     finishCommit.resolve();
-    finishTurn.resolve();
+    startedGate.release();
     await Promise.allSettled([completion, turn]);
     if (suspensionId) {
       resumeGatewaySuspend(suspensionId);
@@ -682,7 +690,6 @@ it("refuses an archived conversation", async () => {
 
 it("follows a message edit to the conversation's current transcript", async () => {
   const target = await createTarget();
-  // Rewind and branch switch rotate the transcript id inside the same incarnation.
   await target.replace({ sessionId: "edited-session" });
 
   await expect(target.commit()).resolves.toMatchObject({ ok: true });
@@ -705,4 +712,41 @@ it("follows the conversation key through a reset", async () => {
       provenance: { kind: "cron", jobId: "job-key", runId: "cron:job-key:5000" },
     }),
   ).resolves.toMatchObject({ ok: true });
+});
+
+it("writes a display-only row while the producing turn holds the session", async () => {
+  const target = await createTarget();
+  await withSessionTurn(target, async () => {
+    await expect(target.commit({ displayOnly: true })).resolves.toEqual({ ok: true });
+    await expect(
+      target.commit({
+        text: "A foreign result while the turn runs.",
+        idempotencyKey: "cron-current-completion:cron:job-2:2000",
+        provenance: { kind: "cron", jobId: "job-2", runId: "cron:job-2:2000" },
+      }),
+    ).resolves.toEqual({ ok: true });
+  });
+  const rows = (await loadTranscriptEvents(target.scope)).flatMap((event) => {
+    const message = readTranscriptEventMessage(event) as Record<string, unknown> | undefined;
+    if (!message) {
+      return [];
+    }
+    return {
+      key: message?.idempotencyKey,
+      excludeFromContext: message?.excludeFromContext,
+      placement: message?.openclawModelPlacement,
+    };
+  });
+  expect(rows).toEqual([
+    {
+      key: "cron-current-completion:cron:job-1:1000",
+      excludeFromContext: true,
+      placement: undefined,
+    },
+    {
+      key: "cron-current-completion:cron:job-2:2000",
+      excludeFromContext: true,
+      placement: "pending",
+    },
+  ]);
 });

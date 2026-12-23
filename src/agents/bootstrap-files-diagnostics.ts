@@ -1,4 +1,3 @@
-// Hook discovery belongs only to diagnostics, not normal bootstrap preparation.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadDeclaredExtraBootstrapFiles } from "../hooks/bundled/bootstrap-extra-files/declared-files.js";
 import { isHookLoadable, resolveInternalHookSelection } from "../hooks/configured.js";
@@ -17,7 +16,6 @@ async function isBundledExtraFilesHookSelected(
   if (!selection.configured) {
     return false;
   }
-  // Startup selects hooks once in the Gateway workspace; extra paths are per agent.
   const discoveryDir =
     tryResolveConfiguredAgentWorkspaceDir(config) ?? resolveDefaultAgentWorkspaceDir();
   const selected = loadWorkspaceHookEntries(discoveryDir, { config }).find(
@@ -29,7 +27,6 @@ async function isBundledExtraFilesHookSelected(
   );
 }
 
-/** Projects fresh-start bundled declarations without importing or invoking hook handlers. */
 export async function resolveBootstrapContextForDiagnostics(
   params: Parameters<typeof resolveBootstrapContextWithProjectedHookFiles>[0],
 ): ReturnType<typeof resolveBootstrapContextWithProjectedHookFiles> {

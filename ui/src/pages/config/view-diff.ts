@@ -1,8 +1,9 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isSensitiveConfigPath } from "../../../../src/config/sensitive-paths.js";
 import type { ConfigUiHints } from "../../api/types.ts";
 import { hasSensitiveConfigData, hintForPath } from "../../components/config-form.shared.ts";
+import { splitTail } from "../../components/solid/middle-truncated.tsx";
 import { isJson5Warm, parseJson5Text } from "../../lib/json5-runtime.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ConfigDiffEntry, ConfigDiffPath, ConfigViewState } from "./view-state.ts";
@@ -34,15 +35,9 @@ function computeDiff(
     if (orig.length !== curr.length || orig.length > MAX_CONFIG_DIFF_ARRAY_COMPARE_ITEMS) {
       return true;
     }
-    for (let index = 0; index < orig.length; index += 1) {
-      if (compare(orig[index], curr[index], null, depth + 1)) {
-        return true;
-      }
-    }
-    return false;
+    return orig.some((value, index) => compare(value, curr[index], null, depth + 1));
   }
 
-  // A null path compares array contents without emitting their individual fields.
   function compare(
     orig: unknown,
     curr: unknown,
@@ -115,9 +110,6 @@ export function computeRawDiff(
     viewState.rawDiffCache = { original, current, diff };
     return diff;
   } catch {
-    // While the lazy JSON5 parser is still loading, a parse failure may be
-    // transient; skip the cache so the next render retries instead of pinning
-    // an empty diff for this text pair.
     if (isJson5Warm()) {
       viewState.rawDiffCache = { original, current, diff: [] };
     }
@@ -125,7 +117,7 @@ export function computeRawDiff(
   }
 }
 
-function truncateValue(value: unknown): string {
+function truncateValue(value: unknown, isLogFile: boolean): string {
   const maxLen = 40;
   if (Array.isArray(value)) {
     return t(value.length === 1 ? "configView.itemCount" : "configView.itemCountPlural", {
@@ -139,7 +131,14 @@ function truncateValue(value: unknown): string {
   } catch {
     str = String(value);
   }
-  return str.length <= maxLen ? str : truncateUtf16Safe(str, maxLen - 3) + "...";
+  if (str.length <= maxLen) {
+    return str;
+  }
+  if (isLogFile && typeof value === "string") {
+    const tail = sliceUtf16Safe(splitTail(str, 2).tail, -25);
+    return truncateUtf16Safe(str, maxLen - tail.length - 1) + "…" + tail;
+  }
+  return truncateUtf16Safe(str, maxLen - 3) + "...";
 }
 
 function hintKeyMatchesPathPrefix(hintKey: string, path: ConfigDiffPath): boolean {
@@ -178,8 +177,10 @@ export function renderRawDiffValue(
   rawRevealed: boolean,
 ): string {
   const hasSensitiveValue = hasSensitiveConfigData(value, path, uiHints);
-  if (!rawRevealed && value != null && (isSensitiveDiffPath(path, uiHints) || hasSensitiveValue)) {
+  const sensitive = value != null && (isSensitiveDiffPath(path, uiHints) || hasSensitiveValue);
+  if (!rawRevealed && sensitive) {
     return t("configForm.redactedPlaceholder");
   }
-  return truncateValue(value);
+  const isLogFile = !sensitive && path.length === 2 && path[0] === "logging" && path[1] === "file";
+  return truncateValue(value, isLogFile);
 }

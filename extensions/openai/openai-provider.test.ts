@@ -1,6 +1,4 @@
-import { expectDefined } from "@openclaw/normalization-core";
-import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
+import type { Model } from "openclaw/plugin-sdk/llm";
 import {
   clearLiveCatalogCacheForTests,
   type LiveModelCatalogFetchGuard,
@@ -16,65 +14,10 @@ import { resolveThinkingProfile } from "./provider-policy-api.js";
 import { mocks, runCatalogWithFetchGuard } from "./test-support/live-catalog.test-support.js";
 import { registerOpenAIServiceTierCatalogTests } from "./test-support/model-service-tiers.test-support.js";
 import { registerOpenAIFailoverTests } from "./test-support/provider-failover.test-support.js";
-import { createOpenAIResponsesTestModel } from "./test-support/responses-model.test-support.js";
-
-// mock-isolation: these tests spy on global fetch for the model list; the npm Codex
-// version read is covered by openai-codex-discovery.test.ts.
-vi.mock("./codex-client-version.js", async (importOriginal) => {
-  const { BUNDLED_CODEX_VERSION } = await import("./test-support/codex-version.test-support.js");
-  return {
-    ...(await importOriginal<typeof import("./codex-client-version.js")>()),
-    resolveOpenAICodexClientVersion: async () => BUNDLED_CODEX_VERSION,
-  };
-});
-
-async function runWrappedPayloadCase(params: {
-  model?:
-    | Model<"openai-responses">
-    | Model<"openai-chatgpt-responses">
-    | Model<"azure-openai-responses">;
-  extraParams?: Record<string, unknown>;
-  cfg?: Record<string, unknown>;
-  agentId?: string;
-  nativeWebSearchAllowedByToolPolicy?: boolean;
-  payload?: Record<string, unknown>;
-  context?: Context;
-  streamOptions?: SimpleStreamOptions & {
-    openclawCodeModeToolSurface?: boolean;
-    openclawCodeModeAllowedHostedToolTypes?: Set<string>;
-  };
-}) {
-  const payload = params.payload ?? { store: false };
-  let capturedOptions: SimpleStreamOptions | undefined;
-  const baseStreamFn: StreamFn = (model, _context, options) => {
-    capturedOptions = options;
-    options?.onPayload?.(payload, model);
-    return {} as ReturnType<StreamFn>;
-  };
-
-  const wrap = expectDefined(buildOpenAIProvider().wrapStreamFn, "OpenAI wrapper");
-  const streamFn = wrap({
-    provider: "openai",
-    modelId: "gpt-5.4",
-    extraParams: params.extraParams,
-    config: params.cfg as never,
-    agentDir: "/tmp/openai-provider-test",
-    agentId: params.agentId,
-    nativeWebSearchAllowedByToolPolicy: params.nativeWebSearchAllowedByToolPolicy,
-    streamFn: baseStreamFn,
-  } as never);
-
-  await streamFn?.(
-    params.model ?? createOpenAIResponsesTestModel(),
-    params.context ?? { messages: [] },
-    params.streamOptions ?? {},
-  );
-
-  return {
-    payload,
-    options: capturedOptions,
-  };
-}
+import {
+  createOpenAIResponsesTestModel,
+  runWrappedPayloadCase,
+} from "./test-support/responses-model.test-support.js";
 
 function openaiConfig(
   openai: Omit<Partial<ModelProviderConfig>, "models"> & {
@@ -167,8 +110,6 @@ describe("buildOpenAIProvider", () => {
       Record<string, unknown>
     >;
     expect(openaiModels.length).toBeGreaterThan(0);
-    // Transport selection is runtime-owned; a manifest row pinning api/baseUrl
-    // would bypass route policy (the original #91710 regression).
     for (const entry of openaiModels) {
       expect(entry.api, `catalog row ${String(entry.id)} must not pin api`).toBeUndefined();
       expect(entry.baseUrl, `catalog row ${String(entry.id)} must not pin baseUrl`).toBeUndefined();
@@ -371,6 +312,108 @@ describe("buildOpenAIProvider", () => {
       });
       expect(fetchGuard).not.toHaveBeenCalled();
       expect(result.outcomes).toEqual([{ provider: "openai", status: "unavailable" }]);
+    },
+  );
+
+  it("enriches only the listed GPT-6.3 Astra ID when the account supplies no metadata", async () => {
+    const { provider } = await runCatalogWithFetchGuard({
+      auth: { mode: "api_key", apiKey: "openai-test-astra", source: "env" },
+      fetchGuard: async ({ url }) => ({
+        response: Response.json(
+          url.endsWith("/v1/models")
+            ? { data: [{ id: "gpt-6.3-astra" }, { id: "gpt-6.3-astra-test" }] }
+            : { models: [] },
+        ),
+        finalUrl: url,
+        release: async () => {},
+      }),
+    });
+    expect(provider.models[0]?.compat).not.toHaveProperty("supportedReasoningEfforts");
+    expect(provider.models[0]).not.toHaveProperty("contextWindows");
+    expect(provider.models).toMatchObject([
+      {
+        id: "gpt-6.3-astra",
+        name: "GPT-6.3 Astra",
+        contextWindow: 1_050_000,
+        contextTokens: 272_000,
+        maxTokens: 128_000,
+        input: ["text", "image"],
+        compat: {
+          supportedServiceTiers: ["default", "priority"],
+          supportsTopP: false,
+          cachesInstructions: false,
+        },
+      },
+      { id: "gpt-6.3-astra-test", name: "gpt-6.3-astra-test", input: ["text"] },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps a subscription audio denial across duplicates (grant first: %s)",
+    async (grantFirst) => {
+      const slug = "synthetic-duplicate";
+      const grant = { slug, input_modalities: ["text", "audio"] };
+      const denial = { slug, input_modalities: ["text"] };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-duplicate-${grantFirst}`,
+          profileId: "openai:duplicate",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({ models: grantFirst ? [grant, denial] : [denial, grant] }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.outcomes).toMatchObject([{ modelAudioInput: { byModel: { [slug]: false } } }]);
+      expect(result.provider.models.map((model) => model.input)).toEqual([["text"]]);
+    },
+  );
+
+  it.each([false, true])(
+    "preserves non-chat subscription rows (non-chat first: %s)",
+    async (first) => {
+      const voice = {
+        slug: "voice-only",
+        input_modalities: ["text", "audio"],
+        output_modalities: ["audio"],
+      };
+      const weak = { slug: voice.slug, input_modalities: ["text", "audio"] };
+      const chat = {
+        ...weak,
+        slug: "chat",
+        output_modalities: ["text"],
+        capabilities: { chat: true },
+      };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-nonchat-${first}`,
+          profileId: "openai:audio",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({
+            models: [
+              ...(first ? [voice, weak] : [weak, voice]),
+              { ...voice, slug: "single" },
+              chat,
+            ],
+          }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.provider.models).toMatchObject([
+        { id: voice.slug, inference: { chat: false }, input: ["text"] },
+        { id: "single", inference: { chat: false }, input: ["text"] },
+        { id: "chat", input: ["text", "audio"] },
+      ]);
+      expect(result.outcomes).toMatchObject([
+        { modelAudioInput: { byModel: { [voice.slug]: false, single: false, chat: true } } },
+      ]);
     },
   );
 
@@ -926,9 +969,7 @@ describe("buildOpenAIProvider", () => {
       transport: "sse",
     });
     expect(result.payload.store).toBe(true);
-    expect(result.payload.context_management).toEqual([
-      { type: "compaction", compact_threshold: 140_000 },
-    ]);
+    expect(result.payload).not.toHaveProperty("context_management");
     expect(result.payload.service_tier).toBe("priority");
     expect(result.payload.text).toEqual({ verbosity: "low" });
     expect(result.payload.reasoning).toEqual({ effort: "none" });
@@ -1266,5 +1307,3 @@ describe("OpenAI model materialization", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,12 +1,3 @@
-/**
- * Seed a storage-shaped, synthetic audit fixture from audit-batch-write-measure's
- * small fresh database. Never pass a real database. The 100k/100k/250k/200k rows
- * and 12KB identity/decision payloads defeat SQLite's default private page cache.
- * Payload filler exercises storage layout; it is not an inspectable audit record.
- * New benchmark writes still traverse the real writer with valid audit inputs.
- *
- * node scripts/perf/audit-retention-fixture.mjs <synthetic-source.sqlite> <new-output.sqlite>
- */
 import assert from "node:assert/strict";
 import { constants, copyFileSync, existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";

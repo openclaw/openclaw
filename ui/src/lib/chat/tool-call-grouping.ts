@@ -8,16 +8,11 @@ export { readPreparedActivity, hasVisiblePreparedActivity } from "./prepared-act
 registerChatToolLabelsEnglish();
 
 type ToolGroupOptions = {
-  /** Calls of launches that opened a session in its own right, not a subagent. */
   ownSessionLaunches?: ReadonlySet<string>;
   activityKeys?: ReadonlyMap<AgentActivityItem, string>;
-  /** Exit codes or code-mode bridge dispatch receipts prove execution, not success. */
   executedCommands?: ReadonlySet<string>;
-  /** Visible operations whose enclosing execution is still producing children. */
   continuingExecutions?: ReadonlySet<string>;
-  /** True only when the cancellation receipt confirms that its target was cancelled. */
   subagentCancellations?: ReadonlyMap<string, boolean>;
-  /** Cancelled run context for calls that have no result of their own. */
   interruptedCalls?: ReadonlySet<string>;
 };
 
@@ -28,8 +23,6 @@ const MEMORY_UPDATE_TOOLS = new Set([
   "knowledge_create_claim",
 ]);
 
-// Summary categories describe work across tools. Unknown names share one fallback;
-// display names and identifiers belong to the expanded operation rows.
 const SUMMARY_TOOL_KINDS = new Map([
   ["skills_read", "reads"],
   ["skills_search", "searches"],
@@ -59,16 +52,27 @@ export function describeToolGroup(
   const all = [
     ...new Map(
       scoped
-        .filter((item) => !item.suppressChannelProgress)
+        .filter((item) => !item.suppressChannelProgress && item.kind !== "status")
         .map((item) => [item.toolCallId ?? item.itemId, item]),
     ).values(),
   ];
+  if (all.length && all.every((item) => item.kind === "subagent-delivery")) {
+    return {
+      total: all.length,
+      label: t(
+        all.length === 1
+          ? "chat.toolCards.subagentResultDeliveryFailed"
+          : "chat.toolCards.subagentResultsDeliveryFailed",
+      ),
+      outcomes: [],
+    };
+  }
   const summary = summarizeAgentActivity(all, options);
   const groups = new Map<string, AgentActivityItem[]>(
     [
-      "commands",
       "reads",
       "changes",
+      "commands",
       "searches",
       "fetches",
       "memory",
@@ -76,6 +80,7 @@ export function describeToolGroup(
       "waits",
       "questions",
       "cancellations",
+      "compactions",
       "other",
       "subagents",
       "interrupted",
@@ -88,6 +93,10 @@ export function describeToolGroup(
       continue;
     }
     if (item.hideFromChannelProgress) {
+      continue;
+    }
+    if (item.kind === "compaction") {
+      groups.get("compactions")!.push(item);
       continue;
     }
     const name = item.name?.trim().toLowerCase() ?? "";
@@ -108,8 +117,30 @@ export function describeToolGroup(
     (item.status !== "blocked" &&
       item.status !== "skipped" &&
       options.executedCommands?.has(item.toolCallId ?? item.itemId));
+  const phaseOf = (actions: AgentActivityItem[]) =>
+    actions.some(isRunning) ? "Running" : actions.some(isCompleted) ? "Summary" : "Pending";
+  const fileReads = groups.get("reads")!;
+  const fileChanges = groups.get("changes")!;
+  const hasFileWork = fileReads.length > 0 || fileChanges.length > 0;
+  const combineFiles =
+    fileReads.length > 0 && fileChanges.length > 0 && phaseOf(fileReads) === phaseOf(fileChanges);
+  const meaningfulWork = [...groups].some(([kind, actions]) => kind !== "other" && actions.length);
   const label = [...groups]
-    .filter(([, actions]) => actions.length > 0)
+    .filter(([kind, actions]) => actions.length > 0 && !(combineFiles && kind === "changes"))
+    .filter(([kind, actions]) => {
+      if (!actions.every((item) => isCompleted(item) && !isRunning(item))) {
+        return true;
+      }
+      if (kind === "other") {
+        return !meaningfulWork;
+      }
+      return (
+        !hasFileWork ||
+        (kind !== "searches" &&
+          (kind !== "memory" ||
+            actions.some((item) => MEMORY_UPDATE_TOOLS.has(item.name?.trim().toLowerCase() ?? ""))))
+      );
+    })
     .map(([kind, actions], index) => {
       const continuation = index > 0 ? "Continuation" : "";
       if (kind === "interrupted") {
@@ -146,16 +177,15 @@ export function describeToolGroup(
         return t(`chat.toolCards.activity.${key}${continuation}`);
       }
       const phase =
-        kind !== "subagents" && actions.some(isRunning)
-          ? "Running"
-          : actions.some(isCompleted)
+        kind === "subagents"
+          ? actions.some(isCompleted)
             ? "Summary"
-            : "Pending";
-      return t(`chat.toolCards.activity.${kind}${phase}${continuation}`);
+            : "Pending"
+          : phaseOf(actions);
+      const labelKind = combineFiles && kind === "reads" ? "readChanges" : kind;
+      return t(`chat.toolCards.activity.${labelKind}${phase}${continuation}`);
     })
     .join(", ");
-  // Attempt outcomes remain on their rows. They do not establish the result
-  // of a whole group, nor whether another call recovered from an earlier one.
   const outcomes = Object.entries(summary.outcomes)
     .filter(([kind, count]) => count > 0 && kind !== "failed" && kind !== "skipped")
     .map(([kind]) => ({
@@ -165,7 +195,6 @@ export function describeToolGroup(
   return { total: summary.total, label, outcomes };
 }
 
-/** The compact summary names the work and keeps non-success visible without counters. */
 export function summarizeToolGroup(
   items: readonly AgentActivityItem[],
   options: ToolGroupOptions = {},

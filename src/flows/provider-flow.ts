@@ -30,7 +30,6 @@ function includesProviderFlowScope(
   scopes: readonly ProviderFlowScope[] | undefined,
   scope: ProviderFlowScope | "all",
 ): boolean {
-  // Missing scope means the historic text-inference onboarding surface only.
   return (
     scope === "all" || (scopes ? scopes.includes(scope) : scope === DEFAULT_PROVIDER_FLOW_SCOPE)
   );

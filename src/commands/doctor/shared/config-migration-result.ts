@@ -16,15 +16,12 @@ import type { DoctorOptions, DoctorPrompter } from "../../doctor-prompter.js";
 import type { CronCodexRuntimePolicyTarget } from "../cron/store-migration.js";
 
 export type DoctorConfigPreflightOptions = {
-  /** The full Doctor flow admits retired sources before entering maintenance. */
   retiredStateAdmitted?: boolean;
   stateSchemaPreparation?: LegacyStateMigrationStepReceipt;
-  /** Scoped updater normalization after maintenance and verified database backup admission. */
   automaticHeartbeatRepair?: AutomaticHeartbeatRepairAdmission;
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   integrityCheck?: "quick" | "full";
   migrateState?: boolean;
-  /** Select Doctor normalization without enabling repair-only migrations. */
   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   migrateLegacyConfig?: boolean;
   repairPrefixedConfig?: boolean;
@@ -32,45 +29,34 @@ export type DoctorConfigPreflightOptions = {
   observe?: boolean;
   measure?: ConfigSnapshotReadMeasure;
   beforeWorkspaceStateMigration?: (config: OpenClawConfig) => Promise<void>;
-  /** Interactive Doctor resolves a moved partition before consuming legacy heartbeat inputs. */
   cronStoreSelection?: { options: DoctorOptions; prompter?: DoctorPrompter };
-  /** Load one authoritative plugin metadata snapshot for the caller's full lifecycle. */
   preparePluginMetadataSnapshot?: boolean;
-  /** Enable migrations that may retire security-sensitive stores only during explicit repair. */
   doctorOnlyStateMigrations?: boolean;
-  /** Unattended diagnostics inspect plugin packages without downloading or replacing them. */
   deferPluginPackageRepair?: boolean;
 };
 
 export type DoctorConfigPreflightResult = {
-  /** Caller owns retirement after consuming the final metadata snapshot. */
   pluginCache?: PluginCache;
   snapshot: ConfigFileSnapshot;
   baseConfig: OpenClawConfig;
-  /** Repair diagnostics retained for managed update parents, not only terminal notes. */
   warnings?: string[];
-  /** Original resolved roster retained until its config and data migrations finish. */
   rosterMigrationSource?: OpenClawConfig;
   rosterMigrationOwnerId?: string;
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
   modelBillingRouteMigrationSource?: OpenClawConfig;
   heartbeatMigrationSource?: OpenClawConfig;
-  /** Keep retired config intact until an operator selects its destination partition. */
   heartbeatMigrationDeferred?: true;
-  /** Cron work waits for a partition; unrelated config repairs remain available. */
   cronStoreSelectionUnresolved?: true;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   cronCodexRuntimePolicyTargets?: CronCodexRuntimePolicyTarget[];
   stateMigrationStepReceipts?: LegacyStateMigrationStepReceipt[];
   postSessionPluginMigration?: PreparedPostSessionPluginMigration;
   postSessionPluginMigrationPlanBound?: boolean;
-  /** Config whose pre-session state migrations completed without unresolved work. */
   preflightLegacyStateConfig?: OpenClawConfig;
   configChanged?: boolean;
   stateMigrationUnsettled?: boolean;
 };
 
-/** Keep migrated selectors with Doctor's model-policy owner until billing facts are captured. */
 export async function retainHeartbeatMigrationInput(
   config: OpenClawConfig,
   source: OpenClawConfig | undefined,
@@ -89,12 +75,14 @@ export async function retainHeartbeatMigrationInput(
   if (source) {
     const { resolveLegacyHeartbeatAgents } = await import("../../doctor-heartbeat-legacy.js");
     const { resolveHeartbeatAutomationModel } = await import("../../doctor-heartbeat-model.js");
+    const { prepareProviderModelPolicySurfaces } =
+      await import("../../../plugins/provider-model-routes.js");
+    await prepareProviderModelPolicySurfaces();
     for (const { agentId, heartbeat } of resolveLegacyHeartbeatAgents(candidate)) {
       const entry = candidate.agents?.entries?.[agentId];
       const fallback = resolveHeartbeatAutomationModel(candidate, agentId).fallback;
       if (entry && heartbeat) {
         const { agentId: _agentId, ...perAgentHeartbeat } = heartbeat;
-        // Materialize every inherited owner before changing any selector's billing provenance.
         entry.heartbeat = {
           ...perAgentHeartbeat,
           ...(fallback ? { model: fallback.defaultModel } : {}),
@@ -106,7 +94,6 @@ export async function retainHeartbeatMigrationInput(
   return candidate;
 }
 
-/** Preserve migration provenance before repairs, then prepare the post-write health handoff. */
 export function prepareDoctorConfigMigrationResult(
   preflight: DoctorConfigPreflightResult,
   snapshot: ConfigFileSnapshot,
@@ -126,7 +113,6 @@ export function prepareDoctorConfigMigrationResult(
     runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T;
   }) => {
     let modelBillingRouteWarnings: string[] = [];
-    // Heartbeat model intent moves to jobs before retired config fields disappear.
     const billingRouteConfig = params.modelBillingRouteConfig ?? params.cfg;
     if (
       (params.shouldWriteConfig || preflight.modelBillingRouteMigrationSource) &&
@@ -135,7 +121,7 @@ export function prepareDoctorConfigMigrationResult(
     ) {
       const { collectModelBillingRouteMigrationWarnings } =
         await import("./model-billing-route-migration.js");
-      modelBillingRouteWarnings = params.runWithCurrentPluginMetadata(params.cfg, () =>
+      modelBillingRouteWarnings = await params.runWithCurrentPluginMetadata(params.cfg, () =>
         collectModelBillingRouteMigrationWarnings({
           before: billingRouteSource,
           after: billingRouteConfig,
@@ -151,8 +137,6 @@ export function prepareDoctorConfigMigrationResult(
         await import("../../../infra/state-migrations.plugin-plan.js");
       const { prepareLivePluginDoctorStateMigrationInventory } =
         await import("../../../plugins/doctor-contract-preparation.js");
-      // Installation replaces the selected owner generation after preflight. Freeze
-      // that generation before session writers; never reopen a blocked handoff.
       postSession = await params.runWithCurrentPluginMetadata(params.cfg, async () =>
         preparePostSessionPluginMigration({
           mode: "doctor",

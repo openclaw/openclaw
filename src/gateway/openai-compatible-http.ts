@@ -5,6 +5,7 @@ import { emitAgentEvent, onAgentEventForRun } from "../infra/agent-events.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.types.js";
 import { logWarn } from "../logger.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../process/gateway-work-admission.js";
+import { isAgentDatabaseInspectionPendingError } from "../state/agent-database-admission.js";
 import {
   createAssistantTextStream,
   resolveAssistantResultText,
@@ -19,10 +20,7 @@ import {
 } from "./http-common.js";
 import { handleGatewayPostJsonEndpoint } from "./http-endpoint-helpers.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import {
-  authorizeOpenAiCompatibleHttpModelOverride,
-  resolveOpenAiCompatibleHttpSenderIsOwner,
-} from "./http-utils.js";
+import { authorizeOpenAiCompatibleHttpModelOverride } from "./http-utils.js";
 import {
   readOpenAiHttpRunTerminal,
   resolveOpenAiCompatibleAgentError,
@@ -32,6 +30,9 @@ import {
   resolveToolChoiceConstraintError,
   type ToolChoiceConstraint,
 } from "./openai-tool-choice.js";
+import { decideTurnGrant } from "./operator-admission.js";
+
+const OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS = 15_000;
 
 type StreamError = { message: string; type: string; code?: string };
 type StreamResult = {
@@ -69,9 +70,9 @@ export async function prepareOpenAiCompatibleHttpRequest<T extends z.ZodType>(
     sendMissingScopeForbidden(res, modelAuth.missingScope);
     return undefined;
   }
-  const senderIsOwner = resolveOpenAiCompatibleHttpSenderIsOwner(req, handled.requestAuth);
   const payload = parseGatewayJsonRequest(res, handled.body, opts.schema);
-  return payload ? Object.assign(client, handled, { payload, senderIsOwner }) : undefined;
+  const grant = decideTurnGrant(handled.operatorScopes);
+  return payload ? Object.assign(client, handled, { payload, grant }) : undefined;
 }
 
 export async function sendOpenAiCompatibleJsonResponse(params: {
@@ -96,7 +97,7 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
     if (params.signal.aborted) {
       return true;
     }
-    const { runFailed, stopReason, pendingToolCalls, incompleteTurnText } =
+    const { runFailed, terminalError, stopReason, pendingToolCalls, incompleteTurnText } =
       readOpenAiHttpRunTerminal(result);
     if (runFailed) {
       if (incompleteTurnText !== undefined) {
@@ -107,7 +108,11 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
         );
         return true;
       }
-      throw new Error("agent run failed");
+      fail(
+        { status: 500, error: terminalError ?? { message: "internal error", type: "api_error" } },
+        result,
+      );
+      return true;
     }
     params.complete({
       result,
@@ -120,13 +125,15 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
   } catch (error) {
     if (!params.signal.aborted) {
       logWarn(`${params.failureLabel}: ${String(error)}`);
+      if (isAgentDatabaseInspectionPendingError(error)) {
+        params.res.setHeader("Retry-After", "1");
+      }
       fail(resolveOpenAiCompatibleAgentError(error));
     }
   }
   return true;
 }
 
-/** Own run settlement and text delivery; adapters only encode their wire protocol. */
 export function startOpenAiCompatibleStream(params: {
   protocol: "chat" | "responses";
   res: ServerResponse;
@@ -153,8 +160,17 @@ export function startOpenAiCompatibleStream(params: {
   let unrepresentableReplacement = false;
   let settled: Omit<StreamResult, "text" | "delta" | "lifecycleError"> | undefined;
 
+  const keepalive = setInterval(() => {
+    if (closed || res.destroyed || res.writableEnded || res.writableNeedDrain) {
+      return;
+    }
+    res.write(": keepalive\n\n");
+  }, OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS);
+  keepalive.unref();
+
   const close = () => {
     closed = true;
+    clearInterval(keepalive);
     unsubscribe();
     params.signal.removeEventListener("abort", onAbort);
   };
@@ -174,7 +190,6 @@ export function startOpenAiCompatibleStream(params: {
     if (closed || finalizeScheduled || !settled || (!chat && !responseTerminal)) {
       return;
     }
-    // Responses waits a turn for lifecycle listeners; Chat waits for same-turn text flushes.
     finalizeScheduled = true;
     const schedule = chat ? queueMicrotask : setImmediate;
     schedule(() => {
@@ -244,7 +259,6 @@ export function startOpenAiCompatibleStream(params: {
     }
   });
 
-  // Agent cleanup and deferred wire delivery settle independently during shutdown.
   const releaseAgent = retainGatewayRootWorkAdmissionContinuation();
   const releaseStream = retainGatewayHttpResponseWork(res);
   const onAbort = () => {
@@ -258,7 +272,7 @@ export function startOpenAiCompatibleStream(params: {
       if (closed) {
         return;
       }
-      const { runFailed, stopReason, pendingToolCalls, incompleteTurnText } =
+      const { runFailed, terminalError, stopReason, pendingToolCalls, incompleteTurnText } =
         readOpenAiHttpRunTerminal(result);
       if (runFailed) {
         terminalPhase = "error";
@@ -272,7 +286,7 @@ export function startOpenAiCompatibleStream(params: {
           fail(incompleteTurnError(incompleteTurnText), result, incompleteTurnText);
           return;
         }
-        fail({ message: "internal error", type: "api_error" }, result);
+        fail(terminalError ?? { message: "internal error", type: "api_error" }, result);
         return;
       }
       if (chat && streamError) {
@@ -302,7 +316,6 @@ export function startOpenAiCompatibleStream(params: {
       fail(resolveOpenAiCompatibleAgentError(error, chat ? streamError : undefined).error);
     } finally {
       releaseAgent?.();
-      // Never replace a provider's terminal event with a second outcome.
       if (!observedTerminal && (terminalPhase === "error" || !closed)) {
         emitAgentEvent({ runId, stream: "lifecycle", data: { phase: terminalPhase } });
       }

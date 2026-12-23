@@ -1,7 +1,6 @@
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { TypingPolicy } from "../types.js";
 
-/** Resolves typing policy and suppresses typing for non-user-visible turns. */
 export function resolveRunTypingPolicy(params: {
   requestedPolicy?: TypingPolicy;
   suppressTyping?: boolean;

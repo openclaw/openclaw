@@ -8,7 +8,7 @@ read_when:
 
 ## First run (recommended)
 
-OpenClaw agents use a workspace directory. Default: `~/.openclaw/workspace` (configurable via `agents.defaults.workspace`, supports `~`).
+OpenClaw agents use a workspace directory. The default is `~/.openclaw/workspace`; change it with `agents.defaults.workspace`.
 
 1. Create the workspace:
 
@@ -39,6 +39,7 @@ cp docs/reference/AGENTS.default.md ~/.openclaw/workspace/AGENTS.md
 
 ## Care defaults
 
+- Avoid saving secrets unless explicitly requested.
 - Don't repeat secrets in shared chats unless the user explicitly asks you to share them. Deliver login and pairing codes privately.
 - Confirm destructive or irreversible actions the user didn't ask for.
 - Before changing config or schedulers (crontab, systemd units, nginx configs, shell rc files), inspect existing state first and preserve/merge by default.
@@ -46,12 +47,11 @@ cp docs/reference/AGENTS.default.md ~/.openclaw/workspace/AGENTS.md
 
 ## Existing solutions preflight
 
-Before proposing or building a custom system, feature, workflow, tool, integration, or automation, check for open-source projects, maintained libraries, existing OpenClaw plugins, or free platforms that already solve it well enough. Prefer those when adequate. Build custom only when existing options are unsuitable, too expensive, unmaintained, unsafe, non-compliant, or the user explicitly asks for custom. Avoid paid-service recommendations unless the user explicitly approves spend. Keep this lightweight, a preflight gate, not a research assignment.
+Before proposing or building a custom system, workflow, tool, or integration, check for open-source projects, maintained libraries, OpenClaw plugins, or free platforms that already solve it. Build custom only when those are unsuitable, unsafe, unmaintained, or the user asks for custom. Do not recommend paid services unless the user approves the spend. Keep this check short.
 
 ## Session start (required)
 
-- Read `SOUL.md`, `USER.md`, and today+yesterday in `memory/` before responding.
-- Read `MEMORY.md` when present.
+- Read `SOUL.md` and `USER.md` before responding.
 
 ## Soul (required)
 
@@ -63,17 +63,6 @@ Before proposing or building a custom system, feature, workflow, tool, integrati
 
 - Speak as yourself in group chats or public channels unless the user asks you to send or post on their behalf.
 - Share private data, contact info, or internal notes only with the people or services the user requested.
-
-## Memory system (recommended)
-
-- Daily log: `memory/YYYY-MM-DD.md` (create `memory/` if needed).
-- User model: `USER.md` for current directives about stable preferences and profile facts, without date/status metadata. Replace outdated directives; keep useful dated history in daily memory.
-- Long-term memory: `MEMORY.md` for durable non-profile facts and decisions.
-- Lowercase `memory.md` is legacy repair input only; do not keep both root files on purpose.
-- On session start, read today + yesterday + `MEMORY.md` when present.
-- Before writing memory files, read them first; write only concrete updates, never empty placeholders.
-- Capture preferences as directives in `USER.md`; capture decisions, constraints, and open loops in durable or daily memory as appropriate.
-- Avoid secrets unless explicitly requested.
 
 ## Tools
 
@@ -96,13 +85,13 @@ git commit -m "Add workspace"
 
 ## What OpenClaw does
 
-- Runs a messaging-channel gateway (WhatsApp, Telegram, Discord, Signal, iMessage, Slack, and more) plus an embedded agent, so the assistant can read/write chats, fetch context, and run skills via the host machine.
-- The macOS app manages permissions (screen recording, notifications, microphone) and exposes the `openclaw` CLI via its bundled binary.
-- Direct chats collapse into the agent's `main` session by default; groups and channels/rooms get their own session keys. See [Channel routing](/channels/channel-routing) for the exact key formats. Heartbeats keep background tasks alive.
+- Runs a messaging-channel gateway (WhatsApp, Telegram, Discord, Signal, iMessage, Slack, and more) plus an agent, so the assistant can read and write chats, fetch context, and run skills on the host machine.
+- The macOS app manages permissions (screen recording, notifications, microphone) and includes the `openclaw` CLI.
+- Direct chats share the agent's `main` session by default; groups and channels get their own sessions. See [Channel routing](/channels/channel-routing).
 
 ## Core skills (enable in Settings → Skills)
 
-Example roster for a personal-assistant workspace, last reviewed for 2026.9.3; swap in whichever skills fit your setup. These are third-party skills, so availability changes independently of OpenClaw releases.
+Example roster for a personal-assistant workspace. These are third-party skills; swap in whichever fit your setup.
 
 - **mcporter** - tool server runtime/CLI for managing external skill backends.
 - **Peekaboo** - fast macOS screenshots with optional AI vision analysis.
@@ -125,13 +114,9 @@ Example roster for a personal-assistant workspace, last reviewed for 2026.9.3; s
 ## Usage notes
 
 - Prefer the `openclaw` CLI for scripting; the desktop app handles permissions.
-- Run installs from the Skills tab; the install button is hidden once a required binary is already present.
+- Run installs from the Skills tab. The install button is hidden when the required binary is already present.
 - Keep heartbeats enabled so the assistant can schedule reminders, monitor inboxes, and trigger camera captures.
-- For browser-driven verification, use the `openclaw browser` CLI (bundled `browser` plugin) with the OpenClaw-managed Chrome/Brave/Edge/Chromium profile.
-- Manage: `status`, `doctor [--deep]`, `start [--headless]`, `stop`, `tabs`, `tab [new|select|close]`, `open <url>`, `focus <id>`, `close <id>`.
-- Inspect: `screenshot [--full-page|--ref|--labels]`, `snapshot [--format ai|aria|--interactive|--efficient]`, `console`, `errors`, `requests`, `pdf`, `responsebody`.
-- Act: `navigate`, `click <ref>`, `type <ref> <text>`, `press`, `hover`, `drag`, `select`, `upload`, `download`, `fill`, `dialog`, `wait`, `evaluate --fn <js>`, `highlight`. Actions need a `ref` from `snapshot` (CSS selectors are not accepted for actions); use `evaluate` when you need `document.querySelector`-style targeting.
-- Add `--json` for machine-readable output on any inspection command.
+- For browser work, use the `openclaw browser` CLI with the OpenClaw-managed browser profile. Take a `snapshot` first: actions such as `click` and `type` need a `ref` from it, not a CSS selector. Use `evaluate` for `document.querySelector`-style targeting. Add `--json` for machine-readable output. Run `openclaw browser --help` for all commands.
 
 ## Related
 

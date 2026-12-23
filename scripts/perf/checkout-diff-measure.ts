@@ -1,24 +1,3 @@
-// Synthetic checkout.diff workload through the production read/worker owners.
-// Cold owner comparison (no cache; first call reported separately):
-//   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/checkout-diff-measure.ts \
-//     --state-dir <fixture> --boundary owner --samples 5 [--diff-owner <baseline.ts>]
-// Seed with --tracked 20000 --changed-tracked 200 --untracked 100; near-limit
-// patches and binary content are included in the changed tracked set. Add
-// --changed-tracked 400 --changed-lines 300 to cross the 100k-line stats-only
-// threshold. Run AB/BA on the same fixture, then repeat with --allocation for a
-// separate sampled pass.
-// --boundary read measures the warm cache, whereas owner measures every cold load.
-// Accept identical response hashes and fewer filesystem reads with lower CPU/allocation;
-// report wall-time spread and host load instead of gating on noisy short tails.
-// Git byte counts measure captured output passed to the owner, after output caps.
-// Seed with --detached to measure detached checkouts. --revisions-owner <baseline.ts>
-// selects a saved session-diff-revisions.ts for owner comparisons on the same fixture.
-// --boundary revision measures the fresh checkout-revision owner, including Git status
-// and filesystem census work; --revision-owner <baseline.ts> selects its saved source.
-// Run both arms on the same fixture and require identical responseSha256 values.
-// --prepared-status (owner only) carries the production revision owner's status
-// into collection. Preparation is outside the measured collector interval in both
-// arms; use --diff-owner for the baseline collector that discards this inventory.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -33,7 +12,10 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
-import type { GitCheckoutDiffInput } from "../../src/infra/git-read-operations.js";
+import type {
+  GitCheckoutDiffInput,
+  GitReadOperations,
+} from "../../src/infra/git-read-operations.js";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const operationChannel = channel("openclaw.git.operation");
@@ -239,6 +221,18 @@ const filesystemCounts = { lstat: 0, realpath: 0, opendir: 0, directoryRead: 0 }
 let diffOwnerLoads = 0;
 let revisionsOwnerLoads = 0;
 let revisionOwnerLoads = 0;
+let positionalRevisionOwner = false;
+function usesPositionalRevisionArguments(
+  read: unknown,
+): read is (
+  cwd: string,
+  paths: string[],
+  summaryOnly?: boolean,
+  timing?: undefined,
+  refreshIndex?: boolean,
+) => Promise<GitReadOperations["checkout.revision"]["output"]> {
+  return positionalRevisionOwner && typeof read === "function";
+}
 assert(!values["revisions-owner"] || values.boundary === "owner");
 assert(!values["prepared-status"] || (values.boundary === "owner" && !values.mutate));
 assert(!values["revision-owner"] || values.boundary === "revision");
@@ -256,10 +250,12 @@ if (values.boundary === "owner" || values.boundary === "revision") {
     "../../src/gateway/control-ui-session-diff-revision.ts",
     import.meta.url,
   ).href;
+  const checkoutUrl = new URL("../../src/sessions/session-git-checkout.ts", import.meta.url).href;
   const gitUrl = new URL("../../src/agents/worktrees/git.ts", import.meta.url).href;
   const originalGitUrl = `${gitUrl}?benchmark-original`;
   const wrapperUrl = "openclaw-benchmark:git-observer";
   const fsWrapperUrl = "openclaw-benchmark:fs-observer";
+  const fsPromisesWrapperUrl = "openclaw-benchmark:fs-promises-observer";
   const contextWrapperUrl = "openclaw-benchmark:revision-context";
   channel("openclaw.benchmark.diff-filesystem").subscribe((name) => {
     filesystemCounts[name as keyof typeof filesystemCounts]++;
@@ -273,10 +269,14 @@ if (values.boundary === "owner" || values.boundary === "revision") {
     : undefined;
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === ownerUrl) {
-        if (specifier === (revisionBoundary ? "node:fs" : "node:fs/promises")) {
-          return { url: fsWrapperUrl, shortCircuit: true };
-        }
+      if (
+        specifier === "node:fs" &&
+        (context.parentURL === checkoutUrl || (revisionBoundary && context.parentURL === ownerUrl))
+      ) {
+        return { url: fsWrapperUrl, shortCircuit: true };
+      }
+      if (!revisionBoundary && context.parentURL === ownerUrl && specifier === "node:fs/promises") {
+        return { url: fsPromisesWrapperUrl, shortCircuit: true };
       }
       if (context.parentURL === statusOwnerUrl && specifier.endsWith("/git-worker-context.js")) {
         return { url: contextWrapperUrl, shortCircuit: true };
@@ -291,6 +291,12 @@ if (values.boundary === "owner" || values.boundary === "revision") {
       }
       if (url === ownerUrl && source !== undefined) {
         if (revisionBoundary) {
+          const signature =
+            /\breadCheckoutDiffRevision\s*\(\s*cwd\s*:\s*string\s*,\s*(previousPaths\s*:|\{)/u.exec(
+              source,
+            );
+          assert(signature, "Expected a checkout revision owner with paths or options");
+          positionalRevisionOwner = signature[1] !== "{";
           revisionOwnerLoads++;
         } else {
           diffOwnerLoads++;
@@ -298,8 +304,6 @@ if (values.boundary === "owner" || values.boundary === "revision") {
         return { format: "module-typescript", shortCircuit: true, source };
       }
       if (url === contextWrapperUrl) {
-        // Only the measured owner sees this context. Git runs through its real host
-        // path so CPU/allocation are attributable to this process without a worker seam.
         return {
           format: "module",
           shortCircuit: true,
@@ -314,18 +318,25 @@ if (values.boundary === "owner" || values.boundary === "revision") {
           `,
         };
       }
-      if (url === fsWrapperUrl) {
+      if (url === fsWrapperUrl || url === fsPromisesWrapperUrl) {
         return {
           format: "module",
           shortCircuit: true,
-          source: revisionBoundary
-            ? `
+          source:
+            url === fsWrapperUrl
+              ? `
             import fs from "node:fs";
             import { channel } from "node:diagnostics_channel";
             const observed = channel("openclaw.benchmark.diff-filesystem");
+            const realpath = (read) => (...args) => {
+              observed.publish("realpath");
+              return read(...args);
+            };
             export default { ...fs,
               lstatSync: (...args) => { observed.publish("lstat"); return fs.lstatSync(...args); },
-              realpathSync: (...args) => { observed.publish("realpath"); return fs.realpathSync(...args); },
+              realpathSync: Object.assign(realpath(fs.realpathSync), {
+                native: realpath(fs.realpathSync.native),
+              }),
               opendirSync: (...args) => {
                 observed.publish("opendir");
                 const directory = fs.opendirSync(...args);
@@ -335,7 +346,7 @@ if (values.boundary === "owner" || values.boundary === "revision") {
               },
             };
           `
-            : `
+              : `
             import fs from "node:fs/promises";
             import { channel } from "node:diagnostics_channel";
             const observe = (name, args) => {
@@ -468,7 +479,6 @@ async function seed() {
   await git("-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "test: seed synthetic diff");
   const historyBase = (await git("rev-parse", "HEAD")).stdout.trim();
   if (historyCommits) {
-    // Fast-import creates real changing trees without rescanning the large checkout per commit.
     const commits = Array.from({ length: historyCommits }, (_, index) => {
       const content = `Synthetic history ${index + 1}\n`;
       const message = `test: synthetic history ${index + 1}\n`;
@@ -665,13 +675,15 @@ async function measure() {
   const prepared = values["prepared-status"]
     ? await (
         await import("../../src/gateway/control-ui-session-diff-revision.js")
-      ).readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+      ).readCheckoutDiffRevision(repo, input)
     : undefined;
   if (values["prepared-status"]) {
     assert(prepared?.worktreeStatus, "Expected the production status inventory");
   }
   const request = readCheckoutDiffRevision
-    ? () => readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+    ? usesPositionalRevisionArguments(readCheckoutDiffRevision)
+      ? () => readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+      : () => readCheckoutDiffRevision(repo, input)
     : collectCheckoutDiff
       ? () => collectCheckoutDiff({ ...input, worktreeStatus: prepared?.worktreeStatus })
       : values.boundary === "read"
@@ -849,7 +861,6 @@ async function measure() {
 }
 
 function observeGitQueues() {
-  // Keep measurement instrumentation out of the production API and apply it to both revisions.
   registerHooks({
     load(url, context, nextLoad) {
       const result = nextLoad(url, context);
@@ -1177,7 +1188,6 @@ async function measureRpc(fixture: Awaited<ReturnType<typeof readFixture>>) {
       });
       if (values.cold && !coldToSteady && firstContentMs.size === tabs) {
         contentReadyAtMs = performance.now() - started;
-        // Tag completions consistently and drain their diagnostics before changing phase.
         coldToSteady = waitForDiagnosticEventsDrained().then(() => {
           measurementPhase = "steady";
         });
@@ -1277,7 +1287,6 @@ async function measureRpc(fixture: Awaited<ReturnType<typeof readFixture>>) {
                   Math.max(0, Math.min(computing ? 500 : pollMs, deadline - performance.now())),
                 );
                 if (!computing) {
-                  // Include computing retries and timer delays, but exclude the refresh cadence.
                   refreshStarted = performance.now();
                   refreshPhase = measurementPhase;
                 }

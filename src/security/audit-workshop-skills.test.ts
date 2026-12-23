@@ -10,7 +10,6 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { collectInstalledSkillsCodeSafetyFindings } from "./audit.deep.runtime.js";
 
-// The skill-workshop plugin's manifest `agentSkillsDir`.
 const resolveWorkshopSkillsDir = (config: OpenClawConfig, agentId: string) =>
   resolveAgentSkillsRoot({ config, agentId, dirName: "workshop-skills" });
 
@@ -78,6 +77,11 @@ it.each(["", "group"])("audits hidden Workshop children in %j", async (group) =>
         const root = resolveWorkshopSkillsDir(cfg, agentId);
         await writeSkillDefinition(root, "root-procedure");
         await writeAuditSkill(root, false, "aaa-safe");
+        if (!group && agentId === "alpha") {
+          for (let index = 0; index < 300; index++) {
+            await writeAuditSkill(root, false, `padding-${index}`);
+          }
+        }
         return await writeAuditSkill(path.join(root, group), true);
       }),
     );

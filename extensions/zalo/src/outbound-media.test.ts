@@ -1,5 +1,4 @@
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
-// Zalo tests cover outbound media plugin behavior.
 import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,

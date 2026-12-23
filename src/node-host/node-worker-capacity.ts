@@ -37,7 +37,6 @@ export class NodeWorkerCapacityExhaustedError extends Error {
   }
 }
 
-/** Owns durable worker slot admission and exact live capacity publication. */
 export class NodeWorkerCapacity {
   private readonly capacity: number;
   private readonly onCapacityChanged?: (capacity: NodeWorkerCapacitySnapshot) => void;
@@ -257,7 +256,6 @@ export class NodeWorkerCapacity {
       pollTimer.unref?.();
       const listener = addAbortListener(waiting, () => wake());
       if (reclaimIdle) {
-        // Bound admission's observation; the supervisor retains physical cleanup custody.
         void Promise.resolve()
           .then(() => (waiting.aborted ? false : reclaimIdle()))
           .then(

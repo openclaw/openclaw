@@ -9,11 +9,13 @@ import {
   createSubagentRunRecord,
 } from "../../subagent-test-fixtures.test-helpers.js";
 import * as delivery from "./subagent-delivery-state.js";
+import * as memory from "./subagent-registry-memory.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import {
   mutateSubagentRuns,
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-persistence.js";
+import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
 import type { SubagentRunReadScope } from "./subagent-registry-read-snapshot.js";
 import {
@@ -100,6 +102,41 @@ aroundEach((runTest) =>
 );
 
 describe("prepared subagent publication ownership", () => {
+  it("excludes live rows that moved out of a selected retained child", async () => {
+    const retained = run();
+    persistRegistryFixture(runMap(retained));
+    subagentRuns.set(retained.runId, {
+      ...retained,
+      childSessionKey: "agent:main:subagent:moved",
+    });
+
+    const selected = await withSubagentRunReadSnapshot(
+      subagentRuns,
+      (snapshot) => ({ runIds: [...snapshot.keys()], sessionKeys: [] }),
+      (_selection, rows) => [...rows.values()],
+      { childSessionKeys: [childSessionKey] },
+    );
+
+    expect(selected).toEqual([]);
+  });
+
+  it("hydrates the final live row once after merging retained payloads", async () => {
+    const full = run();
+    full.execution = { status: "terminal", endedAt: 200 };
+    full.cleanupCompletedAt = 201;
+    full.task = "retained task ".repeat(100);
+    persistRegistryFixture(runMap(full));
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    subagentRuns.set(
+      full.runId,
+      memory.compactSubagentRunForMemory({ ...full, label: "current live label" }),
+    );
+    const hydrate = vi.spyOn(memory, "restoreSubagentRunPayload");
+    const result = await readLatest();
+    expect(result).toMatchObject({ task: full.task, label: "current live label" });
+    expect(hydrate).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["run", "session"] as const)(
     "reuses the selected %s projection from 5,000 retained records",
     async (kind) => {
@@ -130,6 +167,16 @@ describe("prepared subagent publication ownership", () => {
           readScope,
         );
       const warmed = await read();
+      const unrelated = subagentRuns.get("run-299")!;
+      const readUnrelatedChildKey = vi.fn(() => unrelated.childSessionKey);
+      subagentRuns.set(unrelated.runId, {
+        ...unrelated,
+        get childSessionKey() {
+          return readUnrelatedChildKey();
+        },
+      });
+      readUnrelatedChildKey.mockClear();
+      publishSubagentRunChanges();
       const projected = vi.spyOn(delivery, "projectSubagentRunForSessionList");
       const scan = vi.spyOn(subagentRuns, Symbol.iterator).mockImplementation(() => {
         throw new Error("A keyed read must not scan the live registry");
@@ -140,6 +187,7 @@ describe("prepared subagent publication ownership", () => {
       expect([...result.snapshot.keys()]).toEqual(["run-0"]);
       expect(result.snapshot.get("run-0")).toBe(warmed.snapshot.get("run-0"));
       expect(projected).not.toHaveBeenCalled();
+      expect(readUnrelatedChildKey).not.toHaveBeenCalled();
       const current = subagentRuns.get("run-0")!;
       subagentRuns.set(current.runId, {
         ...current,

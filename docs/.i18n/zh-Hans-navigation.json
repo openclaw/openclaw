@@ -6,23 +6,31 @@
       "groups": [
         {
           "group": "首页",
-          "pages": ["zh-CN/index"]
+          "pages": [
+            "zh-CN/index"
+          ]
         },
         {
           "group": "概览",
-          "pages": ["zh-CN/start/hubs"]
+          "pages": [
+            "zh-CN/start/hubs"
+          ]
         },
         {
           "group": "核心概念",
-          "pages": ["zh-CN/concepts/features"]
+          "pages": [
+            "zh-CN/concepts/features"
+          ]
         },
         {
           "group": "第一步",
-          "pages": ["zh-CN/start/getting-started", "zh-CN/start/wizard", "zh-CN/start/onboarding"]
+          "pages": ["zh-CN/start/getting-started", "zh-CN/start/onboarding"]
         },
         {
           "group": "指南",
-          "pages": ["zh-CN/start/openclaw"]
+          "pages": [
+            "zh-CN/start/openclaw"
+          ]
         }
       ]
     },
@@ -31,7 +39,10 @@
       "groups": [
         {
           "group": "安装概览",
-          "pages": ["zh-CN/install/index", "zh-CN/install/installer"]
+          "pages": [
+            "zh-CN/install/index",
+            "zh-CN/install/installer"
+          ]
         },
         {
           "group": "安装方式",
@@ -44,7 +55,11 @@
         },
         {
           "group": "维护",
-          "pages": ["zh-CN/install/updating", "zh-CN/install/migrating", "zh-CN/install/uninstall"]
+          "pages": [
+            "zh-CN/install/updating",
+            "zh-CN/install/migrating",
+            "zh-CN/install/uninstall"
+          ]
         },
         {
           "group": "托管与部署",
@@ -62,11 +77,15 @@
         },
         {
           "group": "高级",
-          "pages": ["zh-CN/install/development-channels"]
+          "pages": [
+            "zh-CN/install/development-channels"
+          ]
         },
         {
           "group": "运行时",
-          "pages": ["zh-CN/install/node-compatibility", "zh-CN/install/bun-compatibility"]
+          "pages": [
+            "zh-CN/install/node-compatibility"
+          ]
         }
       ]
     },
@@ -75,7 +94,9 @@
       "groups": [
         {
           "group": "概览",
-          "pages": ["zh-CN/channels/index"]
+          "pages": [
+            "zh-CN/channels/index"
+          ]
         },
         {
           "group": "消息平台",
@@ -148,8 +169,7 @@
                 "zh-CN/concepts/memory-builtin",
                 "zh-CN/concepts/memory-honcho",
                 "zh-CN/concepts/memory-search",
-                "zh-CN/concepts/active-memory",
-                "zh-CN/concepts/dreaming"
+                "zh-CN/concepts/active-memory"
               ]
             },
             "zh-CN/concepts/compaction"
@@ -157,7 +177,10 @@
         },
         {
           "group": "多代理",
-          "pages": ["zh-CN/concepts/multi-agent", "zh-CN/concepts/presence"]
+          "pages": [
+            "zh-CN/concepts/multi-agent",
+            "zh-CN/concepts/presence"
+          ]
         },
         {
           "group": "消息与投递",
@@ -175,7 +198,9 @@
       "groups": [
         {
           "group": "概览",
-          "pages": ["zh-CN/tools/index"]
+          "pages": [
+            "zh-CN/tools/index"
+          ]
         },
         {
           "group": "内置工具",
@@ -195,9 +220,7 @@
         {
           "group": "浏览器",
           "pages": [
-            "zh-CN/tools/browser",
-            "zh-CN/tools/browser-login",
-            "zh-CN/tools/browser-linux-troubleshooting"
+            "zh-CN/tools/browser"
           ]
         },
         {
@@ -211,7 +234,6 @@
         {
           "group": "技能",
           "pages": [
-            "zh-CN/tools/creating-skills",
             "zh-CN/tools/slash-commands",
             "zh-CN/tools/skills",
             "zh-CN/tools/skills-config",
@@ -229,7 +251,10 @@
         },
         {
           "group": "自动化与任务",
-          "pages": ["zh-CN/automation/hooks", "zh-CN/automation/cron-jobs"]
+          "pages": [
+            "zh-CN/automation/hooks",
+            "zh-CN/automation/cron-jobs"
+          ]
         },
         {
           "group": "媒体与设备",
@@ -268,15 +293,23 @@
       "groups": [
         {
           "group": "概览",
-          "pages": ["zh-CN/providers/index", "zh-CN/providers/models"]
+          "pages": [
+            "zh-CN/providers/index",
+            "zh-CN/providers/models"
+          ]
         },
         {
           "group": "模型概念",
-          "pages": ["zh-CN/concepts/models"]
+          "pages": [
+            "zh-CN/concepts/models"
+          ]
         },
         {
           "group": "配置",
-          "pages": ["zh-CN/concepts/model-providers", "zh-CN/concepts/model-failover"]
+          "pages": [
+            "zh-CN/concepts/model-providers",
+            "zh-CN/concepts/model-failover"
+          ]
         },
         {
           "group": "提供商",
@@ -320,7 +353,6 @@
         {
           "group": "macOS 配套应用",
           "pages": [
-            "zh-CN/platforms/mac/dev-setup",
             "zh-CN/platforms/mac/menu-bar",
             "zh-CN/platforms/mac/voicewake",
             "zh-CN/platforms/mac/voice-overlay",
@@ -401,11 +433,15 @@
         },
         {
           "group": "运维专题",
-          "pages": ["zh-CN/network", "zh-CN/logging"]
+          "pages": [
+            "zh-CN/network"
+          ]
         },
         {
           "group": "安全",
-          "pages": ["zh-CN/security/formal-verification"]
+          "pages": [
+            "zh-CN/security/formal-verification"
+          ]
         },
         {
           "group": "Web 界面",
@@ -470,7 +506,10 @@
         },
         {
           "group": "RPC 与 API",
-          "pages": ["zh-CN/reference/rpc", "zh-CN/reference/device-models"]
+          "pages": [
+            "zh-CN/reference/rpc",
+            "zh-CN/reference/device-models"
+          ]
         },
         {
           "group": "模板",
@@ -507,7 +546,9 @@
         },
         {
           "group": "项目",
-          "pages": ["zh-CN/reference/credits"]
+          "pages": [
+            "zh-CN/reference/credits"
+          ]
         },
         {
           "group": "插件参考",
@@ -529,14 +570,6 @@
             "zh-CN/releases/2026.7.1",
             "zh-CN/releases/2026.6.11"
           ]
-        },
-        {
-          "group": "发布流程",
-          "pages": [
-            "zh-CN/reference/RELEASING",
-            "zh-CN/reference/full-release-validation",
-            "zh-CN/reference/release-performance-sweep"
-          ]
         }
       ]
     },
@@ -545,11 +578,16 @@
       "groups": [
         {
           "group": "成熟度",
-          "pages": ["zh-CN/maturity/scorecard", "zh-CN/maturity/taxonomy"]
+          "pages": [
+            "zh-CN/maturity/scorecard",
+            "zh-CN/maturity/taxonomy"
+          ]
         },
         {
           "group": "测试与 CI",
-          "pages": ["zh-CN/reference/test", "zh-CN/ci", "zh-CN/help/scripts"]
+          "pages": [
+            "zh-CN/help/scripts"
+          ]
         }
       ]
     },
@@ -558,44 +596,58 @@
       "groups": [
         {
           "group": "帮助",
-          "pages": ["zh-CN/help/index", "zh-CN/help/troubleshooting", "zh-CN/help/faq"]
+          "pages": [
+            "zh-CN/help/index",
+            "zh-CN/help/troubleshooting",
+            "zh-CN/help/faq"
+          ]
         },
         {
           "group": "社区",
-          "pages": ["zh-CN/start/lore"]
+          "pages": [
+            "zh-CN/start/lore"
+          ]
         },
         {
           "group": "环境与调试",
           "pages": [
             "zh-CN/help/environment",
             "zh-CN/help/debugging",
-            "zh-CN/help/testing",
             "zh-CN/diagnostics/flags"
           ]
         },
         {
           "group": "Node 运行时",
-          "pages": ["zh-CN/install/node"]
+          "pages": [
+            "zh-CN/install/node"
+          ]
         },
         {
           "group": "压缩机制内部参考",
-          "pages": ["zh-CN/reference/session-management-compaction"]
+          "pages": [
+            "zh-CN/reference/session-management-compaction"
+          ]
         },
         {
           "group": "开发者设置",
-          "pages": ["zh-CN/start/setup"]
+          "pages": [
+            "zh-CN/start/setup"
+          ]
         },
         {
           "group": "文档元信息",
-          "pages": ["zh-CN/start/hubs", "zh-CN/start/docs-directory", "zh-CN/AGENTS"]
+          "pages": [
+            "zh-CN/start/hubs",
+            "zh-CN/start/docs-directory",
+            "zh-CN/AGENTS"
+          ]
         },
         {
           "group": "常见问题",
-          "pages": ["zh-CN/help/faq-first-run", "zh-CN/help/faq-models"]
-        },
-        {
-          "group": "测试",
-          "pages": ["zh-CN/help/testing-updates-plugins", "zh-CN/help/testing-live"]
+          "pages": [
+            "zh-CN/help/faq-first-run",
+            "zh-CN/help/faq-models"
+          ]
         }
       ]
     }

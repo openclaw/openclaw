@@ -5,6 +5,8 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { toAgentEntriesRecord } from "../agents/agent-scope-config.js";
+import { getScopedAuthProfileEnv } from "../agents/auth-profiles/runtime-scope.js";
+import { isSharedAuthProfileWrite } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
@@ -19,16 +21,12 @@ import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key
 
 type SystemAgentModelSelectionParams = {
   config: OpenClawConfig;
-  /** Source before provider setup added its catalog or credential metadata. */
   previousConfig?: OpenClawConfig | null;
   model: string;
   modelTarget?: "utility";
-  /** Write the model onto this configured agent instead of the default route. */
   targetAgentId?: string;
   agentRuntimeId?: string;
-  /** First-run runtime metadata must not claim the pending agent roster. */
   runtimeInDefaults?: boolean;
-  /** Pin the selected model to the exact credential that passed inference. */
   authProfileId?: string;
 };
 
@@ -60,8 +58,6 @@ export async function createSystemAgentModelSelectionUpdater(
     if (targetAgentId && !roster.some((entry) => normalizeAgentId(entry.id) === targetAgentId)) {
       throw new Error(`Could not resolve configured agent "${targetAgentId}".`);
     }
-    // Explicit fleets keep utility selections on their agent; legacy default-route
-    // selections stay global until that agent authors its own override.
     const writesAgent = Boolean(
       targetAgentId ||
       (selection.modelTarget === "utility"
@@ -77,8 +73,6 @@ export async function createSystemAgentModelSelectionUpdater(
       modelConfig.upsertCanonicalModelConfigEntry(configuredVisibleModels, target);
     }
     if (selection.runtimeInDefaults) {
-      // Provider-added metadata is not a legacy restriction. Only extend the
-      // previous model map with the newly approved selection before migrating it.
       const policySource = structuredClone(previousConfig);
       const previousModels = policySource?.agents?.defaults?.models;
       if (previousModels && Object.keys(previousModels).length > 0) {
@@ -238,11 +232,25 @@ export function mergeSavedSetupInferenceConfig(base: OpenClawConfig, saved: unkn
     return applyMergePatch(base, saved);
   }
   const providers = { ...base.models?.providers };
-  // Saved provider entries are complete snapshots; merging would revive omitted credentials.
-  for (const provider of Object.keys(savedProviders)) {
+  for (const [provider, config] of Object.entries(savedProviders)) {
     const currentKey = findNormalizedProviderKey(providers, provider);
     if (currentKey) {
       delete providers[currentKey];
+    }
+    if (!isRecord(config) || !Array.isArray(config.models)) {
+      continue;
+    }
+    for (const model of config.models) {
+      if (!isRecord(model)) {
+        continue;
+      }
+      if (Array.isArray(model.input) && model.input.includes("document")) {
+        model.input = model.input.filter((item) => item !== "document");
+      }
+      if (isRecord(model.compat)) {
+        delete model.compat.supportsTopP;
+        delete model.compat.supportedServiceTiers;
+      }
     }
   }
   return applyMergePatch({ ...base, models: { ...base.models, providers } }, saved);
@@ -254,6 +262,7 @@ export function projectSetupInferenceConfig(params: {
   modelRef: string;
   sourceModelRef?: string;
   agentId: string;
+  agentDir?: string;
   profileId?: string;
   credential?: AuthProfileCredential;
   pluginId?: string;
@@ -279,11 +288,22 @@ export function projectSetupInferenceConfig(params: {
         if (!parseSecretRef(selectedProvider.apiKey, params.prepared.secrets?.defaults)) {
           const key =
             params.credential.type === "api_key" ? params.credential.key : params.credential.token;
-          // No-auth markers must remain visible to the provider's transport preparation.
-          selectedProvider.apiKey =
-            key && isNonSecretApiKeyMarker(key, { includeEnvVarName: false })
-              ? key.trim()
-              : params.profileId;
+          if (key && isNonSecretApiKeyMarker(key, { includeEnvVarName: false })) {
+            selectedProvider.apiKey = key.trim();
+          } else if (
+            params.credential.type === "api_key" &&
+            params.credential.setup &&
+            !resolveMergedModelProviderEntry(params.base, provider)?.providerConfig.apiKey &&
+            !isSharedAuthProfileWrite({
+              agentDir: params.agentDir,
+              allowExplicitMain: true,
+              env: getScopedAuthProfileEnv() ?? process.env,
+            })
+          ) {
+            delete selectedProvider.apiKey;
+          } else {
+            selectedProvider.apiKey = params.profileId;
+          }
         }
       } else {
         delete selectedProvider.apiKey;
@@ -315,6 +335,18 @@ export function projectSetupInferenceConfig(params: {
         ...config.plugins,
         entries: { ...config.plugins?.entries, [pluginId]: structuredClone(plugin) },
       };
+    }
+  }
+  if (params.prepared.memory?.search) {
+    config.memory = {
+      ...config.memory,
+      search: structuredClone(params.prepared.memory.search),
+    };
+  }
+  for (const [id, agent] of Object.entries(config.agents?.entries ?? {})) {
+    const search = params.prepared.agents?.entries?.[id]?.memory?.search;
+    if (search) {
+      agent.memory = { ...agent.memory, search: structuredClone(search) };
     }
   }
   const modelKey = params.sourceModelRef ?? params.modelRef;

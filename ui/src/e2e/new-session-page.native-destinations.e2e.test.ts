@@ -10,7 +10,7 @@ import {
   TERMINAL_START_FEATURE_METHODS,
   cliAgentCatalog,
 } from "./new-session-page.native-terminal.test-support.ts";
-import { createPageOpener } from "./new-session-page.scenario.test-support.ts";
+import { bounds, createPageOpener } from "./new-session-page.scenario.test-support.ts";
 import {
   createNewSessionPageE2eSuite,
   installMockGateway,
@@ -18,9 +18,6 @@ import {
   pollLocatorText,
   WORKSPACE,
   pollAttribute,
-  pollCount,
-  pollValue,
-  pollDisabled,
 } from "./new-session-page.test-support.ts";
 
 const suite = createNewSessionPageE2eSuite();
@@ -36,6 +33,30 @@ const nativeGateway = (page: Page, catalog: unknown, options: Scenario = {}) =>
       ...options.methodResponses,
     },
   });
+
+const hostChip = (page: Page) => page.getByRole("button", { name: /^Where: / });
+const folderChip = (page: Page) => page.locator("#new-session-project-trigger");
+
+async function useRemoteFolder(page: Page, folder: string) {
+  await folderChip(page).click();
+  const path = page.getByRole("textbox", { name: "Absolute path on device" });
+  await path.fill(folder);
+  await path.press("Enter");
+  await path.waitFor({ state: "hidden" });
+}
+
+async function expectAlignedPlaceRow(page: Page) {
+  const composer = await bounds(page.locator(".new-session-page__composer > .agent-chat__input"));
+  const tray = await bounds(page.locator(".new-session-page__context-tray"));
+  const host = await bounds(hostChip(page));
+  const folder = await bounds(folderChip(page));
+  expect(host.y).toBeGreaterThanOrEqual(composer.y + composer.height);
+  expect(folder.y).toBe(host.y);
+  expect(folder.height).toBe(host.height);
+  expect(folder.x).toBeGreaterThanOrEqual(host.x + host.width);
+  expect(folder.x + folder.width).toBeLessThanOrEqual(tray.x + tray.width);
+  expect(folder.y + folder.height).toBeLessThanOrEqual(tray.y + tray.height);
+}
 
 suite.define(() => {
   it("replaces a native draft with the main terminal and keeps the dock independent", async () => {
@@ -184,7 +205,12 @@ suite.define(() => {
         canStartTerminal: true,
         sessions: [],
       };
-      const node = { ...local, hostId: "node:builder", label: "Build machine", kind: "node" };
+      const node = {
+        ...local,
+        hostId: "node:builder",
+        label: "Alpine Research Station – North Ridge and Glacier Observatory",
+        kind: "node",
+      };
       const result = (hosts: (typeof local)[]) => ({
         catalogs: [{ ...cliAgentCatalog(true), id, label, hosts }],
       });
@@ -192,7 +218,7 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}new?agent=main&catalog=${id}`);
       await pollLocatorText(page.locator(".new-session-page__runtime")).toContain(label);
-      const destination = page.getByRole("combobox", { name: "Where", exact: true });
+      const destination = hostChip(page);
       expect(await destination.count()).toBe(0);
       expect(await page.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
       const message = page.locator(".new-session-page__message");
@@ -201,19 +227,23 @@ suite.define(() => {
       await gateway.setMethodResponse("sessions.catalog.list", result([local, node]));
       await gateway.emitGatewayEvent("node.runnerInventory.changed", { nodeId: "builder" });
       await destination.waitFor();
-      await destination.selectOption(node.hostId);
-      const folder = page.getByRole("textbox", { name: "Existing absolute folder on this device" });
-      await folder.fill("/workspace/native-project");
+      await destination.click();
+      await page.getByRole("button", { name: node.label, exact: true }).click();
+      await pollLocatorText(folderChip(page)).toContain("Existing folder");
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await expectAlignedPlaceRow(page);
+      await useRemoteFolder(page, "/workspace/native-project");
+      await expectAlignedPlaceRow(page);
       expect(await page.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
 
       await gateway.setMethodResponse("sessions.catalog.list", result([local]));
       await gateway.emitGatewayEvent("presence", {
         presence: [{ deviceId: "builder", roles: ["node"], reason: "disconnect" }],
       });
-      await pollDisabled(destination.locator(`option[value="${node.hostId}"]`)).toBe(true);
-      await pollCount(destination.locator("option")).toBe(2);
-      await pollValue(destination).toBe(node.hostId);
-      await pollValue(folder).toBe("/workspace/native-project");
+      await pollAttribute(destination, "aria-label").toBe(
+        "Where: Choose a device for the native CLI",
+      );
+      await pollAttribute(folderChip(page), "aria-description").toBe("/workspace/native-project");
       await pollAttribute(
         page.getByRole("button", { name: "Start in terminal" }),
         "aria-disabled",
@@ -224,15 +254,17 @@ suite.define(() => {
       await gateway.setMethodResponse("sessions.catalog.list", result([local, node]));
       await gateway.setOnline(true);
       await waitForControlUiGatewayReady(page);
-      await pollDisabled(destination.locator(`option[value="${node.hostId}"]`)).toBe(false);
-      await pollValue(destination).toBe(node.hostId);
+      await pollAttribute(destination, "aria-label").toBe(`Where: ${node.label}`);
       expect(await message.inputValue()).toBe("Keep this draft on the selected machine");
-      expect(await folder.inputValue()).toBe("/workspace/native-project");
+      await pollAttribute(folderChip(page), "aria-description").toBe("/workspace/native-project");
       expect(await gateway.getRequests("sessions.catalog.startTerminal")).toHaveLength(0);
 
       await gateway.setMethodResponse("sessions.catalog.list", result([]));
       await gateway.emitGatewayEvent("config.changed", {});
-      await page.getByRole("status").filter({ hasText: "No native CLI is available" }).waitFor();
+      await page
+        .getByRole("status")
+        .filter({ hasText: "No devices are listed for this CLI." })
+        .waitFor();
       expect(await destination.count()).toBe(0);
     },
   );
@@ -251,19 +283,12 @@ suite.define(() => {
     await nativeGateway(page, catalog);
 
     await page.goto(`${suite.server.baseUrl}new?agent=main&catalog=claude`);
-    const folder = page.getByRole("textbox", { name: "Existing absolute folder on this device" });
-    await folder.waitFor();
-    expect(await folder.inputValue()).toBe("");
+    await pollAttribute(hostChip(page), "aria-label").toBe("Where: Build machine");
+    await pollLocatorText(folderChip(page)).toContain("Existing folder");
     await page.setViewportSize({ width: 320, height: 700 });
-    await folder.fill("/workspace/native-project");
     await page.locator(".shell--mobile-nav").waitFor();
-    await folder.click({ trial: true });
-    const folderBox = await folder.boundingBox();
-    expect(folderBox).not.toBeNull();
-    expect(folderBox!.width).toBeGreaterThan(80);
-    expect(folderBox!.x).toBeGreaterThanOrEqual(0);
-    expect(folderBox!.x + folderBox!.width).toBeLessThanOrEqual(320);
-    expect(await page.getByRole("combobox", { name: "Where", exact: true }).count()).toBe(0);
+    await useRemoteFolder(page, "/workspace/native-project");
+    await pollLocatorText(folderChip(page)).toContain("native-project");
     expect(await page.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
   });
 });

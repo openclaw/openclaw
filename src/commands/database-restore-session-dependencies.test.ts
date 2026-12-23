@@ -12,7 +12,8 @@ import {
   withStagedWorkerWorkspaceResult,
 } from "../gateway/worker-environments/workspace-result-staging.js";
 import { getNodeSqliteKysely, executeSqliteQuerySync } from "../infra/kysely-sync.js";
-import { prepareSkillLibraryBundle, skillLibraryRevisionDir } from "../skills/library/bundle.js";
+import { prepareSkillLibraryBundle } from "../skills/library/bundle.js";
+import { skillLibraryRevisionDir } from "../skills/library/paths.js";
 import { loadSkillLibrarySelection } from "../skills/library/selection.js";
 import { ensureSkillLibrarySchema } from "../skills/library/store.js";
 import { captureDatabaseArtifact } from "../snapshot/database-backup.js";

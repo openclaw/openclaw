@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -147,6 +155,16 @@ it.each(["2026.10.2-beta.1", "2026.10.2-alpha.1", "2026.10.33"])(
   },
 );
 
+it("plans when the script is run through a symlinked checkout path", () => {
+  const { root } = fixture();
+  const linked = path.join(temps.make("desktop-runtime-plugins-link-"), "lib");
+  symlinkSync(path.dirname(runtimeScript), linked);
+  const script = path.join(linked, path.basename(runtimeScript));
+  expect(JSON.parse(run(process.execPath, [script, "plan", root]))).toEqual(
+    planDesktopRuntimePlugins(root),
+  );
+});
+
 it("stamps official plugins only in the installed build", () => {
   const { root, commit } = fixture();
   const plan = planDesktopRuntimePlugins(root);
@@ -163,6 +181,30 @@ it("stamps official plugins only in the installed build", () => {
     stagedOfficialPlugins: { commit, pluginIds: ["codex", "extra"] },
   });
   expect(readJson(root, "dist/build-info.json")).not.toHaveProperty("stagedOfficialPlugins");
+});
+
+it("keeps staged plugin SDK imports working after the app moves the package", () => {
+  const { root, commit } = fixture();
+  const plan = planDesktopRuntimePlugins(root, { pluginIds: ["codex"] });
+  const installed = path.join(root, "prefix/lib/node_modules/openclaw");
+  writeJson(installed, "package.json", {
+    name: "openclaw",
+    exports: { "./plugin-sdk/core": "./dist/plugin-sdk/core.js" },
+  });
+  writeJson(installed, "dist/build-info.json", { commit, buildId: "fixture" });
+  mkdirSync(path.join(installed, "dist/plugin-sdk"));
+  writeFileSync(path.join(installed, "dist/plugin-sdk/core.js"), 'export default "release SDK";\n');
+  writePlugin(installed, "codex");
+  const entry = "dist/extensions/codex/index.mjs";
+  writeFileSync(
+    path.join(installed, entry),
+    'import sdk from "openclaw/plugin-sdk/core"; console.log(sdk);\n',
+  );
+  stampDesktopRuntimePlugins(installed, plan);
+  const release = path.join(root, "state/releases/fixture/openclaw");
+  mkdirSync(path.dirname(release), { recursive: true });
+  renameSync(installed, release);
+  expect(run(process.execPath, [path.join(release, entry)])).toBe("release SDK");
 });
 
 it("lets a desktop stage only Codex without requiring other plugins' builds", () => {

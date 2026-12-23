@@ -1,10 +1,8 @@
-/** Persistence consumes prepared classification without loading provider runtimes. */
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronEvent } from "./types.js";
 
 type CronFinishedEvent = CronEvent & { action: "finished" };
 
-/** Uses execution timing for the timestamp shared by history and runtime state. */
 function resolveCronRunEndedAt(event: CronFinishedEvent, fallbackTs: number): number {
   if (
     typeof event.runAtMs === "number" &&
@@ -17,7 +15,6 @@ function resolveCronRunEndedAt(event: CronFinishedEvent, fallbackTs: number): nu
   return fallbackTs;
 }
 
-/** Builds the legacy run-history record from one finished service event. */
 export function cronRunLogEntryFromEvent(
   event: CronFinishedEvent,
   fallbackTs: number,

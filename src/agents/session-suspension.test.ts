@@ -1,5 +1,4 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-// Verifies quota suspension records recovery state without blocking shared work.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { QuotaSuspension } from "../config/sessions/types.js";
@@ -104,7 +103,6 @@ describe("session suspension", () => {
     await recordSuspension(undefined, {
       ttlMs: undefined,
       agentId: "work",
-      // Default layout: <state>/agents/<id>/agent — basename is always "agent".
       agentDir: "/state/agents/work/agent",
     });
 

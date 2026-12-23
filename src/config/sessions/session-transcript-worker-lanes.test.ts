@@ -1,4 +1,3 @@
-// Register shared worker mocks before modules that consume them.
 // oxfmt-ignore
 import { input as baseInput, observed } from "./session-transcript-worker-lanes.test-support.js";
 import assert from "node:assert/strict";
@@ -6,7 +5,10 @@ import { channel } from "node:diagnostics_channel";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
-import { SESSION_TRANSCRIPT_FOREGROUND_WORKERS } from "../../infra/worker-pool-sizing.js";
+import {
+  resolveSessionHistoryWorkerCount,
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+} from "../../infra/worker-pool-sizing.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import {
   beginGatewayShutdownCleanup,
@@ -23,12 +25,12 @@ import {
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import {
-  isSessionHistoryWorkerCold,
   prewarmSessionHistoryWorker,
   retainSessionHistoryWorkerDatabase,
   runSessionBranchSummaryWorkerRequest,
   withSessionHistoryWorkerDatabase,
 } from "./session-transcript-worker-runtime.js";
+import { isSessionHistoryWorkerCold } from "./session-transcript-worker.test-support.js";
 import type { SessionHistoryWorkerDatabase } from "./session-transcript-worker.types.js";
 
 function input() {
@@ -207,8 +209,9 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   const releaseReaders = createDeferredCore();
   let started = 0;
   let completed = 0;
+  const historyWorkers = resolveSessionHistoryWorkerCount(undefined);
   observed.run.mockImplementation(async () => {
-    if (++started === SESSION_TRANSCRIPT_FOREGROUND_WORKERS) {
+    if (++started === historyWorkers) {
       readersOccupied.resolve();
     }
     await releaseReaders.promise;
@@ -223,7 +226,7 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   let writer: Promise<string> | undefined;
   try {
     await withinTest(readersOccupied.promise, signal);
-    expect(started).toBe(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
+    expect(started).toBe(historyWorkers);
     expect(historyLane.pending).toBe(65);
     writer = runOpenClawAgentWriteAdmission(request.database, () => "foreground admitted");
     await expect(withinTest(writer, signal)).resolves.toBe("foreground admitted");
@@ -287,7 +290,6 @@ it("keeps cold reads progressing while history searches await the same writer", 
     cold = request.read();
     releaseWriter.resolve();
     await writer;
-    // Cold schema admission must not queue behind searches needing the same admission turn.
     expect(await coldQueued.promise).toBe(false);
     allowStatus.resolve();
     expect(await cold).toBe(false);
@@ -546,7 +548,7 @@ it("maintenance cleanup preserves the independent foreground reader", async () =
   assert(retained);
   await retained.close();
   expect(observed.rotate).not.toHaveBeenCalled();
-  expect(observed.closeResources).toHaveBeenCalledTimes(3);
+  expect(observed.closeResources).toHaveBeenCalledTimes(2);
   expect(observed.unregister).toHaveBeenCalledTimes(2);
 });
 
@@ -564,11 +566,20 @@ it("joins sibling reader cleanup for an eviction reported during discovery clean
     await cleanupFinished.promise;
   });
   let missingRead: Promise<boolean> | undefined;
-  const discovery = withSessionHistoryWorkerReadCandidates(request.candidates, async (owner) => {
-    const selected = await owner.readStoreTarget(request.targetInput);
-    missingRead = request.read();
-    return selected;
-  });
+  const discovery = withSessionHistoryWorkerReadCandidates(
+    [
+      ...request.candidates,
+      {
+        path: "/synthetic/unretained.sqlite",
+        physicalPath: "/synthetic/unretained.sqlite",
+      },
+    ],
+    async (owner) => {
+      const selected = await owner.readStoreTarget(request.targetInput);
+      missingRead = request.read();
+      return selected;
+    },
+  );
   try {
     await cleanupStarted.promise;
     readerReply.resolve({ ok: true, value: false, closedHistoryDatabase: request.database });
@@ -600,7 +611,7 @@ it("releases missing-store registrations across distinct stores", async () => {
   expect(observed.rotate).not.toHaveBeenCalled();
 });
 
-it("joins unfinished reads before accepting a sibling eviction", async () => {
+it.each([historyLane, sessionStoreLane])("joins pending $name reads on eviction", async (lane) => {
   const request = input();
   const preparing = createDeferredCore();
   const read = createDeferredCore<unknown>();
@@ -616,11 +627,11 @@ it("joins unfinished reads before accepting a sibling eviction", async () => {
     rotating.resolve();
     return retired.promise;
   });
-  const sibling = request.read();
+  const sibling = request.read(lane);
   let evicting: Promise<boolean> | undefined;
   try {
     await preparing.promise;
-    evicting = request.read();
+    evicting = request.read(lane);
     await Promise.race([
       rotating.promise,
       evicting.then(() => {
@@ -767,7 +778,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
     expect(pressure.hasSubscribers).toBe(true);
     expect(await owner.readEntryPresence(request.scope)).toBe(false);
   });
-  // A task cannot release reader custody held by another worker in the pool.
   expect(observed.unregister).not.toHaveBeenCalled();
   const retirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(retirement.promise);
@@ -793,7 +803,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   await withSessionHistoryWorkerReadCandidates(request.candidates, (scope) =>
     scope.readStoreTarget(request.targetInput),
   );
-  // Closing discovery readers also leaves their worker available for reuse.
   expect(pressure.hasSubscribers).toBe(true);
   const reopenedRetirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(reopenedRetirement.promise);
@@ -804,7 +813,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   const successor = request.read();
   reopenedRetirement.resolve();
   await Promise.all([reopenedRotation, successor]);
-  // The queued successor retains its newly opened native reader.
   expect(pressure.hasSubscribers).toBe(true);
   clock.mockReturnValue(3_000);
   pressure.publish(undefined);

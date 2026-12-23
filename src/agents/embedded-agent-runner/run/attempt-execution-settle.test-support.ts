@@ -39,6 +39,7 @@ export function createFixture(mocks: {
     getCurrentAttemptAssistant: vi.fn(() => undefined),
     getHeartbeatToolResponse: vi.fn(() => undefined),
     getItemLifecycle: vi.fn(() => ({ startedCount: 0, completedCount: 0, activeCount: 0 })),
+    getLastAssistantMessageStartIndex: vi.fn(() => 0),
     getLastAssistantTextMessageIndex: vi.fn(() => undefined),
     getKeptAnswer: vi.fn(() => undefined),
     getLastAssistantUsage: vi.fn(() => undefined),
@@ -52,7 +53,6 @@ export function createFixture(mocks: {
     getMessagingToolSourceReplyPayloads: vi.fn(() => []),
     getSourceReplyDelivered: vi.fn(() => undefined),
     getSourceReplyDeliveryState: vi.fn(() => undefined),
-    endsWithSourceProgress: vi.fn(() => false),
     getPendingToolMediaReply: vi.fn(() => undefined),
     getToolAutoDeliveryMediaUrls: vi.fn(() => []),
     getReplayState: vi.fn(() => ({ replayInvalid: false, hadPotentialSideEffects: false })),
@@ -162,9 +162,11 @@ export function createFixture(mocks: {
     },
     cacheTrace,
     contextGuards: {
-      checkMidTurnPrecheck: vi.fn(),
+      observeRequestPressure: vi.fn(async () => ({
+        estimatedPromptTokens: 0,
+        source: "transcript_estimate",
+      })),
       getAfterTurnCheckpoint: vi.fn(() => 2),
-      takePendingMidTurnPrecheckRequest: vi.fn(() => null),
     },
     preparedUserTurnMessage: {
       ...makeUserMessage("hello", 100),
@@ -175,7 +177,7 @@ export function createFixture(mocks: {
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext: true },
+    transcriptPolicy: {},
     transport: {
       effectiveAgentTransport: "sse",
       effectiveExtraParams: {},
@@ -184,7 +186,7 @@ export function createFixture(mocks: {
     },
   };
   // SAFETY: Mocked preparation phases omit unrelated runtime fields; this fixture
-  // supplies settlement's exercised state, and persistence cases install a real manager.
+
   const input = {
     attempt: {
       admittedRunContext: createTestAdmittedRunContext("run-1"),
@@ -285,10 +287,8 @@ export function createFixture(mocks: {
   mocks.clearActiveEmbeddedRun.mockImplementation(() => order.push("clear-active-run"));
 
   return {
-    cacheTrace,
     clearTimers,
     detachBackend,
-    getBeforeAgentFinalizeRevisionReason,
     input,
     order,
     queueHandle,
@@ -296,8 +296,6 @@ export function createFixture(mocks: {
     sessionManager,
     sessionRuntimeState,
     state,
-    subscription,
-    trajectoryRecorder,
     unsubscribe,
   };
 }
@@ -305,8 +303,8 @@ export function createFixture(mocks: {
 export async function createPersistedImageNoteFixture(
   mocks: Parameters<typeof createFixture>[0],
   testState: OpenClawTestState,
-  storage: "file-backed" | "incognito" = "file-backed",
-  reopen = false,
+  storage: "file-backed" | "incognito",
+  reopen: boolean,
 ) {
   const fixture = createFixture(mocks);
   const target = {

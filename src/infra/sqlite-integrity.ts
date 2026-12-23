@@ -1,6 +1,5 @@
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
-import type { SqliteCleanCloseSealRefusal } from "./sqlite-clean-close-seal.js";
 import { recordSqliteDatabaseIntegrity } from "./sqlite-database-admission.js";
 import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import {
@@ -16,6 +15,7 @@ export type { SqliteIntegrityCheckOptions } from "./sqlite-maintenance-integrity
 
 type SqliteIntegrityChecks = {
   integrityCheck: "ok";
+  staleFts?: true;
 };
 
 export type SqliteIntegrityCheckTiming = {
@@ -33,7 +33,7 @@ export type SqliteIntegrityCheck = SqliteIntegrityCheckOptions & {
 export type SqliteIntegrityOperation<T> = Generator<SqliteIntegrityCheck, T, void>;
 
 export type SqliteIntegrityDiagnostics = {
-  integrityGateReason?: "revoked" | "dirty-receipt" | SqliteCleanCloseSealRefusal | "lease-class";
+  integrityGateReason?: "revoked" | "dirty-receipt" | "no-proof" | "lease-class";
   integrityGateMode?: "quick" | "full" | "deferred";
   integrityGateMs?: number;
   integrityGateOutcome?: "healthy" | "failed" | "cached" | "pending";
@@ -46,7 +46,6 @@ export type SqliteIntegrityDiagnostics = {
   repairedIndexCount?: number;
 };
 
-/** The gate includes the driver's check, awaited lifetime, and admission revalidation. */
 export function* sqliteIntegrityCheckSteps(
   database: DatabaseSync,
   databaseLabel: string,
@@ -70,7 +69,6 @@ export function* sqliteIntegrityCheckSteps(
   if (diagnostics) {
     check.timing = {};
     diagnostics.integrityGateMode = check.check;
-    // A later async driver must not inherit an earlier gate's synchronous measurement.
     delete diagnostics.integrityCheckSyncMs;
     delete diagnostics.integrityOutsideCheckMs;
     delete diagnostics.integrityWorkerCheckMs;
@@ -107,7 +105,6 @@ export function* sqliteIntegrityCheckSteps(
   }
 }
 
-/** Measure only the calling driver's synchronous check, excluding admission and resumption. */
 export function runSqliteIntegrityCheckSync(check: SqliteIntegrityCheck): void {
   const timing = check.timing;
   const startedAt = timing ? performance.now() : 0;
@@ -120,11 +117,9 @@ export function runSqliteIntegrityCheckSync(check: SqliteIntegrityCheck): void {
   }
 }
 
-/** Run the same admission steps synchronously when the caller cannot yield. */
 export function runSqliteIntegrityOperationSync<T>(
   operation: SqliteIntegrityOperation<T>,
   beforeResume?: () => void,
-  repairIntegrityError?: (check: SqliteIntegrityCheck, error: unknown) => boolean,
   runCheck = runSqliteIntegrityCheckSync,
 ): T {
   beforeResume?.();
@@ -136,21 +131,7 @@ export function runSqliteIntegrityOperationSync<T>(
     } catch (error) {
       failure = { error };
     }
-    // A blocking check can outlive its caller; both success and failure resume schema work.
     beforeResume?.();
-    if (failure && repairIntegrityError) {
-      const original = failure.error;
-      try {
-        if (repairIntegrityError(step.value, original)) {
-          failure = undefined;
-        }
-      } catch (repairError) {
-        // Keep the original corruption verdict so failed repair retains quarantine policy.
-        if (original instanceof Error) {
-          original.message += ` Startup FTS repair failed: ${String(repairError)}`;
-        }
-      }
-    }
     step = failure ? operation.throw(failure.error) : operation.next();
   }
   return step.value;
@@ -166,9 +147,6 @@ type SqliteForeignKeyViolation = {
 
 const MAX_REPORTED_FOREIGN_KEY_VIOLATIONS = 5;
 
-// Released pre-v19 databases can reach updater-ledger admission with this exact
-// orphan relation. Keep classification separate from permission: only the
-// update admission or fenced v19 migration owner may accept this typed refusal.
 export class SqliteRepairableForeignKeyError extends Error {
   readonly repair: Readonly<{
     kind: "task-delivery-orphans";
@@ -191,22 +169,16 @@ export class SqliteRepairableForeignKeyError extends Error {
   }
 }
 
-/** Return whether a named integrity failure proves persistent database damage. */
 export function isTerminalSqliteIntegrityError(error: Error): boolean {
   if (error.name !== "SqliteIntegrityError") {
     return false;
   }
   if (!error.cause) {
-    // No cause means the check pragma itself reported corruption rows: persistent.
     return true;
   }
-  // Only proven corruption latches; transient lock/busy pragma failures must not.
   return isSqliteCorruptionError(error.cause);
 }
 
-/** SQLite recovers committed WAL frames on open; these probes only check header sanity.
- * They never walk data pages or publish a full-verification receipt or clean-close seal.
- */
 export function assertSqliteDatabaseHeader(database: DatabaseSync, databaseLabel: string): void {
   const { pages, free } = readSqlitePageHeader(database);
   if (
@@ -222,24 +194,31 @@ export function assertSqliteDatabaseHeader(database: DatabaseSync, databaseLabel
   }
 }
 
-/** Check structure and foreign keys, plus all indexes or the migration's selected tables. */
 export function assertSqliteIntegrity(
   database: DatabaseSync,
   databaseLabel: string,
   options: SqliteIntegrityCheckOptions & {
-    /** Offline repair classification must not omit findings beyond SQLite's default limit. */
     allFindings?: boolean;
   } = {},
 ): SqliteIntegrityChecks {
   if (options.check === "quick" && options.schemaOnly) {
-    // Schema-only migrations leave existing payloads and FKs unchanged.
-    runSqliteCheck(database, databaseLabel, "quick_check", "schema_meta");
+    runSqliteCheck(database, databaseLabel, "integrity_check", "sqlite_schema");
+    const existing = new Set(
+      readSqliteSchemaObjects(database)
+        .filter((row) => row.type === "table")
+        .map((row) => row.name),
+    );
+    for (const table of options.tables ?? []) {
+      if (existing.has(table)) {
+        assertSqliteTableIntegrity(database, databaseLabel, table);
+        runSqliteForeignKeyCheck(database, databaseLabel, table);
+      }
+    }
     return { integrityCheck: "ok" };
   }
   const check = options.check === "quick" ? "quick_check" : "integrity_check";
   let staleFts = false;
   try {
-    // Classifying derived-only damage needs every finding, not SQLite's first 100.
     runSqliteCheck(
       database,
       databaseLabel,
@@ -255,6 +234,12 @@ export function assertSqliteIntegrity(
       !classifySqliteFtsIntegrityFindings(database, error.findings, options.ftsSchemas)
     ) {
       throw error;
+    }
+    if (check === "quick_check") {
+      return assertSqliteIntegrity(database, databaseLabel, {
+        check: "full",
+        ftsSchemas: options.ftsSchemas,
+      });
     }
     staleFts = true;
   }
@@ -274,10 +259,9 @@ export function assertSqliteIntegrity(
   if (check === "integrity_check" && !staleFts) {
     recordSqliteDatabaseIntegrity(database);
   }
-  return { integrityCheck: "ok" };
+  return staleFts ? { integrityCheck: "ok", staleFts: true } : { integrityCheck: "ok" };
 }
 
-/** Only exact, owned FTS definitions may treat their inverted index as derived data. */
 export function classifySqliteFtsIntegrityFindings(
   database: DatabaseSync,
   findings: readonly unknown[],
@@ -322,7 +306,6 @@ export function classifySqliteFtsIntegrityFindings(
   return [...names].toSorted();
 }
 
-/** Require table and associated index consistency before trusting indexed reads. */
 export function assertSqliteTableIntegrity(
   database: DatabaseSync,
   databaseLabel: string,
@@ -336,7 +319,6 @@ export function assertSqliteTableIntegrity(
   checked?.add(tableName);
 }
 
-/** Maintenance must see every finding before deciding that only derived indexes need repair. */
 export function readSqliteIntegrityFindings(database: DatabaseSync): unknown[] {
   return readSqliteCheckFindings(database, "integrity_check", undefined, true);
 }
@@ -384,17 +366,20 @@ function runSqliteCheck(
   );
 }
 
-function runSqliteForeignKeyCheck(database: DatabaseSync, databaseLabel: string): void {
+function runSqliteForeignKeyCheck(
+  database: DatabaseSync,
+  databaseLabel: string,
+  tableName?: string,
+): void {
   let violationCount = 0;
   let repairable = true;
   let taskDeliveryForeignKeyId: bigint | undefined;
   const violations: SqliteForeignKeyViolation[] = [];
   try {
-    // Use direct PRAGMA syntax because a real schema object can shadow the
-    // table-valued pragma name and make a corrupt database appear clean.
-    const statement = database.prepare("PRAGMA foreign_key_check;");
+    const statement = database.prepare(
+      `PRAGMA foreign_key_check${tableName ? `('${tableName.replaceAll("'", "''")}')` : ""};`,
+    );
     statement.setReadBigInts(true);
-    // OpenClaw's Node >=24.16.0 floor includes iterate(), added in Node 22.13.
     for (const violation of statement.iterate() as Iterable<SqliteForeignKeyViolation>) {
       violationCount += 1;
       retainSortedForeignKeyViolation(violations, violation);
@@ -441,7 +426,6 @@ function readTaskDeliveryCascadeForeignKeyId(database: DatabaseSync): bigint | u
       key.to === "task_id" &&
       key.on_delete === "CASCADE",
   );
-  // A matching component of a composite foreign key is not the task-owned relation.
   return taskKey &&
     typeof taskKey.id === "bigint" &&
     foreignKeys.filter((key) => key.id === taskKey.id).length === 1

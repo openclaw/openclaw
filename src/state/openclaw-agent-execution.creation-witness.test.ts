@@ -73,6 +73,24 @@ it("prepares an agent database while its original creation witness is retained",
   ).resolves.toMatchObject({ entries: [] });
 });
 
+it("keeps an async capture live when the preceding unused borrower releases", async ({
+  signal,
+}) => {
+  const options = fixture();
+  const preceding = capture(options);
+  const capturing = captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
+  let joining: Execution | undefined;
+  try {
+    await preceding.release();
+    joining = await capturing;
+    await withinTest(joining.prepare(source(), signal), signal);
+    expect(joining.fileIdentity).toMatchObject({ kind: "file" });
+  } finally {
+    await preceding.release();
+    await joining?.release();
+  }
+});
+
 it.for(["cancelled", "revoked"] as const)(
   "does not create a database after queued preparation is %s",
   async (outcome, { signal }) => {
@@ -108,7 +126,6 @@ it.for(["cancelled", "revoked"] as const)(
         controller.signal,
       );
       const result = preparing.catch((error: unknown) => error);
-      // Cold native admission precedes the store writer queue in this forked suite.
       await vi.waitFor(() => expect(turns.pending.get(key)).not.toBe(heldTurn));
       if (outcome === "cancelled") {
         controller.abort(refusal);
@@ -121,7 +138,6 @@ it.for(["cancelled", "revoked"] as const)(
       expect(await withinTest(result, signal)).toBe(refusal);
       expect(fs.existsSync(options.path)).toBe(false);
 
-      // A refused preparer must not leave a creation reference behind for its successor.
       const next = capture(options);
       await using _ = onExit(() => next.release());
       await withinTest(next.prepare(source(), signal), signal);
@@ -204,8 +220,6 @@ it("exposes a prepared generation only after registration publication and keeps 
   let observedUnpublishedIdentity = false;
   const requestSource = source();
   requestSource.onRegistryChange = () => {
-    // Registration publishes after the native identity is accepted. Neither boundary
-    // alone permits another borrower to skip the remaining preparation.
     observedUnpublishedIdentity ||= execution.fileIdentity !== undefined;
     expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
   };
@@ -781,7 +795,6 @@ it("retains a creator that joins while a refused generation closes", async () =>
   await using _ = onExit(() => releaseAll(...executions));
   await expect(creator.prepare(revoked)).rejects.toBe(refusal);
   const releasing = creator.release();
-  // Release enters native cleanup at its first continuation; borrow before close settles.
   await Promise.resolve();
   const joining = creatorFor(options, observed);
   executions.push(joining);

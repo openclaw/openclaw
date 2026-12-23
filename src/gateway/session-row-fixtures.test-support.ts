@@ -5,8 +5,9 @@ import {
   persistSessionTranscriptTurn,
 } from "../config/sessions/session-accessor.js";
 import { projectSessionEntryUsageUpdate } from "../config/sessions/session-entry-usage.js";
+import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { estimateAggregateUsageCostAsync, resolveModelCostConfig } from "../utils/usage-format.js";
+import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import { clearStoredSessionRowTranscriptForTest } from "./session-row-backfill.test-support.js";
 import { writeSessionStore } from "./test-helpers.server.js";
 
@@ -17,7 +18,6 @@ type CompletedReply = Record<string, unknown> & {
   usage: UsageLike;
 };
 
-/** Seed the same transcript and accounting commits that finish a reply. */
 export async function seedCompletedSessionTranscript<T extends CompletedReply>(params: {
   storePath: string;
   sessionKey: string;
@@ -63,10 +63,6 @@ export async function seedCompletedSessionTranscript<T extends CompletedReply>(p
   return params.message;
 }
 
-/**
- * Legacy rows retain missing titles and need their first durable preview backfill. The last
- * `durable` rows keep their facts, as when another Gateway projection already backfilled them.
- */
 export async function seedSessionListBackfillFixture(
   storePath: string,
   count: number,

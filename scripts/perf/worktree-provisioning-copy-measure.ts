@@ -1,29 +1,3 @@
-/**
- * Native copy owner proof; no Gateway, Git selection, database or template timing.
- * Seed a NEW scratch filesystem, then alternate bundled baseline/candidate owners:
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-copy-measure.ts
- *   --root /scratch/btrfs-proof --seed
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-copy-measure.ts
- *   --root /scratch/btrfs-proof --owner /scratch/owner.mjs --label baseline-1
- * Bundle each revision's provisioned-copy.ts with esbuild --packages=external.
- * --dependencies selects the 65,880-file directory-include dependency fixture.
- * Install that revision's fs-safe dependency beside the bundle. --profile saves CPU
- * and sampled allocation stacks (including collected objects) outside the repo.
- * --resident-gib 8 retains touched memory in the parent and runs the owner in a
- * worker with live host authority handshakes, exposing large-Gateway fork costs.
- * Node versions without exact allocation counters report sampled allocation.
- * Guarded-to-batched acceptance: >=5x lower wall time and V8 allocation for
- * 50,000 files or the 65,880-file dependency fixture. Resident-parent follow-up:
- * >=5x lower wall and parent spawn count, no >20% CPU/allocation regression.
- * Both require identical bytes/mode/mtime/path set, independent writes and CoW
- * extents. Gateway provisionCopy must be <10 seconds.
- * Run A/A controls and >=5 interleaved pairs in fresh processes/destinations.
- * --symlink-target /absolute/synthetic/file adds file/directory symlinks that
- * must be skipped. For mixed-device proof, bind-mount selected dependency groups
- * from tmpfs after seeding. Diagnostic-only changes must preserve counts and
- * correctness with no >20% wall/CPU/allocation regression.
- * Natural GC; verification and cleanup excluded. No production data is read.
- */
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

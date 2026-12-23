@@ -1,4 +1,3 @@
-// Codex tests cover attempt startup plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,7 +46,10 @@ import {
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
 import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
-import { createCodexLifecycleHarness } from "./thread-lifecycle.test-fixtures.js";
+import {
+  createCodexLifecycleHarness,
+  readEmptyNativeConfig,
+} from "./thread-lifecycle.test-fixtures.js";
 import { retainCodexAppServerBindingSubscription } from "./thread-ownership.js";
 
 vi.mock("./desktop-generation.js", async (importOriginal) => ({
@@ -72,6 +74,8 @@ async function startIsolatedPairedAttempt(params: {
   sessionId: string;
   runtime: NonNullable<Parameters<typeof startCodexAttemptThread>[0]["runtime"]>;
   paths?: AttemptPaths;
+  signal?: AbortSignal;
+  abortSignal?: AbortSignal;
 }) {
   const paths = params.paths ?? createAttemptPaths(tempRoots);
   const sandbox = {
@@ -86,7 +90,7 @@ async function startIsolatedPairedAttempt(params: {
     placementSessionId: params.sessionId,
     placementOwnerEpoch: 1,
   };
-  const run = startThreadWithHarness(5_000, new AbortController().signal, {
+  const run = startThreadWithHarness(5_000, params.signal, {
     harness: params.harness,
     paths,
     skipStartSpy: true,
@@ -95,6 +99,7 @@ async function startIsolatedPairedAttempt(params: {
     attemptClientFactory: () => createIsolatedCodexAppServerClient,
     buildAttemptParams: () => ({
       ...createAttemptParams(paths),
+      abortSignal: params.abortSignal,
       sessionId: params.sessionId,
       sessionKey: `agent:agent-1:${params.sessionId}`,
     }),
@@ -115,20 +120,13 @@ async function startIsolatedPairedAttempt(params: {
 
 const threadStartResult = (threadId = "thread-1") => createThreadStartResult(threadId, "/repo");
 
-/** Binds the session to a retired owner whose native writer another session's lease keeps alive. */
 async function bindToRetiredLeasedOwner() {
   const paths = createAttemptPaths(tempRoots);
   const respond = async (method: string) => {
-    if (method === "config/read") {
-      return { config: {}, origins: {}, layers: [] };
-    }
-    if (method === "configRequirements/read") {
-      return { requirements: null };
-    }
     if (method === "thread/start" || method === "thread/resume") {
       return threadStartResult("bound-thread");
     }
-    throw new Error(`unexpected method: ${method}`);
+    return readEmptyNativeConfig(method);
   };
   const owner = createCodexLifecycleHarness({ respond });
   const ownerExitCodesAtResume: Array<number | null> = [];
@@ -146,12 +144,17 @@ async function bindToRetiredLeasedOwner() {
     .mockResolvedValueOnce(owner.client)
     .mockResolvedValueOnce(healthy.client)
     .mockRejectedValue(new Error("unexpected replacement app-server"));
+  const onAgentEvent = vi.fn();
   const startOn = (harness: ClientHarness, signal?: AbortSignal, startupTimeoutMs = 5_000) =>
     startThreadWithHarness(startupTimeoutMs, signal, {
       paths,
       harness,
       skipStartSpy: true,
-      buildAttemptParams: () => ({ ...createAttemptParams(paths), disableTools: false }),
+      buildAttemptParams: () => ({
+        ...createAttemptParams(paths),
+        disableTools: false,
+        onAgentEvent,
+      }),
     }).run;
   const bound = await startOn(owner);
   expect(
@@ -162,14 +165,11 @@ async function bindToRetiredLeasedOwner() {
       sessionKey: "agent:agent-1:session-1",
     }),
   ).toMatchObject({ threadId: bound.thread.threadId });
-  // Keep the native thread loaded: a passive notLoaded read would permit handoff
-  // before process exit, even without a thread/closed receipt.
   bound.turnRoute.release();
   bound.releaseSharedClientLease();
   const releaseOwnerPeer = retainSharedCodexAppServerClientIfCurrent(owner.client);
   expect(releaseOwnerPeer).toBeTypeOf("function");
   retireSharedCodexAppServerClientIfCurrent(owner.client);
-  // A handoff observes the owner's physical exit only after releasing its retain.
   const exitWaitStarted = createDeferred<void>();
   const addTransportExitHandler = owner.client.addTransportExitHandler.bind(owner.client);
   vi.spyOn(owner.client, "addTransportExitHandler").mockImplementation((handler) => {
@@ -182,6 +182,7 @@ async function bindToRetiredLeasedOwner() {
     start,
     startOn,
     ownerExitCodesAtResume,
+    onAgentEvent,
     exitWaitStarted: exitWaitStarted.promise,
     releaseOwnerPeer: () => releaseOwnerPeer?.(),
   };
@@ -194,7 +195,6 @@ describe("startCodexAttemptThread", () => {
     vi.stubEnv("OPENAI_API_KEY", "");
     stubCodexInferenceTransportEnv();
     await clearSharedCodexAppServerClientAndWait();
-    // Direct runtime tests supply the plugin root normally owned by loader registration.
     setManagedCodexPluginRoot(fileURLToPath(new URL("../../", import.meta.url)));
     defaultCodexPluginMetadataCache.clear();
     resetCodexTestBindingStore();
@@ -297,18 +297,12 @@ describe("startCodexAttemptThread", () => {
     const paths = createAttemptPaths(tempRoots);
     const harness = createCodexLifecycleHarness({
       respond: async (method, params) => {
-        if (method === "config/read") {
-          return { config: {}, origins: {}, layers: [] };
-        }
-        if (method === "configRequirements/read") {
-          return { requirements: null };
-        }
         if (method === "thread/start") {
           return threadStartResult(
             (params as { ephemeral?: boolean }).ephemeral ? "incognito" : "ordinary",
           );
         }
-        throw new Error(`unexpected method: ${method}`);
+        return readEmptyNativeConfig(method);
       },
     });
     const start = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
@@ -365,44 +359,83 @@ describe("startCodexAttemptThread", () => {
     continued.releaseSharedClientLease();
   });
 
-  it("keeps the healthy startup client when a stop ends its wait for a retired owner's exit", async () => {
-    const fixture = await bindToRetiredLeasedOwner();
-    const stop = new AbortController();
-    const stopped = readError(fixture.startOn(fixture.healthy, stop.signal));
-    await fixture.exitWaitStarted;
-    stop.abort();
+  it.each([
+    { budget: 5_000, reason: "aborted" },
+    { budget: 1_000, reason: "timed_out" },
+    { budget: 60_000, reason: "timed_out" },
+  ] as const)(
+    "reuses the healthy client after a retired-owner wait ($reason, $budget ms startup budget)",
+    async ({ budget, reason }) => {
+      const fixture = await bindToRetiredLeasedOwner();
+      const stop = new AbortController();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const outcome = readError(fixture.startOn(fixture.healthy, stop.signal, budget));
+      try {
+        await fixture.exitWaitStarted;
+        expect(fixture.onAgentEvent.mock.calls).toEqual([
+          [{ stream: "run_status", data: { phase: "waiting_for_state" } }],
+        ]);
+        if (reason === "aborted") {
+          stop.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(Math.min(budget, 10_000));
+        }
+        const error = await outcome;
+        expect(isCodexAppServerStartupError(error, reason)).toBe(true);
+        if (reason === "timed_out") {
+          expect(error).toBeInstanceOf(AgentHarnessPreflightError);
+          expect(error).toMatchObject({
+            userMessage:
+              "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
+            summaryAsTitle: true,
+          });
+        } else {
+          expect(error).not.toBeInstanceOf(AgentHarnessPreflightError);
+        }
+        expect(fixture.owner.process.exitCode).toBeNull();
+        expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
+        expect(fixture.healthy.stdinDestroyed).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        fixture.releaseOwnerPeer();
+      }
+      const resumed = await fixture.startOn(fixture.healthy);
+      expect(resumed.client).toBe(fixture.healthy.client);
+      expect(resumed.thread.threadId).toBe("bound-thread");
+      expect(fixture.ownerExitCodesAtResume).toEqual([0]);
+      expect(fixture.start).toHaveBeenCalledTimes(2);
+      expect(fixture.healthy.stdinDestroyed).toBe(false);
+      resumed.turnRoute.release();
+      resumed.releaseSharedClientLease();
+    },
+  );
 
-    // The stop settles while another lease still keeps the owner's native writer alive.
-    expect(isCodexAppServerStartupError(await stopped, "aborted")).toBe(true);
-    expect(fixture.owner.process.exitCode).toBeNull();
-    expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
-    expect(fixture.healthy.stdinDestroyed).toBe(false);
-
-    const successor = fixture.startOn(fixture.healthy);
-    fixture.releaseOwnerPeer();
-    const resumed = await successor;
-    // The successor reuses the same client and writes only after the owner exits.
-    expect(resumed.client).toBe(fixture.healthy.client);
-    expect(resumed.thread.threadId).toBe("bound-thread");
-    expect(fixture.ownerExitCodesAtResume).toEqual([0]);
-    expect(fixture.start).toHaveBeenCalledTimes(2);
-    expect(fixture.healthy.stdinDestroyed).toBe(false);
-    resumed.turnRoute.release();
-    resumed.releaseSharedClientLease();
-  });
-
-  it("retires the startup client when its deadline ends a wait for a retired owner's exit", async () => {
+  it("resumes after seven-second thread closure while the retired owner's peer stays alive", async () => {
     const fixture = await bindToRetiredLeasedOwner();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const timedOut = readError(fixture.startOn(fixture.healthy, undefined, 1_000));
-    await fixture.exitWaitStarted;
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(isCodexAppServerStartupError(await timedOut, "timed_out")).toBe(true);
-    expect(fixture.healthy.stdinDestroyed).toBe(true);
-    expect(fixture.owner.process.exitCode).toBeNull();
-    expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
-    fixture.releaseOwnerPeer();
+    const outcome = fixture.startOn(fixture.healthy, undefined, 60_000).then(
+      (value) => ({ value, error: undefined }),
+      (error: unknown) => ({ value: undefined, error }),
+    );
+    try {
+      await fixture.exitWaitStarted;
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
+      fixture.owner.send({ method: "thread/closed", params: { threadId: "bound-thread" } });
+      const { value: resumed, error } = await outcome;
+      expect(error).toBeUndefined();
+      expect(resumed?.thread.threadId).toBe("bound-thread");
+      expect(fixture.ownerExitCodesAtResume).toEqual([null]);
+      expect(fixture.onAgentEvent.mock.calls).toEqual([
+        [{ stream: "run_status", data: { phase: "waiting_for_state" } }],
+        [{ stream: "run_status", data: { phase: "preparing_context" } }],
+      ]);
+      expect(fixture.healthy.stdinDestroyed).toBe(false);
+      resumed?.turnRoute.release();
+      resumed?.releaseSharedClientLease();
+    } finally {
+      fixture.releaseOwnerPeer();
+    }
   });
 
   it.each([
@@ -419,7 +452,6 @@ describe("startCodexAttemptThread", () => {
   ])(
     "records the blocked $method before timeout cleanup (logger throws=$loggerThrows)",
     async (blocked) => {
-      // Keep transport exit and worker I/O live while the startup clock is frozen.
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const harness = createAttemptClientHarness();
       const paths = createAttemptPaths(tempRoots);
@@ -480,7 +512,6 @@ describe("startCodexAttemptThread", () => {
   );
 
   it("bounds initialize and closes the transport with stderr=true", async () => {
-    // Transport exit uses setImmediate; advance the deadline without freezing its delivery.
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const harness = createClientHarness({ autoEmitExit: false });
     try {
@@ -489,7 +520,6 @@ describe("startCodexAttemptThread", () => {
           harness.process.emit("exit", null, signal);
         }
       });
-      // Retain the original subprocess test's budgets for the fixture that refuses EOF.
       const requestTimeoutMs = 2_000;
       const initializeTimeoutPluginConfig = {
         ...pluginConfig,
@@ -631,6 +661,8 @@ describe("startCodexAttemptThread", () => {
   it("closes each paired-node environment and client without interrupting an overlapping sibling", async () => {
     const first = createAttemptClientHarness();
     const second = createAttemptClientHarness();
+    const permissionChange = new AbortController();
+    const upstreamStop = new AbortController();
     const runtime = createPairedAttemptRuntime();
     const firstPaths = createAttemptPaths(tempRoots);
     const secondPaths = createAttemptPaths(tempRoots);
@@ -650,12 +682,14 @@ describe("startCodexAttemptThread", () => {
         sessionId: "overlap-1",
         runtime: runtime.runtime,
         paths: firstPaths,
+        signal: permissionChange.signal,
       }),
       startIsolatedPairedAttempt({
         harness: second,
         sessionId: "overlap-2",
         runtime: runtime.runtime,
         paths: secondPaths,
+        abortSignal: upstreamStop.signal,
       }),
     ]);
 
@@ -665,6 +699,12 @@ describe("startCodexAttemptThread", () => {
     expect(start).toHaveBeenCalledTimes(2);
     const firstChannel = runtime.channels.find(({ sessionId }) => sessionId === "overlap-1");
     const secondChannel = runtime.channels.find(({ sessionId }) => sessionId === "overlap-2");
+    const channelSignal = (sessionId: string) =>
+      runtime.openDuplex.mock.calls.find(
+        ([request]) => (request.params as { sessionId: string }).sessionId === sessionId,
+      )?.[0].signal;
+    permissionChange.abort("permission-change");
+    expect(channelSignal("overlap-1")?.aborted).toBe(false);
     await releaseCodexSandboxExecServerEnvironment(
       firstAttempt.sandbox,
       firstAttempt.result.sandboxEnvironment,
@@ -674,6 +714,8 @@ describe("startCodexAttemptThread", () => {
     expect(second.process.stdin.destroyed).toBe(false);
     expect(firstChannel?.close).toHaveBeenCalledOnce();
     expect(secondChannel?.close).not.toHaveBeenCalled();
+    upstreamStop.abort("explicit-stop");
+    expect(channelSignal("overlap-2")?.aborted).toBe(true);
     await releaseCodexSandboxExecServerEnvironment(
       secondAttempt.sandbox,
       secondAttempt.result.sandboxEnvironment,
@@ -700,7 +742,7 @@ describe("startCodexAttemptThread", () => {
     });
 
     await expect(run).rejects.toThrow("environment registration failed");
-    expect(sandboxExecServerRegistry.servers.has(sandbox.runtimeId)).toBe(false);
+    expect(sandboxExecServerRegistry.servers.has(sandbox)).toBe(false);
     expect(
       readHarnessMessages(harness.writes).some((entry) => entry.method === "thread/start"),
     ).toBe(false);

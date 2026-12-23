@@ -76,6 +76,7 @@ it.each([
         ["POST", `${mediaPath}&allow=1`],
       ] as const) {
         await check(path, 401, { method });
+        await check(`${path}&token=${AUTH_TOKEN.token}`, 401, { method });
       }
       const metadata = await check(mediaPath, 200, {
         authorization: `Bearer ${AUTH_TOKEN.token}`,
@@ -93,6 +94,39 @@ it.each([
     { controlUiEnabled: enabled, controlUiBasePath: basePath },
     AUTH_TOKEN,
   ),
+);
+
+it.each(["token", "password", "trusted-proxy"] as const)(
+  "rejects query credentials but accepts bearer media reads in %s mode",
+  async (mode) => {
+    const address = "127.0.0.1";
+    const secret = "media-test-credential";
+    await withUiServer(
+      async (check) => {
+        if (mode === "trusted-proxy") {
+          const cfg = { gateway: { trustedProxies: [address] } };
+          setRuntimeConfigSnapshot(cfg, cfg);
+        }
+        const file = await saveMediaBuffer(Buffer.from("preview"), "text/plain");
+        const path = `/__openclaw__/assistant-media?meta=1&source=media://inbound/${file.id}`;
+        const local = { remoteAddress: address };
+        await check(`${path}&token=${secret}`, 401, local);
+        const bearer = { ...local, authorization: `Bearer ${secret}` };
+        await check(`${path}&token=ignored`, 200, bearer);
+        const preview = { ...local, headers: { "sec-fetch-site": "same-origin" } };
+        await check(`${path}&token=${secret}`, 401, preview);
+      },
+      {},
+      mode === "trusted-proxy"
+        ? {
+            mode,
+            trustedProxy: { userHeader: "x-test-user" },
+            password: secret,
+            allowTailscale: false,
+          }
+        : { mode, [mode]: secret, allowTailscale: false },
+    );
+  },
 );
 
 it("rejects UI POST before startup fallback", () =>
@@ -313,4 +347,39 @@ it.each([false, true])("retains proxy attribution rejection with core ready=%s",
       }),
     }),
   ),
+);
+
+it.each([false, true])(
+  "mounts the dashboard at root only for v2 tunnel requests (tunnel=%s)",
+  (tunnel) =>
+    withUiRoot(
+      async (check) => {
+        const base = tunnel ? "" : "/console";
+        if (!tunnel) {
+          await check("/", 404);
+          await check("/assets/app.js", 404);
+        }
+        await check(`${base}/`, 200);
+        await check(`${base}/new`, 200);
+        const asset = await check(`${base}/assets/app.js`, 200);
+        expect(asset.setHeader).toHaveBeenCalledWith(
+          "Content-Type",
+          expect.stringContaining("javascript"),
+        );
+        const bootstrap = await check(`${base}/control-ui-config.json`, 200);
+        expect(JSON.parse(bootstrap.getBody()).basePath).toBe(base);
+        await check("/", 404, { method: "POST" });
+      },
+      () => ({
+        controlUiBasePath: "/console",
+        ingressTransport: tunnel
+          ? {
+              kind: "openclaw-id-tunnel",
+              clientIp: "192.0.2.1",
+              peerKey: "test-peer",
+              resolveChannel: () => ({ kind: "owner", peerKey: "test-peer" }),
+            }
+          : { kind: "ordinary" },
+      }),
+    ),
 );

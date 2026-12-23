@@ -48,8 +48,6 @@ const distTagOverrides = new Map(
       return [entry.slice(0, separator).trim(), entry.slice(separator + 1).trim()];
     }),
 );
-// Match other E2E package-download budgets while keeping public-registry hops
-// inside the install deadline and decoded bodies inside a fixed memory budget.
 const UPSTREAM_REQUEST_TIMEOUT_MS = 120_000;
 const UPSTREAM_RESPONSE_MAX_BYTES = 64 * 1024 * 1024;
 const UPSTREAM_TARBALL_MAX_BYTES = 512 * 1024 * 1024;
@@ -65,8 +63,6 @@ const packages = new Map();
 
 function readPackageManifest(tarballPath, packageName) {
   try {
-    // GNU tar treats Windows drive letters as remote archive hosts. Keep the
-    // archive argument local, as in the prerelease artifact validator.
     const packageJson = JSON.parse(
       execFileSync("tar", ["-xOf", path.basename(tarballPath), "package/package.json"], {
         cwd: path.dirname(tarballPath),
@@ -147,8 +143,6 @@ function metadataForProxy(metadata, baseUrl) {
         if (typeof tarball !== "string" || !tarball.startsWith(prefix)) {
           return [version, manifest];
         }
-        // npm 12 requires registry tarballs to share its origin, including port.
-        // Project each response separately; cached upstream metadata stays unchanged.
         return [
           version,
           {
@@ -161,8 +155,6 @@ function metadataForProxy(metadata, baseUrl) {
   };
 }
 
-// Baseline roots can request older core dependencies through this candidate
-// registry. Keep published versions available while exact candidate bytes win.
 const upstreamMetadata = new Map();
 async function metadataWithPublishedVersions(entry, baseUrl) {
   const local = metadataFor(entry, baseUrl);
@@ -206,8 +198,6 @@ async function metadataWithPublishedVersions(entry, baseUrl) {
     );
   }
   const published = metadataForProxy(await upstreamMetadata.get(entry.packageName), baseUrl);
-  // Baseline installs keep published tags; candidate installs select each local
-  // package's release while retaining published versions for older dependencies.
   const distTags =
     upstreamMergeMode === "versions"
       ? { ...published["dist-tags"], ...local["dist-tags"] }
@@ -312,8 +302,6 @@ async function proxyUpstream(rawRequestUrl, response, baseUrl) {
       const metadata = JSON.parse(body.toString("utf8"));
       body = Buffer.from(JSON.stringify(metadataForProxy(metadata, baseUrl)));
     }
-    // Fetch decodes compressed bodies but preserves upstream length metadata.
-    // Emit the decoded size so npm clients do not truncate proxied responses.
     const headers = { "content-length": String(body.length) };
     for (const name of ["content-type", "location"]) {
       const value = upstreamResponse.headers.get(name);
@@ -431,12 +419,10 @@ const server = http.createServer((request, response) => {
 const bindHost = process.env.OPENCLAW_NPM_REGISTRY_BIND_HOST || "127.0.0.1";
 const requestedPort = Number(process.env.OPENCLAW_NPM_REGISTRY_PORT || 0);
 server.listen(requestedPort, bindHost, () => {
-  // Callers use file existence as readiness; publish only the complete port.
   const tempFile = `${portFile}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tempFile, String(server.address().port));
     fs.renameSync(tempFile, portFile);
-    // Node test callers own IPC; shell callers retain the atomic port-file receipt.
     process.send?.(server.address().port);
   } finally {
     fs.rmSync(tempFile, { force: true });

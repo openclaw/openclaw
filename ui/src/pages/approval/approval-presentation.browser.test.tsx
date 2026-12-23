@@ -55,9 +55,15 @@ it.each(["light", "dark"] as const)("keeps Allow once readable in %s mode", asyn
     <ApprovalContent
       approval={approval}
       page={{
-        read: () => ({ resolutionOrigin: "observed", requestError: null }),
+        read: () => ({
+          resolutionOrigin: "observed",
+          requestError: null,
+          pluginReviewEvidence: null,
+          systemAgentEvidence: null,
+          systemAgentEvidenceUnavailable: false,
+        }),
         setHeading: () => {},
-        hasApprovalGrantAccess: () => true,
+        canDecide: () => true,
         hasGatewayConnection: () => true,
         resolvingDecision: () => null,
         resolveApproval,
