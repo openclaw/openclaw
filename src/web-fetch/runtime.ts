@@ -12,6 +12,7 @@ import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types
 import { resolveWebProviderConfig } from "../web/provider-runtime-shared.js";
 import {
   describeAmbiguousLegacyFetchProviders,
+  LEGACY_FETCH_OPT_OUT_HINT,
   describeUncheckedLegacyFetchProviders,
   legacyWebFetchCredentials,
   isWebFetchProviderConfigured,
@@ -62,7 +63,7 @@ export function resolveWebFetchDefinition(
             ? `[web-fetch] Run openclaw doctor --fix to check available fetch credentials. ${describeUncheckedLegacyFetchProviders(candidates)}`
             : candidates.length > 1
               ? `[web-fetch] ${describeAmbiguousLegacyFetchProviders(candidates)}`
-              : `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}`,
+              : `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}. ${LEGACY_FETCH_OPT_OUT_HINT}`,
         );
       }
     }

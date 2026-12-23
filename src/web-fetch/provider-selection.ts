@@ -136,11 +136,14 @@ export function legacyWebFetchCredentials(
   return credentials;
 }
 
+export const LEGACY_FETCH_OPT_OUT_HINT =
+  "To choose none, run openclaw config unset tools.web.fetch.provider.";
+
 export function describeUncheckedLegacyFetchProviders(ids: readonly string[]): string {
   const commands = ids.map(
     (id) => `openclaw config set tools.web.fetch.provider ${quoteCliArg(id)}`,
   );
-  return `No provider was selected. To choose one, run one of: ${commands.join(" or ")}.`;
+  return `No provider was selected. To choose one, run one of: ${commands.join(" or ")}. ${LEGACY_FETCH_OPT_OUT_HINT}`;
 }
 
 export function describeAmbiguousLegacyFetchProviders(ids: readonly string[]): string {

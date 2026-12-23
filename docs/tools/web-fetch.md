@@ -72,7 +72,7 @@ Installing a plugin from a **chat card** can replace the search provider, fetch 
 If you install the plugin from the CLI or add credentials in Settings, choose the fetch fallback explicitly:
 
 - **Settings:** Open **Agents → Agent defaults → Tools → Web tools → Fetch** and enter the provider ID in **Web fetch provider**. The [search provider setting](/tools/web#search-settings) is separate.
-- **CLI:** Run `openclaw infer web providers` to list IDs, then `openclaw config set tools.web.fetch.provider <id>`. To use only the built-in fetcher, run `openclaw config unset tools.web.fetch.provider`.
+- **CLI:** Run `openclaw infer web providers` to list IDs, then `openclaw config set tools.web.fetch.provider <id>`. To explicitly choose no plugin fallback, run `openclaw config unset tools.web.fetch.provider`. This records the choice even if the field was already empty; Doctor will not select a provider later.
 
 On upgrade, Doctor recognizes an older installation from its config or an existing shared-state writer version. An empty or whitespace-only fetch provider is treated as unset. If that installation relied on credentials to choose a fallback, run `openclaw doctor --fix`. Doctor saves the only provider with a usable credential, even if another provider has a broken file reference. If several are usable, or verifying one would require executing a secret-provider command, Doctor lists the choices without guessing. Neither that warning nor an unrelated config edit marks the choice as complete. You can remove an unused credential and rerun Doctor to save the remaining provider. Doctor does not replace an explicit choice or restore a selection you later remove.
 

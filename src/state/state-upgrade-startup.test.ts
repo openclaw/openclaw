@@ -107,7 +107,7 @@ it.each([{ providers: ["first"] }, { providers: ["first", "second"] }])(
         return;
       }
       expect(warn).toHaveBeenCalledWith(
-        "config migration: Several fetch providers have credentials (first, second); the previous fallback was not saved. No provider was selected. To choose one, run one of: openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second.",
+        "config migration: Several fetch providers have credentials (first, second); the previous fallback was not saved. No provider was selected. To choose one, run one of: openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second. To choose none, run openclaw config unset tools.web.fetch.provider.",
       );
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(input);
     });

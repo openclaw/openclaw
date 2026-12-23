@@ -264,7 +264,12 @@ export async function runConfigOperations(params: {
         writePath[1] === "entries";
       const deletedSegment = operation.setPath.at(-1);
       const unsetResult = unsetAtPath(next, operation.setPath);
-      if (!unsetResult.removed && operation.inputMode === "unset") {
+      const explicitFetchOptOut =
+        operation.inputMode === "unset" &&
+        pathEquals(writePath, ["tools", "web", "fetch", "provider"]);
+      if (explicitFetchOptOut) {
+        setAtPath(next, ["meta", "migrations", "webFetchProvider"], true);
+      } else if (!unsetResult.removed && operation.inputMode === "unset") {
         const requestedPath = formatConfigSetPath(operation.requestedPath, operation.pathTokens);
         const runtimeOnly = getAtPath(snapshot.runtimeConfig, operation.setPath).found;
         const message = formatConfigUnsetMissingPathMessage({ path: requestedPath, runtimeOnly });
