@@ -153,13 +153,14 @@ export async function handleChatAbortRequestWithLifecycle(
   const { requiredSessionId } = restriction;
   const ops = createChatAbortOps(context);
 
+  const abortPointRead = (agentId: string): true | undefined =>
+    lifecycle.pointRead ??
+    (isBrowserSessionStop(options.req.method, params, options.client) &&
+    isConfiguredSessionStoreAgentId(abortCfg, agentId)
+      ? true
+      : undefined);
   const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) => {
-    const pointRead =
-      lifecycle.pointRead ??
-      (isBrowserSessionStop(options.req.method, params, options.client) &&
-      isConfiguredSessionStoreAgentId(abortCfg, agentId)
-        ? true
-        : undefined);
+    const pointRead = abortPointRead(agentId);
     return prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
       pointRead,
@@ -415,6 +416,7 @@ export async function handleChatAbortRequestWithLifecycle(
             throw new Error("Run changed before input removal; refresh and retry.");
           }
         },
+        abortPointRead(captured.agentId),
       );
       if (inputWithdrawn) {
         active.adapter.abortStopReason ??= "rpc";

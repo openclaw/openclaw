@@ -17,6 +17,7 @@ import {
   replaceSessionEntrySync,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import * as sessionWorker from "../../config/sessions/session-transcript-worker-resources.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
@@ -501,13 +502,29 @@ it.each(["participant", "a different starter", "session owner"] as const)(
   },
 );
 
-it.each(["sessions.abort", "chat.abort"])(
-  "admits an owner's %s ahead of a parked roster snapshot on its connection",
-  async (method) => {
+it.each([
+  ["native Stop", "sessions.abort", { key, userInitiated: true }, "active"],
+  [
+    "exact chat Stop",
+    "chat.abort",
+    { sessionKey: key, runId: "active", userInitiated: true },
+    "active",
+  ],
+  [
+    "withdrawal",
+    "chat.abort",
+    { sessionKey: key, runId: "queued", discardPendingInput: true },
+    "queued",
+  ],
+  ["inferred exact run", "sessions.abort", { runId: "queued" }, "queued"],
+  ["whole chat clear", "chat.abort", { sessionKey: key }, "queued"],
+] as const)(
+  "admits an owner's %s with a parked roster snapshot and bounded browser store reads",
+  async (kind, method, stopParams, target) => {
     const fixture = await setup({});
     const client = Object.assign(createOperatorWsClient(), fixture.client);
     client.connect.scopes = ["operator.read", "operator.sessions.write"];
-    if (method === "chat.abort") {
+    if (kind !== "native Stop") {
       client.internal = {
         ...client.internal,
         authenticatedOperator: true,
@@ -533,38 +550,80 @@ it.each(["sessions.abort", "chat.abort"])(
       calls.push(harness.dispatcher.dispatch(requestFrame(id, rpcMethod, params), client));
       return harness.awaitResponseFrame(id);
     };
+    const receipt =
+      kind === "withdrawal"
+        ? expectDefined(
+            await stageSessionPendingInput(
+              { agentId: "main", sessionKey: key, sessionId },
+              {
+                runId: "queued",
+                message: {
+                  role: "user",
+                  content: "queued prompt",
+                  timestamp: 1,
+                  idempotencyKey: "queued:user",
+                },
+                requestFingerprint: "f".repeat(64),
+                assertCurrent: () => {},
+              },
+            ),
+            "expected accepted input custody",
+          )
+        : undefined;
+    let store: Awaited<ReturnType<typeof holdOrdinaryStore>> | undefined;
     try {
       for (let i = 0; i < 4; i++) {
         expect(await dispatch(`snapshot-${i}`, "sessions.subscribe", { limit: 1 })).toMatchObject({
           ok: true,
         });
       }
+      if (kind !== "native Stop") {
+        store = await holdOrdinaryStore(fixture[target].input.target!.storeScope);
+      }
+      const cancelled = Promise.withResolvers<void>();
+      fixture[target].input.abortSignal.addEventListener("abort", () => cancelled.resolve(), {
+        once: true,
+      });
       const parked = dispatch("parked", "sessions.subscribe", { limit: 1 });
-      const stop = dispatch(
-        "stop",
-        method,
-        method === "chat.abort"
-          ? { sessionKey: key, runId: "active", userInitiated: true }
-          : { key, userInitiated: true },
-      );
+      const stop = dispatch("stop", method, stopParams);
       expect(await dispatch("marker", "health")).toMatchObject({ ok: true });
       const deadline = performance.now() + 30_001;
       using clock = vi.spyOn(performance, "now").mockReturnValue(deadline);
       void clock;
       await dispatch("wake", "health");
       expect(await parked).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+      if (store) {
+        expect(
+          await Promise.race([
+            store.blocked.then(() => "ordinary store"),
+            cancelled.promise.then(() => "cancelled"),
+            stop.then(() => "response"),
+          ]),
+        ).toBe("cancelled");
+        store.release();
+      }
       expect(await stop).toMatchObject({
         ok: true,
         payload:
-          method === "chat.abort"
-            ? { ok: true, aborted: true, runIds: ["active"] }
-            : { ok: true, abortedRunId: "active", status: "aborted" },
+          method === "sessions.abort"
+            ? { ok: true, status: "aborted", abortedRunId: target }
+            : {
+                ok: true,
+                aborted: true,
+                runIds:
+                  kind === "whole chat clear"
+                    ? expect.arrayContaining(["active", "queued"])
+                    : [target],
+              },
       });
-      expect(aborted(fixture.active)).toBe(true);
-      expect(aborted(fixture.queued)).toBe(false);
+      expect(aborted(fixture.active)).toBe(target === "active" || kind === "whole chat clear");
+      expect(aborted(fixture.queued)).toBe(target === "queued");
     } finally {
       held.release();
-      await Promise.allSettled(calls);
+      store?.release();
+      await Promise.allSettled([...calls, store?.done]);
+      receipt?.finish("cancelled", "failed");
+      await receipt?.settled?.();
     }
   },
 );

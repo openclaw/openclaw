@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
 export function isAuthenticatedBrowserOperator(client: GatewayClient | null) {
@@ -21,18 +22,17 @@ export function isBrowserSessionStop(
   ) {
     return false;
   }
+  const key = method === "chat.abort" ? params.sessionKey : params.key;
   if (params.runId === undefined) {
     return (
-      method === "sessions.abort" && typeof params.key === "string" && params.key.trim() !== ""
+      hasNonEmptyString(key) &&
+      (method === "sessions.abort" ||
+        (params.discardPendingInput !== true && params.sessionId === undefined))
     );
   }
-  const key = method === "chat.abort" ? params.sessionKey : params.key;
   return (
-    typeof key === "string" &&
-    key.trim() !== "" &&
-    typeof params.runId === "string" &&
-    params.runId.trim() !== "" &&
-    params.discardPendingInput !== true
+    hasNonEmptyString(params.runId) &&
+    (hasNonEmptyString(key) || (method === "sessions.abort" && key === undefined))
   );
 }
 

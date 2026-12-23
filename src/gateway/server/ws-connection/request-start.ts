@@ -416,7 +416,7 @@ export function createBrowserStopOrder() {
         (params.runId === undefined || params.discardPendingInput === true));
     const overlaps = (earlier: BrowserReceipt) =>
       !(
-        policy.interrupt &&
+        (!stop || policy.interrupt) &&
         (receipt.keys || receipt.scopedStop) &&
         earlier.effect === "start-only"
       ) &&

@@ -564,6 +564,46 @@ it("orders activity after a withdrawal starts, without waiting for it to apply",
   expect(starts.slice(-2)).toEqual(["question", "after-question"]);
 });
 
+it("keeps activity behind a waiting send without parking a send and Stop in another chat", async () => {
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+  });
+  const apply = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+    starts.push(req.id);
+    if (req.id === "withdraw") {
+      await apply.hold();
+      onSessionQueueClearApplied?.();
+    }
+  });
+  const requests = [dispatch("withdraw", "chat.abort", withdraw)];
+  try {
+    await apply.waitForEntry(requests[0]!, "withdrawal did not start");
+    requests.push(
+      dispatch("send-a", "chat.send", send),
+      dispatch("activity", "presence.activity"),
+      dispatch("replacement", "presence.activity"),
+      dispatch("send-b", "chat.send", { ...send, sessionKey: beta }),
+      dispatch("stop-b", "sessions.abort", { key: beta }),
+      dispatch("unknown", "question.list"),
+      dispatch("after-unknown", "sessions.abort", { key: beta }),
+    );
+    await dispatch("marker", "health");
+    expect([...starts]).toEqual(["withdraw", "send-b", "stop-b", "marker"]);
+  } finally {
+    apply.release();
+    await Promise.all(requests);
+  }
+  expect(starts.slice(4)).toEqual([
+    "send-a",
+    "activity",
+    "replacement",
+    "unknown",
+    "after-unknown",
+  ]);
+});
+
 it.each([
   ["replacement", "presence.activity", {}],
   ["oversized", "sessions.abort", { key: beta, runId: "r".repeat(4096) }],
@@ -705,7 +745,7 @@ it.each([
     { targets: [{ key: beta }, { key }], patch: { unread: false } },
   ],
 ] as const)(
-  "wakes a parked browser send when %s fails profile preparation",
+  "orders a browser send when %s fails profile preparation",
   async (_, method, params) => {
     const dispatch = browser("viewer", {
       buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
@@ -725,12 +765,16 @@ it.each([
     const dependent = dispatch("send", "chat.send", send);
     try {
       await dispatch("marker", "health");
-      expect.soft(starts).toEqual(["marker"]);
+      expect
+        .soft([...starts])
+        .toEqual(method === "presence.activity" ? ["send", "marker"] : ["marker"]);
     } finally {
       prepare.release();
       await Promise.all([failed, dependent]);
     }
-    expect(starts).toEqual(["marker", "send"]);
+    expect(starts).toEqual(
+      method === "presence.activity" ? ["send", "marker"] : ["marker", "send"],
+    );
   },
 );
 
@@ -801,12 +845,17 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
   });
   const held = createEnteredGate();
   const apply = createEnteredGate();
+  const withdrawn = createEnteredGate();
   const starts: string[] = [];
   handle.mockImplementation(async ({ req, respond, onSessionQueueClearApplied }) => {
     starts.push(req.id);
     respond(true);
     if (req.id.startsWith("hold-")) {
       await held.wait();
+    }
+    if (req.id === "withdraw") {
+      await withdrawn.hold();
+      onSessionQueueClearApplied?.();
     }
     if (req.id === "clear") {
       await apply.wait();
@@ -856,13 +905,17 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
     await dispatch("released-marker", "health");
     expect
       .soft(starts)
-      .toEqual(["cross-agent", "clear", "held-marker", "exact", "released-marker"]);
+      .toEqual(["cross-agent", "clear", "held-marker", "exact", "withdraw", "released-marker"]);
+    withdrawn.release();
+    await dispatch("applied-marker", "health");
+    expect.soft(starts.slice(-2)).toEqual(["next-stop", "applied-marker"]);
   } finally {
+    withdrawn.release();
     held.release();
     apply.release();
     await Promise.all(requests);
   }
-  const afterRelease = starts.slice(starts.indexOf("released-marker") + 1);
+  const afterRelease = starts.slice(starts.indexOf("applied-marker") + 1);
   expect(afterRelease.slice(0, 3)).toEqual(["roster", "event-only", "alpha-send"]);
   expect(afterRelease.indexOf("activity")).toBeGreaterThan(afterRelease.indexOf("alpha-send"));
   expect(starts.indexOf("same-chat")).toBeGreaterThan(starts.indexOf("alpha-send"));
