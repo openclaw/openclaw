@@ -307,6 +307,7 @@ describe("chat image loading geometry", () => {
     await Promise.all([...container.querySelectorAll("img")].map((image) => image.decode()));
     const frames = [...container.querySelectorAll<HTMLElement>(".chat-image-frame")];
     const first = frames[0]!;
+    await waitForFast(() => expect(first.querySelector(".chat-image-actions")).not.toBeNull());
     const menu = first.querySelector<HTMLElement>(".chat-image-actions")!;
     const surface = first.querySelector<HTMLElement>(".chat-image-surface")!;
     const box = surface.getBoundingClientRect();
@@ -361,6 +362,9 @@ describe("chat image loading geometry", () => {
           animation.finish();
         }
         const frameRect = element.getBoundingClientRect();
+        await waitForFast(() =>
+          expect(element.querySelector(".chat-image-actions")).not.toBeNull(),
+        );
         const actionsRect = element.querySelector(".chat-image-actions")!.getBoundingClientRect();
         const surface = element.querySelector(".chat-image-surface")!;
         const surfaceRect = surface.getBoundingClientRect();
@@ -561,9 +565,11 @@ describe("chat image loading geometry", () => {
       await waitForFast(() => expect(frame(container).getAttribute("aria-busy")).toBe("false"));
       const card = attachmentCard(container)!;
       expect(card.textContent).toContain("Preview unavailable");
-      expect(
-        frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
-      ).not.toBeNull();
+      await waitForFast(() =>
+        expect(
+          frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
+        ).not.toBeNull(),
+      );
       expectContentSizedError(card);
       expect(geometry(container).height).toBeCloseTo(card.getBoundingClientRect().height, 1);
       expect(geometry(container).height).toBeLessThan(before.height);
