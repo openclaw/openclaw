@@ -48,6 +48,7 @@ it.for([
   "tells a waiting chat once that its run ended, when both results have their wakes refused for over three hours",
   "tells a waiting chat once that its run ended, when its save is refused for over three hours",
   "is withdrawn when the chat is reset after it ended",
+  "is withdrawn when the chat is reset while its wake is refused",
   "is withdrawn when the chat is reset after it ended, with room in the queue",
   "is stopped when the chat is reset while it runs",
   "is stopped when the chat is reset while it runs, with room in the queue",
@@ -127,6 +128,7 @@ it.for([
         const crowded = scenario.includes("event queue");
         const refused = scenario.includes("three hours");
         const unsaved = scenario.includes("its save is refused");
+        const refusedUntilReset = reset && scenario.includes("its wake is refused");
         const pastLimit = scenario.endsWith("past its limit");
         const expected = reset ? [] : [pastLimit ? "unknown" : "result"];
         if (restarts) {
@@ -156,7 +158,7 @@ it.for([
           );
         const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
         using wakes = vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost");
-        if (refused) {
+        if (refused || refusedUntilReset) {
           wakes.mockImplementation((text, options, mode) => {
             if (options.source !== "exec") {
               return enqueue(text, options, mode);
@@ -175,7 +177,8 @@ it.for([
             };
           });
         }
-        let reads = roomy || crowded || refused ? undefined : fillSessionReadQueue();
+        let reads =
+          roomy || crowded || refused || refusedUntilReset ? undefined : fillSessionReadQueue();
         try {
           if (reads) {
             expect(sessionStoreLane.pool.getSnapshot().pendingTasks).toBe(128);
@@ -248,7 +251,12 @@ it.for([
             await reads?.release();
             await renewed;
             await fs.writeFile(release, "");
-            await delay(5_000);
+            if (refusedUntilReset) {
+              expect(wakes).toHaveBeenCalled();
+              wakes.mockRestore();
+            }
+            // Outlasts the longest pause between two attempts this early.
+            await delay(refusedUntilReset ? 20_000 : 5_000);
             await expect(
               fs.access(finished).then(
                 () => "finished",

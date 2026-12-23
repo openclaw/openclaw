@@ -58,7 +58,7 @@ async function openOwed(item: Pick<Owed, "id" | "to">) {
     }
     const row = snapshot.existing;
     const pending = row?.state === "queued" && row.consumed_event_id == null ? row : undefined;
-    return { store, identity, snapshot, pending };
+    return { store, identity, snapshot, pending, startedAt: entry.sessionStartedAt ?? 0 };
   } catch (error) {
     await store.release();
     throw error;
@@ -142,8 +142,13 @@ export async function isOwedRecorded(item: Pick<Owed, "id" | "to">): Promise<boo
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
-  const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
-  return typeof content === "string" ? { ...item, text: content } : undefined;
+  const message = opened?.pending && JSON.parse(opened.pending.message_json);
+  // A reset keeps the session ID, but starts a new conversation that must not get older output.
+  if (message?.timestamp < (opened?.startedAt ?? 0)) {
+    await withhold(item, "user-stop");
+    return undefined;
+  }
+  return typeof message?.content === "string" ? { ...item, text: message.content } : undefined;
 }
 
 export async function retireOwedOutput(

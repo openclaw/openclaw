@@ -76,6 +76,7 @@ import {
   getSession,
   getFinishedSession,
   getActiveBackgroundExecSessionCount,
+  listExecSessionsForCancellation,
   createProcessSession,
   hasExecYieldWake,
   markBackgrounded,
@@ -917,6 +918,11 @@ async function waitUntil(done: () => Promise<boolean>, limitMs = 10_000) {
   }
 }
 
+async function isDeliveryRefused(id: string) {
+  const session = listExecSessionsForCancellation().find((candidate) => candidate.id === id);
+  return session?.resultRetryLimit?.until !== undefined;
+}
+
 // A restored service ends, and reads stay full until its Gateway has stopped.
 async function withResultOwedToNextStart(
   cleanupMs: number,
@@ -1061,7 +1067,7 @@ void it("delivers a result kept for the next start when the writer has room only
 });
 
 for (const full of ["reads", "writer"] as const) {
-  void it(`ends a restored result three hours after its first refusal, full=${full}`, async (t) => {
+  void it(`ends a restored result three hours after its first refusal while a queue stays full, full=${full}`, async (t) => {
     await withResultOwedToNextStart(1, async ({ state, store, logPath, stop }) => {
       const file = path.join(state.stateDir, "deadline.log");
       setLoggerOverride({ level: "warn", file });
@@ -1074,7 +1080,7 @@ for (const full of ["reads", "writer"] as const) {
         await flushLogger();
         return (await fs.readFile(file, "utf8").catch(() => "")).includes("stayed full too long");
       };
-      const limitBegan = async () => getSession(owed!.id)?.resultRetryLimit?.until !== undefined;
+      const limitBegan = () => isDeliveryRefused(owed!.id);
       let writer: ReturnType<typeof fillWriterQueue> | undefined;
       try {
         const started = initializeDurableProcesses();
@@ -1116,6 +1122,30 @@ for (const full of ["reads", "writer"] as const) {
     });
   });
 }
+
+void it("withdraws a restored result when its chat is reset while a queue stays full", async () => {
+  await withResultOwedToNextStart(1, async ({ store, logPath, stop }) => {
+    const [owed] = await store.list();
+    const reads = fillSessionReadQueue();
+    try {
+      const started = initializeDurableProcesses();
+      await waitUntil(() => isDeliveryRefused(owed!.id), 30_000);
+      assert.equal(await isDeliveryRefused(owed!.id), true, "the reset must come after a refusal");
+      await stopSessionExecProcesses([sessionKey], () => {});
+      await reads.release();
+      await started;
+      await waitUntil(async () => (await store.list()).length === 0);
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+      await stop();
+      await initializeDurableProcesses();
+      await delay(1_000);
+      assert.deepEqual(await readRetiredOutputs(), []);
+    } finally {
+      await reads.release();
+    }
+  });
+});
 
 const undeliverable = {
   "the chat was deleted": (state: OpenClawTestState) => {
