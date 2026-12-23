@@ -10,8 +10,8 @@ import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
 import * as gatewayLockPayload from "../infra/gateway-lock-payload.js";
-import * as nodeSqlite from "../infra/node-sqlite.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
+import * as nodeSqlite from "../infra/node-sqlite.js";
 import { pkgQueryResult } from "../infra/update-freebsd-pkg-ownership.test-support.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import {
@@ -792,9 +792,10 @@ it.each([
     try {
       openOpenClawStateDatabase({ env: process.env });
       const run = await createUpdateRunAsync({ trigger: "cli" });
-      const { command: npm } = resolveNodeNpm(node, process.env);
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args) =>
-        createCommandResult({ code: args[0] === npm ? 0 : 1 }),
+        createCommandResult({
+          code: args[0] === resolveNodeNpm(node, process.env).command ? 0 : 1,
+        }),
       );
       const query = vi
         .spyOn(processExec, "runCommandBuffered")
