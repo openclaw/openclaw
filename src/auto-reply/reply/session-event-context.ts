@@ -4,9 +4,11 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
+import {
+  readCronOperatorSnapshot,
+  resolveCronCreatorSandbox,
+} from "../../cron/operator-source-snapshot.js";
 import { createCronExecutionId } from "../../cron/run-id.js";
-import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import { cronRunAcceptance } from "../../infra/agent-run-registry.automation.js";
 import {
   execRequestAbortSignal,
@@ -26,15 +28,18 @@ import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
+import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { transferRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { captureSessionEventConfigPolicy } from "./session-event-policy.js";
 import {
   getSessionEventRuntimeConfig,
+  readSessionEventInteraction,
   readSessionEventTargetCommandOwner,
   readSessionEventTargetEnvironment,
   readSessionEventTargetOperatorAuthority,
@@ -129,10 +134,15 @@ export async function stageSessionEventInput(
   runId: string,
   assertCurrent: SessionSourceAssertion,
   readmissionAttempt: number,
+  recovery?: Pick<
+    Parameters<NonNullable<UserTurnTranscriptRecorder["stageApproved"]>>[0],
+    "scriptWakeOrigin" | "recoverQueuedInput"
+  >,
 ): Promise<void> {
   if (
     !recorder.stageApproved ||
     !(await recorder.stageApproved({
+      ...recovery,
       runId,
       assertCurrent,
       retryCancelled: readmissionAttempt > 0,
@@ -177,7 +187,9 @@ export function claimSessionEventOccurrenceInput(params: {
           execRequestOwners,
         ),
         {
-          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
+          occurrenceId:
+            options.recoverScriptWake?.row.run_id ??
+            (options.source === "plugin" ? options.sourceTurnId : undefined),
           allowDuplicate:
             (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
@@ -234,6 +246,10 @@ export function buildSessionEventContext(params: {
     | "completedToolCall"
     | "scheduledAutomation"
     | "memoryImport"
+    | "recoverScriptWake"
+    | "groupSpace"
+    | "groupParentId"
+    | "groupChannel"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -284,6 +300,9 @@ export function buildSessionEventContext(params: {
           : {}),
     },
     ChatType: sessionRoute ? target.chatType : undefined,
+    GroupSpace: options.groupSpace,
+    ThreadParentId: options.groupParentId,
+    GroupChannel: options.groupChannel,
     Surface: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     Provider: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     OriginatingChannel: deliveryContext?.channel,
@@ -294,11 +313,48 @@ export function buildSessionEventContext(params: {
       ? `${occurrenceId}:readmission-${params.readmissionAttempt}`
       : occurrenceId,
   };
+  const captured = readSessionEventInteraction(target);
+  if (captured) {
+    const interaction = captured.context;
+    if (
+      options.source !== "plugin" ||
+      !channelRouteTargetsMatchExact({
+        left: deliveryContext,
+        right: {
+          channel: interaction.OriginatingChannel,
+          accountId: interaction.AccountId,
+          to: interaction.To || undefined,
+          threadId: interaction.MessageThreadId,
+        },
+      })
+    ) {
+      throw new Error("Session event does not match the captured channel interaction");
+    }
+    ctx.SenderId = interaction.SenderId;
+    ctx.SenderName = captured.senderName;
+    ctx.ChatType = interaction.ChatType;
+    ctx.ChatId = interaction.ChatId;
+    if (interaction.To) {
+      ctx.NativeChannelId = interaction.NativeChannelId;
+    } else {
+      ctx.OriginatingTo = "";
+    }
+    ctx.From = interaction.From;
+    ctx.GroupSpace = interaction.GroupSpace;
+    ctx.GroupChannel = interaction.GroupSubject;
+    ctx.ThreadParentId = interaction.ThreadParentId;
+    transferRequesterProfile(interaction, ctx);
+    const owner = getCommandOwnerAuthority(interaction);
+    if (owner) {
+      bindCommandOwnerAuthority(ctx, owner);
+    }
+  }
   const creatorSandbox =
     automation &&
-    resolveCreatorSandbox(params.cfg, {
+    resolveCronCreatorSandbox(params.cfg, {
       actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
-      openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
+      snapshot: readCronOperatorSnapshot(automation.job),
+      operatorAuthority: automation.operatorAuthority,
     });
   if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
@@ -390,6 +446,22 @@ export function buildSessionEventContext(params: {
       }
     }
   }
-  setChannelSourceTurnId(ctx, options.sourceTurnId);
+  // A resumed turn keeps its requester's sender so sender-keyed tool policy still applies.
+  // Only on that sender's channel account, where the raw id names the same person.
+  const restartSender =
+    options.source === "restart" && !isSubagentSessionKey(sessionKey)
+      ? (operatorAuthority?.channelOwner ?? operatorAuthority?.channelRecoverySource?.sender)
+      : undefined;
+  if (
+    restartSender &&
+    deliveryContext?.channel === restartSender.channelId &&
+    normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(restartSender.accountId)
+  ) {
+    ctx.SenderId = restartSender.senderId;
+  }
+  setChannelSourceTurnId(
+    ctx,
+    options.recoverScriptWake?.row.idempotency_key ?? options.sourceTurnId,
+  );
   return ctx;
 }

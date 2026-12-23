@@ -1,6 +1,7 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
+import * as providerWebSearch from "openclaw/plugin-sdk/provider-web-search";
 import { withEnvAsync, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGeminiWebSearchProvider } from "./src/gemini-web-search-provider.js";
@@ -780,6 +781,9 @@ describe("Google plan grounding", () => {
       model: expected,
       input: expect.stringContaining("Prioritize web sources published in the last 24 hours."),
       tools: [{ type: "google_search" }],
+      generation_config: {
+        thinking_level: "low",
+      },
       stream: false,
       store: false,
     });
@@ -803,6 +807,91 @@ describe("Google plan grounding", () => {
     });
     expect(getFetchHeaders(fetch).authorization).toBe("Bearer synthetic-raw-token");
     expect(getFetchHeaders(fetch)).not.toHaveProperty("x-goog-api-key");
+  });
+
+  it("deduplicates repeated citation annotations before resolving redirects", async () => {
+    const redirectA = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/dup-a";
+    const redirectB = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/dup-b";
+    const resolveRedirect = vi
+      .spyOn(providerWebSearch, "resolveCitationRedirectUrl")
+      .mockImplementation(async (url) => url);
+    installGeminiFetch({
+      status: "completed",
+      steps: [
+        {
+          type: "model_output",
+          content: [
+            {
+              type: "text",
+              text: "Grounded answer with repeated citations",
+              annotations: [
+                { type: "url_citation", url: redirectA, title: "   " },
+                { type: "url_citation", url: redirectA, title: "Docs A" },
+                { type: "url_citation", url: redirectB, title: "Docs B" },
+                { type: "url_citation", url: redirectA, title: "Ignored later title" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const result = await createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 })?.execute({
+      query: "Dedupe repeated plan citations",
+    });
+    expect(resolveRedirect).toHaveBeenCalledTimes(2);
+    expect(result?.citations).toEqual([
+      { url: redirectA, title: "Docs A" },
+      { url: redirectB, title: "Docs B" },
+    ]);
+  });
+
+  it("deduplicates citations that resolve to the same destination URL", async () => {
+    const redirectA = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/alias-a";
+    const redirectB = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/alias-b";
+    const finalUrl = "https://example.com/canonical-doc";
+    vi.spyOn(providerWebSearch, "resolveCitationRedirectUrl").mockResolvedValue(finalUrl);
+    installGeminiFetch({
+      status: "completed",
+      steps: [
+        {
+          type: "model_output",
+          content: [
+            {
+              type: "text",
+              text: "Grounded answer with aliased redirects",
+              annotations: [
+                { type: "url_citation", url: redirectA },
+                { type: "url_citation", url: redirectB, title: "Canonical Doc" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const result = await createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 })?.execute({
+      query: "Dedupe resolved alias citations",
+    });
+    expect(result?.citations).toEqual([{ url: finalUrl, title: "Canonical Doc" }]);
+  });
+
+  it("deduplicates repeated API-key grounding chunks before resolving redirects", async () => {
+    const redirectA = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/key-a";
+    const resolveRedirect = vi
+      .spyOn(providerWebSearch, "resolveCitationRedirectUrl")
+      .mockResolvedValue("https://example.com/key-doc");
+    installGeminiFetch(
+      geminiAnswer("Grounded key answer", {
+        groundingChunks: [
+          { web: { uri: redirectA, title: "  " } },
+          { web: { uri: redirectA, title: "Key Doc" } },
+        ],
+      }),
+    );
+    const result = await createGeminiTool({}, { cacheTtlMinutes: 0 })?.execute({
+      query: "Dedupe API-key grounding chunks",
+    });
+    expect(resolveRedirect).toHaveBeenCalledTimes(1);
+    expect(result?.citations).toEqual([{ url: "https://example.com/key-doc", title: "Key Doc" }]);
   });
 
   it("rejects a malformed OAuth wrapper before sending a plan request", async () => {

@@ -41,6 +41,7 @@ it.each([
       narrow: () => false,
       selectReplacement: vi.fn(),
       adoptNavigation: vi.fn(),
+      warmSnapshot: () => undefined,
     });
     const editor = rich ? await fixture("chat", true) : undefined;
     function mount(sessionKey: string, value: string, existing?: typeof editor) {

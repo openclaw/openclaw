@@ -55,6 +55,27 @@ it.each([
   },
 );
 
+it.each(["sqlite", "artifact"] as const)(
+  "preserves unmeasured input across %s transcript rows",
+  (source) => {
+    const samples = [
+      { input: 100, cacheRead: 0 },
+      { input: 1000 },
+      {
+        input: 200,
+        cacheRead: 900,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 200,
+      },
+    ];
+    const usage = aggregateSessionTranscriptUsage(
+      samples.map((sample) => ({ role: "assistant", usage: sample })),
+      source,
+    );
+    expect(usage).toMatchObject({ inputTokens: 1300, cacheRead: 900, cacheUnmeasuredInput: 1200 });
+  },
+);
+
 it.each([321, 0, undefined])(
   "reads persisted compaction context %s without changing cumulative billing",
   (tokensAfter) =>

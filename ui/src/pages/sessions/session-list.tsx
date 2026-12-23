@@ -78,7 +78,7 @@ function groupLabel(
   return group.label ?? id;
 }
 
-export type SessionListProjection = {
+type SessionListProjection = {
   groups: SessionListGroup[];
   subagents: ReadonlyMap<string, GatewaySessionRow[]>;
   rootKeys: string[];

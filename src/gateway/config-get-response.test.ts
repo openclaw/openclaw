@@ -333,6 +333,17 @@ it("shares one projection across concurrent active-watcher callers", async () =>
   expect(responses.every((response) => response === responses[0])).toBe(true);
 });
 
+it("reports a failed reload only for the matching saved revision and clears it on retry", async () => {
+  await readWatched();
+  invalidateConfigGetResponseCache(revisionProjector, "abc123");
+  expect((await readWatched()).applyFailed).toBe(true);
+  invalidateConfigGetResponseCache(revisionProjector, "older");
+  expect((await readWatched()).applyFailed).toBeUndefined();
+  invalidateConfigGetResponseCache(revisionProjector, "abc123");
+  invalidateConfigGetResponseCache(revisionProjector);
+  expect((await readWatched()).applyFailed).toBeUndefined();
+});
+
 it.each(["read failure", "metadata generation"])("rebuilds after %s", async (reason) => {
   if (reason === "read failure") {
     mocks.snapshot.mockRejectedValueOnce(new Error("transient read failure"));

@@ -59,15 +59,14 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
       Object.hasOwn(params.provider.capabilitiesByModel, model)
         ? params.provider.capabilitiesByModel[model]
         : undefined;
+    const capabilities =
+      modelCatalogEntry?.capabilities ?? modelCapabilitiesOverride ?? params.provider.capabilities;
     const entry: MediaGenerationCatalogEntry<TCapabilities> = {
       kind: params.kind,
       provider: params.provider.id,
       model,
       source: "static",
-      capabilities:
-        modelCatalogEntry?.capabilities ??
-        modelCapabilitiesOverride ??
-        params.provider.capabilities,
+      capabilities,
     };
     const label = modelCatalogEntry?.label || params.provider.label;
     if (label) {
@@ -77,11 +76,7 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
       entry.default = true;
     }
     const modes =
-      modelCatalogEntry?.modes ??
-      (modelCatalogEntry?.capabilities == null
-        ? undefined
-        : params.modesFromCapabilities?.(modelCatalogEntry.capabilities)) ??
-      params.modes;
+      modelCatalogEntry?.modes ?? params.modesFromCapabilities?.(capabilities) ?? params.modes;
     if (modes) {
       entry.modes = modes;
     }

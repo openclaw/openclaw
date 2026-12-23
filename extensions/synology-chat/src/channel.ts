@@ -202,7 +202,6 @@ function createSynologyChatSendResult(params: {
         messageId,
         target: { kind: "chat" as const, id: params.chatId },
       })),
-      threadId: params.chatId,
       kind: params.kind,
     }),
   };

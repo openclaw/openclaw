@@ -7,7 +7,7 @@ type RevisionSelection = Pick<SkillLibrarySelection, "skillId" | "revision">;
 export type SkillLibraryReadOnlyOperations = {
   "skills.library.descriptions": {
     input: readonly RevisionSelection[];
-    output: Array<{ description: string } | undefined> | undefined;
+    output: Array<{ description: string; slug?: string } | undefined> | undefined;
   };
   "skills.library.manifests": {
     input: readonly RevisionSelection[];
@@ -16,12 +16,17 @@ export type SkillLibraryReadOnlyOperations = {
 };
 
 function revisionBatchQuery(db: EngineConnection, selections: readonly RevisionSelection[]) {
-  return getNodeSqliteKysely<Pick<StateDatabase, "skill_library_revisions">>(db)
+  return getNodeSqliteKysely<
+    Pick<StateDatabase, "skill_library_revisions" | "skill_library_entries">
+  >(db)
     .selectFrom("skill_library_revisions")
     .where((eb) =>
       eb.or(
         selections.map((pin) =>
-          eb.and([eb("skill_id", "=", pin.skillId), eb("revision", "=", pin.revision)]),
+          eb.and([
+            eb("skill_library_revisions.skill_id", "=", pin.skillId),
+            eb("skill_library_revisions.revision", "=", pin.revision),
+          ]),
         ),
       ),
     );
@@ -43,8 +48,19 @@ export function selectSkillLibraryRevisionMetadataBatch(
 ) {
   const rows = executeSqliteQuerySync(
     db,
-    revisionBatchQuery(db, selections).select(["skill_id", "revision", "description"]),
-  ).rows;
+    revisionBatchQuery(db, selections)
+      .leftJoin("skill_library_entries", (join) =>
+        join
+          .onRef("skill_library_entries.skill_id", "=", "skill_library_revisions.skill_id")
+          .on("skill_library_entries.removed", "=", 0),
+      )
+      .select([
+        "skill_library_revisions.skill_id",
+        "skill_library_revisions.revision",
+        "skill_library_revisions.description",
+        "skill_library_entries.slug as slug",
+      ]),
+  ).rows.map((row) => Object.assign({}, row, { slug: row.slug ?? undefined }));
   return orderRevisionRows(selections, rows);
 }
 

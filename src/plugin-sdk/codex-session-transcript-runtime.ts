@@ -236,7 +236,10 @@ export type CodexSessionTranscriptMirrorWriteLockContext = Omit<
     messageSeq?: number;
     result: TranscriptMessageAppendResult<TMessage> | undefined;
   }>;
-  readMessageFacts: (params: { idempotencyKeys: readonly string[] }) => Promise<{
+  readMessageFacts: (params: {
+    idempotencyKeys: readonly string[];
+    maxMessageBytes?: number;
+  }) => Promise<{
     anchorsByIdempotencyKey: Map<string, TranscriptEntryAnchor>;
     existingIdempotencyKeys: Set<string>;
     messagesByIdempotencyKey: Map<string, AgentMessage>;
@@ -248,13 +251,21 @@ export async function withCodexSessionTranscriptMirrorWriteLock<T>(
   params: InternalSessionTranscriptWriteLockParams,
   run: (context: CodexSessionTranscriptMirrorWriteLockContext) => Promise<T> | T,
 ): Promise<T> {
-  return withMirrorWrite(params, run, "lock");
+  return withMirrorWrite(
+    params,
+    (context) => {
+      const { publishCommittedUpdate: _publishCommittedUpdate, ...legacy } = context;
+      return run(legacy);
+    },
+    "lock",
+  );
 }
 
 export type CodexSessionTranscriptMirrorWriteContext = Omit<
   SessionTranscriptWriteContext,
   "readMessageFacts"
 > & {
+  publishCommittedUpdate: SessionTranscriptWriteContext["publishUpdate"];
   readMessageFacts: CodexSessionTranscriptMirrorWriteLockContext["readMessageFacts"];
   appendMessageWithMessageSequence: <TMessage>(
     options: Omit<
@@ -285,7 +296,10 @@ export async function withCodexSessionTranscriptMirrorWrite<T>(
 
 async function withMirrorWrite<T>(
   params: InternalSessionTranscriptWriteLockParams,
-  run: (context: CodexSessionTranscriptMirrorWriteLockContext) => Promise<T> | T,
+  run: (
+    context: CodexSessionTranscriptMirrorWriteLockContext &
+      Pick<CodexSessionTranscriptMirrorWriteContext, "publishCommittedUpdate">,
+  ) => Promise<T> | T,
   mode: "lock" | "sequence",
 ): Promise<T> {
   const { withProjectedSessionTranscriptWriteLock } =
@@ -310,6 +324,7 @@ async function withMirrorWrite<T>(
         }
         return { ...facts, messagesByIdempotencyKey };
       },
+      publishCommittedUpdate: locked.publishUpdate,
     }),
     mode,
     "withCodexSessionTranscriptMirrorWriteLock",

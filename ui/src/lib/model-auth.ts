@@ -18,6 +18,20 @@ export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean 
   );
 }
 
+export function needsAccountReconnect(profile: ModelAuthStatusProfile): boolean {
+  return (
+    !profile.externallyManaged &&
+    profile.source !== "external" &&
+    (profile.reconnectRequired || (profile.status === "expired" && !isOAuthRefreshPending(profile)))
+  );
+}
+
+export function hasDirectAccountRecovery(profile: ModelAuthStatusProfile): boolean {
+  return (
+    profile.type === "oauth" || (profile.type === "api_key" && profile.logoutSupported === true)
+  );
+}
+
 export function hasRoutineOAuthExpiry(
   status: "expired" | "expiring",
   profiles: readonly ModelAuthStatusProfile[],
@@ -112,7 +126,10 @@ export async function loadModelAuthStatus(
       : await client.request<ModelAuthStatusResult>("models.authStatus", params);
     const snapshot = result ?? EMPTY_AUTH_STATUS;
     if (Array.isArray(snapshot.providers)) {
-      let next: number | undefined;
+      let next =
+        snapshot.personalExpiryAt === undefined
+          ? undefined
+          : requestedAt + (snapshot.personalExpiryAt - snapshot.ts);
       for (const provider of snapshot.providers) {
         for (const credential of [provider, ...provider.profiles]) {
           if (!credential.expiry) {

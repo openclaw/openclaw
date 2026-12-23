@@ -185,8 +185,8 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
 async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime> {
   const { getRuntimeExecutionProfile } = await import("openclaw/plugin-sdk/runtime-profile");
   const profile = getRuntimeExecutionProfile();
-  const coreSpecifier = ["@clawdbot", "lobster", "core"].join("/");
-  const runtime = (await import(coreSpecifier)) as EmbeddedToolPackage;
+  // @ts-expect-error @clawdbot/lobster publishes no types.
+  const runtime: EmbeddedToolPackage = await import("@clawdbot/lobster/core");
   if (profile !== "embedded-aot") {
     return runtime;
   }
@@ -202,7 +202,7 @@ async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime
 export function createEmbeddedLobsterRunner() {
   let runtimePromise: Promise<EmbeddedToolRuntime> | undefined;
   return {
-    async run(params: LobsterRunnerParams) {
+    async run(params: LobsterRunnerParams, signal?: AbortSignal) {
       runtimePromise ??= loadEmbeddedToolRuntimeFromPackage();
       const runtime = await runtimePromise;
       const controller = new AbortController();
@@ -216,7 +216,7 @@ export function createEmbeddedLobsterRunner() {
             stdin: Readable.from([]),
             stdout: createLimitedSink(maxStdoutBytes, "stdout"),
             stderr: createLimitedSink(maxStdoutBytes, "stderr"),
-            signal: controller.signal,
+            signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
           };
           let envelope: EmbeddedToolEnvelope;
 

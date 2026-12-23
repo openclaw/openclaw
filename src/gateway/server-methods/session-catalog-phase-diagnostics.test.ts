@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   onInternalDiagnosticEvent,
@@ -103,10 +104,8 @@ describe("registered catalog list phase diagnostics", () => {
   it("separates projection and provider waits from synchronous planning and final response CPU", async () => {
     observe();
     const initial = createDeferredCore();
-    const listing = createDeferredCore();
-    const listed = createDeferredCore();
-    const final = createDeferredCore();
-    const finalStarted = createDeferredCore();
+    const listedGate = createEnteredGate();
+    const finalGate = createEnteredGate();
     dirty = true;
     vi.spyOn(projection, "prepareSelection")
       .mockImplementationOnce(async () => {
@@ -114,8 +113,7 @@ describe("registered catalog list phase diagnostics", () => {
         dirty = false;
       })
       .mockImplementationOnce(async () => {
-        finalStarted.resolve();
-        await final.promise;
+        await finalGate.hold();
         dirty = false;
       });
     vi.spyOn(projection, "selectEntries").mockImplementation(() => {
@@ -124,8 +122,7 @@ describe("registered catalog list phase diagnostics", () => {
       return [];
     });
     install(async () => {
-      listed.resolve();
-      await listing.promise;
+      await listedGate.hold();
       dirty = true;
       return [
         {
@@ -143,14 +140,14 @@ describe("registered catalog list phase diagnostics", () => {
       clock = 5;
       cpuMicros += 100_000;
       initial.resolve();
-      await listed.promise;
+      await listedGate.entered;
       clock += 100;
       cpuMicros += 200_000;
-      listing.resolve();
-      await finalStarted.promise;
+      listedGate.release();
+      await finalGate.entered;
       clock += 20;
       cpuMicros += 300_000;
-      final.resolve();
+      finalGate.release();
       await call.completion;
       expect(call.respond).toHaveBeenCalledWith(true, {
         catalogs: [
@@ -174,19 +171,17 @@ describe("registered catalog list phase diagnostics", () => {
       expect(phases.every((phase) => phase.trace?.traceId === leaderTrace.traceId)).toBe(true);
     } finally {
       initial.resolve();
-      listing.resolve();
-      final.resolve();
+      listedGate.release();
+      finalGate.release();
       await Promise.allSettled([call.completion]);
     }
   });
 
   it("keeps coalesced followers attached to their own request without repeating planning", async () => {
     observe();
-    const started = createDeferredCore();
-    const gate = createDeferredCore();
+    const startedGate = createEnteredGate();
     const list = vi.fn(async () => {
-      started.resolve();
-      await gate.promise;
+      await startedGate.hold();
       return [host];
     });
     install(list);
@@ -194,11 +189,11 @@ describe("registered catalog list phase diagnostics", () => {
     const leader = start(leaderTrace, client);
     const settledWork: Promise<unknown>[] = [Promise.allSettled([leader.completion])];
     try {
-      await started.promise;
+      await startedGate.entered;
       const follower = start(followerTrace, client);
       settledWork.push(Promise.allSettled([follower.completion]));
       clock = 50;
-      gate.resolve();
+      startedGate.release();
       await Promise.all([leader.completion, follower.completion]);
       await waitForDiagnosticEventsDrained();
       expect(list).toHaveBeenCalledOnce();
@@ -210,7 +205,7 @@ describe("registered catalog list phase diagnostics", () => {
         details: undefined,
       });
     } finally {
-      gate.resolve();
+      startedGate.release();
       await Promise.all(settledWork);
     }
   });

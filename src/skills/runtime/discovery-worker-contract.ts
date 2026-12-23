@@ -58,7 +58,7 @@ export type SkillsSourcePlanInput = {
     "pluginMetadataSnapshot" | "pluginSkillRoots" | "agentSkillsDirs"
   >;
   pluginContributions?: PluginSkillContribution[];
-  agentSkillsDirs?: string[];
+  agentSkillsDirs?: WorkspaceSkillSourcePlanOptions["agentSkillsDirs"];
   acpRuntimeAvailable: boolean;
 };
 
@@ -113,6 +113,7 @@ export type SkillsDiscoveryInput =
         environment: SkillsDiscoveryEnvironment;
         selection: SkillsDiscoverySourceSelection;
       }>;
+      released: Int32Array<SharedArrayBuffer>;
       path: string | undefined;
     }
   | {

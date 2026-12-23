@@ -13,16 +13,24 @@ import {
   type SnapshotOptions,
 } from "./session-row-projection-record.js";
 import type { SessionChildActivity, SessionListRowContext } from "./session-utils-contracts.js";
-import { sessionChildLinkExpiresAt, type SessionChildLink } from "./session-utils-core.js";
+import {
+  shouldPropagateChildActivity,
+  sessionChildLinkExpiresAt,
+  type SessionChildLink,
+} from "./session-utils-core.js";
 import {
   projectPreparedSessionChild,
   projectSessionChildContribution,
 } from "./session-utils-display.js";
-import { projectSessionRowChildLinks } from "./session-utils-projection.js";
+import {
+  projectSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
+} from "./session-utils-projection.js";
 
 type Link = NonNullable<MaterializedRow["materialized"]["source"]["childLinks"]>[number];
 type ChildIdentity = Pick<Link, "key" | "agentId" | "storePath">;
 type CanReadChild = Parameters<ReturnType<typeof createSessionRowChildVisibility>["read"]>[2];
+type PlacementChildren = (key: string) => readonly SessionChildLink[] | undefined;
 type RunningChild = (link: Link, parentKey: string) => boolean;
 type Contribution = {
   link: Link;
@@ -78,6 +86,27 @@ export function createSessionRowChildActivity(
     }
     return hidden.size ? links.filter((link) => !hidden.has(link.key)) : links;
   }
+  function activityLinks(
+    parent: ChildIdentity,
+    links: readonly Link[],
+    placement?: PlacementChildren,
+  ) {
+    if (!placement) {
+      return links;
+    }
+    const retained = links.filter((link) =>
+      shouldPropagateChildActivity(link.key, link.entry, parent.key),
+    );
+    const added = placement(parent.key);
+    if (!added?.length) {
+      return retained;
+    }
+    const keys = new Set(retained.map((link) => link.key));
+    return [
+      ...retained,
+      ...(projectSessionRowChildLinks(added.filter((link) => !keys.has(link.key))) ?? []),
+    ];
+  }
   function projectChild(
     link: Link,
     parentKey: string,
@@ -87,6 +116,7 @@ export function createSessionRowChildActivity(
     canRead?: CanReadChild,
     runningChild?: RunningChild,
     executionOnly = false,
+    placement?: PlacementChildren,
   ): Omit<Contribution, "link"> {
     const id = childId(link);
     if (path.has(id)) {
@@ -105,7 +135,11 @@ export function createSessionRowChildActivity(
       sessionChildLinkExpiresAt(link.key, link.entry, context.subagentRuns, now),
     );
     let volatile = context.subagentRuns.hasUnendedRuns(link.key);
-    for (const child of readableLinks(readChildren(link), canRead)) {
+    for (const child of activityLinks(
+      link,
+      readableLinks(readChildren(link), canRead),
+      placement,
+    )) {
       const descendant = projectChild(
         child,
         link.key,
@@ -115,8 +149,12 @@ export function createSessionRowChildActivity(
         canRead,
         runningChild,
         executionOnly,
+        placement,
       );
-      activeDescendant ||= descendant.included && descendant.active === true;
+      activeDescendant ||=
+        (descendant.included ||
+          (placement !== undefined && child.entry.$sidebarParentKey === link.key)) &&
+        descendant.active === true;
       expires = Math.min(expires, descendant.expires);
       volatile ||= descendant.volatile;
     }
@@ -180,11 +218,16 @@ export function createSessionRowChildActivity(
       publishedLinks?: readonly Link[],
       runningChild?: RunningChild,
       executionOnly = false,
+      placement?: PlacementChildren,
     ) {
       let active = false;
       let expiresAt = Infinity;
       const path = new Set([childId(parent)]);
-      for (const link of publishedLinks ?? readableLinks(readChildren(parent), canRead)) {
+      for (const link of activityLinks(
+        parent,
+        publishedLinks ?? readableLinks(readChildren(parent), canRead),
+        placement,
+      )) {
         const child = projectChild(
           link,
           parent.key,
@@ -194,8 +237,12 @@ export function createSessionRowChildActivity(
           canRead,
           runningChild,
           executionOnly,
+          placement,
         );
-        active ||= child.included && child.active === true;
+        active ||=
+          (child.included ||
+            (placement !== undefined && link.entry.$sidebarParentKey === parent.key)) &&
+          child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
         if (active && publishedLinks) {
           break;
@@ -446,12 +493,12 @@ export function createSessionRowChildProjection(params: {
   context(): SessionListRowContext;
   matching(query: Query, kind?: string): Row[];
   referenced(reference: string): Row | undefined;
-  readChildLinks(row: Row): readonly SessionChildLink[];
+  readChildLinks(row: Row): ProjectedSessionRowChildLinks;
 }) {
   const readChildren = (link: ChildIdentity) =>
     params
       .matching({ key: link.key, agentId: link.agentId, storePath: link.storePath })
-      .flatMap((row) => projectSessionRowChildLinks(params.readChildLinks(row)) ?? []);
+      .flatMap((row) => params.readChildLinks(row));
   const activity = createSessionRowChildActivity(readChildren);
   const visibility = createSessionRowChildVisibility();
   function clear() {

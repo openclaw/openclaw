@@ -72,7 +72,7 @@ describe("worker deploy build plugin", () => {
     );
   });
 
-  it.each(["", 'require("../package.json"); require("../package.json");'])(
+  it.each(["", 'getModuleRequire()("../package.json"); getModuleRequire()("../package.json");'])(
     "rejects changed fs-safe native manifest lookup shape %#",
     (code) => {
       const nativePath = fs.realpathSync(
@@ -84,17 +84,20 @@ describe("worker deploy build plugin", () => {
     },
   );
 
-  it("embeds QuickJS assets regardless of line comments inside the loader", () => {
+  it("loads QuickJS assets regardless of line comments inside the loader", () => {
     const executor = fs.realpathSync(path.resolve("extensions/code-mode-quickjs/src/executor.ts"));
     const code = fs.readFileSync(executor, "utf8");
     const loaderLine = "    const binary = sourceExecution";
     expect(code).toContain(loaderLine);
     const withComment = code.replace(loaderLine, `    // Fixture comment.\n${loaderLine}`);
     const plugin = createWorkerDeployBuildPlugin();
-    const transform = (source: string) =>
-      plugin.transform.handler.call({ error: fail }, source, executor);
+    const transform = (source: string, meta?: { openclawStandaloneSource: boolean }) =>
+      plugin.transform.handler.call({ error: fail, meta }, source, executor);
     const emitted = transform(code);
-    expect(emitted).toContain("WebAssembly.compile(Buffer.from(");
+    expect(emitted).toContain('new URL("./worker-chunk-quickjs.wasm", import.meta.url)');
+    expect(transform(code, { openclawStandaloneSource: true })).toContain(
+      "WebAssembly.compile(Buffer.from(",
+    );
     expect(transform(withComment)).toBe(emitted);
   });
 
@@ -272,6 +275,24 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
       }
     });
 
+    it("ships each WebAssembly file once instead of inside the code", () => {
+      const worker = path.join(preparedDist, "worker");
+      const files = fs.readdirSync(worker);
+      expect(files.filter((name) => name.endsWith(".wasm")).toSorted()).toEqual([
+        "worker-chunk-photon.wasm",
+        "worker-chunk-quickjs-encoding.wasm",
+        "worker-chunk-quickjs.wasm",
+        "worker-chunk-tree-sitter-bash.wasm",
+        "worker-chunk-tree-sitter.wasm",
+      ]);
+      const photon = fs
+        .readFileSync(path.join(worker, "worker-chunk-photon.wasm"))
+        .toString("base64");
+      for (const name of files.filter((file) => file.endsWith(".mjs"))) {
+        expect(fs.readFileSync(path.join(worker, name), "utf8").includes(photon), name).toBe(false);
+      }
+    });
+
     it("loads the prewarmed turn without thousands of module requests", async () => {
       const root = tempDirs.make("openclaw-worker-loader-");
       const result = await runNodeScript(
@@ -302,16 +323,29 @@ console.log("first-turn module loads: " + loads);
       console.log(result.stdout.trim());
     });
 
-    it("persists logs through the file worker in a relocated archive", async () => {
-      const root = tempDirs.make("openclaw-worker-file-log-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
-      const result = await runNodeScript(
-        [
-          "--input-type=module",
-          "--eval",
-          `
+    describe("shared relocated runtime", () => {
+      const relocatedLifetime = createFixtureLifetime();
+      let preparedRelocated: string;
+
+      afterAll(() => relocatedLifetime.cleanup());
+
+      beforeAll(() =>
+        relocatedLifetime.run(async () => {
+          const root = relocatedLifetime.createTempDir("openclaw-worker-relocated-");
+          preparedRelocated = path.join(root, "bundle");
+          fs.mkdirSync(preparedRelocated, { recursive: true });
+          await tar.extract({ file: preparedArchive, cwd: preparedRelocated });
+        }),
+      );
+
+      it("persists logs through the file worker in a relocated archive", async () => {
+        const root = tempDirs.make("openclaw-worker-file-log-");
+        const result = await relocatedLifetime.track(
+          runNodeScript(
+            [
+              "--input-type=module",
+              "--eval",
+              `
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -330,28 +364,29 @@ try {
 }
 console.log("relocated file log persisted");
 `,
-          path.join(relocated, "worker.mjs"),
-        ],
-        workerEnv(root),
-        30_000,
-        { cwd: root },
-      );
-      expect(result.error, result.stderr).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim()).toBe("relocated file log persisted");
-    });
+              path.join(preparedRelocated, "worker.mjs"),
+            ],
+            workerEnv(root),
+            30_000,
+            { cwd: root },
+          ),
+        );
+        expect(result.error, result.stderr).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe("relocated file log persisted");
+      });
 
-    it("denies workspace exec without the Gateway approval transport", async () => {
-      const root = tempDirs.make("openclaw-worker-exec-permission-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
-      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
-      const result = await runNodeScript(
-        [
-          "--input-type=module",
-          "--eval",
-          `
+      it("denies workspace exec without the Gateway approval transport", async () => {
+        const root = tempDirs.make("openclaw-worker-exec-permission-");
+        expect(fs.existsSync(path.join(preparedRelocated, "session-transcript.worker.mjs"))).toBe(
+          true,
+        );
+        const result = await relocatedLifetime.track(
+          runNodeScript(
+            [
+              "--input-type=module",
+              "--eval",
+              `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
@@ -379,20 +414,22 @@ try {
   await closeOpenClawStateDatabaseAsync();
 }
 `,
-          path.join(relocated, "worker.mjs"),
-        ],
-        {
-          ...workerEnv(root),
-          OPENCLAW_STATE_DIR: path.join(root, "state"),
-        },
-        30_000,
-        { cwd: root },
-      );
-      expect(result.error, result.stderr).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim()).toBe(
-        "relocated worker exec permission denied without Gateway approval transport",
-      );
+              path.join(preparedRelocated, "worker.mjs"),
+            ],
+            {
+              ...workerEnv(root),
+              OPENCLAW_STATE_DIR: path.join(root, "state"),
+            },
+            30_000,
+            { cwd: root },
+          ),
+        );
+        expect(result.error, result.stderr).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe(
+          "relocated worker exec permission denied without Gateway approval transport",
+        );
+      });
     });
 
     it(
@@ -1152,7 +1189,7 @@ export async function createAttachedBrowserToolRuntime(params) {
       fs.readFileSync(modulePath, "utf8"),
       modulePath,
     );
-    expect(transformed).toContain('packageJSON = {"name":"playwright-core","version":"1.64.1"};');
+    expect(transformed).toContain('packageJSON = {"name":"playwright-core","version":"1.66.0"};');
     expect(transformed).toContain(
       'registry = new Registry({"comment":"Do not edit this file, use utils/roll_browser.js"',
     );

@@ -8,6 +8,10 @@ import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecy
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import { logVerbose } from "../../globals.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import {
@@ -565,6 +569,22 @@ export function createDispatchReplyOperationCoordinator(
     dispatchReplyOperation?.abortSignal ??
     params.replyOptions?.abortSignal;
   let observedReplyDelivery = false;
+  let terminalReplyDelivered = false;
+  const turnExecRequestOwners = new Set<ExecRequestOwner>();
+  const markTerminalReplyDelivered = () => {
+    terminalReplyDelivered = true;
+    setExecRequestOwnersUnansweredUserReply([...turnExecRequestOwners], false);
+  };
+  const noteExecRequestOwners = (owners: readonly ExecRequestOwner[]) => {
+    for (const owner of owners) {
+      if (terminalReplyDelivered) {
+        owner.unansweredUserReply = false;
+      } else {
+        turnExecRequestOwners.add(owner);
+      }
+    }
+    params.replyOptions?.onExecRequestOwnersCaptured?.(owners);
+  };
   let agentRunTerminalOutcome: AgentRunTerminalOutcome | undefined;
   const observeDeliveryProgress = (
     deliveryOutcome: Promise<ReplyDispatchDeliveryOutcome> | undefined,
@@ -582,6 +602,7 @@ export function createDispatchReplyOperationCoordinator(
   };
 
   const markObservedReplyDelivery = async () => {
+    markTerminalReplyDelivered();
     if (observedReplyDelivery) {
       return;
     }
@@ -676,9 +697,12 @@ export function createDispatchReplyOperationCoordinator(
     }
   };
 
-  const turnLedger = createReplyTurnLedger(params.dispatcher);
+  const turnLedger = createReplyTurnLedger(params.dispatcher, {
+    onTerminalDelivered: markTerminalReplyDelivered,
+  });
   return {
     completeDispatchReplyOperation,
+    noteExecRequestOwners,
     dispatchHookDispatcher: createAbortAwareDispatcher({
       dispatcher: {
         ...params.dispatcher,

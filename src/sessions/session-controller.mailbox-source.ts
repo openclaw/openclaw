@@ -7,11 +7,13 @@ import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  type ReplyMessageInjectionTarget,
   type SessionControllerInput,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
   inputCancellation,
+  replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
 import { logSessionControllerPhase } from "./session-controller.diagnostics.js";
 import {
@@ -48,12 +50,47 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
+export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      isSessionControllerSourceQueued(earlier) &&
+      !earlier.claim &&
+      !earlier.injection?.accepted &&
+      !earlier.retirementRequested &&
+      !earlier.abortSignal.aborted,
+  );
+}
+
 export function settleSessionControllerSourceInjectionOrder(
   input: SessionControllerInput,
   consumed: boolean,
 ): void {
   input.injectionAttempted = true;
   input.injectionOrder.settle(consumed);
+}
+
+const publishedTurns = new WeakSet<SessionControllerInput>();
+
+export function publishSessionControllerTurn(input: SessionControllerInput): void {
+  if (
+    input.sourceAdapter?.projectSessionActive === false ||
+    publishedTurns.has(input) ||
+    input.retirementRequested ||
+    input.abortSignal.aborted
+  ) {
+    return;
+  }
+  publishedTurns.add(input);
+  const publish = () =>
+    emitSessionLifecycleEvent({
+      sessionKey: input.mailbox.key,
+      agentId: input.target?.agentId,
+      reason: "mailbox",
+      scope: "runtime",
+    });
+  void input.settlement.promise.then(publish, publish);
+  publish();
 }
 
 export function notifySessionControllerInputSteering(input: SessionControllerInput): void {
@@ -83,7 +120,11 @@ export function markSessionControllerInputQueuedBehindStuckRun(
 
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
-  options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
+  options: {
+    keepOrderOnDecline?: boolean;
+    retryWithdrawnSteer?: boolean;
+    target?: ReplyMessageInjectionTarget;
+  } = {},
 ): SessionControllerSourceInjection {
   if (
     input.source?.operatorAuthority?.participationCeiling !== undefined ||
@@ -138,6 +179,9 @@ export function beginSessionControllerSourceInjection(
   });
   let started = false;
   let finished = false;
+  // Retries supply a target up front. Channel steering binds it on acceptance,
+  // before source retirement can clear the steer-now control.
+  let receivingTurn = options.target?.[replyMessageInjectionTargetOwner].ownerSettlement;
   const finish = (consumed: boolean) => {
     if (finished || input.injection !== pending) {
       return;
@@ -159,6 +203,9 @@ export function beginSessionControllerSourceInjection(
     input.phase = phase;
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
+    if (consumed) {
+      input.consumingTurnSettlement = receivingTurn;
     }
     pending.settle(consumed);
     if (
@@ -231,6 +278,7 @@ export function beginSessionControllerSourceInjection(
       if (accepted) {
         settleSessionControllerSourceInjectionOrder(input, true);
         pending.accepted = true;
+        receivingTurn ??= steerNow?.target[replyMessageInjectionTargetOwner].ownerSettlement;
         input.steerNow = steerNow ?? input.steerNow;
         notifySessionControllerInputSteering(input);
       }
@@ -509,17 +557,22 @@ export function holdSessionControllerSourceWithdrawal(
   }
   input.withdrawalHolds++;
   let released = false;
+  const cancellation = input[inputCancellation].signal;
+  // Cancellation invokes adapters while the input is still marked as cancelling.
+  const releaseCancelled = () => queueMicrotask(release);
   const release = () => {
     if (released || input.cancelling) {
       return;
     }
     released = true;
+    cancellation.removeEventListener("abort", releaseCancelled);
     input.withdrawalHolds--;
     if (input.retirementRequested || input.abortSignal.aborted) {
       retireSessionControllerInput(input);
     }
     input.mailbox.wake();
   };
+  cancellation.addEventListener("abort", releaseCancelled, { once: true });
   const commit = (reason?: unknown): boolean => {
     if (released || input.cancelling) {
       return false;

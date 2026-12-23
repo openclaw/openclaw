@@ -26,6 +26,7 @@ import {
   summarizeNumbers,
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import {
   generateTeamShapeStressFixture,
@@ -70,10 +71,7 @@ const invocationId = randomUUID();
 async function freePort(excluded?: number) {
   for (let attempt = 0; attempt < 100; attempt++) {
     const probe = createPortProbe();
-    await new Promise<void>((resolve, reject) => {
-      probe.once("error", reject);
-      probe.listen(0, "127.0.0.1", resolve);
-    });
+    await listenOnLoopback(probe);
     const address = probe.address();
     await new Promise<void>((resolve) => {
       probe.close(() => resolve());

@@ -30,9 +30,11 @@ const API = {
     "closed",
     "openBi",
     "pathKind",
+    "receivedDatagrams",
     "remoteId",
     "rttMs",
     "setMaxConcurrentBiStreams",
+    "tlsExporterBinding",
   ],
   SendStream: ["finish", "reset", "write"],
   RecvStream: ["read", "stop"],
@@ -58,6 +60,54 @@ test("exports the spike binding API", () => {
     assert.deepEqual(own.toSorted(), methods, cls);
   }
 });
+
+test(
+  "TLS exporter binding agrees per v2 connection and rejects v1",
+  { timeout: 15_000 },
+  async () => {
+    const v1 = Buffer.from("openclaw/tunnel/1");
+    const v2 = Buffer.from("openclaw/tunnel/2");
+    const loopback = { ipTransports: false, bindAddr: "127.0.0.1:0" };
+    const server = await binding.bind({
+      ...loopback,
+      secretKey: crypto.randomBytes(32),
+      alpns: [v1, v2],
+    });
+    const client = await binding.bind({ ...loopback, secretKey: crypto.randomBytes(32) });
+    async function connect(alpn) {
+      const [incoming, outgoing] = await Promise.all([
+        server.accept(),
+        client.connect(server.id(), alpn, { directAddrs: server.boundSockets() }),
+      ]);
+      try {
+        if (alpn === v1) {
+          for (const conn of [incoming, outgoing]) {
+            assert.throws(() => conn.tlsExporterBinding(), /requires openclaw\/tunnel\/2/);
+          }
+          return;
+        }
+        const local = outgoing.tlsExporterBinding();
+        const remote = incoming.tlsExporterBinding();
+        assert.ok(Buffer.isBuffer(local) && Buffer.isBuffer(remote));
+        assert.equal(local.length, 32);
+        assert.ok(local.equals(remote));
+        assert.ok(local.equals(outgoing.tlsExporterBinding()));
+        return local;
+      } finally {
+        outgoing.close(0, "done");
+        await incoming.closed();
+      }
+    }
+    try {
+      const first = await connect(v2);
+      const second = await connect(v2);
+      assert.ok(!first.equals(second));
+      await connect(v1);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  },
+);
 
 test("rejects a zero keep-alive interval", async () => {
   await assert.rejects(

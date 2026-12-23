@@ -7,15 +7,12 @@ import type { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-vie
 import type { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import type { SubagentRunReadIndex } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunReadRecord } from "../agents/subagents/registry/subagent-registry-read.types.js";
-import type {
-  ThinkLevel,
-  listThinkingLevelOptions,
-  resolveThinkingProfile,
-} from "../auto-reply/thinking.js";
+import type { ThinkLevel, resolveThinkingProfile } from "../auto-reply/thinking.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { ProjectedAgentRunIndex } from "../infra/agent-run-registry.js";
 import type { CapturedModelCostPricing } from "../model-catalog/usage-pricing.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type { GatewayThinkingLevelOption } from "../shared/session-types.js";
 import type {
   SessionActorProfileIdentity,
   SessionIdentityProjection,
@@ -24,7 +21,7 @@ import type {
 export type { SessionActorProfileIdentity } from "./session-identity-projection.js";
 
 export type GatewayModelThinkingProfile = {
-  thinkingLevels: ReturnType<typeof listThinkingLevelOptions>;
+  thinkingLevels: GatewayThinkingLevelOption[];
   thinkingDefault?: ThinkLevel;
 };
 

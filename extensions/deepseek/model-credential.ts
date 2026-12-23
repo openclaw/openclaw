@@ -4,7 +4,7 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const DEEPSEEK_API_ORIGIN = new URL(manifest.modelCatalog.providers.deepseek.baseUrl).origin;
 
-function isDeepSeekApiUrl(value: string | undefined): boolean {
+export function isDeepSeekApiUrl(value: string | undefined): boolean {
   const baseUrl = value?.trim();
   if (!baseUrl) {
     return true;

@@ -18,7 +18,7 @@ import {
 import { buildWorld } from "../../packages/openclaw-id-protocol/src/testing/world.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
-import type { NodeHostOpenClawIdTarget } from "./openclaw-id-target.js";
+import type { NodeHostOpenClawIdTarget, NodeV1Target } from "./openclaw-id-target.js";
 import { startNodeTunnelTransport } from "./openclaw-id-transport.js";
 
 const native = vi.hoisted(() => ({ bind: vi.fn<(options: BindOptions) => Promise<Endpoint>>() }));
@@ -39,7 +39,7 @@ const requests = new Set<http.ClientRequest>();
 let server: Awaited<ReturnType<typeof reserveTestPortListener<http.Server>>>;
 let origin: string;
 let stateDir: string;
-let saved: NodeHostOpenClawIdTarget;
+let saved: NodeV1Target;
 let served: { descriptor: ClawDescriptor; snapshot?: unknown };
 let signatureErrors: string[];
 let reads: number;
@@ -190,6 +190,9 @@ async function start() {
     persistTarget: async (next: NodeHostOpenClawIdTarget) => {
       if (persistenceError) {
         throw persistenceError;
+      }
+      if (next.v === 2) {
+        throw new Error("Unexpected v2 target");
       }
       saved = structuredClone(next);
     },

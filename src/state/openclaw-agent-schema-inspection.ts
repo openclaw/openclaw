@@ -6,6 +6,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { readSqliteSchemaHeader } from "../infra/sqlite-schema-header.js";
 import { readMainTableList } from "../infra/sqlite-strict.js";
@@ -25,7 +26,6 @@ import {
 } from "./openclaw-agent-db-schema-helpers.js";
 import type { OpenClawAgentSchemaPreflightResult } from "./openclaw-database-preflight.types.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
-import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
 
 export type AgentSchemaInspectionInput = {
   pathname: string;
@@ -38,8 +38,6 @@ export type AgentSchemaInspectionInput = {
   allowClosedWal?: boolean;
   snapshotAfterClosedWalFailure?: boolean;
   preserveSourceArtifacts?: boolean;
-  deferRuntimeIntegrity?: boolean;
-  startupIntegrityVerification?: { verifiedAt: number };
   inspectEmptyStore?: boolean;
 };
 
@@ -47,7 +45,6 @@ export type AgentSchemaInspection = {
   version: number;
   minReader?: number;
   readReady?: true;
-  integrityGateOutcome?: "cached" | "healthy";
   preparationPending?: true;
   writerAppVersion?: string;
   reason?: string;
@@ -73,7 +70,6 @@ function isEmptyAgentStore(
   ) {
     return false;
   }
-  assertSqliteIntegrity(database, input.pathname);
   assertOpenClawAgentSchemaContains(
     database,
     input.pathname,
@@ -161,24 +157,6 @@ export function inspectAgentDatabaseSchema(
         version < input.supportedVersion ||
         (version === input.supportedVersion &&
           hasPendingCurrentVersionAgentDatabaseMigration(database));
-      if (input.startupIntegrityVerification !== undefined && !migrationPending) {
-        inspection.integrityGateOutcome = "cached";
-      } else if (input.deferRuntimeIntegrity && !migrationPending) {
-        inspection.preparationPending = true;
-      } else {
-        assertSqliteIntegrity(
-          database,
-          input.pathname,
-          version < input.supportedVersion
-            ? resolveSchemaMigrationIntegrityCheck({
-                kind: "agent",
-                foundVersion: version,
-                supportedVersion: input.supportedVersion,
-              })
-            : undefined,
-        );
-        inspection.integrityGateOutcome = "healthy";
-      }
       if (migrationPending && version === input.supportedVersion) {
         inspection.preparationPending = true;
       }
@@ -215,7 +193,11 @@ export function inspectAgentDatabaseSchema(
         ...(checkingShape ? { reason: formatErrorMessage(error) } : {}),
       };
     }
-    return { ...inspection, reason: formatErrorMessage(error) };
+    return {
+      ...inspection,
+      ...(isSqliteCorruptionError(error) ? { failure: toStringifiedError(error) } : {}),
+      reason: formatErrorMessage(error),
+    };
   } finally {
     clearNodeSqliteKyselyCacheForDatabase(database);
   }

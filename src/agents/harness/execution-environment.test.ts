@@ -14,7 +14,7 @@ import type { AgentHarness } from "./types.js";
 
 const input = { sessionId: "policy-session", provider: "fixture", modelId: "fixture-model" };
 type PolicyParams = Partial<Parameters<typeof preparePluginHarnessToolPolicies>[0]>;
-const prepare = (params: PolicyParams = {}) =>
+const prepare = (params: PolicyParams) =>
   preparePluginHarnessToolPolicies({ ...input, ...params, preparedSessionEntry: null });
 const denyExec = { tools: { deny: ["exec"] } };
 const grant = { pluginId: "fixture", toolNames: ["fixture_lookup"] };
@@ -171,6 +171,56 @@ it.each([true, false])(
     });
   },
 );
+
+it("keeps a placing group's exec deny on a native voice run without its member's grant", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    sessionKey: "agent:main:voice:15550001111",
+    messageProvider: "voice",
+    config: {
+      channels: {
+        signal: {
+          groups: { g1: { toolsBySender: { "*": { deny: ["exec"] }, "id:+15550002222": {} } } },
+        },
+      },
+    },
+    toolPolicyCeilingOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550002222",
+    },
+  });
+  expect(policies.groupPolicy).toEqual({ deny: ["exec"] });
+  expect(policies.toolPolicyRestricted).toBe(true);
+});
+
+it("classifies a sender alias deny-all group rule as sender-specific", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    config: {
+      channels: {
+        signal: { groups: { g1: { toolsBySender: { "id:uuid:abc": { deny: ["*"] } } } } },
+      },
+    },
+    requesterOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550001111",
+      senderAliases: ["uuid:abc"],
+    },
+  });
+  expect(policies).toMatchObject({
+    groupPolicy: { deny: ["*"] },
+    senderScopedGroupPolicy: { deny: ["*"] },
+    toolPolicyScope: "turn",
+  });
+});
 
 it.each([
   ["an owner chat with unset modes", {}, true, true],

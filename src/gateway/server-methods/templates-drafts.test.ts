@@ -225,6 +225,7 @@ async function publicationFixture(name = "@maker/research-brief") {
     attemptStatus: "pending_checks",
     attemptName: name,
     reads: 0,
+    unavailable: false,
     dropUploadResponse: false,
     postRevoke: false,
   };
@@ -236,6 +237,12 @@ async function publicationFixture(name = "@maker/research-brief") {
     }
     expect(request.headers.get("Authorization")).toBe("Bearer fixture-personal-token");
     if (request.url.endsWith("/whoami")) {
+      if (registry.unavailable) {
+        return new Response("Service unavailable", {
+          status: 503,
+          headers: { "Retry-After": "120" },
+        });
+      }
       if (identity.revoke) {
         connections.delete("draft-author");
       }
@@ -404,6 +411,53 @@ describe("Template draft reviewed publication", () => {
     expect(reply[0]).toBe(false);
     expect(reply[2]).toMatchObject({ details: { templateSignIn: { required: true } } });
     expect(fixture.uploads).toHaveLength(0);
+  });
+
+  it.each([
+    ["tools/run", "Keep the script extension in the destination name for tools/run"],
+    [
+      "node_modules/brief.js",
+      "Move node_modules/brief.js to a visible folder outside node_modules",
+    ],
+    ["tools/.git/run.py", "Move tools/.git/run.py to a visible folder outside node_modules"],
+    ["x/".repeat(16) + "run.py", "Shorten the path to x/"],
+  ])("explains how to fix a script destination during draft review: %s", async (target, remedy) => {
+    const { workspaceDir, draft } = await publicationFixture();
+    await writeFile(
+      draft.path,
+      JSON.stringify({
+        ...proposal,
+        manifest: proposal.manifest.replace(
+          "---\nCompare",
+          `workspace:\n  files: [{source: helper.py, path: ${target}}]\n---\nCompare`,
+        ),
+        files: [{ path: "helper.py", content: "print(1)" }],
+      }),
+    );
+    const [ok, , error] = await requestDraft("review", workspaceDir, { draftId: draft.draftId });
+    expect(ok).toBe(false);
+    expect(error?.message).toContain(remedy);
+  });
+
+  it("identifies conflicting script folders during draft review", async () => {
+    const { workspaceDir, draft } = await publicationFixture();
+    await writeFile(
+      draft.path,
+      JSON.stringify({
+        ...proposal,
+        manifest: proposal.manifest.replace(
+          "---\nCompare",
+          "workspace:\n  files: [{source: a.py, path: Tools/a.py}, {source: b.py, path: tools/b.py}]\n---\nCompare",
+        ),
+        files: [
+          { path: "a.py", content: "print(1)" },
+          { path: "b.py", content: "print(2)" },
+        ],
+      }),
+    );
+    const [ok, , error] = await requestDraft("review", workspaceDir, { draftId: draft.draftId });
+    expect(ok).toBe(false);
+    expect(error?.message).toContain("Tools/ and tools/ conflict. Use the same folder spelling");
   });
 
   it("publishes exactly the reviewed selections under the personal publisher", async () => {
@@ -667,6 +721,23 @@ Research public sources.
       retryable: false,
       details: { templatePublication: { effect: "unconfirmed", code: "human_required" } },
     });
+    expect(fixture.posts).toBe(1);
+  });
+
+  it("allows a retry when ClawHub is unreachable before upload", async () => {
+    const fixture = await publicationFixture();
+    const review = await fixture.review();
+    fixture.registry.unavailable = true;
+    const result = await fixture.publish(review.reviewToken);
+    expect(fixture.posts).toBe(0);
+    expect(result[2]).toMatchObject({
+      retryable: true,
+      details: { templatePublication: { effect: "none" } },
+      message: expect.stringContaining("ClawHub"),
+    });
+
+    fixture.registry.unavailable = false;
+    expect((await fixture.publish(review.reviewToken))[0]).toBe(true);
     expect(fixture.posts).toBe(1);
   });
 

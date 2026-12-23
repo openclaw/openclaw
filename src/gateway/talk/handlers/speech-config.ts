@@ -1,14 +1,20 @@
 import { filterStringRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
 import type { TalkProviderConfig } from "../../../config/types.gateway.js";
 import type { OpenClawConfig, TtsConfig, TtsProviderConfigMap } from "../../../config/types.js";
+import type { SpeechProviderPlugin } from "../../../plugins/types.js";
 import { assertSecretOwnerAvailable } from "../../../secrets/runtime-degraded-state.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "../../../tts/provider-registry.js";
+import type { SpeechProviderResolveTalkConfigContext } from "../../../tts/provider-types.js";
 import {
   withSpeakerSelectionCompat,
   withSpeakerSelectionFallbackCompat,
 } from "../../../tts/speaker.js";
+import { resolveSpeechProviderRawConfig } from "../../../tts/tts-provider-resolution.js";
 import { providerMatchesId } from "../../../tts/voice-models.js";
 
 export type TalkSpeakReason =
@@ -60,6 +66,33 @@ export function withTalkBaseTtsSpeakerSelectionCompat(
   return next;
 }
 
+export function resolveTalkSpeechProviderConfig(
+  provider: SpeechProviderPlugin | undefined,
+  context: SpeechProviderResolveTalkConfigContext,
+) {
+  if (!provider) {
+    return context.talkProviderConfig;
+  }
+  const prepared = resolveSpeechProviderRawConfig({
+    rawConfig: context.baseTtsConfig,
+    providerId: provider.id,
+    provider,
+    cfg: context.cfg,
+  });
+  const modelConfig =
+    normalizeOptionalString(context.talkProviderConfig.model) ||
+    normalizeOptionalString(context.talkProviderConfig.modelId)
+      ? context.talkProviderConfig
+      : prepared.providerConfig;
+  return (
+    provider.resolveTalkConfig?.({ ...context, baseTtsConfig: prepared.rawConfig }) ?? {
+      ...context.talkProviderConfig,
+      model: modelConfig.model,
+      modelId: modelConfig.modelId,
+    }
+  );
+}
+
 export function buildTalkTtsConfig(
   config: OpenClawConfig,
 ):
@@ -88,13 +121,12 @@ export function buildTalkTtsConfig(
     provider: speechProvider,
     apiKey: providerConfig.apiKey,
   });
-  const resolvedProviderConfig =
-    speechProvider.resolveTalkConfig?.({
-      cfg: config,
-      baseTtsConfig: baseTts,
-      talkProviderConfig: providerConfig,
-      timeoutMs: baseTts.timeoutMs ?? 30_000,
-    }) ?? providerConfig;
+  const resolvedProviderConfig = resolveTalkSpeechProviderConfig(speechProvider, {
+    cfg: config,
+    baseTtsConfig: baseTts,
+    talkProviderConfig: providerConfig,
+    timeoutMs: baseTts.timeoutMs ?? 30_000,
+  });
   const talkTts: TtsConfig = {
     ...baseTts,
     auto: "always",

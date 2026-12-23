@@ -1,11 +1,19 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventReceipt,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import type { ExecRequestOwner } from "../infra/exec-request-context.js";
+import {
+  matchesExecRequestTurn,
+  readExecRequestOwners,
+  type ExecRequestOwner,
+} from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -22,6 +30,7 @@ import {
   ProcessOutput,
   renderPendingOutput,
 } from "./bash-process-output.js";
+import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
@@ -66,7 +75,9 @@ export interface ProcessSession {
   readonly cleanupMs: number;
   agentId?: string;
   durable?: {
-    observe: () => Promise<void>;
+    restoredResult?: boolean;
+    observe: (resumeTaskCleanup?: () => Promise<void>) => Promise<void>;
+    setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
     cancel: (assertCurrent?: () => void) => void;
     remove: () => void;
@@ -74,13 +85,24 @@ export interface ProcessSession {
     drain: () => Promise<void>;
   };
   startedByRunId?: string;
+  startedByTaskRunId?: string;
+  taskOwnershipChecked?: boolean;
+  pendingSubagentTask?: {
+    taskRunId: string;
+    runtimeKey: object;
+    binding: Promise<boolean | undefined>;
+  };
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  // Null means this command already used its one stall notice.
+  stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
+  yieldWakeListeners?: Set<(adopted: boolean) => void>;
+  runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
@@ -97,6 +119,7 @@ export interface ProcessSession {
   maxOutputChars: number;
   pendingMaxOutputChars?: number;
   totalOutputChars: number;
+  hasNonWhitespaceOutput?: boolean;
   pendingOutput: PendingStreams | string;
   pendingStdoutChars: number;
   pendingStderrChars: number;
@@ -105,6 +128,7 @@ export interface ProcessSession {
   output: ProcessOutput;
   outputFile?: PrivateTempFileStream;
   logPath?: string;
+  foregroundTrimPlan?: ExecOutputTrimPlan;
   readonly aggregated: string;
   readonly tail: string;
   exitCode?: number | null;
@@ -124,6 +148,7 @@ export interface ProcessSession {
   backgrounded: boolean;
   independentService?: true;
   accessLossOwners?: readonly ExecRequestOwner[];
+  wakeOwners?: readonly ExecRequestOwner[];
   adopted?: {
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
   };
@@ -150,7 +175,7 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
-const yieldWaiters = new Map<string, Set<ProcessSession>>();
+const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
@@ -193,6 +218,41 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
+type ExecYieldResume = { awaited: Set<ProcessSession>; exits: string[]; changed?: () => void };
+const execYieldResumes = new Map<string, ExecYieldResume>();
+
+export function getExecYieldResume(session: ProcessSession) {
+  const key = processChat(session);
+  return key ? execYieldResumes.get(key) : undefined;
+}
+
+export function openExecYieldResume(chat: ExecChat) {
+  const key = execChatKey(chat);
+  const state: ExecYieldResume = { awaited: new Set(), exits: [] };
+  execYieldResumes.set(key, state);
+  return {
+    async next(signal?: AbortSignal): Promise<string | undefined> {
+      for (;;) {
+        if (state.exits.length > 0) {
+          return state.exits.splice(0).join("\n\n");
+        }
+        if (state.awaited.size === 0 || signal?.aborted) {
+          return undefined;
+        }
+        await new Promise<void>((resolve) => {
+          state.changed = resolve;
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+    },
+    [Symbol.dispose]() {
+      if (execYieldResumes.get(key) === state) {
+        execYieldResumes.delete(key);
+      }
+    },
+  };
+}
+
 export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
   const key = execChatKey(chat);
   return listRunningSessions().filter((session) => processChat(session) === key);
@@ -208,7 +268,22 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
       (hasExitWake(session) ||
         (session.resumesYieldedRun !== undefined &&
           session.notifyOnExit === true &&
+          session.notifyOnExitEmptySuccess === true &&
           session.notifySessionTarget !== undefined)),
+  );
+}
+
+export function listUnclaimedExecExits(chat: ExecChat, scopeKey: string | undefined) {
+  return listFinishedSessions().filter(
+    (session) =>
+      session.scopeKey === scopeKey &&
+      matchesProcessOwner(session, chat) &&
+      !hasDeliveredExit(session) &&
+      !session.requestCancelled &&
+      !session.cancellationRequested &&
+      session.resumesYieldedRun !== false &&
+      !pendingYieldWakes.has(session) &&
+      !(session.resumesYieldedRun && session.finalizing),
   );
 }
 
@@ -266,7 +341,49 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
+export function waitForExecYieldWake(runId: string, sessionKey: string, signal: AbortSignal) {
+  const sessions = yieldWaiters.get(runId);
+  if (
+    signal.aborted ||
+    !sessions ||
+    !Array.from(sessions.values()).every((target) => target === sessionKey)
+  ) {
+    return undefined;
+  }
+  const listenerSets: Set<(adopted: boolean) => void>[] = [];
+  const wake = createDeferredCore<boolean>();
+  let pending = sessions.size;
+  const finish = (adopted: boolean) => {
+    abortListener[Symbol.dispose]();
+    for (const listeners of listenerSets) {
+      listeners.delete(settled);
+    }
+    wake.resolve(adopted);
+  };
+  const settled = (adopted: boolean) => {
+    if (adopted || --pending === 0) {
+      finish(adopted);
+    }
+  };
+  const abortListener = addAbortListener(signal, () => finish(false));
+  for (const session of sessions.keys()) {
+    const listeners = (session.yieldWakeListeners ??= new Set());
+    listeners.add(settled);
+    listenerSets.push(listeners);
+  }
+  return wake.promise;
+}
+
 function releaseYieldWaiter(session: ProcessSession) {
+  detachYieldWaiter(session);
+  delete session.wakeOwners;
+  if (session.yieldWakeListeners) {
+    notifyListeners(session.yieldWakeListeners, adoptedExitNotices.has(session));
+    delete session.yieldWakeListeners;
+  }
+}
+
+function detachYieldWaiter(session: ProcessSession) {
   const runId = session.yieldWaiterRunId;
   if (!runId) {
     return;
@@ -280,10 +397,10 @@ function releaseYieldWaiter(session: ProcessSession) {
 }
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
-  releaseYieldWaiter(session);
+  detachYieldWaiter(session);
   if (runId) {
-    const waiters = yieldWaiters.get(runId) ?? new Set<ProcessSession>();
-    waiters.add(session);
+    const waiters = yieldWaiters.get(runId) ?? new Map<ProcessSession, string | undefined>();
+    waiters.set(session, session.notifySessionTarget?.sessionKey);
     yieldWaiters.set(runId, waiters);
     session.yieldWaiterRunId = runId;
   }
@@ -292,17 +409,19 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
     session.resumesYieldedRun = true;
     queueProcessChange(session);
   }
-  return rearm ? session.durable?.setWakeRetired?.(false) : undefined;
+  if (rearm) {
+    exitWakeRecorder?.backgrounded(session);
+    return session.durable?.setWakeRetired?.(false);
+  }
+  return undefined;
 }
 
-export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+export function retireExecExitWakes(sessions: readonly ProcessSession[]) {
   const writes: Promise<void>[] = [];
-  for (const session of yieldWaiters.get(runId) ?? []) {
-    if (!matchesProcessOwner(session, { agentId, sessionKey })) {
-      continue;
-    }
+  for (const session of sessions) {
     releaseYieldWaiter(session);
     session.resumesYieldedRun = false;
+    exitWakeRecorder?.exited(session);
     const write = session.durable?.setWakeRetired?.(true);
     if (write) {
       writes.push(write);
@@ -311,6 +430,14 @@ export function retireExecYieldWake(runId: string, sessionKey: string, agentId?:
     queueProcessChange(session);
   }
   return writes;
+}
+
+export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+  return retireExecExitWakes(
+    Array.from(yieldWaiters.get(runId)?.keys() ?? []).filter((session) =>
+      matchesProcessOwner(session, { agentId, sessionKey }),
+    ),
+  );
 }
 
 export function isProcessSessionIdTaken(id: string): boolean {
@@ -432,6 +559,7 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     session.pendingStderrChars = pendingChars;
   }
   session.totalOutputChars += chunk.length;
+  session.hasNonWhitespaceOutput ||= chunk.trimStart().length > 0;
   session.outputFile?.write(chunk);
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
   session.truncated ||= session.output.dropped;
@@ -625,7 +753,7 @@ export function recordNotifyOnExitRemoval(
 }
 
 export function beginNotifyOnExit(session: ProcessSession) {
-  if (session.yieldWaiterRunId) {
+  if (session.yieldWaiterRunId || session.wakeOwners) {
     pendingYieldWakes.add(session);
   }
 }
@@ -738,17 +866,53 @@ function moveToFinished(session: ProcessSession) {
     Object.assign(session, { endedAt, expiresAt: endedAt + session.cleanupMs }),
   );
   finishedSessionOutputChars += session.output.length;
-  while (
-    finishedSessions.size > MAX_FINISHED_SESSION_COUNT ||
-    (finishedSessions.size > 1 && finishedSessionOutputChars > MAX_FINISHED_SESSION_OUTPUT_CHARS)
-  ) {
-    const oldestSessionId = finishedSessions.keys().next().value;
-    if (oldestSessionId === undefined) {
+  pruneFinishedSessions();
+}
+
+function pruneFinishedSessions(): void {
+  const newest = [...finishedSessions.keys()].at(-1);
+  for (const [id, retained] of finishedSessions) {
+    if (
+      finishedSessions.size <= MAX_FINISHED_SESSION_COUNT &&
+      (finishedSessions.size <= 1 ||
+        finishedSessionOutputChars <= MAX_FINISHED_SESSION_OUTPUT_CHARS)
+    ) {
       break;
     }
-    deleteFinishedSession(oldestSessionId);
+    if (id !== newest && !awaitsRunDelivery(retained)) {
+      deleteFinishedSession(id);
+    }
   }
   scheduleSweeper();
+}
+
+export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
+  if (!owner.identity.runId || owner.signal.aborted) {
+    return false;
+  }
+  return [...runningSessions.values(), ...finishedSessions.values()].some((session) => {
+    const owners = readExecRequestOwners(session);
+    return (
+      owners?.length === 1 &&
+      owners[0] === owner &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId: owner.identity.runId }) &&
+      session.backgrounded &&
+      !session.independentService &&
+      !session.durable &&
+      session.resumesYieldedRun === undefined &&
+      !session.requiredSubagentHandoff &&
+      !session.cancellationRequested &&
+      !session.requestCancelled &&
+      !session.terminalPollObserved &&
+      !session.cleanupUncertain &&
+      !session.finalizationFailed &&
+      !owner.signal.aborted &&
+      ((!session.exited && hasExitWake(session)) ||
+        (session.exited &&
+          (session.notifyOnExitRemoval !== undefined ||
+            (session.finalizing === true && hasExitWake(session)))))
+    );
+  });
 }
 
 export function listRunningSessions() {
@@ -767,6 +931,27 @@ export function markExitNoticeAdopted(session: ProcessSession): void {
 
 export function hasDeliveredExit(session: ProcessSession): boolean {
   return session.terminalPollObserved === true || adoptedExitNotices.has(session);
+}
+
+function awaitsRunDelivery(session: ProcessSession): boolean {
+  return session.runWaitsForExit === true && !hasDeliveredExit(session);
+}
+
+export function releaseRunJob(session: ProcessSession): void {
+  if (session.runWaitsForExit) {
+    delete session.runWaitsForExit;
+    pruneFinishedSessions();
+  }
+}
+
+export function listRunJobs(scopeKey: string): ProcessSession[] {
+  return [...runningSessions.values(), ...finishedSessions.values()].filter(
+    (session) =>
+      session.backgrounded &&
+      session.runWaitsForExit &&
+      session.scopeKey === scopeKey &&
+      !hasDeliveredExit(session),
+  );
 }
 
 function resetProcessRegistryForTests() {
@@ -797,7 +982,9 @@ function scheduleSweeper() {
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
     if (session.expiresAt <= now) {
-      deleteFinishedSession(id);
+      if (!awaitsRunDelivery(session)) {
+        deleteFinishedSession(id);
+      }
     } else {
       nextExpiration = Math.min(nextExpiration, session.expiresAt);
     }
@@ -806,7 +993,7 @@ function scheduleSweeper() {
     observeDurableProcesses &&
     [...activeExecSessions.values()].some(({ session }) => session.durable)
   ) {
-    nextExpiration = Math.min(nextExpiration, now + 5_000);
+    nextExpiration = Math.min(nextExpiration, now + 250);
   }
   if (!Number.isFinite(nextExpiration)) {
     stopSweeper();

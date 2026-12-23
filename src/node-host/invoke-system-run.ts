@@ -396,7 +396,7 @@ async function evaluateSystemRunPolicyPhase(
     analysisOk,
     segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: parsed.commandText,
+    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
   });
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
@@ -557,7 +557,17 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    return parsed.deny(autoReviewDeferredMessage ?? policy.errorMessage, policy.eventReason);
+    const message = autoReviewDeferredMessage ?? policy.errorMessage;
+    if (
+      policy.eventReason === "allowlist-miss" &&
+      segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
+    ) {
+      return parsed.deny(
+        `${message}. Login startup can change directories. Verify absolute paths for the launcher and script or run directly with an explicit working directory.`,
+        policy.eventReason,
+      );
+    }
+    return parsed.deny(message, policy.eventReason);
   }
 
   if (policy.shellWrapperBlocked && !policy.approvedByAsk && !durableApprovalSatisfied) {
@@ -603,6 +613,7 @@ async function evaluateSystemRunPolicyPhase(
     shellCommand: parsed.shellPayload,
     policy,
     segments,
+    segmentSatisfiedBy,
   });
   if (plannedAllowlistArgv === null) {
     return parsed.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
@@ -729,7 +740,8 @@ async function executeSystemRunPhase(
     }
     if (!response) {
       await phase.deny(
-        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable",
+        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable. " +
+          "On the Mac, start OpenClaw with the node's profile using openclaw-mac --profile <name> status --json.",
         "companion-unavailable",
       );
       return;

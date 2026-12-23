@@ -672,4 +672,33 @@ describeTelegramDispatch("dispatchTelegramMessage reasoning-room-events", () => 
     expect(deliverReplies).not.toHaveBeenCalled();
     expect(answerDraftStream.update).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { streamMode: "off" as const, expectsPlanHandler: false },
+    { streamMode: "progress" as const, expectsPlanHandler: true },
+  ])(
+    "exposes onPlanUpdate only when Telegram draft streaming is active (streamMode=$streamMode)",
+    async ({ streamMode, expectsPlanHandler }) => {
+      if (streamMode === "progress") {
+        setupDraftStreams();
+      }
+      let sawOnPlanUpdate: boolean | undefined;
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(async ({ replyOptions }) => {
+        sawOnPlanUpdate = typeof replyOptions?.onPlanUpdate === "function";
+        return { queuedFinal: false };
+      });
+
+      await dispatchWithContext({
+        context: createContext({
+          ctxPayload: createDirectSessionPayload(),
+          threadSpec: { id: undefined, scope: "none" },
+          replyThreadId: undefined,
+        }),
+        streamMode,
+        telegramCfg: { streaming: { mode: streamMode } },
+      });
+
+      expect(sawOnPlanUpdate).toBe(expectsPlanHandler);
+    },
+  );
 });

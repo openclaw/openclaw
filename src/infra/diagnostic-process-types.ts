@@ -89,10 +89,17 @@ export type DiagnosticWorkerRequestFields = {
       | "executeFinished"
       | "serialized"
       | "replied"
-      | "replyReceived",
+      | "replyReceived"
+      | "walCheckpointOverlapMs"
+      | "walCheckpointMs"
+      | "admissionWaitMs"
+      | "lockWaitMs"
+      | "commitMs"
+      | "nativeCommitMs",
       number
     >
   >;
+  lockHolderOperation?: string;
 };
 
 export type DiagnosticAsyncQueueDroppedFields = {

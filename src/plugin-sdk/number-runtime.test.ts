@@ -1,5 +1,32 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { resolvePromptHistoryLimit } from "./number-runtime.js";
+
+it("keeps numeric helper bundles browser-safe", async () => {
+  const result = await build({
+    stdin: {
+      contents: 'export { clamp } from "./number-runtime.ts";',
+      resolveDir: fileURLToPath(new URL(".", import.meta.url)),
+    },
+    bundle: true,
+    format: "cjs",
+    platform: "browser",
+    write: false,
+  });
+  const output = result.outputFiles[0];
+  assert(output);
+  const module: { exports: { clamp?: (value: number, min: number, max: number) => number } } = {
+    exports: {},
+  };
+  runInNewContext(output.text, { module });
+  assert(module.exports.clamp);
+  expect(module.exports.clamp(-1, 0, 10)).toBe(0);
+  expect(module.exports.clamp(1.5, 0, 10)).toBe(1.5);
+  expect(module.exports.clamp(11, 0, 10)).toBe(10);
+});
 
 describe("private observed-message history policy", () => {
   it("applies channel defaults, explicit disablement, and the message ceiling", () => {

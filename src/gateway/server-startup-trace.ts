@@ -76,6 +76,10 @@ const STARTUP_PROGRESS_PHASES = new Set([
   "sidecars.channels",
   "sidecars.plugin-services",
   "runtime.worker-pool-metrics",
+  "post-attach.durable-processes",
+  "post-attach.agent-deletions",
+  "post-attach.subagent-registry",
+  "post-attach.restart-discovery",
   "ready",
 ]);
 

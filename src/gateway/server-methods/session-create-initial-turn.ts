@@ -11,6 +11,7 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import {
+  hasIncompleteRecording,
   normalizeRpcAttachmentsToChatAttachments,
   type RpcAttachmentInput,
 } from "./attachment-normalize.js";
@@ -40,7 +41,10 @@ export function resolveSessionCreateInitialTurn(params: {
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
     params.attachments as RpcAttachmentInput[] | undefined,
   );
-  if (params.attachments?.length && !message && normalizedAttachments.length === 0) {
+  if (
+    hasIncompleteRecording(normalizedAttachments) ||
+    (params.attachments?.length && !message && normalizedAttachments.length === 0)
+  ) {
     return null;
   }
   const attachments = normalizedAttachments.length ? normalizedAttachments : undefined;

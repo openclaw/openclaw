@@ -29,9 +29,15 @@ import {
   parseUsageCostTranscriptRecord,
   readLargeUsageCostTranscriptRecord,
 } from "./session-cost-usage-pricing.js";
-import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
+import {
+  USAGE_COST_ROLLUP_VERSION,
+  type UsageCostRollupEntry,
+} from "./session-cost-usage-rollup-codec.js";
 import { createUsageRollupScan } from "./session-cost-usage-rollup-scan.js";
-import { appendSessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
+import {
+  appendSessionUsageRollupContribution,
+  createSessionUsageRollupData,
+} from "./session-cost-usage-rollup.js";
 import { createSqliteUsageQuarterFold } from "./session-cost-usage-sqlite-quarter-fold.js";
 import { createSqliteUsageSelection } from "./session-cost-usage-sqlite-selection.js";
 import type { UsageCostWorkerDatabase } from "./session-cost-usage-worker.types.js";
@@ -481,7 +487,7 @@ async function scanJsonlUsageRollup(
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "jsonl" ? params.previous.checkpoint : undefined;
   const archive = params.file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX);
-  const readPath = archive ? params.file.sourcePath : params.file.filePath;
+  const readPath = params.file.sourcePath;
   const identityMatches =
     !archive &&
     previousCheckpoint &&
@@ -490,7 +496,7 @@ async function scanJsonlUsageRollup(
     previousCheckpoint.parsedOffset <= params.file.size &&
     params.file.size > previousCheckpoint.observedSize;
   const previousAnchor = identityMatches
-    ? await readJsonlAnchorHash(params.file.filePath, previousCheckpoint.parsedOffset)
+    ? await readJsonlAnchorHash(readPath, previousCheckpoint.parsedOffset)
     : undefined;
   const appendOnly = Boolean(
     identityMatches && previousAnchor === previousCheckpoint?.anchorHash && params.previous,
@@ -622,6 +628,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       mtimeMs: params.file.mtimeMs,
       anchorHash,
       ...(generation !== undefined ? { generation } : {}),
+      rewriteUpdatedAtMs: params.file.rewriteUpdatedAtMs,
       ...(visibleLeafId ? { visibleLeafId } : {}),
     });
   });
@@ -636,4 +643,134 @@ export async function scanUsageCostRollupInWorker(
     : params.sqliteRollup.kind === "quarters"
       ? withTranscriptSelectionScratch((db) => scanJsonlUsageRollup(params, db))
       : scanJsonlUsageRollup(params);
+}
+
+const JSONL_TAIL_CHUNK_BYTES = 64 * 1024;
+
+async function findJsonlLineBefore(
+  filePath: string,
+  endOffset: number,
+  beforeMs: number,
+  role: "user" | undefined,
+  checkProgress?: () => void,
+): Promise<number | undefined> {
+  const handle = await fs.promises.open(filePath, "r");
+  try {
+    let position = endOffset;
+    let fragments: Buffer[] = [];
+    let fragmentBytes = 0;
+    while (position > 0) {
+      checkProgress?.();
+      const start = Math.max(0, position - JSONL_TAIL_CHUNK_BYTES);
+      const chunk = Buffer.alloc(position - start);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
+      if (bytesRead !== chunk.length) {
+        return undefined;
+      }
+      let lineEnd = chunk.length;
+      while (lineEnd > 0) {
+        const newline = chunk.lastIndexOf(10, lineEnd - 1);
+        if (newline < 0) {
+          break;
+        }
+        const head = chunk.subarray(newline + 1, lineEnd);
+        const line = fragments.length > 0 ? Buffer.concat([head, ...fragments]) : head;
+        fragments = [];
+        fragmentBytes = 0;
+        const record = parseJsonlRecord(line);
+        if (
+          (role === undefined || record?.role === role) &&
+          (record?.timestamp?.getTime() ?? beforeMs) < beforeMs
+        ) {
+          return start + newline + 1;
+        }
+        lineEnd = newline;
+      }
+      if (lineEnd > 0) {
+        fragments.unshift(chunk.subarray(0, lineEnd));
+        fragmentBytes += lineEnd;
+      }
+      if (fragmentBytes > USAGE_LEGACY_RECORD_BYTES) {
+        return undefined;
+      }
+      position = start;
+    }
+    return undefined;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+async function scanJsonlLatencyFrom(
+  params: RollupScanInput & { entry: UsageCostRollupEntry; quarterStartMs: number },
+  offset: number | undefined,
+): Promise<boolean> {
+  const anchorHash =
+    offset === undefined ? undefined : await readJsonlAnchorHash(params.file.sourcePath, offset);
+  if (offset === undefined || !anchorHash) {
+    return false;
+  }
+  const tail = await scanUsageCostRollupInWorker({
+    ...params,
+    previous: {
+      version: USAGE_COST_ROLLUP_VERSION,
+      pricingFingerprint: params.pricingFingerprint,
+      scannedAt: 0,
+      parsedRecords: 0,
+      countedRecords: 0,
+      checkpoint: {
+        kind: "jsonl",
+        parsedOffset: offset,
+        observedSize: offset,
+        observedMtimeMs: 0,
+        device: params.file.device ?? 0,
+        inode: params.file.inode ?? 0,
+        anchorHash,
+      },
+      rollup: createSessionUsageRollupData(),
+    },
+  });
+  const extended = Object.entries(params.entry.rollup.buckets).filter(
+    ([, bucket]) => bucket.timestampMs >= params.quarterStartMs,
+  );
+  if (
+    extended.some(
+      ([key, bucket]) => (tail.rollup.buckets[key]?.latency.count ?? 0) !== bucket.latency.count,
+    )
+  ) {
+    return false;
+  }
+  for (const [key, bucket] of extended) {
+    const exact = tail.rollup.buckets[key];
+    if (exact) {
+      bucket.latency = exact.latency;
+    }
+  }
+  return true;
+}
+
+export async function rescanJsonlQuarterLatency(
+  params: RollupScanInput & {
+    entry: UsageCostRollupEntry;
+    endOffset: number;
+    quarterStartMs: number;
+  },
+): Promise<boolean> {
+  const find = (role: "user" | undefined) =>
+    findJsonlLineBefore(
+      params.file.sourcePath,
+      params.endOffset,
+      params.quarterStartMs,
+      role,
+      params.checkProgress,
+    );
+  const nearest = await find(undefined);
+  if (nearest === undefined) {
+    return false;
+  }
+  if (await scanJsonlLatencyFrom(params, nearest)) {
+    return true;
+  }
+  const user = await find("user");
+  return user !== nearest && (await scanJsonlLatencyFrom(params, user));
 }

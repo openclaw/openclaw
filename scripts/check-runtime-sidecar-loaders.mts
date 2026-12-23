@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
@@ -224,22 +225,37 @@ export function findRuntimeSidecarLoaderViolations(
   return violations;
 }
 
-async function main() {
-  const { default: tsdownConfig } = await import("../tsdown.config.ts");
-  const explicitEntrySources = collectTsdownEntrySources(tsdownConfig);
-  const violations = await collectFileViolations({
-    repoRoot,
-    sourceRoots: [path.join(repoRoot, "src"), path.join(repoRoot, "extensions")],
+export async function collectRuntimeSidecarLoaderViolations(
+  root: string,
+  explicitEntrySources: Set<string>,
+) {
+  return collectFileViolations({
+    repoRoot: root,
+    sourceRoots: [path.join(root, "src"), path.join(root, "extensions")],
     extraTestSuffixes: [".test-support.ts", ".test-helpers.ts"],
-    skipFile: (filePath) => filePath.endsWith(".d.ts"),
+    skipFile: (filePath) => {
+      if (filePath.endsWith(".d.ts")) {
+        return true;
+      }
+      const content = readFileSync(filePath, "utf8");
+      return !content.includes("createRequire") && !content.includes("\\");
+    },
     findViolations: (content, filePath, sourceFile) =>
       findRuntimeSidecarLoaderViolations(
         content,
-        normalizeRelativePath(path.relative(repoRoot, filePath)),
+        normalizeRelativePath(path.relative(root, filePath)),
         explicitEntrySources,
         sourceFile,
       ),
   });
+}
+
+async function main() {
+  const { default: tsdownConfig } = await import("../tsdown.config.ts");
+  const violations = await collectRuntimeSidecarLoaderViolations(
+    repoRoot,
+    collectTsdownEntrySources(tsdownConfig),
+  );
   for (const violation of violations) {
     violation.path = normalizeRelativePath(violation.path);
   }

@@ -665,7 +665,9 @@ extension OpenClawChatViewModel {
             self.provisionalFinalMessagesByID.removeAll()
             if self.composerRevision(for: initiatingSession.key) == textRevision {
                 self.input = result.editorText ?? ""
-                self.restoreEditorAttachments(result.editorAttachments)
+                self.restoreEditorAttachments(
+                    result.editorAttachments,
+                    incomplete: result.editorAttachmentsIncomplete == true)
             }
             self.narration = ChatNarration()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
@@ -961,7 +963,9 @@ extension OpenClawChatViewModel {
             self.switchSession(to: createdKey)
             guard self.sessionKey == createdKey else { return }
             self.input = result.editorText ?? ""
-            self.restoreEditorAttachments(result.editorAttachments)
+            self.restoreEditorAttachments(
+                result.editorAttachments,
+                incomplete: result.editorAttachmentsIncomplete == true)
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }
@@ -1230,19 +1234,6 @@ extension OpenClawChatViewModel {
     public var isNewChatDraft: Bool {
         self.newChatDraft?.key == self.sessionKey &&
             !self.messages.contains(where: { $0.role == "user" })
-    }
-
-    @discardableResult
-    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
-        guard !self.isCreatingSession, self.canCreateSessionForImmediateSwitch() else { return false }
-        let preservedInput = self.isNewChatDraft && agentID != nil ? self.input : nil
-        let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
-            ?? self.selectedAgentID
-        let key = self.generatedNewSessionKey(agentID: agentID)
-        self.newChatDraft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
-        self.switchSession(to: key)
-        if self.sessionKey == key, let preservedInput { self.input = preservedInput }
-        return self.sessionKey == key
     }
 
     func newChatDraftSettingsLease(for target: ModelPatchTarget) -> OpenClawChatSessionSettingsRouteLease? {

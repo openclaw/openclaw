@@ -43,7 +43,7 @@ const FEATURED_MODEL_COST = {
   cacheRead: 0,
   cacheWrite: 0,
 } as const;
-const NVIDIA_ULTRA_DEFAULT_PARAMS = {
+export const NVIDIA_ULTRA_DEFAULT_PARAMS = {
   chat_template_kwargs: {
     enable_thinking: false,
     force_nonempty_content: true,

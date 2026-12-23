@@ -10,7 +10,7 @@
         },
         {
           "group": "初回セットアップ",
-          "pages": ["ja-JP/start/getting-started", "ja-JP/start/wizard"]
+          "pages": ["ja-JP/start/getting-started", "ja-JP/start/onboarding"]
         }
       ]
     }

@@ -47,9 +47,27 @@ export async function readLocalWorkspacePath(params: {
     throw new Error("Local sandbox workspace owner changed");
   }
   assertCurrent();
+  const pending = row?.pending;
   return {
     root: row?.baseline_ref ? row.projection_path : params.cwd,
     worktreeId: worktree.id,
+    // Media and metadata reads share this lookup but never need conflict inspection.
+    readFileConflict:
+      row && pending
+        ? async () => {
+            assertCurrent();
+            const { pendingWorkspaceFiles } =
+              await import("./local-workspace-conflict-resolution.js");
+            const conflict = await pendingWorkspaceFiles(
+              params.cwd,
+              row.projection_path,
+              pending.ref,
+              pending,
+            );
+            assertCurrent();
+            return conflict;
+          }
+        : undefined,
     assertCurrent,
   };
 }
