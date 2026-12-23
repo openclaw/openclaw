@@ -15,7 +15,7 @@ import {
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
@@ -922,6 +922,9 @@ describe("talk realtime gateway relay", () => {
     for (const callId of nativeCallIds) {
       consultCall(captured.request, `item-${callId}`, callId, "Can you check this?");
     }
+    if (nativeCallIds.length > 0) {
+      captured.request?.onResponseDone?.({ status: "completed" });
+    }
     const callId = String(forcedToolCall.callId);
     return {
       bridgeRequest: captured.request,
@@ -1591,6 +1594,8 @@ describe("talk realtime gateway relay", () => {
     expect(sendUserMessage).not.toHaveBeenCalledWith(
       expect.stringContaining("Here is the checked answer."),
     );
+    expect(submitToolResult).toHaveBeenCalledTimes(1);
+    bridgeRequest?.onResponseDone?.({ status: "completed" });
     forcedAcceptance.resolve();
     await forcedSubmission;
     expect(submitToolResult).toHaveBeenLastCalledWith("native-call", DELIVERED_RESULT, {
@@ -1618,6 +1623,69 @@ describe("talk realtime gateway relay", () => {
     });
     void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
   });
+
+  it.each([false, true])(
+    "delivers steered replies through the existing consult without overlapping speech (stop=%s)",
+    async (stop) => {
+      vi.useFakeTimers();
+      const sendUserMessage = vi.fn();
+      const fixture = await createRunRelay(
+        { sendUserMessage },
+        { register: false, forceAgentConsult: true },
+      );
+      const request = fixture.captured.request;
+      request?.onTranscript?.("user", "Start the original task", true);
+      await vi.advanceTimersByTimeAsync(250);
+      const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
+      expect(callId).toMatch(/^forced-consult:/);
+      await registerRun(fixture.session, callId, "run-1", "agent:main:main");
+      const segment = (itemId: string, text: string) => {
+        emitAgentEvent({
+          runId: "run-1",
+          stream: "assistant",
+          data: { itemId, text, delta: text },
+        });
+        emitAgentEvent({
+          runId: "run-1",
+          stream: "item",
+          data: { kind: "tool", phase: "start", itemId: `tool-${itemId}` },
+        });
+      };
+      segment("untouched", "An untouched progress note");
+      expect(sendUserMessage).not.toHaveBeenCalled();
+      request?.onTranscript?.("user", "What is the number?", true);
+      segment("progress", "Checking the number");
+      expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Checking the number"),
+      );
+      segment("answer", "forty-two");
+      const final = submitResult(fixture.session, callId, { result: "Original task complete" });
+      expect(sendUserMessage).toHaveBeenCalledTimes(1);
+      if (stop) {
+        const cancelled = fixture.cancel("user");
+        request?.onResponseDone?.({ status: "cancelled" });
+        await cancelled;
+        await final;
+        segment("late", "Late answer");
+        expect(fixture.abortController.signal.aborted).toBe(true);
+        expect(sendUserMessage).toHaveBeenCalledTimes(1);
+      } else {
+        request?.onResponseDone?.({ status: "completed" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
+          expect.stringContaining("Checking the number"),
+          expect.stringContaining("forty-two"),
+        ]);
+        request?.onResponseDone?.({ status: "completed" });
+        await final;
+        expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
+          expect.stringContaining("Checking the number"),
+          expect.stringContaining("forty-two"),
+          expect.stringContaining("Original task complete"),
+        ]);
+      }
+    },
+  );
 
   it.each([
     { label: "without native calls", nativeCallIds: [] },

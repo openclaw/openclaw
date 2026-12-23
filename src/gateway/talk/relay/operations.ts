@@ -671,7 +671,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   }
   session.outputOwnership.phase = "cancelling";
   session.outputOwnership.turnId = turnId;
-  const cancellationDrained = (session.outputOwnership.drain = createDeferredCore());
+  const cancellationDrained = (session.outputOwnership.drain ??= createDeferredCore());
   retireRelayAgentRuns(session, reason);
   cancelRelayTurn(session, turnId, reason);
   scheduleRelayCancellationDeadline(session, { turnId, reason, terminalEpoch });

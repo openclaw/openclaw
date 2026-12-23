@@ -309,6 +309,61 @@ export function submitForcedTalkRealtimeRelayToolResult(
     options?: RealtimeVoiceToolResultOptions;
   },
 ): void | Promise<void> {
+  if (
+    session.harness.forcedConsults.isCancelled(forcedConsult) ||
+    params.options?.suppressResponse === true
+  ) {
+    return submitReadyForcedToolResult(session, forcedConsult, params);
+  }
+  const callId = forcedConsult.id;
+  const final = params.options?.willContinue !== true;
+  const nativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult);
+  const text = readSpeakableRealtimeVoiceToolResult(params.result, {
+    maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
+  });
+  const directSpeech =
+    session.bridge.bridge.sendUserMessage &&
+    (final
+      ? (!nativeCalls.length || suppressedToolResultOptions(session)) && text
+      : asOptionalRecord(params.result)?.status === "working" || text);
+  if (
+    !directSpeech &&
+    !(final && nativeCalls.some((id) => !session.toolCalls.isProviderCompleted(id)))
+  ) {
+    return submitReadyForcedToolResult(session, forcedConsult, params);
+  }
+  const epoch = session.toolResultEpoch;
+  const submit = () =>
+    session.outputOwnership.submitWhenIdle(
+      () => submitReadyForcedToolResult(session, forcedConsult, params),
+      () =>
+        relaySessions.get(session.id) === session &&
+        !session.closing &&
+        session.toolResultEpoch === epoch &&
+        !session.toolCalls.isAgentCompleted(callId) &&
+        !session.harness.forcedConsults.isCancelled(forcedConsult),
+    );
+  const pending = session.pendingWorkingToolResults.get(callId);
+  const completion = pending ? pending.then(submit) : submit();
+  const tracked = trackToolResultCompletion(
+    final ? session.pendingFinalToolResults : session.pendingWorkingToolResults,
+    callId,
+    completion,
+  );
+  if (!final && asOptionalRecord(params.result)?.status === "working") {
+    void tracked?.catch(() =>
+      session.failSession("Talk could not deliver the reply. Please reconnect."),
+    );
+    return;
+  }
+  return tracked;
+}
+
+function submitReadyForcedToolResult(
+  session: RelaySession,
+  forcedConsult: RealtimeVoiceForcedConsultHandle,
+  params: Parameters<typeof submitForcedTalkRealtimeRelayToolResult>[2],
+): void | Promise<void> {
   const callId = forcedConsult.id;
   const cancelled = session.harness.forcedConsults.isCancelled(forcedConsult);
   const turnId = cancelled

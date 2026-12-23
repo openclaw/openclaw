@@ -6,6 +6,7 @@ import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import type { BoundedSerialQueue } from "../../../shared/bounded-serial-queue.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
 import type {
   ClientVoiceSessionSource,
@@ -129,6 +130,35 @@ export class TalkRealtimeRelayOutputOwnership {
     return this.phase === "cancelling" || this.discarding;
   }
 
+  submitWhenIdle(send: () => void | Promise<void>, isCurrent: () => boolean): void | Promise<void> {
+    if (!isCurrent()) {
+      return;
+    }
+    if (this.drain || this.phase === "owned" || this.phase === "cancelling") {
+      this.drain ??= createDeferredCore();
+      return this.drain.promise.then(() => this.submitWhenIdle(send, isCurrent));
+    }
+    const drain = createDeferredCore();
+    this.drain = drain;
+    const failed = (error: unknown): never => {
+      if (this.drain === drain) {
+        this.resolveDrain();
+      }
+      throw error;
+    };
+    try {
+      return send()?.catch(failed);
+    } catch (error) {
+      return failed(error);
+    }
+  }
+
+  private resolveDrain(): void {
+    const drain = this.drain;
+    this.drain = undefined;
+    drain?.resolve();
+  }
+
   responseCreated(responseId: string | undefined): boolean {
     const normalizedResponseId = responseId?.trim();
     if (this.discarding) {
@@ -189,7 +219,7 @@ export class TalkRealtimeRelayOutputOwnership {
     ) {
       return "ignore";
     }
-    this.drain?.resolve();
+    this.resolveDrain();
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
     return cancelled ? "cancelled" : "completed";
   }
@@ -199,14 +229,14 @@ export class TalkRealtimeRelayOutputOwnership {
       return undefined;
     }
     this.phase = "discarding";
-    this.drain?.resolve();
+    this.resolveDrain();
     return ++this.outputGeneration;
   }
 
   resetContinuity(): void {
     this.outputGeneration += 1;
     this.cancelledTerminal = undefined;
-    this.drain?.resolve();
+    this.resolveDrain();
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
   }
 
