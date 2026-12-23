@@ -408,7 +408,7 @@ function linkClawHubRecommendations(
     return `${ref}: ${location.origin}${location.basePath}${path}`;
   });
   const instruction = disabled
-    ? "The Control UI is disabled. An operator can review and run:"
+    ? "The Control UI is disabled. Before running this command, verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator."
     : location
       ? "Install from the Control UI:"
       : undefined;

@@ -77,9 +77,12 @@ openclaw skills verify @owner/my-skill --version 1.2.3
 
 ### Exact handoff
 
-A card doesn't pin a release. Keep the same publisher, package, version and
-scope from verification through install. Give the user the matching command to
-review and run **themselves**; never run it for them. For example:
+A card doesn't pin a release. Keep the same registry, publisher, package,
+version and scope from verification through install. Before suggesting a CLI
+command, have the operator confirm their CLI uses the Gateway's ClawHub registry.
+Don't print private registry settings. If they can't confirm a match, stop.
+Give the user the matching command to review and run themselves; never run it
+for them. For example:
 
 - After `openclaw skills verify @owner/my-skill --version 1.2.3 --agent research`,
   give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
@@ -118,15 +121,23 @@ package. For a search, show only official matches if any exist. Otherwise say
 there was no official match and label community results. Ask the user to review
 any community package before adding it.
 
-In Control UI chat, link the preview with the full package name encoded as one
-path segment, e.g. `[Peterbot](/templates/packages/%40steipete%2Fpeterbot)`.
-Include the configured Control UI base path. On other channels use the same path
-with the known user-facing Control UI origin. Never include credentials or guess
-a host. If the Control UI is disabled, give the operator the exact published
-reference for `openclaw templates add @publisher/slug` to review and run themselves.
-If the address is unknown, direct the user to **Customize → Templates**
-with the package name. Ask them to review the files, integrations, automations
-and permissions and click **Add** themselves. If Templates are disabled, ask the
+In Control UI chat, encode the full package name as one path segment. For an
+unpinned request link the preview, e.g. `[Peterbot](/templates/packages/%40steipete%2Fpeterbot)`.
+For a specific release, link **details** with the URL-encoded version, e.g.
+`[Workflow Operator 1.2.0](/templates/packages/%40openclaw%2Fworkflow-operator?version=1.2.0)`.
+Never replace a requested version with the latest release. Include the configured
+Control UI base path. On other channels use the known user-facing Control UI
+origin. Never include credentials or guess a host. If the address is unknown,
+direct the user to **Customize → Templates** with the exact package and version.
+Ask them to confirm the release, review files, integrations, automations and
+permissions, and click **Add** themselves.
+
+If the Control UI is disabled, `openclaw templates add` cannot pin a registry
+release. For a pinned request, explain that limitation and ask the operator to
+use the versioned Control UI details page; don't offer an unversioned command.
+For an unpinned request only, the operator can review and run
+`openclaw templates add @publisher/slug` after confirming the same registry and
+that no local path shadows the package. If Templates are disabled, ask the
 administrator to enable them.
 
 For a local package directory or `CLAW.md`, use `openclaw templates inspect <path>`

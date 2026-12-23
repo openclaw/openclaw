@@ -211,15 +211,23 @@ describe("runMessageAction plugin dispatch", () => {
         clawhub: null,
         message: `Here it is.\n\nInstall from the Control UI:\n${link}`,
       });
-      const headless = await send(false);
+      const headless = await (async () => {
+        vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://private-registry.example/team");
+        try {
+          return await send(false);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      })();
       const command =
         "plugin" in offer
           ? "openclaw plugins install clawhub:@tiny-fish/openclaw-plugin"
           : "openclaw skills install @maker/calendar --agent research";
       expect(headless.payload).toMatchObject({
         clawhub: null,
-        message: expect.stringContaining(command),
+        message: `Details\n\nThe Control UI is disabled. Before running this command, verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator.\n${command}`,
       });
+      expect(JSON.stringify(headless.payload)).not.toContain("private-registry.example");
       expect(headless.payload).not.toMatchObject({
         message: expect.stringContaining("open Plugins in the Control UI"),
       });
