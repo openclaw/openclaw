@@ -231,26 +231,40 @@ describe("chat pane Stop intent", () => {
     });
   });
 
-  it.each(["button", "slash"])(
-    "targets the sole active run before history loads (%s)",
-    async (via) => {
-      const { state, session, callbacks, request } = createStopFixture();
+  it.each([
+    ["button", false],
+    ["slash", false],
+    ["button", true],
+    ["slash", true],
+  ] as const)(
+    "targets the foreground before history loads (%s, queued %s)",
+    async (via, queued) => {
+      const { state, session, callbacks, reconnect, request } = createStopFixture();
+      reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
       state.chatRunId = null;
+      if (queued) {
+        session.activeRunIds = ["earlier-queued-id", "original-run", "queued-id"];
+        state.refreshCurrentChat = async () => {
+          state.chatRunId = "original-run";
+        };
+      }
       if (via === "button") {
         callbacks().onAbort?.();
+        await waitForSolid(() => expect(request).toHaveBeenCalled());
       } else {
         await state.handleSendChat("/stop");
       }
-      expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
-        key: session.key,
+      expect(request).toHaveBeenCalledExactlyOnceWith(queued ? "chat.abort" : "sessions.abort", {
+        [queued ? "sessionKey" : "key"]: session.key,
         runId: "original-run",
         userInitiated: true,
       });
     },
   );
 
-  it("stops the session like /stop even with a local run and keeps the draft", async () => {
+  it.each(["original-run", null])("keeps session Stop on older Gateways (run %s)", (runId) => {
     const fixture = createStopFixture();
+    fixture.state.chatRunId = runId;
     fixture.callbacks().onAbort?.();
     expect(fixture.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
       key: fixture.session.key,

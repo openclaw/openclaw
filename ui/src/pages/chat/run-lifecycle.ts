@@ -20,6 +20,7 @@ import {
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
@@ -41,6 +42,7 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -361,14 +363,30 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
   if (!client || !state.connected) {
     return false;
   }
-  const captured = intent ?? currentChatAbortIntent(state, client);
-  const rowRuns = captured.runId
-    ? undefined
-    : chatAbortTargetSession(state, captured)?.activeRunIds;
+  let captured = intent ?? currentChatAbortIntent(state, client);
+  const rowRuns =
+    !captured.runId && isGatewayMethodAdvertised(state, "chat.background")
+      ? chatAbortTargetSession(state, captured)?.activeRunIds
+      : undefined;
+  if (rowRuns && rowRuns.length > 1) {
+    const load = chatHistoryRequests(state).historyLoad;
+    await (load.phase === "in-flight" ? load.promise : state.refreshCurrentChat?.());
+    const runId = state.chatRunId;
+    if (
+      !state.connected ||
+      !runId ||
+      !rowRuns.includes(runId) ||
+      !ownsChatAbortIntent(state, { ...captured, runId }) ||
+      chatAbortTargetSession(state, captured)?.sessionId !== captured.sessionId
+    ) {
+      return false;
+    }
+    captured = { ...captured, runId };
+  }
   const target =
     rowRuns?.length === 1 && rowRuns[0]
       ? { ...captured, runId: rowRuns[0], sessionAbortable: true }
-      : scope
+      : scope && !rowRuns
         ? { ...captured, runId: null }
         : captured;
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
