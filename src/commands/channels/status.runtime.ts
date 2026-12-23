@@ -38,7 +38,10 @@ import {
 import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
 import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
-import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../plugins/official-external-plugin-repair-hints.js";
+import {
+  resolveMissingOfficialExternalChannelPluginRepairHints,
+  resolveOfficialExternalPluginRepairHint,
+} from "../../plugins/official-external-plugin-repair-hints.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveTrustedChannelCatalogInput } from "../channel-setup/trusted-catalog.js";
 import { requireValidConfigFileSnapshot } from "../config-validation.js";
@@ -84,13 +87,11 @@ function formatEventLoopBits(value: unknown): string | null {
     .join(" ");
 }
 
-function formatMissingOfficialExternalPluginLines(
-  missingHints: readonly MissingPluginStatusLine[],
+function formatChannelStatusHints(
+  heading: string,
+  hints: readonly MissingPluginStatusLine[],
 ): string[] {
-  return [
-    theme.warn("Missing official external plugins:"),
-    ...missingHints.map((hint) => `- ${hint.label}: ${hint.repairHint}`),
-  ];
+  return [theme.warn(heading), ...hints.map((hint) => `- ${hint.label}: ${hint.repairHint}`)];
 }
 
 export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
@@ -117,8 +118,11 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   const channelIds = listExplicitConfiguredChannelIdsForConfig(config).filter(
     (channelId) => !reportedChannelIds.has(channelId.toLowerCase()),
   );
-  const hints = resolveMissingOfficialExternalChannelPluginRepairHints({ config, channelIds });
-  if (!hints.length) {
+  const candidates = channelIds.flatMap((channelId) => {
+    const hint = resolveOfficialExternalPluginRepairHint(channelId);
+    return hint?.channelId === channelId ? [hint] : [];
+  });
+  if (!candidates.length) {
     return [];
   }
   const gatewayConfig = await request<{
@@ -140,7 +144,12 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   }
   // The Gateway may resolve ${VAR} entries differently from this shell, so use its plugin policy.
   const normalizedConfig = normalizePluginsConfig(gatewayConfig.runtimeConfig.plugins);
-  return hints.map((hint) => {
+  const missing = new Set(
+    resolveMissingOfficialExternalChannelPluginRepairHints({ config, channelIds }).map(
+      (hint) => hint.pluginId,
+    ),
+  );
+  return candidates.map((hint) => {
     // Installing a plugin also adds it to plugins.allow, so an allowlist does not block the advice.
     const block = resolveManifestOwnerBasePolicyBlock({
       plugin: { id: hint.pluginId },
@@ -148,7 +157,9 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
       allowRestrictiveAllowlistBypass: true,
     });
     if (!block) {
-      return hint;
+      return missing.has(hint.pluginId)
+        ? hint
+        : { label: hint.label, repairHint: "Configured, but the Gateway reported no account." };
     }
     const setting =
       block === "plugins-disabled"
@@ -269,7 +280,9 @@ export function formatGatewayChannelsStatusLines(
     if (lines.length > accountLinesStart) {
       lines.push("");
     }
-    lines.push(...formatMissingOfficialExternalPluginLines(missingHints));
+    lines.push(
+      ...formatChannelStatusHints("Configured channels without reported accounts:", missingHints),
+    );
   } else if (lines.length === accountLinesStart) {
     lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));
   }
@@ -423,7 +436,7 @@ export async function renderChannelsStatusFallback(params: {
     channelIds: missingChannelIds,
   });
   if (missingHints.length > 0) {
-    lines.push("", ...formatMissingOfficialExternalPluginLines(missingHints));
+    lines.push("", ...formatChannelStatusHints("Missing official external plugins:", missingHints));
   }
   if (lines.length === statusLinesStart) {
     lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));

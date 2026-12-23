@@ -302,7 +302,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
 
       const output = logs.join("\n");
       expect(output).toContain("Gateway reachable.");
-      expect(output).toContain("Missing official external plugins:");
+      expect(output).toContain("Configured channels without reported accounts:");
       expect(output).toContain(installCommand);
       expect(request).toHaveBeenCalledExactlyOnceWith(
         "config.get",
@@ -336,7 +336,9 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
 
       const output = logs.join("\n");
       expect(output).toContain("- Matrix default:");
-      expect(output).toMatch(/- Matrix default:[^\n]*\n\n[^\n]*Missing official external plugins:/);
+      expect(output).toMatch(
+        /- Matrix default:[^\n]*\n\n[^\n]*Configured channels without reported accounts:/,
+      );
       expect(output).toContain(installCommand);
       expect(mocks.repairHints).toHaveBeenCalledExactlyOnceWith({
         config: configured,
@@ -353,7 +355,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(configFile.readConfigFileSnapshot).toHaveBeenCalledTimes(2);
       expect(nextOutput).toContain("Gateway reachable.");
       expect(nextOutput).toContain("- Matrix default:");
-      expect(nextOutput).not.toContain("Missing official external plugins:");
+      expect(nextOutput).not.toContain("Configured channels without reported accounts:");
       expect(nextOutput).not.toContain("Gateway not reachable");
       expect(next.errors).toEqual([]);
     });
@@ -400,7 +402,11 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       },
     ])("explains $setting instead of suggesting an install", async ({ setting, plugins }) => {
       respondWith({ channelAccounts: {} });
-      request.mockResolvedValueOnce({ path: configPath, ...applied, runtimeConfig: { plugins } });
+      request.mockResolvedValueOnce({
+        path: configPath,
+        ...applied,
+        runtimeConfig: { plugins },
+      });
       mocks.repairHints.mockReturnValueOnce([discordRepairHint]);
       const { runtime, logs } = createCapturingTestRuntime();
       await channelsStatusCommand({}, runtime);
@@ -421,12 +427,28 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(errors).toEqual([]);
     });
 
-    it("skips the config RPC when there is no install advice", async () => {
+    it("reports configured Discord when only the CLI discovers its plugin", async () => {
       respondWith({ channelAccounts: {} });
       mocks.repairHints.mockReturnValueOnce([]);
       const { runtime, logs } = createCapturingTestRuntime();
       await channelsStatusCommand({}, runtime);
-      expect(logs.join("\n")).toContain("Gateway reachable.");
+      const output = logs.join("\n");
+      expect(output).toContain("Discord: Configured, but the Gateway reported no account.");
+      expect(output).not.toContain("Missing official external plugins:");
+      expect(output).not.toContain("no configured chat channels");
+      expect(output).not.toContain(installCommand);
+    });
+
+    it("keeps empty status when the Gateway has no configured channels", async () => {
+      respondWith({ channelAccounts: {} });
+      vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValueOnce({
+        path: configPath,
+        valid: true,
+        config: {},
+      });
+      const { runtime, logs } = createCapturingTestRuntime();
+      await channelsStatusCommand({}, runtime);
+      expect(logs.join("\n")).toContain("no configured chat channels");
       expect(request).not.toHaveBeenCalled();
     });
 
@@ -459,6 +481,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       const output = logs.join("\n");
       expect(output).toContain("Gateway reachable.");
       expect(output).not.toContain(installCommand);
+      expect(output).not.toContain("Discord:");
       expect(errors).toEqual([]);
     });
 
@@ -480,7 +503,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       } else {
         expect(output).toContain("Gateway reachable.");
       }
-      expect(output).not.toContain("Missing official external plugins:");
+      expect(output).not.toContain("Configured channels without reported accounts:");
       expect(errors).toEqual([]);
       expect(gatewayRpcRuntime.prepareCliGatewayStateAccess).not.toHaveBeenCalled();
       expect(configFile.readConfigFileSnapshot).not.toHaveBeenCalled();
