@@ -353,6 +353,33 @@ describe("runSetupModelAuthStep", () => {
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Provider setup failed");
   });
 
+  it("keeps the staged sign-in after Back from a custom provider retry", async () => {
+    const config = agentConfig({ defaults: { model: "openai/original" } });
+    const stagedCandidate = candidate(
+      agentConfig({ defaults: { model: "google/retry@google:saved" } }),
+    );
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("custom-api-key")
+      .mockResolvedValueOnce("__keep-current");
+    promptCustomApiConfig.mockImplementationOnce(async (args) => {
+      expect(args.config).toBe(config);
+      await args.prompter.text({ message: "API Base URL" });
+      throw new Error("Unexpected custom provider answer");
+    });
+    const prompter = createWizardPrompter({
+      text: async ({ navigation }) => {
+        expect(navigation?.canGoBack).toBe(true);
+        throw new WizardNavigationError("back");
+      },
+    });
+    const kept = await runStep({ config, stagedCandidate, prompter });
+    expect(promptAuthChoiceGrouped).toHaveBeenLastCalledWith(
+      expect.objectContaining({ config: stagedCandidate.config }),
+    );
+    expect(kept).toEqual(stagedCandidate);
+    expect(stagedCandidate.persistAuthProfiles).not.toHaveBeenCalled();
+  });
+
   it("keeps provider questions without back when the auth choice came from a flag", async () => {
     const navigation: Array<boolean | undefined> = [];
     const prompter = createWizardPrompter({

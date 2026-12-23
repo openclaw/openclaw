@@ -224,11 +224,6 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
 
-    const previous = { nextConfig, authProfiles, persistAuthProfiles };
-    nextConfig = replacementBaseConfig;
-    authProfiles = [];
-    persistAuthProfiles = async () => {};
-
     if (authChoice === "custom-api-key") {
       const [
         { promptCustomApiConfig },
@@ -239,16 +234,24 @@ export async function runSetupModelAuthStep(params: {
         import("../system-agent/setup-inference-custom.js"),
         import("../plugins/provider-auth-persistence.js"),
       ]);
-      const customResult = await promptCustomApiConfig({
-        prompter,
-        runtime,
-        config: nextConfig,
-        target,
-        secretInputMode: opts.secretInputMode,
-        setAsPrimary: !params.preserveExistingModelSelection,
-        verification: "deferred",
-      });
-      const custom = prepareCustomSetupCredentials(customResult);
+      const promptCustom = (customPrompter: WizardPrompter) =>
+        promptCustomApiConfig({
+          prompter: customPrompter,
+          runtime,
+          config: replacementBaseConfig,
+          target,
+          secretInputMode: opts.secretInputMode,
+          setAsPrimary: !params.preserveExistingModelSelection,
+          verification: "deferred",
+        });
+      const outcome =
+        authChoiceFromPrompt && params.stagedCandidate
+          ? await runWizardStepWithBackFromFirstPrompt(prompter, promptCustom)
+          : { status: "completed" as const, value: await promptCustom(prompter) };
+      if (outcome.status === "back") {
+        continue;
+      }
+      const custom = prepareCustomSetupCredentials(outcome.value);
       nextConfig = custom.config;
       authProfiles = custom.profiles;
       persistAuthProfiles = async (profiles = custom.profiles) => {
@@ -262,6 +265,12 @@ export async function runSetupModelAuthStep(params: {
       prompter.disableBackNavigation?.();
       break;
     }
+
+    const previous = { nextConfig, authProfiles, persistAuthProfiles };
+    nextConfig = replacementBaseConfig;
+    authProfiles = [];
+    persistAuthProfiles = async () => {};
+
     if (authChoice === "skip") {
       if (authChoiceFromPrompt) {
         const { promptDefaultModel } = await import("../flows/model-picker.js");
