@@ -585,10 +585,9 @@ export async function hydrateChatHistory(
       };
       if (!parts.length || historyReplacedStream) {
         if (state.chatRunId && historyReplacedStream) {
-          const start = state.chatStreamStartedAt;
           retainPersistedStreamPrefix(state);
-          if (res.sessionInfo?.activeRunIds?.includes(state.chatRunId)) {
-            state.chatStreamStartedAt = start;
+          if (!res.sessionInfo?.activeRunIds?.includes(state.chatRunId)) {
+            state.chatStreamStartedAt = null;
           }
         }
         reconcileToolStream();

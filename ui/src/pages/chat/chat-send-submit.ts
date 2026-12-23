@@ -101,6 +101,7 @@ import {
   hasDirectSessionRun,
   isChatBusy,
   isChatStopCommand,
+  reconcileChatRunAfterSessionStatePublication,
 } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
@@ -174,7 +175,7 @@ async function submitChat(
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
-  const createdAt = performance.timeOrigin + submittedAtMs;
+  const createdAt = Date.now();
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
@@ -617,6 +618,9 @@ async function submitChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
+    if (host.chatRunId) {
+      reconcileChatRunAfterSessionStatePublication(host);
+    }
     const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
     const refreshTarget =
       !connectionBound && !recoveryRunId && !applyRunPolicy

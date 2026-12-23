@@ -42,7 +42,7 @@ import {
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { queuedRunStart } from "./chat-progress.ts";
+import { queueItemRunId, queuedRunStart, validRunStart } from "./chat-progress.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -195,9 +195,7 @@ export function soleActiveRunId(row?: GatewaySessionRow | null) {
 }
 
 export function submittedRunStart(host: Pick<RunLifecycleHost, "chatQueue">, runId: string) {
-  return queuedRunStart(
-    host.chatQueue?.find((item) => (item.sendRunId ?? item.pendingRunId) === runId),
-  );
+  return queuedRunStart(host.chatQueue?.find((item) => queueItemRunId(item) === runId));
 }
 
 export function adoptStartedChatRun(
@@ -234,7 +232,7 @@ export function adoptStartedChatRun(
   }
   const start = submittedRunStart(host, runId) ?? startedAt;
   if (!adopted || host.chatStreamStartedAt == null) {
-    host.chatStreamStartedAt = start > 0 && start <= Date.now() ? start : null;
+    host.chatStreamStartedAt = validRunStart(start) ? start : null;
   }
 }
 
@@ -449,8 +447,9 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     return;
   }
   if (!opts?.preserveDraft) {
-    clearSubmittedChatInput(host);
-    host.chatReplyTarget = null;
+    if (!clearSubmittedChatInput(host)) {
+      host.chatReplyTarget = null;
+    }
     host.composerDraftChanged?.();
   }
   if (pendingAbort) {

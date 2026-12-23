@@ -7,6 +7,8 @@ import { createApplicationContextProvider } from "../../test-helpers/application
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
@@ -127,7 +129,117 @@ it("shows the active roster time on reload without a snapshot start", async () =
     expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe("1m 15s"),
   );
   expect(state.chatRunId).toBeNull();
+  const followUp = {
+    id: "followup",
+    text: "Add a summary",
+    createdAt: 100_000,
+    sendRunId: "next",
+    sendSubmittedAtMs: 1,
+  };
+  state.chatQueue = [{ ...followUp, sendState: "submitting" }];
+  pane.render();
+  expect.soft(pane.chatProps).toMatchObject({ runId: "live", streamStartedAt: 25_000 });
+  const sending = { ...followUp, sendState: "sending" as const, sendAttempts: 1 };
+  state.chatQueue = [{ ...sending, displayTargetRunId: "live", waitingForInjection: true }];
+  pane.render();
+  expect.soft(pane.chatProps).toMatchObject({ runId: "live", streamStartedAt: 25_000 });
+  state.chatQueue = [{ ...sending, queueMode: "interrupt", displayTargetRunId: null }];
+  pane.render();
+  expect(pane.chatProps).toMatchObject({ runId: "next", streamStartedAt: null });
 });
+
+it.each(["missing row", "interrupt"] as const)(
+  "does not show the previous turn's age before acknowledgement (%s)",
+  async (scenario) => {
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const sessionKey = "agent:main:pending-" + scenario.replace(" ", "-");
+    const sessionInfo: GatewaySessionRow = {
+      key: sessionKey,
+      sessionId: "session",
+      kind: "direct",
+      updatedAt: 25_000,
+      status: "running",
+      hasActiveRun: true,
+      activeRunIds: ["old"],
+      startedAt: 25_000,
+    };
+    const client = createGatewayBrowserClientFixture({
+      request: (method) =>
+        method === "chat.history"
+          ? {
+              sessionInfo,
+              sessionId: "session",
+              messages: [{ role: "user", content: "Previous", timestamp: 25_000 }],
+            }
+          : {},
+    });
+    const { pane, state, context } = createRefreshChatPane(client);
+    state.sessionKey = sessionKey;
+    await loadChatHistory(state);
+    expect(state.currentSessionId).toBe("session");
+    if (scenario === "interrupt") {
+      state.chatRunId = "old";
+      state.chatStreamStartedAt = 25_000;
+      state.sessionsResult = sessionsResult([sessionInfo]);
+      state.chatStream = "Old partial answer";
+      state.chatReasoning = {
+        runId: "old",
+        items: [{ itemId: "thought", text: "Old reasoning", startedAt: 25_000 }],
+      };
+    }
+    const container = createApplicationContextProvider(context);
+    for (const sendState of ["submitting", "sending"] as const) {
+      state.chatQueue = [
+        {
+          id: "fresh",
+          text: "New prompt",
+          createdAt: 100_000,
+          sendRunId: "fresh",
+          sendSubmittedAtMs: 1,
+          sendState,
+          queueMode: scenario === "interrupt" ? "interrupt" : undefined,
+          ...(sendState === "sending"
+            ? { sendAttempts: 1, sendRequestStartedAtMs: 100_000, displayTargetRunId: null }
+            : {}),
+        },
+      ];
+      pane.render();
+      renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+      await waitForSolid(() =>
+        expect(container.querySelector(".chat-working-indicator__elapsed")).not.toBeNull(),
+      );
+      expect
+        .soft(container.querySelector(".chat-working-indicator__elapsed")?.textContent, sendState)
+        .toBe("1s");
+      if (scenario === "interrupt") {
+        await waitForSolid(() =>
+          expect(container.querySelector(".chat-thread-inner")?.textContent).toContain(
+            "New prompt",
+          ),
+        );
+        const text = container.querySelector(".chat-thread-inner")!.textContent;
+        expect
+          .soft(text.slice(text.indexOf("New prompt")), sendState)
+          .not.toContain("Old partial answer");
+        expect.soft(pane.chatProps?.reasoning).toBeNull();
+      }
+    }
+    if (scenario === "interrupt") {
+      state.chatQueue = [{ ...state.chatQueue[0]!, sendState: "failed", sendError: "Refused" }];
+      pane.render();
+      renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+      await waitForSolid(() => {
+        expect(container.querySelector(".chat-thread-inner")?.textContent).toContain(
+          "Old partial answer",
+        );
+        expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
+          "1m 15s",
+        );
+      });
+      expect(pane.chatProps?.reasoning?.runId).toBe("old");
+    }
+  },
+);
 
 describe("composer run status", () => {
   it.each(["editable", "view-only subagent", "read-only shared"] as const)(

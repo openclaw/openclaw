@@ -21,6 +21,7 @@ import {
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
+import { validRunStart } from "./chat-progress.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -56,6 +57,7 @@ import {
   normalizeFinalAssistantMessage,
   rememberLiveTerminalRun,
 } from "./terminal-message-identity.ts";
+import { publishGuardianNotice } from "./tool-stream-state.ts";
 
 export type { ChatEventPayload } from "./chat-history.ts";
 
@@ -137,6 +139,22 @@ function replaceProvisionalReply(
     retained.splice(Math.max(at, steer + 1), 0, replacement);
   }
   return retained;
+}
+
+function settlePendingHistoryNotice(state: ChatState, payload: ChatEventPayload): void {
+  const notice = state.pendingHistoryNotice;
+  if (!notice || notice.runId !== payload.runId) {
+    return;
+  }
+  if (
+    payload.state === "final" ||
+    (notice.message !== undefined && extractText(payload.message)?.includes(notice.message))
+  ) {
+    state.pendingHistoryNotice = null;
+  } else if (payload.state === "error" || payload.state === "aborted") {
+    state.pendingHistoryNotice = null;
+    publishGuardianNotice(state, notice);
+  }
 }
 
 export function handleChatGatewayEvent(
@@ -284,6 +302,7 @@ export function handleChatGatewayEvent(
     }
     return "injected";
   }
+  settlePendingHistoryNotice(state, payload);
   const scope = readChatSessionProjectionScope(state);
   const publishVisibleTerminal = (
     message: Record<string, unknown>,
@@ -585,7 +604,7 @@ export function handleChatGatewayEvent(
       const start =
         submittedRunStart(state, payload.runId) ??
         (readSessionMessageIdentity(last)?.runId === payload.runId ? last?.timestamp : null);
-      if (typeof start === "number" && start > 0 && start <= Date.now()) {
+      if (validRunStart(start)) {
         state.chatStreamStartedAt = start;
       }
     }

@@ -156,6 +156,5 @@ export function retainPersistedStreamPrefix(
   }
   if (text === host.chatStream) {
     host.chatStream = null;
-    host.chatStreamStartedAt = null;
   }
 }

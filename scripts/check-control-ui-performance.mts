@@ -49,8 +49,8 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  // Sidebar route flags read at render time: +2,177 B gzip (+3,769 B raw), measured on the PR head over base 4885df11; about 1.4 KB is the sidebar code, the rest is how two chat chunks compress.
-  chatBootJsGzipBytes: 1_361_521,
+  // Keep chat timers with their turns across reloads, queued sends, and interrupts: +560 B gzip (+1,354 B raw), measured on the PR head over base e841ea5a.
+  chatBootJsGzipBytes: 1_363_318,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,

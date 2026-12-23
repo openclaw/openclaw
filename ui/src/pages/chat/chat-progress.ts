@@ -2,9 +2,8 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
-import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
-import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -54,17 +53,27 @@ export function resolveLegacyCompactionMatch(
 const workingProgressBySession = new Map<string, WorkingProgress & { provisional: boolean }>();
 const rosterStarts = new Map<string, true>();
 
+export function queueItemRunId(item?: ChatQueueItem) {
+  return item?.sendRunId ?? item?.pendingRunId;
+}
+
 export function queuedRunStart(item?: ChatQueueItem) {
-  if (item?.sendRequestStartedAtMs !== undefined) {
-    return Math.floor(performance.timeOrigin + item.sendRequestStartedAtMs);
-  }
-  return item?.sendState === "waiting-model" || item?.sendState === "submitting"
-    ? undefined
-    : item?.createdAt;
+  return (
+    item?.sendRequestStartedAtMs ??
+    ((item?.sendAttempts && item.displayTargetRunId === null) ||
+    item?.sendState === "waiting-model" ||
+    item?.sendState === "submitting"
+      ? undefined
+      : item?.createdAt)
+  );
+}
+
+export function validRunStart(start: unknown, now = Date.now()): start is number {
+  return typeof start === "number" && start > 0 && start <= now;
 }
 
 export function rosterStart(sessionKey: string, runId: string | null, start?: number) {
-  if (!start || start <= 0 || start > Date.now()) {
+  if (!validRunStart(start)) {
     return null;
   }
   setSessionCacheValue(rosterStarts, JSON.stringify([sessionKey, runId, start]), true);
@@ -73,62 +82,6 @@ export function rosterStart(sessionKey: string, runId: string | null, start?: nu
 
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
-
-export function buildGuardianNoticeItem(
-  notice: ChatGuardianNotice,
-): Extract<ChatItem, { kind: "notice" }> {
-  const action = notice.command ?? t("chat.systemNotice.guardian.requestedAction");
-  const item = {
-    kind: "notice" as const,
-    key: notice.key,
-    icon: "shieldCheck" as const,
-    timestamp: notice.timestamp,
-  };
-  if (notice.permissionMissing) {
-    return { ...item, text: "", permissionMissing: notice.permissionMissing };
-  }
-  if (notice.source === "system") {
-    return {
-      kind: "notice",
-      key: notice.key,
-      timestamp: notice.timestamp,
-      ...readNoticeContent().liveNotice(notice.message ?? ""),
-    };
-  }
-  if (notice.kind === "approved") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.approvedSummary", { action }),
-      text: "",
-    };
-  }
-  if (notice.kind === "warning") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.warningLabel"),
-      text: notice.message ?? t("chat.systemNotice.guardian.warningFallback"),
-      tone: "danger",
-    };
-  }
-  if (notice.kind === "reviewing" || notice.kind === "strict-review-required") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.strictReviewRequiredLabel"),
-      text: t("chat.systemNotice.guardian.strictReviewRequiredSummary"),
-      tone: "danger",
-    };
-  }
-  return {
-    ...item,
-    label: t("chat.systemNotice.guardian.deniedLabel"),
-    text: t("chat.systemNotice.guardian.deniedSummary", {
-      action,
-      risk: notice.riskLevel ?? t("chat.systemNotice.guardian.unknownRisk"),
-      rationale: notice.rationale ?? t("chat.systemNotice.guardian.noRationale"),
-    }),
-    tone: "danger",
-  };
-}
 
 function compactionOperationKey(runId: unknown, itemId: unknown): string | undefined {
   return typeof runId === "string" && runId && typeof itemId === "string" && itemId
@@ -234,9 +187,8 @@ export function resolveWorkingProgress(
   placementTurnId: string | null = null,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
-  const submitted = visibleSends.find(isSubmitting);
-  const queuedProgress = submitted ?? visibleSends.find((item) => !isQueuedSendInlineState(item));
-  const queuedRunId = queuedProgress?.sendRunId ?? queuedProgress?.pendingRunId;
+  const queuedProgress = visibleSends.find(isSubmitting);
+  const queuedRunId = queueItemRunId(queuedProgress);
   const idleObservedAt = runId
     ? undefined
     : getSessionCacheValue(idleObservedAtBySession, sessionKey);
@@ -250,8 +202,7 @@ export function resolveWorkingProgress(
     ({ ts }) => idleObservedAt === undefined || (typeof ts === "number" && ts > idleObservedAt),
   );
   const last = activity.findLast((item) => typeof item.runId === "string" && item.runId)?.runId;
-  const submittedRunId = submitted && queuedRunId;
-  const explicitRunId = runId ?? submittedRunId ?? (typeof last === "string" ? last : queuedRunId);
+  const explicitRunId = runId ?? queuedRunId ?? (typeof last === "string" ? last : undefined);
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
     cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;
@@ -259,20 +210,17 @@ export function resolveWorkingProgress(
   const provisional =
     streamStartedAt && rosterStarts.has(JSON.stringify([sessionKey, runId, streamStartedAt]));
   const previous = cached?.runId === (explicitRunId ?? null) ? cached : null;
-  const valid = (v: unknown): v is number => typeof v === "number" && v > 0 && v <= now;
+  const valid = (v: unknown) => validRunStart(v, now);
   const candidates = [
     previous?.provisional ? null : previous?.startedAt,
-    provisional || (!runId && submittedRunId && placementTurnId !== queuedProgress?.id)
+    provisional || (!runId && queuedRunId && placementTurnId !== queuedProgress?.id)
       ? null
       : streamStartedAt,
     ...visibleSends
       .filter(
-        (item) => item.id !== placementTurnId || !streamStartedAt || isQueuedSendInlineState(item),
-      )
-      .filter((item) =>
-        explicitRunId
-          ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
-          : item === queuedProgress,
+        (item) =>
+          (item.id !== placementTurnId || !streamStartedAt || isQueuedSendInlineState(item)) &&
+          (explicitRunId ? queueItemRunId(item) === explicitRunId : item === queuedProgress),
       )
       .map(queuedRunStart),
   ].filter(valid);
@@ -294,17 +242,19 @@ export function resolveWorkingProgress(
       sessionKey,
       explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
-  setSessionCacheValue(workingProgressBySession, sessionKey, {
+  const progress = {
     key,
     runId: explicitRunId ?? compatibleCached?.runId ?? null,
     startedAt,
+  };
+  setSessionCacheValue(workingProgressBySession, sessionKey, {
+    ...progress,
     provisional: !candidates.length,
   });
-  return {
-    key,
-    runId: explicitRunId ?? compatibleCached?.runId ?? null,
-    startedAt: !candidates.length && provisional ? streamStartedAt : startedAt,
-  };
+  if (!candidates.length && provisional) {
+    progress.startedAt = streamStartedAt;
+  }
+  return progress;
 }
 
 export function clearWorkingProgress(sessionKey: string): void {

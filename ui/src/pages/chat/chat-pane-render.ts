@@ -56,7 +56,7 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
-import { isSubmitting, rosterStart } from "./chat-progress.ts";
+import { isSubmitting, queueItemRunId, rosterStart } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -210,15 +210,19 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       channelAvatar: selectedSession ?? undefined,
     };
     const sending = state.chatQueue.find(isSubmitting);
+    const timingRow =
+      selectedSession ?? (state.chatRunId ? getAcceptedChatHistorySession(state) : undefined);
+    const soleRun = soleActiveRunId(timingRow);
+    const replacing = sending?.queueMode === "interrupt";
+    const sendTarget =
+      sending?.displayTargetRunId ?? (sending?.sendState === "submitting" ? soleRun : undefined);
     const projectionRunId = resolveChatProjectionRunId({
-      localRunId: state.chatRunId ?? sending?.sendRunId ?? sending?.pendingRunId,
+      localRunId: (replacing ? null : (state.chatRunId ?? sendTarget)) ?? queueItemRunId(sending),
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
-    const timingRow = selectedSession ?? getAcceptedChatHistorySession(state);
-    const soleRun = soleActiveRunId(timingRow);
     const runId = projectionRunId ?? (timingRow?.startedAt ? soleRun : null) ?? null;
-    const rowStart = runId && runId === soleRun ? timingRow?.startedAt : undefined;
+    const rowStart = runId === soleRun ? timingRow?.startedAt : undefined;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -520,12 +524,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       contextHandoff: catalog ? null : state.chatContextHandoff,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
-        return catalog ? null : state.chatStream;
+        return catalog || replacing ? null : state.chatStream;
       },
-      reasoning: catalog ? null : state.chatReasoning,
+      reasoning: catalog || replacing ? null : state.chatReasoning,
       streamStartedAt: catalog
         ? null
-        : ((state.chatRunId ? state.chatStreamStartedAt : null) ??
+        : ((state.chatRunId && !replacing ? state.chatStreamStartedAt : null) ??
           rosterStart(state.sessionKey, runId, rowStart)),
       runId: catalog ? null : runId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,

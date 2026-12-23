@@ -19,8 +19,10 @@ import {
   buildSlashCommandsFromEntries,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import {
@@ -2020,6 +2022,140 @@ describe("handleSendChat", () => {
     expect(host.chatToolMessages).toEqual([]);
   });
 
+  it.each(["refused", "abort first", "ack first"])(
+    "retains an interrupted reply on %s",
+    async (outcome) => {
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        chatMessage: "New prompt",
+        chatMessages: [
+          {
+            role: "user",
+            content: "Original",
+            timestamp: 25_000,
+            __openclaw: { runId: "old", seq: 1 },
+          },
+        ],
+        chatRunId: "old",
+        chatStream: "Partial reply",
+        chatStreamStartedAt: 25_000,
+        chatFollowUpMode: "interrupt",
+        requestHandlers: { "chat.send": () => ack.promise },
+      });
+      const sending = handleSendChat(host);
+      await waitForFast(() => expectRpc(host.request, "chat.send"));
+      const runId = host.chatQueue[0]!.sendRunId!;
+      const abort = () =>
+        handleChatGatewayEvent(host, {
+          sessionKey: host.sessionKey,
+          runId: "old",
+          state: "aborted",
+          seq: 2,
+        });
+      if (outcome === "abort first") {
+        abort();
+      }
+      ack.resolve({ runId, status: outcome === "refused" ? "error" : "started", messageSeq: 3 });
+      await sending;
+      if (outcome === "refused") {
+        expect(host).toMatchObject({
+          chatRunId: "old",
+          chatStream: "Partial reply",
+          chatStreamStartedAt: 25_000,
+        });
+      } else {
+        if (outcome === "ack first") {
+          abort();
+        }
+        expect(host.chatRunId).toBe(runId);
+        expect(host.chatMessages.map((entry) => extractText(entry))).toEqual([
+          "Original",
+          "Partial reply",
+          "New prompt",
+        ]);
+      }
+    },
+  );
+
+  it("times a fresh send from dispatch after the performance clock slept for an hour", async () => {
+    const now = Math.floor(performance.timeOrigin) + 3_601_000;
+    const wall = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(performance, "now").mockReturnValue(1_000);
+    const ack = createDeferred<unknown>();
+    const host = makeChatHost({
+      sessionKey: "agent:main:wake",
+      chatMessage: "Morning",
+      requestHandlers: { "chat.send": () => ack.promise },
+    });
+    const sending = handleSendChat(host);
+    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    const { sendRunId: runId, createdAt } = host.chatQueue[0]!;
+    const start = () =>
+      resolveWorkingProgress(host.sessionKey, runId!, null, host.chatQueue, [], []).startedAt;
+    const first = start();
+    wall.mockReturnValue(now + 500);
+    const second = start();
+    ack.resolve({ runId, status: "started", messageSeq: 1 });
+    await sending;
+    expect([createdAt, first, second, host.chatStreamStartedAt]).toEqual([now, now, now, now]);
+  });
+
+  it("starts a new turn after the pane missed the last terminal event", async () => {
+    const sessionKey = "agent:main:missed-terminal";
+    const ack = createDeferred<unknown>();
+    const host = makeChatHost({
+      sessionKey,
+      chatRunId: "old",
+      chatStreamStartedAt: 25_000,
+      chatMessage: "Next",
+      chatFollowUpMode: "steer",
+      sessionsResult: createSessionsResult([
+        row(sessionKey, { status: "done", hasActiveRun: false, lastRunId: "old" }),
+      ]),
+      requestHandlers: { "chat.send": () => ack.promise },
+    });
+    const sending = handleSendChat(host);
+    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    const item = host.chatQueue[0]!;
+    const owner = host.chatRunId;
+    ack.resolve({ runId: item.sendRunId, status: "started", messageSeq: 1 });
+    await sending;
+    expect([owner, item.displayTargetRunId, host.chatRunId, host.chatStreamStartedAt]).toEqual([
+      null,
+      null,
+      item.sendRunId,
+      item.sendRequestStartedAtMs,
+    ]);
+  });
+
+  it("keeps the running session turn on a default follow-up ACK after reload", async () => {
+    const sessionKey = "agent:main:default-followup";
+    const ack = createDeferred<unknown>();
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Add a summary",
+      chatFollowUpMode: "steer",
+      sessionsResult: createSessionsResult([
+        row(sessionKey, {
+          status: "running",
+          hasActiveRun: true,
+          activeRunIds: ["live"],
+          startedAt: 25_000,
+        }),
+      ]),
+      requestHandlers: { "chat.send": () => ack.promise },
+    });
+    const sending = handleSendChat(host);
+    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    const item = host.chatQueue[0]!;
+    ack.resolve({ runId: item.sendRunId, status: "started", messageSeq: 1 });
+    await sending;
+    expect(item.queueMode).toBeUndefined();
+    expect(item.displayTargetRunId).toBe("live");
+    expect(host.chatRunId).toBeNull();
+    expect(host.chatStreamStartedAt).toBeNull();
+  });
+
   it("times a queued follow-up from delivery, not its 47 minutes waiting", async () => {
     const sessionKey = "agent:main:followup";
     const ack = createDeferred<unknown>();
@@ -2054,6 +2190,37 @@ describe("handleSendChat", () => {
     await draining;
     expect(host.chatRunId).toBe(runId);
     expect([start, host.chatStreamStartedAt]).toEqual([now, now]);
+  });
+
+  it("uses the server start after reloading a dispatched 47-minute queued follow-up", () => {
+    vi.spyOn(Date, "now").mockReturnValue(2_826_000);
+    const item = expectDefined(
+      normalizeStoredQueueItem({
+        id: "followup",
+        text: "Next",
+        createdAt: 1_000,
+        sessionId: "session",
+        sendRunId: "live",
+        sendState: "sending",
+        sendAttempts: 1,
+        displayTargetRunId: null,
+        sendRequestStartedAtMs: 2_821_000,
+      }),
+      "restored follow-up",
+    );
+    expect(item.sendRequestStartedAtMs).toBeUndefined();
+    const host = makeChatHost({ chatQueue: [item] });
+    adoptStartedChatRun(host, "live", 2_821_000);
+    expect(host.chatStreamStartedAt).toBe(2_821_000);
+    const progress = resolveWorkingProgress(
+      "reload",
+      "live",
+      host.chatStreamStartedAt,
+      [item],
+      [],
+      [],
+    );
+    expect(progress.startedAt).toBe(2_821_000);
   });
 
   it("skips the full-history reconcile for a never-attempted head behind a known active run", async () => {
