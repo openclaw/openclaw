@@ -41,6 +41,7 @@ export type SystemAgentCommandDeps = {
   loadOverview?: typeof loadSystemAgentOverview;
   applyPluginRuntime?: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
   gatewayHostLifecycle?: import("../gateway/server-public.js").GatewayHostLifecycle;
+  isChannelAccountStopped?: (channel: string, accountId: string) => boolean;
   setupSurface?: "cli" | "gateway";
 };
 
@@ -409,6 +410,7 @@ function trimShellishToken(value: string | undefined): string | undefined {
 export function isPersistentSystemAgentOperation(operation: SystemAgentOperation): boolean {
   return (
     operation.kind === "set-default-model" ||
+    operation.kind === "channel-bot-setting" ||
     operation.kind === "config-set" ||
     operation.kind === "config-unset" ||
     operation.kind === "config-set-ref" ||
@@ -433,6 +435,11 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
       return operation.agentId
         ? `set agent ${operation.agentId}'s model to ${operation.model}`
         : `set agents.defaults.model.primary to ${operation.model}`;
+    case "channel-bot-setting":
+      return (
+        operation.reviewed?.description ??
+        `turn ${operation.enabled ? "on" : "off"} ${operation.setting} for the ${operation.channel} bot`
+      );
     case "config-unset":
       return `remove config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
     case "config-set": {

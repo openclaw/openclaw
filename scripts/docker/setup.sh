@@ -829,13 +829,19 @@ else
   echo "Tailscale exposure: Off (use host-level tailnet/Tailscale setup separately)."
   echo "Install Gateway daemon: No (managed by Docker Compose)"
   echo ""
-  run_prestart_cli onboard \
-    --mode local \
-    --no-install-daemon \
-    --gateway-auth token \
-    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --skip-ui \
+  ONBOARD_ARGS=(
+    --mode local
+    --no-install-daemon
+    --gateway-auth token
+    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN
+    --skip-health
+    --skip-ui
     --suppress-gateway-token-output
+  )
+  if run_prestart_cli onboard --help | grep -F -- "--gateway-bind-display" >/dev/null; then
+    ONBOARD_ARGS+=(--gateway-bind-display "$OPENCLAW_GATEWAY_BIND")
+  fi
+  run_prestart_cli onboard "${ONBOARD_ARGS[@]}"
 fi
 
 echo ""
