@@ -14,6 +14,7 @@ import {
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleEffortTiers,
+  retainOpenAICompatibleReasoningOptions,
   setQwenChatTemplateThinking,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -427,7 +428,8 @@ export function createQwenThinkingWrapper(
       context,
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
-      ({ reasoning_effort, thinking_budget }, restore) => {
+      (payload, restore) => {
+        const { reasoning_effort, thinking_budget, reasoning } = payload;
         if (
           selection.disabled === true ||
           (selection.allowed !== undefined &&
@@ -437,6 +439,7 @@ export function createQwenThinkingWrapper(
               !selection.acceptsEdit?.(reasoning_effort)))
         ) {
           restore();
+          retainOpenAICompatibleReasoningOptions(payload, reasoning);
         }
       },
     );

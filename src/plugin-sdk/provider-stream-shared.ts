@@ -9,7 +9,10 @@ import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import {
   createPromotedPlainTextToolCallBlock,
@@ -422,6 +425,22 @@ export function resolveOpenAICompatibleBodyOverrides(
       : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs),
   );
   return { body, template };
+}
+
+/** @internal Preserve response options such as exclude when a provider overrides generation. */
+export function retainOpenAICompatibleReasoningOptions(
+  payload: Record<string, unknown>,
+  source: unknown = payload.reasoning,
+) {
+  const options = { ...asOptionalRecord(source) };
+  delete options.enabled;
+  delete options.effort;
+  delete options.max_tokens;
+  if (Object.keys(options).length) {
+    payload.reasoning = options;
+  } else {
+    delete payload.reasoning;
+  }
 }
 
 /** @internal Shared by bundled providers with a finite set of wire efforts. */

@@ -751,6 +751,21 @@ describe("Qwen streams", () => {
     },
   );
 
+  it("keeps response options when a disabled alias restores the template after a hook", async () => {
+    const model = tokenPlanModel("qwen3.8-flash", {
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        reasoningEffortMap: { high: "none" },
+      },
+    });
+    const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+    const reasoning = { enabled: true, effort: "high", max_tokens: 128, exclude: true };
+    const body = await capture(overridePayload({ reasoning }).onPayload);
+    expect(body.reasoning).toEqual({ exclude: true });
+    expect(body).toHaveProperty("chat_template_kwargs.enable_thinking", false);
+    expect(reasoning.effort).toBe("high");
+  });
+
   it("disables a selected Qwen alias even if the chat template receives a different level", () => {
     const model = tokenPlanModel("qwen3.8-flash", {
       compat: {

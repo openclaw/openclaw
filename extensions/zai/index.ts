@@ -185,12 +185,14 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         const scalarOff = scalar === "off" || scalar === "none";
         // A hook can disable the generated switch directly or through a
         // scalar. Only optional routes can honor that edit.
-        const switchOff =
+        const switchOnly =
           reasoningEffort &&
           !turnOff &&
           !effort &&
           configuredSwitch === undefined &&
-          configuredThinking === undefined &&
+          configuredThinking === undefined;
+        const switchOff =
+          switchOnly &&
           ((admitted && scalarOff) ||
             ((scalar === undefined || admitted) && switchDisabled(payload)));
         if (switchOff && !offTarget) {
@@ -208,7 +210,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           restore();
           // Repairing the switch must not undo an independent body clear
           // or a proxy-specific effort admitted by the account.
-          if (clearsEffort(scalar) || (switchOff && admitted && !scalarOff)) {
+          if (clearsEffort(scalar) || (switchOnly && admitted && !scalarOff)) {
             payload.reasoning_effort = scalar;
           }
         } else if (configuredSwitch) {

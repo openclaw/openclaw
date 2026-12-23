@@ -19,6 +19,7 @@ import {
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleEffortTiers,
+  retainOpenAICompatibleReasoningOptions,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -181,17 +182,7 @@ function wrapMiMoStream({
           delete payload.reasoning_effort;
         }
         if (!enabled && configuredSwitch === undefined) {
-          // A proxy can ask to exclude reasoning from the response without
-          // configuring a switch. Turning thinking off must keep that option.
-          const metadata = isRecord(payload.reasoning) ? { ...payload.reasoning } : {};
-          delete metadata.enabled;
-          delete metadata.effort;
-          delete metadata.max_tokens;
-          if (Object.keys(metadata).length) {
-            payload.reasoning = metadata;
-          } else {
-            delete payload.reasoning;
-          }
+          retainOpenAICompatibleReasoningOptions(payload);
         }
         if (!enabled || configuredSwitch !== undefined) {
           applySwitch(payload, replayEnabled);

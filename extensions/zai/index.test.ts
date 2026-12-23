@@ -372,45 +372,50 @@ describe("zai provider plugin", () => {
   });
 
   it.each([
-    ["glm-5.2", null],
-    ["glm-5.3", null],
-    ["glm-5.2", "custom-tier"],
-    ["glm-5.3", "custom-tier"],
-  ] as const)("honors the %s switch policy with an admitted effort of %j", async (id, effort) => {
-    const scalar = { reasoning_effort: effort };
-    for (const direct of [false, true]) {
-      const send = await createStreamCapture(
-        {
-          model: {
-            ...createGlm47Template(),
-            id,
-            compat: {
-              thinkingFormat: "qwen",
-              ...(effort
-                ? { supportedReasoningEfforts: [effort] }
-                : { supportsReasoningEffort: false }),
+    ["glm-5.2", null, false],
+    ["glm-5.3", null, false],
+    ["glm-5.2", "custom-tier", false],
+    ["glm-5.3", "custom-tier", false],
+    ["glm-5.3", "custom-tier", true],
+  ] as const)(
+    "honors the %s switch policy with effort %j and disabled alias %s",
+    async (id, effort, alias) => {
+      const scalar = { reasoning_effort: effort };
+      for (const direct of [false, true]) {
+        const send = await createStreamCapture(
+          {
+            model: {
+              ...createGlm47Template(),
+              id,
+              compat: {
+                thinkingFormat: "qwen",
+                ...(alias && { reasoningEffortMap: { high: "none" } }),
+                ...(effort
+                  ? { supportedReasoningEfforts: [effort] }
+                  : { supportsReasoningEffort: false }),
+              },
             },
+            thinkingLevel: "high",
+            extraParams: effort ? {} : { extra_body: scalar },
           },
-          thinkingLevel: "high",
-          extraParams: effort ? {} : { extra_body: scalar },
-        },
-        direct,
-      );
-      const result = send(undefined, {
-        reasoning: "high",
-        onPayload: (payload) => {
-          assert(payload && typeof payload === "object");
-          Object.assign(payload, scalar, { enable_thinking: false });
-        },
-      });
-      const mandatory = id === "glm-5.3";
-      expect(result).toMatchObject({
-        ...scalar,
-        enable_thinking: mandatory,
-        thinking: { type: mandatory ? "enabled" : "disabled" },
-      });
-    }
-  });
+          direct,
+        );
+        const result = send(undefined, {
+          reasoning: "high",
+          onPayload: (payload) => {
+            assert(payload && typeof payload === "object");
+            Object.assign(payload, scalar, alias ? {} : { enable_thinking: false });
+          },
+        });
+        const mandatory = id === "glm-5.3";
+        expect(result).toMatchObject({
+          ...scalar,
+          enable_thinking: mandatory,
+          thinking: { type: mandatory ? "enabled" : "disabled" },
+        });
+      }
+    },
+  );
 
   it("restores a configured disabled GLM switch after an in-place edit to an admitted turn", async () => {
     const capture = await createStreamCapture({
