@@ -1255,24 +1255,58 @@ for (const [reason, prevent] of Object.entries(undeliverable)) {
   });
 }
 
+const lostCommandRecord = () => ({
+  kind: "ordinary" as const,
+  id: "lost-command",
+  agentId: "main",
+  sessionKey,
+  scopeKey: sessionKey,
+  unitName: "lost-command",
+  logPath: "lost-command.log",
+  command: "Background exec",
+  startedAt: Date.now(),
+  cleanupMs: 60_000,
+  maxOutputChars: 8_000,
+  notifyOnExit: true,
+});
+
+void it("withdraws a lost command's notice when its chat is reset while reads stay full", async () => {
+  await scenario(
+    async () => {
+      const store = createDurableProcessStore();
+      await store.upsert(lostCommandRecord());
+      const suspended = tryBeginGatewaySuspendAdmission(() => {});
+      assert.ok(suspended?.commit());
+      const reads = fillSessionReadQueue();
+      try {
+        await initializeDurableProcesses();
+        // A refused read waits two seconds, so the lookup has failed at least once.
+        await delay(3_000);
+        await stopSessionExecProcesses([sessionKey], () => {});
+        await reads.release();
+        // Longer than the pause before the next lookup.
+        await delay(6_000);
+        assert.deepEqual(await readRetiredOutputs(), [], "a reset must withdraw the notice");
+        assert.deepEqual(await store.list(), []);
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+        await initializeDurableProcesses();
+        await delay(1_000);
+        assert.deepEqual(await readRetiredOutputs(), []);
+      } finally {
+        await reads.release();
+        suspended!.release("fixture complete");
+      }
+    },
+    { ordinaryExec: true },
+  );
+});
+
 void it("keeps a lost command's notice for the next start when reads stay full through shutdown", async () => {
   await scenario(
     async () => {
       const store = createDurableProcessStore();
-      await store.upsert({
-        kind: "ordinary",
-        id: "lost-command",
-        agentId: "main",
-        sessionKey,
-        scopeKey: sessionKey,
-        unitName: "lost-command",
-        logPath: "lost-command.log",
-        command: "Background exec",
-        startedAt: Date.now(),
-        cleanupMs: 60_000,
-        maxOutputChars: 8_000,
-        notifyOnExit: true,
-      });
+      await store.upsert(lostCommandRecord());
       const suspended = tryBeginGatewaySuspendAdmission(() => {});
       assert.ok(suspended?.commit());
       const reads = fillSessionReadQueue();

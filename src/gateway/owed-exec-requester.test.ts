@@ -34,12 +34,18 @@ import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
-import { consumeSelectedSystemEventEntries } from "../infra/system-events.js";
+import {
+  consumeSelectedSystemEventEntries,
+  SystemEventQueueFullError,
+} from "../infra/system-events.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import * as workAdmission from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import * as owedStore from "../sessions/owed.js";
 import { owe, withhold } from "../sessions/owed.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
@@ -588,6 +594,69 @@ describe("configured channel owner's saved work after a restart", () => {
       expect(await work.settle()).toBeUndefined();
       expect(wake.mock.calls.map(([owed]) => owed.id)).toEqual(ids);
     }));
+
+  it.each([
+    ["once", 1],
+    ["until the next start", Number.POSITIVE_INFINITY],
+  ])("delivers a waiting result once when its database is closed %s", (_until, failures) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      await oweExec("exec:waiting", source);
+      const delivered: string[] = [];
+      using enqueue = vi
+        .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
+        .mockImplementation((text) => {
+          delivered.push(text);
+          return {
+            id: "test-turn",
+            accepted: Promise.resolve({ ok: true }),
+            cancel: () => false,
+            settled: Promise.resolve({
+              status: "completed" as const,
+              executionStarted: true,
+              delivered: true,
+            }),
+          };
+        });
+      enqueue.mockImplementationOnce(() => {
+        throw new SystemEventQueueFullError();
+      });
+      const readSaved = owedStore.readPendingOwed;
+      let reads = 0;
+      const read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(async (item) => {
+        reads += 1;
+        if (reads <= failures) {
+          throw new AgentDatabaseExecutionAdmissionClosedError("reopening");
+        }
+        return await readSaved(item);
+      });
+      const stopping = new AbortController();
+      const shutdown = vi
+        .spyOn(workAdmission, "getGatewayShutdownCleanupSignal")
+        .mockReturnValue(stopping.signal);
+      try {
+        const waiting = execNotify.wakeOwedExec(
+          { id: "exec:waiting", to: chatRef(exec.target), kind: "exec", text: "result 42" },
+          {},
+          undefined,
+          1,
+        );
+        await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(2), 10_000);
+        stopping.abort();
+        await waiting;
+      } finally {
+        shutdown.mockRestore();
+        read.mockRestore();
+      }
+      expect(delivered).toHaveLength(failures === 1 ? 1 : 0);
+      const work = trackReplay();
+      rotateAgentEventLifecycleGeneration();
+      await continueSessionQueuedInputs(exec.context, exec.target, work);
+      await vi.waitFor(() => expect(delivered).toHaveLength(1));
+      await delay(500);
+      expect(delivered).toHaveLength(1);
+    }),
+  );
 
   async function prepareSavedInputs(stateDir: string, inputs: string[]) {
     const { exec, source, oweExec } = await ownerFixture(stateDir);

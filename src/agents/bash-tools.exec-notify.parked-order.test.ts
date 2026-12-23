@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
@@ -6,13 +6,17 @@ import {
 } from "../infra/system-events.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { Owed } from "../sessions/owed.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 
 const sessionKey = "agent:main:dashboard:parked-order";
 const admitted: string[] = [];
+const read = vi.hoisted(() => vi.fn());
+const withhold = vi.hoisted(() => vi.fn());
 
 vi.mock("../sessions/owed.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sessions/owed.js")>()),
-  readPendingOwed: async (owed: Owed) => owed,
+  readPendingOwed: read,
+  withhold,
 }));
 vi.mock("../auto-reply/reply/session-event-batch.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auto-reply/reply/session-event-batch.js")>()),
@@ -26,32 +30,44 @@ vi.mock("../auto-reply/reply/session-event-batch.js", async (importOriginal) => 
 
 const { wakeOwedExec } = await import("./bash-tools.exec-notify.js");
 
+beforeEach(() => {
+  admitted.length = 0;
+  read.mockReset().mockImplementation(async (owed: Owed) => owed);
+  withhold.mockReset().mockResolvedValue(undefined);
+});
+
 afterEach(() => {
   vi.useRealTimers();
   resetSystemEventsForTest();
 });
 
-it("keeps parked exit results in order when one opening is followed by a full queue", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout"] });
+const owed = (name: string): Owed => ({
+  id: `exec:${name}`,
+  kind: "exec",
+  text: name,
+  to: chatRef({ agentId: "main", sessionKey, storePath: "/unused" }),
+});
+
+/** Fills the chat's wake queue and returns a way to free one place. */
+function fillWakeQueue() {
   const fillers = Array.from({ length: 20 }, (_, i) =>
     enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }),
   );
-  const owed = (name: string): Owed => ({
-    id: `exec:${name}`,
-    kind: "exec",
-    text: name,
-    to: chatRef({ agentId: "main", sessionKey, storePath: "/unused" }),
-  });
-  for (const name of ["A", "B", "C"]) {
-    void wakeOwedExec(owed(name), {}, undefined, 1);
-  }
-  const open = async () => {
+  return async () => {
     consumeSelectedSystemEventEntries(
       sessionKey,
       fillers.splice(0, 1).flatMap((event) => (event ? [event] : [])),
     );
     await vi.advanceTimersByTimeAsync(0);
   };
+}
+
+it("keeps parked exit results in order when one opening is followed by a full queue", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  const open = fillWakeQueue();
+  for (const name of ["A", "B", "C"]) {
+    void wakeOwedExec(owed(name), {}, undefined, 1);
+  }
 
   await open();
   expect(admitted).toEqual(["A"]);
@@ -61,4 +77,21 @@ it("keeps parked exit results in order when one opening is followed by a full qu
   await open();
   await open();
   expect(admitted).toEqual(["A", "B", "C"]);
+});
+
+it("keeps a parked result owed and reads it at a slow pace while its database reopens", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  const open = fillWakeQueue();
+  read.mockRejectedValue(new AgentDatabaseExecutionAdmissionClosedError("reopening"));
+  void wakeOwedExec(owed("A"), {}, undefined, 1);
+  await open();
+  await vi.advanceTimersByTimeAsync(60_000);
+  // Waits of 1, 2 and 4 seconds, then one read every 5 seconds.
+  expect(read).toHaveBeenCalledTimes(14);
+  expect(withhold).not.toHaveBeenCalled();
+  expect(admitted).toEqual([]);
+  read.mockImplementation(async (item: Owed) => item);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(admitted).toEqual(["A"]);
+  expect(withhold).not.toHaveBeenCalled();
 });

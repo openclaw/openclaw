@@ -464,14 +464,21 @@ function wakeWhenQueueHasRoom(
           resolve();
           return Promise.resolve();
         }
+        const limit = (owed.retryLimit ??= {});
         // Wrapped so the admission attempt settles before the wake is delivered.
         const admitted = retryWhileQueuesAreFull(
           () => readPendingOwed(owed),
           undefined,
-          owed.retryLimit,
+          limit,
         ).then(
           (stored) => stored && { delivered: wake(stored) },
-          (error) => ({ delivered: settleOwedExecWake(owed, failedOutcome(error)) }),
+          (error) => ({
+            // Only a queue that stayed full to the limit fails the result; otherwise it stays owed.
+            delivered:
+              isCapacityRefusal(error) && !canRetry(limit)
+                ? settleOwedExecWake(owed, failedOutcome(error))
+                : warnStaysOwed(owed)(error),
+          }),
         );
         resolve(admitted.then((attempt) => attempt?.delivered));
         return admitted;
@@ -674,7 +681,7 @@ function retryWhileQueuesAreFull<T>(
       return run();
     },
     {
-      shouldRetry: (error) => !last && isCapacityRefusal(error) && canRetry(limit),
+      shouldRetry: (error) => !last && isTemporaryRefusal(error) && canRetry(limit),
       wait: (ms) =>
         sleepWithAbort(ms, withdrawn ? AbortSignal.any([signal, withdrawn]) : signal, {
           ref: false,
@@ -684,13 +691,13 @@ function retryWhileQueuesAreFull<T>(
 }
 
 // Another writer's refused open can close the shared connection. The next attempt opens a new one.
-function isTemporarySaveFailure(error: unknown): boolean {
+function isTemporaryRefusal(error: unknown): boolean {
   return isCapacityRefusal(error) || error instanceof AgentDatabaseExecutionAdmissionClosedError;
 }
 
 /** True when a full queue or the shutdown ended a lookup or save, so it can still succeed later. */
 export function isUnfinishedLookup(error: unknown): boolean {
-  return isTemporarySaveFailure(error) || getGatewayShutdownCleanupSignal().aborted;
+  return isTemporaryRefusal(error) || getGatewayShutdownCleanupSignal().aborted;
 }
 
 const CLOSING_SAVE_RETRY_MS = 250;
@@ -776,7 +783,7 @@ export function settleBeforeShutdown<T>(
     },
     {
       shouldRetry: (error) =>
-        !stop.signal.aborted && !shutdown.aborted && isTemporarySaveFailure(error),
+        !stop.signal.aborted && !shutdown.aborted && isTemporaryRefusal(error),
       wait: async (ms, refusal) => {
         if (!canRetry(limit)) {
           // A new error, so this counts as failed and not as still to be tried at the next start.

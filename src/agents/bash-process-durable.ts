@@ -39,7 +39,6 @@ import {
   listExecSessionsForCancellation,
   setDurableProcessObserver,
   setExitWakeRecorder,
-  settleExitWakeRecord,
   type ProcessSession,
   waitForExecSession,
 } from "./bash-process-registry.js";
@@ -271,13 +270,10 @@ async function settleLostOrdinaryProcess(
   session.finalizing = true;
   session.notifyOnExit = canWakeRestoredChat(record);
   await waitForAgentDatabasePreparation(record.agentId);
-  await prepareAdoptedDurableProcessNotification(session);
   ordinaryRecords.set(session, record);
-  if (session.resultAlreadySaved) {
-    settleExitWakeRecord(session);
-    return;
-  }
+  // Registered before the lookup, so a reset can withdraw the notice while the lookup waits.
   addSession(session);
+  await prepareAdoptedDurableProcessNotification(session);
   await settleExecProcessExit({
     session,
     outcome: buildExecExitOutcome({
@@ -304,6 +300,9 @@ async function settleLostOrdinaryProcess(
         durationMs: Date.now() - record.startedAt,
       }),
   });
+  if (session.resultAlreadySaved) {
+    deleteSession(session.id);
+  }
 }
 
 export async function initializeDurableProcesses(
