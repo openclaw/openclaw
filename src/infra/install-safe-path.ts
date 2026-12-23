@@ -10,7 +10,6 @@ export {
   safePathSegmentHashed,
 } from "@openclaw/fs-safe/advanced";
 
-// Both target discovery and the transaction can create the staging parent.
 export function describeInstallStagingOverlap(
   sourceDir: string | undefined,
   parent: string,
@@ -22,7 +21,7 @@ export function describeInstallStagingOverlap(
       resolvePathViaExistingAncestorSync(parent),
     )
   ) {
-    return `source ${sourceDir} contains ${parent}, where the install is staged. Choose an install directory outside the source and retry.`;
+    return `source ${sourceDir} contains ${parent}, where the install is staged. Copy the package to a separate directory outside the install tree and retry with that source path.`;
   }
   return undefined;
 }
