@@ -614,32 +614,35 @@ describe("server-owned pending input display", () => {
     },
   );
 
-  it.each(["send", "agent.run.started", "agent.input.steering", "agent.input.settled"])(
-    "refreshes accepted inputs on %s while a retained pane is running",
-    async (reason) => {
-      const host = makeChatPageHost({
-        ...pendingScope,
-        chatRunId: "active-run",
-        chatStream: "Live output",
-        requestHandlers: {
-          "chat.history": historyPage([], page, { sessionInfo: activeSession }),
-        },
-      });
-      applyChatPendingInputs(host, { items: [], total: 0 });
-      handlePageGatewayEvent(
-        host,
-        {
-          type: "event",
-          event: "sessions.changed",
-          payload: { sessionKey, agentId: "main", reason, hasActiveRun: true },
-        },
-        () => false,
-      );
-      await vi.waitFor(() => expect(getChatPendingInputs(host)?.page).toEqual(page));
-      expect(host).toMatchObject({ chatRunId: "active-run", chatStream: "Live output" });
-      expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
-    },
-  );
+  it.each([
+    "send",
+    "agent.run.started",
+    "agent.input.queued",
+    "agent.input.steering",
+    "agent.input.settled",
+  ])("refreshes accepted inputs on %s while a retained pane is running", async (reason) => {
+    const host = makeChatPageHost({
+      ...pendingScope,
+      chatRunId: "active-run",
+      chatStream: "Live output",
+      requestHandlers: {
+        "chat.history": historyPage([], page, { sessionInfo: activeSession }),
+      },
+    });
+    applyChatPendingInputs(host, { items: [], total: 0 });
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey, agentId: "main", reason, hasActiveRun: true },
+      },
+      () => false,
+    );
+    await vi.waitFor(() => expect(getChatPendingInputs(host)?.page).toEqual(page));
+    expect(host).toMatchObject({ chatRunId: "active-run", chatStream: "Live output" });
+    expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
+  });
 
   it.each(["active-run", null])(
     "supersedes a stale custody read when a user input promotes with local run %s",
