@@ -12,6 +12,8 @@ import {
   CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   FailoverError,
 } from "../failover/error.js";
+import { AGENT_LANE_SUBAGENT } from "../lanes.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { resolveModelCallUrgency } from "../run-trigger.js";
 import { runCliCleanup } from "./cleanup.js";
 import { createCliFailoverError } from "./exit-error.js";
@@ -19,6 +21,7 @@ import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const MAX_LIVE_SESSIONS = 16;
+const INTERNAL_SLOT_WAIT_MS = 10_000;
 const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
 type CliLiveSessionOwner = {
@@ -45,6 +48,7 @@ const retiredSessionCleanup = new Map<string, Promise<void>>();
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 const starting = new Set<AbortSignal>();
+const expiredSlotWaits = new WeakSet<OperationalRunInstanceRef>();
 const waiters: Array<{
   signal: AbortSignal;
   foreground: boolean;
@@ -82,29 +86,50 @@ export async function prepareCliLiveSessionStart(
   if (liveSessions.has(buildCliLiveSessionKey(context)) || starting.has(signal)) {
     return;
   }
+  const run = context.params;
+  const instance = run.admittedRunContext.operationalRunInstance;
+  if (expiredSlotWaits.has(instance)) {
+    throw createSessionLimitError(context);
+  }
   if (waiters.length === 0 && hasFreeSlot()) {
     starting.add(signal);
     return ensureCliLiveSessionMemory(context, signal);
   }
   const entry = {
     signal,
-    foreground: resolveModelCallUrgency(context.params) === "foreground",
+    foreground:
+      run.lane !== AGENT_LANE_SUBAGENT &&
+      !run.sessionEntry?.swarmCollector &&
+      run.inputProvenance?.sourceTool !== "sessions_send" &&
+      run.inputProvenance?.sourceTool !== "sessions_spawn" &&
+      resolveModelCallUrgency(run) === "foreground",
     ready: createDeferredCore(),
   };
   waiters.push(entry);
   admitWaitingStarts();
   if (!starting.has(signal)) {
+    const timeout = entry.foreground
+      ? undefined
+      : setTimeout(() => {
+          const index = waiters.indexOf(entry);
+          if (index !== -1) {
+            waiters.splice(index, 1);
+            expiredSlotWaits.add(instance);
+            entry.ready.reject(createSessionLimitError(context));
+          }
+        }, INTERNAL_SLOT_WAIT_MS);
     try {
       onWait(true);
       await racePromiseWithAbortSignal(entry.ready.promise, signal);
       signal.throwIfAborted();
     } finally {
+      clearTimeout(timeout);
       const index = waiters.indexOf(entry);
       if (index !== -1) {
         waiters.splice(index, 1);
       }
-      onWait(false);
     }
+    onWait(false);
   }
   await ensureCliLiveSessionMemory(context, signal);
 }
@@ -232,7 +257,7 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
 }
 
 function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
-  if (liveSessions.size < MAX_LIVE_SESSIONS) {
+  if (hasFreeSlot()) {
     return;
   }
   for (const { handle } of liveSessions.values()) {
@@ -241,7 +266,11 @@ function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
       return;
     }
   }
-  throw createCapacityError(
+  throw createSessionLimitError(context);
+}
+
+export function createSessionLimitError(context: PreparedCliRunContext) {
+  return createCapacityError(
     context,
     "Too many CLI live sessions are active.",
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
@@ -478,7 +507,12 @@ export function createCliLiveSessionCapability(params: {
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
-      ensureCliLiveSessionCapacity(params.context);
+      if (!starting.delete(params.abortSignal)) {
+        if (params.onSlotWait) {
+          throw createSessionLimitError(context);
+        }
+        ensureCliLiveSessionCapacity(context);
+      }
       const cleanup = params.claimResources?.();
       const record: CliLiveSessionRecord = {
         handle,
@@ -494,7 +528,6 @@ export function createCliLiveSessionCapability(params: {
             }
           : {}),
       };
-      starting.delete(params.abortSignal);
       liveSessions.set(ownerKey, record);
       startedHandle = handle;
       retainCleanup(params.context, record);

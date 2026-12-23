@@ -2,12 +2,15 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { createDiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
   CliBackendExecuteV2,
   CliBackendExecuteContextV2,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
+import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
+import { CLI_LIVE_SESSION_LIMIT_ERROR_CODE } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import {
@@ -319,34 +322,112 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual(["first", "second", "internal"]);
   });
 
-  it("bounds a child waiting for the CLI slot held by its waiting parent by the child deadline", async () => {
+  it("reports host capacity if the turn deadline expires before launch", async () => {
     vi.useFakeTimers();
-    const { context: parent } = await createExecution();
-    const owners = fillLiveSessions(parent);
-    const holder = owners.at(-1);
-    assert(holder);
-    const { context: child } = await createExecution({ timeoutMs: 250 });
-    child.params.spawnedBy = parent.params.sessionKey;
-    child.params.sessionKey = "agent:main:subagent:waiting";
+    const { context: owner } = await createExecution();
+    fillLiveSessions(owner);
+    const { context } = await createExecution({ timeoutMs: 250 });
     const execute = vi.fn(async function* () {
       yield SUCCESS_RESULT;
     });
-    const joined = createDeferred();
-    const waiting = runTurn(
-      parent,
-      async () => {
-        const result = runPlugin(child, execute, { liveSession: true, noOutputTimeoutMs: 100 });
-        joined.resolve();
-        return await result;
-      },
-      { liveSession: true, useResume: true },
-    );
-    await joined.promise;
+    const waiting = runPlugin(context, execute, { liveSession: true, noOutputTimeoutMs: 100 });
+    const refused = expect(waiting).rejects.toMatchObject({
+      code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+    });
     await vi.advanceTimersByTimeAsync(250);
-    await expect(waiting).resolves.toMatchObject({ reason: "overall-timeout" });
-    expect(holder.close).not.toHaveBeenCalled();
-    holder.handle.close("idle");
-    await vi.advanceTimersByTimeAsync(0);
+    await refused;
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("unblocks all 16 parents waiting without deadlines but keeps a user queued", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers();
+    const parents: PreparedCliRunContext[] = [];
+    const children: PreparedCliRunContext[] = [];
+    for (let index = 0; index < 16; index++) {
+      const { context: parent } = await createExecution({ timeoutMs: 0 });
+      parent.params.sessionKey = `agent:main:parent-${index}`;
+      registerOwnerSession(parent, `holder-${index}`, false);
+      parents.push(parent);
+      const { context: child } = await createExecution({ timeoutMs: 0 });
+      child.params.sessionKey = `agent:main:child-${index}`;
+      child.params.trigger = "user";
+      switch (index % 4) {
+        case 0:
+          child.params.lane = "subagent";
+          break;
+        case 1:
+          child.params.inputProvenance = { kind: "external_user", sourceTool: "sessions_send" };
+          break;
+        case 2:
+          child.params.inputProvenance = {
+            kind: "inter_session",
+            sourceTool: "sessions_send",
+            sourceSessionKey: parent.params.sessionKey,
+          };
+          break;
+        default:
+          child.params.spawnedBy = parent.params.sessionKey;
+      }
+      children.push(child);
+    }
+    const execute = vi.fn(async function* () {
+      yield SUCCESS_RESULT;
+    });
+    const settled = vi.fn();
+    const joins = parents.map((parent, index) =>
+      runTurn(
+        parent,
+        async () => {
+          const child = children[index];
+          assert(child);
+          const result = await runPlugin(child, execute, { liveSession: true }).catch(
+            (error: unknown) => error,
+          );
+          settled(result);
+          return result;
+        },
+        { liveSession: true, useResume: true, noOutputTimeoutMs: 0 },
+      ),
+    );
+    const { context: user } = await createExecution({ timeoutMs: 0 });
+    user.params.trigger = "user";
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: Date.now(),
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: () => "settled",
+      expireCleanup: () => "settled",
+    });
+    onTestFinished(() => watchdog.close());
+    user.params.diagnosticOwner = createDiagnosticEmbeddedRunOwner({
+      ...user.params,
+      watchdogAttempt: watchdog.attachAttempt({ assertCurrent() {} }),
+    });
+    const userStarted = vi.fn(() => watchdog.decide().action);
+    const interactive = runTurn(user, userStarted, { liveSession: true });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledTimes(16);
+    const refusal = {
+      code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+      reason: "overloaded",
+      status: undefined,
+    };
+    for (const result of await Promise.all(joins)) {
+      expect(result).toMatchObject(refusal);
+    }
+    const [retry] = children;
+    assert(retry);
+    await expect(runPlugin(retry, execute, { liveSession: true })).rejects.toMatchObject(refusal);
+    await vi.advanceTimersByTimeAsync(7 * 60_000);
+    expect(watchdog.decide().action).toBe("observe");
+    expect(userStarted).not.toHaveBeenCalled();
+    for (const parent of parents) await closeCliLiveSession(parent, "restart");
+    await expect(interactive).resolves.toBe("observe");
+    expect(userStarted).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
   });
 

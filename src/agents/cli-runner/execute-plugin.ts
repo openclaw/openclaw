@@ -20,6 +20,7 @@ import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyBackendTurnStatus } from "../../sessions/session-controller.turn-status.types.js";
+import type { SessionWatchdogWait } from "../../sessions/session-controller.watchdog.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
@@ -33,6 +34,7 @@ import { compileStructuredInputQuestions } from "../harness/structured-input.js"
 import {
   restartCliLiveSession,
   createCliLiveSessionCapability,
+  createSessionLimitError,
   finishCliLiveSessionTurn,
   prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
@@ -361,22 +363,25 @@ export async function executePluginOwnedProcess(params: {
   };
   let watchdog: ReturnType<typeof createCliPluginWatchdog> | undefined;
 
+  let slotWait: SessionWatchdogWait | undefined;
   let waitingForSlot = false;
   const onSlotWait = (waiting: boolean) => {
     waitingForSlot = waiting;
     if (waiting) {
+      slotWait = run.diagnosticOwner?.watchdogAttempt?.beginWait({
+        kind: "runtime_owned",
+        releaseStartsSemanticWindow: true,
+        isCurrent: () => waitingForSlot && !signal.aborted,
+      });
       watchdog?.reset();
     } else {
+      slotWait?.close();
+      slotWait = undefined;
       watchdog?.noteOutput();
     }
     const runContext = getAgentRunContext(run.runId);
     if (!runContext || run.executionMode === "side-question") {
       return;
-    }
-    if (waiting) {
-      runContext.localModelWait = { requestId: run.runId };
-    } else if (runContext.localModelWait?.requestId === run.runId) {
-      delete runContext.localModelWait;
     }
     emitAgentEventForRunContext(
       {
@@ -622,6 +627,9 @@ export async function executePluginOwnedProcess(params: {
       }
       termination.reason = "manual-cancel";
     }
+    if (termination.reason === "overall-timeout" && waitingForSlot) {
+      throw createSessionLimitError(params.context);
+    }
     if (termination.reason === "exit" && terminalResult !== "error") {
       if (
         params.liveSession?.requiredGeneration &&
@@ -643,6 +651,7 @@ export async function executePluginOwnedProcess(params: {
       throw error;
     }
   } finally {
+    slotWait?.close();
     turnStatus = undefined;
     params.mcpCapture?.registerTurnInterrupt?.(undefined);
     watchdog?.dispose();
