@@ -75,6 +75,8 @@ beforeEach(async () => {
     "SSH_CLIENT",
     "SSH_CONNECTION",
     "SSH_TTY",
+    "REMOTE_CONTAINERS",
+    "CODESPACES",
   ]) {
     vi.stubEnv(key, "");
   }
@@ -202,6 +204,19 @@ describe("browser support and launch", () => {
         throw new Error("wslpath: unexpected path");
       });
     });
+
+    it.each(["SSH_CONNECTION", "REMOTE_CONTAINERS", "CODESPACES"])(
+      "does not open a browser on the Windows host from a remote WSL session (%s)",
+      async (key) => {
+        vi.stubEnv(key, "1");
+        vi.stubEnv("DISPLAY", "localhost:10.0");
+
+        await expect(detectSupport()).resolves.toEqual({ ok: false });
+        await expect(openUrl(url)).resolves.toBe(false);
+        await expect(openLocalFile(handoffFile)).resolves.toBe(false);
+        expect(launch).not.toHaveBeenCalled();
+      },
+    );
 
     it("opens URLs in the Windows browser through WSL interop", async () => {
       await expect(detectSupport()).resolves.toEqual({ ok: true });

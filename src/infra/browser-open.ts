@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
 import { detectBinary } from "./detect-binary.js";
+import { isRemoteEnvironment } from "./remote-env.js";
 import { getWindowsSystem32ExePath } from "./windows-install-roots.js";
 import { convertWslPath, isWSL } from "./wsl.js";
 
@@ -59,7 +60,7 @@ async function resolveBrowserOpenCommand(): Promise<BrowserOpenCommand | null> {
     return { argv: ["xdg-open"] };
   }
   // Last, because the mounted executable is present even when WSL interop is disabled.
-  return wsl ? await resolveWslWindowsOpener() : null;
+  return wsl && !isRemoteEnvironment({ wsl }) ? await resolveWslWindowsOpener() : null;
 }
 
 export async function detectBrowserOpenSupport(): Promise<{ ok: boolean }> {
