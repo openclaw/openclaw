@@ -8,13 +8,15 @@ extension OpenClawChatStatus {
 extension OpenClawChatViewModel {
     var composerStatus: OpenClawChatStatus? {
         if let current = self.statusStrip.current { return current }
-        guard let notice = self.composerNoticesBySession[self.visibleComposerKey] else { return nil }
-        let id = switch notice {
-        case .restored: OpenClawChatStatus.restoredDraftID
-        case .missingAttachment: "chat-composer-missing-attachment"
+        guard case let .restored(text) = self.composerNoticesBySession[self.visibleComposerKey] else {
+            return nil
         }
         return OpenClawChatStatus(
-            id: id, priority: 0, text: notice.text, tone: .info, systemImage: "arrow.uturn.backward")
+            id: OpenClawChatStatus.restoredDraftID,
+            priority: 0,
+            text: text,
+            tone: .info,
+            systemImage: "arrow.uturn.backward")
     }
 }
 #endif

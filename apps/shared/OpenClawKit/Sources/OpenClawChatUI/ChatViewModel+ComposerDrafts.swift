@@ -448,6 +448,17 @@ extension OpenClawChatViewModel {
         self.composerNoticesBySession[self.visibleComposerKey]?.text
     }
 
+    var inlineComposerNotice: String? {
+        #if os(iOS)
+        guard case let .missingAttachment(text) = self.composerNoticesBySession[self.visibleComposerKey] else {
+            return nil
+        }
+        return text
+        #else
+        return self.composerNotice
+        #endif
+    }
+
     func clearComposerNotice() {
         let key = self.visibleComposerKey
         if self.composerNoticesBySession[key] != nil {

@@ -47,6 +47,7 @@ final class ChatDraftNoticeTests: XCTestCase {
 
         XCTAssertEqual(model.input, "Review the outline")
         XCTAssertEqual(model.composerNotice, "Not sent · Queued for more than 48 hours")
+        XCTAssertNil(model.inlineComposerNotice)
         let status = try XCTUnwrap(model.composerStatus)
         XCTAssertEqual(status.id, OpenClawChatStatus.restoredDraftID)
         XCTAssertEqual(status.text, model.composerNotice)
@@ -84,8 +85,12 @@ final class ChatDraftNoticeTests: XCTestCase {
         await send.value
 
         model.restoreEditorAttachments(nil, incomplete: true)
-        let missingAttachment = try XCTUnwrap(model.composerStatus)
-        XCTAssertNotEqual(missingAttachment.id, OpenClawChatStatus.restoredDraftID)
+        XCTAssertNil(model.composerStatus)
+        model.statusStrip.post(.init(id: "connection", priority: 90, text: "Offline", tone: .error))
+        XCTAssertEqual(model.composerStatus?.id, "connection")
+        XCTAssertEqual(
+            model.inlineComposerNotice,
+            "An attachment could not be loaded. Review the message and reattach the file before sending.")
     }
 
     func testHistoryFailureReplacesDraftIdentityUntilRecovery() async throws {
