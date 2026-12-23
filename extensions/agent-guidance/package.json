@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/agent-guidance",
-  "version": "2026.11.34",
+  "version": "2026.11.35",
   "private": true,
   "description": "Shared instruction files for selected OpenClaw agents",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/github",
-  "version": "2026.11.34",
+  "version": "2026.11.35",
   "private": true,
   "description": "OpenClaw GitHub link reader plugin",
   "type": "module",

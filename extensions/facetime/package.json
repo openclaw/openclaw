@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/facetime",
-  "version": "2026.11.34",
+  "version": "2026.11.35",
   "description": "Experimental FaceTime realtime voice carrier for OpenClaw agents",
   "license": "MIT",
   "author": "OpenClaw contributors",
@@ -67,7 +67,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.11.34"
+    "openclaw": ">=2026.11.35"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -86,11 +86,11 @@
       "allowInvalidConfigRecovery": true
     },
     "compat": {
-      "pluginApi": ">=2026.11.34"
+      "pluginApi": ">=2026.11.35"
     },
     "build": {
       "bundledDist": false,
-      "openclawVersion": "2026.11.34"
+      "openclawVersion": "2026.11.35"
     },
     "release": {
       "publishToClawHub": true,

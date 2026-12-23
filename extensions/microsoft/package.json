@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/microsoft-speech",
-  "version": "2026.11.34",
+  "version": "2026.11.35",
   "private": true,
   "description": "OpenClaw Microsoft speech plugin",
   "type": "module",

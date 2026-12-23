@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/subq",
-  "version": "2026.11.34",
+  "version": "2026.11.35",
   "description": "OpenClaw SubQ Snap decision provider",
   "repository": {
     "type": "git",
@@ -21,11 +21,11 @@
       "minHostVersion": ">=2026.10.3"
     },
     "compat": {
-      "pluginApi": ">=2026.11.34"
+      "pluginApi": ">=2026.11.35"
     },
     "build": {
       "bundledDist": false,
-      "openclawVersion": "2026.11.34"
+      "openclawVersion": "2026.11.35"
     },
     "release": {
       "publishToClawHub": true,

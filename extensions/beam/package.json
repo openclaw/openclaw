@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/beam",
-  "version": "2026.11.34",
+  "version": "2026.11.35",
   "private": true,
   "description": "Read-only coding-session Beam receiver",
   "type": "module",

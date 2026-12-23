@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/advisor",
-  "version": "2026.11.34",
+  "version": "2026.11.35",
   "private": true,
   "description": "OpenClaw periodic agent advisor",
   "type": "module",
