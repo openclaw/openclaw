@@ -76,6 +76,7 @@ function query(part: string) {
 
 it.each([
   [{ status: "error", targetDisposition: "not_accepted" }, "1 sent · 1 failed"],
+  [{ status: "blocked", deniedReason: "plugin-before-tool-call" }, "1 sent · 1 failed"],
   [{ status: "error", error: "The connection closed." }, "1 sent · 1 unconfirmed"],
   [{ status: "error", middlewareError: true }, "1 sent · 1 unconfirmed"],
   [{ status: "error", selfHold: { acceptance: "uncertain" } }, "1 sent · 1 unconfirmed"],
@@ -100,7 +101,7 @@ it.each([
       createAssistantMessage([send("iOS"), send("macOS")]),
       createToolResultMessage("iOS", "sessions_send", '{"status":"ok"}'),
       createToolResultMessage("macOS", "sessions_send", JSON.stringify(receipt), {
-        isError: receipt.status === "error" || receipt.status === "timeout",
+        isError: ["error", "timeout", "blocked"].includes(receipt.status),
       }),
     ];
     const groups = buildChatItems(createProps({ messages })).filter(

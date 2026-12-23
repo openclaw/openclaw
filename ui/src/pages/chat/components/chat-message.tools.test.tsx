@@ -540,6 +540,7 @@ describe("grouped chat rendering", () => {
       "Message partially delivered",
     ],
     ["message", { messageDelivery: { status: "failed" } }, "Message delivery failed"],
+    ["conversations_send", { status: "blocked" }, "Message delivery failed"],
     ["message", { sentBeforeError: true }, "Delivery unconfirmed"],
     ["sessions_send", { status: "forbidden" }, "Couldn’t send message"],
     [

@@ -112,6 +112,7 @@
       "otherRunning": "Using tools",
       "otherSummary": "Used tools",
       "otherPending": "Tool calls",
+      "blockedSummary": "Has blocked activity",
       "commandsOne": "1 command",
       "commandsMany": "{count} commands"
     },

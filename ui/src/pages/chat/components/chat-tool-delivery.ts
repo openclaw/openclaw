@@ -32,6 +32,9 @@ export function readConversationDelivery(card: ToolCard, name: string, outcome: 
   if (name === "conversations_turn" && status === "sent") {
     return "replyUnavailable";
   }
+  if (status === "blocked") {
+    return "failed";
+  }
   if (
     status === "sent" ||
     status === "queued" ||
@@ -113,7 +116,7 @@ export function messageDeliveryState(
   ) {
     return "partial";
   }
-  if (fact?.status === "failed") {
+  if (fact?.status === "failed" || result.status === "blocked") {
     return "failed";
   }
   if (channel === "suppressed" || result.status === "suppressed" || fact?.status === "suppressed") {
@@ -151,7 +154,7 @@ export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) 
     }
     return disposition ? "replyUnavailable" : "unconfirmed";
   }
-  if (result.status === "forbidden") {
+  if (result.status === "forbidden" || result.status === "blocked") {
     return "failed";
   }
   if (
