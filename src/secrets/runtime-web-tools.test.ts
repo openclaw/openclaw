@@ -294,6 +294,7 @@ describe("runtime web tools resolution", () => {
   });
 
   it("loads web-provider contracts through setup inspection when requested", async () => {
+    explicitFetch.mockReturnValueOnce([]);
     const manifestRegistry = {
       plugins: [
         createPluginManifestRecordFixture({
