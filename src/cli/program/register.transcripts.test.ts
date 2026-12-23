@@ -183,6 +183,23 @@ describe("transcripts CLI", () => {
     expect(parsed).toEqual([expect.objectContaining({ sessionId, title })]);
   });
 
+  it("rejects conflicting path selectors before exporting artifacts", async () => {
+    const sessionDir = await writeSession("design-review");
+    await fs.rm(sessionDir, { recursive: true, force: true });
+
+    for (const flags of [
+      ["--metadata", "--transcript"],
+      ["--dir", "--metadata"],
+      ["--transcript", "--dir"],
+      ["--dir", "--transcript", "--metadata", "--json"],
+    ]) {
+      await expect(runCli(["path", "design-review", ...flags])).rejects.toThrow(
+        "Choose at most one of --dir, --metadata, or --transcript",
+      );
+      await expect(fs.stat(sessionDir)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+
   it("materializes metadata, transcript, and directory exports from SQLite", async () => {
     const sessionDir = await writeSession("design-review");
     await fs.rm(sessionDir, { recursive: true, force: true });
