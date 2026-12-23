@@ -674,7 +674,18 @@ it("keeps a retired CLI history index open until its prepared reader is disposed
           () => undefined,
           () => undefined,
         );
-        await enteredLocalRead;
+        const gateOrSettled = await Promise.race([
+          enteredLocalRead.then(() => "entered" as const),
+          pageSettled.then(() => "settled" as const),
+        ]);
+        if (gateOrSettled === "settled") {
+          const page = await pagePromise;
+          throw new Error(
+            `Expected gated local read, page settled first: ${page.messages
+              .map(readChatHistoryMessageId)
+              .join(",")}`,
+          );
+        }
         await fs.appendFile(filePath, `\n${native("newer", "Newer reply", 2000)}`);
         await withCliReader(params, readers, async (fresh) => {
           const freshPage = await fresh.readers.readRecentSessionMessagesWithStatsAsync(scope, {
