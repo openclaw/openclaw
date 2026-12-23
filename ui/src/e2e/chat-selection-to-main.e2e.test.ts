@@ -3,6 +3,10 @@ import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
 import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -572,6 +576,9 @@ suite.define(() => {
       await page.keyboard.press("Escape");
 
       await page.setViewportSize({ width: 820, height: 1090 });
+      await gateway.setOnline(false);
+      await gateway.closeLatest(1001, "mock Gateway restart");
+      await waitForControlUiGatewayReconnecting(page);
       await selectText(source);
       await button(toolbar, "Ask in side chat").waitFor();
       await button(toolbar, "Add to Home agent").click();
@@ -581,6 +588,11 @@ suite.define(() => {
       await active.locator(".chat-selection-annotations__chip").click();
       expect(await composer.inputValue()).toBe("Home draft");
       await active.getByRole("region", { name: "Comments" }).getByText(selectedText).waitFor();
+      await gateway.setOnline(true);
+      await waitForControlUiGatewayReady(page);
+      expect(await composer.inputValue()).toBe("Home draft");
+      expect(await active.locator(".chat-selection-annotations__chip").count()).toBe(1);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       await page.goBack();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work-selection" });
       expect(await composer.inputValue()).toBe(draft);

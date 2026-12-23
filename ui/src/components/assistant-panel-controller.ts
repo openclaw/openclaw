@@ -4,14 +4,9 @@ import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { sessionParticipationBlocked } from "../app/operator-access.ts";
-import { t } from "../i18n/index.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
-import type { ChatSelectionSource } from "../lib/chat/chat-types.ts";
-import { formatUiError, UserFacingError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { MIN_PAGE_WIDTH } from "../lib/right-dock-width.ts";
-import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import {
   prepareSessionNavigationHandoff,
   runSessionNavigationIntent,
@@ -25,7 +20,6 @@ import {
   resolveUiDefaultAgentId,
 } from "../lib/sessions/session-key.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
-import { showToast } from "../lib/toast.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
   CHAT_ROUTE_READY_EVENT,
@@ -499,25 +493,16 @@ export function createAssistantPanel(
     if (!target || !pane?.contains(source) || primaryPane(target.sessionKey)) {
       return undefined;
     }
-    const session = target.row;
-    const access = readSessionMethodAccess(context.gateway.snapshot, {
-      method: "chat.send",
-      sessionScope: true,
-      session,
-    });
-    if (
-      session?.archived ||
-      session?.providerReview ||
-      (session && sessionParticipationBlocked(session)) ||
-      session?.sendDisabledReason ||
-      (!access.allowed && (session || access.cause !== "session-not-owned"))
-    ) {
-      return undefined;
-    }
-    return (selection: ChatSelectionSource) => openHomePage(selection, target);
+    return {
+      context,
+      session: target.row,
+      sourceKey: props.pageSessionKey,
+      pane: () => primaryPane(target.sessionKey),
+      open: (navigate: ApplicationContext["navigate"]) => openHomePage(navigate, target),
+    };
   }
 
-  function openHomePage(selection?: ChatSelectionSource, target = homePage()): void {
+  function openHomePage(navigate?: ApplicationContext["navigate"], target = homePage()): void {
     const context = getContext();
     if (!context || !target) {
       return;
@@ -543,33 +528,7 @@ export function createAssistantPanel(
           return false;
         }
         prepareSessionNavigationHandoff(context.gateway, target.options.pathname, sessionKey);
-        if (selection) {
-          void context
-            .navigateAndWait("chat", target.options)
-            .then(async () => {
-              await context.routeOutlet?.settlePresentation();
-              const pane = primaryPane(sessionKey);
-              await pane?.updateComplete;
-              await pane?.composerRestored;
-              const attached =
-                pane?.composerElement?.disabled === false &&
-                context.gateway.snapshot.client === client &&
-                primaryPane(sessionKey) === pane &&
-                pane.stageSelectionComment?.({
-                  ...selection,
-                  sessionKey: pageSessionKey,
-                  comment: "",
-                });
-              if (!attached) {
-                throw new UserFacingError(t("chat.messages.homeQuoteFailed"));
-              }
-            })
-            .catch((error: unknown) =>
-              showToast({ severity: "error", message: formatUiError(error) }),
-            );
-        } else {
-          (props.onNavigate ?? context.navigate)("chat", target.options);
-        }
+        (navigate ?? props.onNavigate ?? context.navigate)("chat", target.options);
         return true;
       },
     });

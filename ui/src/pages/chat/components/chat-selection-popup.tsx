@@ -1,4 +1,5 @@
 import { lazyModule } from "solid-js";
+import type { AssistantDock } from "../../../app/assistant-dock.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -8,6 +9,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 
 export type ChatSelectionPopupActions = {
   paneId: string;
+  resolveHomePageSelection?: AssistantDock["resolveHomePageSelection"];
   onAddToChat?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
   onAddToHomeAgent?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
   onAskSideChat?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;

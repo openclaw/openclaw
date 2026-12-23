@@ -1,6 +1,7 @@
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
-import type { ChatSelectionAnnotation, ChatSelectionSource } from "../lib/chat/chat-types.ts";
+import type { AssistantPanelOwner } from "../components/assistant-panel-controller.ts";
+import type { ChatSelectionAnnotation } from "../lib/chat/chat-types.ts";
 
 type SessionParams = Parameters<NonNullable<ControlUiHost["dock"]>["openSession"]>[0];
 
@@ -13,9 +14,7 @@ export type AssistantDockOwner = {
   closeSession: (activation?: object) => void;
   readonly openSessionKey: string | null;
   readonly homeOpen?: boolean;
-  resolveHomePageSelection?: (
-    source: Node | null,
-  ) => ((selection: ChatSelectionSource) => void) | undefined;
+  resolveHomePageSelection?: AssistantPanelOwner["resolveHomePageSelection"];
   openHomePage: () => void;
 };
 
