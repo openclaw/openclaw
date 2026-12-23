@@ -88,6 +88,9 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/plugins/plugin-module-generation.bun.test-support.ts!",
   // The deprecated-import test launches this isolated SDK caller by path.
   "src/plugins/plugin-sdk-deprecated-member.test-support.ts!",
+  // The process-clock Bun suite launches both source fixtures as subprocesses.
+  "src/infra/process-clock.bun.test-support.ts!",
+  "src/infra/sqlite-source-fence.bun.test-support.ts!",
   // The existing-store Bun regression launches this source fixture directly by path.
   "src/infra/sqlite-existing-database.bun.test-support.ts!",
   // The prepared-workspace test preloads this helper in its Node child and workers.
