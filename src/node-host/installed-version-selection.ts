@@ -68,8 +68,8 @@ async function selectInstalled(
       if (!command && (await service.hasInstalledDefinition?.({ env }))) {
         throw new Error("The definition of the node service could not be read.");
       }
-      const serviceEnv = mergeGatewayServiceEnv(env, command);
-      if (command && resolveStateDir(serviceEnv) === resolveStateDir(env)) {
+      const serviceState = await find(resolveStateDir(mergeGatewayServiceEnv(env, command)));
+      if (command && serviceState === (await find(resolveStateDir(env)))) {
         const { packageRootReal } = await resolveGatewayServicePackage(command);
         if (!packageRootReal) {
           throw new Error("The package of the node service could not be determined.");
