@@ -286,7 +286,7 @@ for (const [exitTick, expectedReads] of [
 ] as const) {
   void it(`notices a durable exit without a PID at tick ${exitTick} with ${expectedReads} status reads`, async (t) => {
     await scenario(async (state) => {
-      let now = performance.now();
+      let now = Math.floor(performance.now());
       t.mock.method(performance, "now", () => now);
       t.mock.timers.enable({ apis: ["setTimeout"] });
       await initializeDurableProcesses();
