@@ -56,7 +56,22 @@ function mount(search: string, presentation: "immediate" | "deferred" = "immedia
   };
   const press = (target: Element, key: string) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  return { trigger, surface, items, item, open, press, onUpdate, present, current: () => current };
+  const restore = (nextSearch: string) => {
+    current = pluginDiscoverySelectionFromSearch(nextSearch);
+    present();
+  };
+  return {
+    trigger,
+    surface,
+    items,
+    item,
+    open,
+    press,
+    onUpdate,
+    present,
+    restore,
+    current: () => current,
+  };
 }
 
 it("names the trigger with the number of active filters", () => {
@@ -172,6 +187,14 @@ it("moves from the capability search into the list and returns focus on Escape",
 
 it("keeps focus on a deselected link-only capability until the menu closes", async () => {
   const menu = mount("?capabilities=storage");
+  const reopenWithoutStorage = async () => {
+    menu.open();
+    await waitForSolid(() => {
+      expect(menu.trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(menu.items()[0]?.label).toBe("Text to speech");
+      expect(menu.items().some((item) => item.label === "storage")).toBe(false);
+    });
+  };
   expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins, 1 active");
   menu.open();
   await waitForSolid(() => expect(menu.items()[0]).toEqual({ label: "storage", checked: "true" }));
@@ -186,7 +209,17 @@ it("keeps focus on a deselected link-only capability until the menu closes", asy
   await waitForSolid(() => expect(document.activeElement).toBe(menu.item("Text to speech")));
   menu.press(document.activeElement!, "Escape");
   await waitForSolid(() => expect(document.activeElement).toBe(menu.trigger));
-  menu.open();
-  await waitForSolid(() => expect(menu.items()[0]?.label).toBe("Text to speech"));
-  expect(menu.items().some((item) => item.label === "storage")).toBe(false);
+  await reopenWithoutStorage();
+
+  menu.restore("?capabilities=storage");
+  await waitForSolid(() => expect(menu.item("storage")?.getAttribute("aria-checked")).toBe("true"));
+  const restored = menu.item("storage");
+  restored.focus();
+  menu.press(restored, "Enter");
+  await waitForSolid(() => expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins"));
+  expect(document.activeElement).toBe(restored);
+  expect(restored.getAttribute("aria-checked")).toBe("false");
+  menu.press(restored, "Escape");
+  await waitForSolid(() => expect(document.activeElement).toBe(menu.trigger));
+  await reopenWithoutStorage();
 });

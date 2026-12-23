@@ -39,6 +39,13 @@ export function PluginCatalogFilterMenu(props: {
   const [query, setQuery] = createSignal("");
   const [pinnedAtOpen, setPinnedAtOpen] = createSignal<readonly string[]>([]);
   const selected = createMemo(() => parsePluginCapabilities(props.selection.capabilities));
+  const displayed = createMemo<{ pinned: readonly string[]; slugs: readonly string[] }>(
+    (previous) => {
+      const pinned = pinnedAtOpen();
+      const retained = previous?.pinned === pinned ? previous.slugs : pinned;
+      return { pinned, slugs: [...new Set([...retained, ...selected()])] };
+    },
+  );
   const count = createMemo(() => pluginDiscoveryFilterCount(props.selection));
   const label = () =>
     count() > 0
@@ -48,8 +55,8 @@ export function PluginCatalogFilterMenu(props: {
     const known = PLUGIN_CAPABILITY_FAMILIES.flatMap(({ family, path, slug }) =>
       slug ? [{ slug, path, label: t(`pluginsPage.capabilityFamilies.${family}.name`) }] : [],
     );
-    const unlisted = [...new Set([...pinnedAtOpen(), ...selected()])]
-      .filter((slug) => !known.some((option) => option.slug === slug))
+    const unlisted = displayed()
+      .slugs.filter((slug) => !known.some((option) => option.slug === slug))
       .map((slug) => ({ slug, path: undefined, label: slug }));
     return [...known, ...unlisted];
   });
@@ -174,7 +181,7 @@ export function PluginCatalogFilterMenu(props: {
       items={items()}
       onBeforeShow={() => {
         setQuery("");
-        setPinnedAtOpen(selected());
+        setPinnedAtOpen([...selected()]);
       }}
       onSelect={(item) => {
         if (item.id === OFFICIAL_ITEM_ID) {
