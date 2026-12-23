@@ -65,4 +65,43 @@ struct ChatToolSheetStepTests {
         #expect(working.duration(now: Date(timeIntervalSince1970: 31)) == "30s")
         #expect(working.isLive && !working.isFailure)
     }
+
+    @Test(arguments: [
+        ("denied", "Denied"),
+        ("timed_out", "Review · Timed out"),
+        ("aborted", "Review · Stopped"),
+        ("in_progress", "Reviewing"),
+        ("approved", "Exit 2"),
+    ])
+    func `a command held by its review names the review, not a failed run`(review: String, status: String) {
+        let item = ChatToolActivityItem(
+            id: "exec",
+            name: "exec",
+            arguments: Self.json(["command": "git push"]),
+            details: AnyCodable([
+                "exitCode": AnyCodable(2),
+                "approvalReviews": AnyCodable([
+                    Self.json(["id": "review", "label": "Guardian", "status": review]),
+                ]),
+            ]),
+            resultText: nil,
+            state: .failed,
+            liveDiffStat: nil)
+        #expect(Self.step(item).status == status)
+    }
+
+    @Test func `a file step keeps the path its title leaves out`() {
+        let item = ChatToolActivityItem(
+            id: "read",
+            name: "read",
+            arguments: Self.json(["path": "Sources/Chat/ChatTheme.swift"]),
+            details: Self.json(["durationMs": 1200]),
+            resultText: "import SwiftUI",
+            state: .finished,
+            liveDiffStat: nil)
+        let step = Self.step(item)
+        #expect(step.status == "Done")
+        #expect(step.subtitle?.contains("Sources/Chat/ChatTheme.swift") == true)
+        #expect(Self.step(Self.launch).subtitle == nil)
+    }
 }
