@@ -1,4 +1,4 @@
-import { isValidProfileName, normalizeProfileName } from "./profile-utils.js";
+import { isValidProfileName, normalizeProfileName } from "./profile-name.js";
 
 const CLI_PREFIX_RE = /^(?:(?:pnpm|npm|bunx|npx)\s+)?openclaw(?=\s|$)/;
 const CONTAINER_FLAG_RE = /(?:^|\s)--container(?:\s|=|$)/;
