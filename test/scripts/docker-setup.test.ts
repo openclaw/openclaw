@@ -35,6 +35,12 @@ if [[ "\${1:-}" == "compose" && -n "$fail_match" && "$*" == *"$fail_match"* ]]; 
   echo "$1-fail $*" >>"$log"
   exit 1
 fi
+if [[ "\${DOCKER_STUB_FAIL_RESTART:-}" == "1" && "$*" == *" up -d"* ]] &&
+  grep -q "docker-healthcheck.js" "$log"; then
+  echo "compose-restart-fail $*" >>"$log"
+  echo "gateway restart failed" >&2
+  exit 42
+fi
 if [[ "\${1:-}" == "image" && "\${2:-}" == "inspect" ]]; then
   format=""
   image="\${3:-}"
@@ -233,6 +239,15 @@ describe("scripts/docker/setup.sh", () => {
   const dockerImage = (image: string) => ({ docker: { image } });
   const browserSettings = (image: string) => ({ browser: { enabled: true, image } });
   const sandboxEntry = (value: object) => ({ sandbox: value });
+
+  async function failGatewayHealth() {
+    const clockPath = path("health-clock.sh");
+    await writeFile(clockPath, "sleep() { SECONDS=$((SECONDS + 180)); }\n");
+    return {
+      BASH_ENV: clockPath,
+      DOCKER_STUB_FAIL_MATCH: " exec -T openclaw-gateway node dist/docker-healthcheck.js",
+    };
+  }
 
   async function runLoggedSetup(
     overrides: Record<string, string | undefined> = {},
@@ -703,14 +718,7 @@ describe("scripts/docker/setup.sh", () => {
   });
 
   it.each(["healthy", "unhealthy"])("continues setup after a %s health wait", async (health) => {
-    const overrides: Record<string, string> = {};
-    if (health === "unhealthy") {
-      const clockPath = path("health-clock.sh");
-      await writeFile(clockPath, "sleep() { SECONDS=$((SECONDS + 180)); }\n");
-      overrides.BASH_ENV = clockPath;
-      overrides.DOCKER_STUB_FAIL_MATCH =
-        " exec -T openclaw-gateway node dist/docker-healthcheck.js";
-    }
+    const overrides = health === "unhealthy" ? await failGatewayHealth() : {};
     const { result, lines } = await runLoggedSetup(overrides);
     expect(result.status).toBe(0);
     const gatewayStart = lines.findIndex(isGatewayStartLine);
@@ -726,6 +734,7 @@ describe("scripts/docker/setup.sh", () => {
     const composeHint = `docker compose -f ${path("docker-compose.yml")}`;
     expect(result.stdout).toContain(
       [
+        "Access from tailnet devices via the host's tailnet IP.",
         `Config: ${path("config")}`,
         `Workspace: ${path("openclaw")}`,
         "Token: stored in Docker environment/config (not printed).",
@@ -744,6 +753,21 @@ describe("scripts/docker/setup.sh", () => {
       expect(result.stdout).toContain("Gateway running with host port mapping.");
       expect(result.stderr).not.toContain("Gateway did not report healthy");
     }
+  });
+
+  it("reports failed health before a later sandbox restart fails", async () => {
+    const { result } = await runSandbox({
+      ...(await failGatewayHealth()),
+      DOCKER_STUB_FAIL_RESTART: "1",
+    });
+
+    expect(result.status).toBe(42);
+    expect(result.stderr.match(/WARNING: Gateway did not report healthy/gu)).toHaveLength(1);
+    const warning = result.stderr.indexOf("WARNING: Gateway did not report healthy");
+    const logs = result.stderr.indexOf("logs openclaw-gateway");
+    const restartFailure = result.stderr.indexOf("gateway restart failed");
+    expect(logs).toBeGreaterThan(warning);
+    expect(restartFailure).toBeGreaterThan(logs);
   });
 
   it("does not pass setup stdin to the Gateway health probe", async () => {

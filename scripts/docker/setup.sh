@@ -228,18 +228,20 @@ run_gateway_up() {
 wait_for_gateway_health() {
 
 
-  GATEWAY_HEALTH_WARNING=""
+  GATEWAY_HEALTHY=false
   local timeout_seconds=180
   local deadline=$((SECONDS + timeout_seconds))
   echo "Waiting for gateway health..."
   until openclaw_host_timeout_cmd 15s docker compose "${COMPOSE_ARGS[@]}" \
     exec -T openclaw-gateway node dist/docker-healthcheck.js </dev/null >/dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
-      GATEWAY_HEALTH_WARNING="WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail."
+      echo "WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail." >&2
+      echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2
       return 0
     fi
     sleep 1
   done
+  GATEWAY_HEALTHY=true
 }
 
 resolve_offline_sandbox_images() {
@@ -982,13 +984,10 @@ elif [[ -z "$PRESERVE_SANDBOX" ]]; then
 fi
 
 echo ""
-if [[ -n "$GATEWAY_HEALTH_WARNING" ]]; then
-  echo "$GATEWAY_HEALTH_WARNING" >&2
-  echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2
-else
+if [[ "$GATEWAY_HEALTHY" == true ]]; then
   echo "Gateway running with host port mapping."
-  echo "Access from tailnet devices via the host's tailnet IP."
 fi
+echo "Access from tailnet devices via the host's tailnet IP."
 echo "Config: $OPENCLAW_CONFIG_DIR"
 echo "Workspace: $OPENCLAW_WORKSPACE_DIR"
 echo "Token: stored in Docker environment/config (not printed)."
