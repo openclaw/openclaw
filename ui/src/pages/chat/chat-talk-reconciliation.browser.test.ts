@@ -74,6 +74,56 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   );
 });
 
+it("keeps a run's working status in its own row after the last caption is saved", async () => {
+  await page.viewport(1440, 900);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:900px;width:100%";
+  document.body.append(fixture);
+  const props = createChatProps({
+    transcript: createChatTranscript(() => "talk-working", {
+      canFollowEnd: () => true,
+    }),
+    paneId: "talk-working",
+    assistantName: "Assistant",
+    realtimeTalkActive: true,
+    runId: "consult-run",
+    runActive: true,
+    stream: null,
+    streamStartedAt: 3,
+    messages: [
+      {
+        role: "user",
+        content: "Fetch the news.",
+        __openclaw: { id: "voice:call:1" },
+      },
+      {
+        role: "assistant",
+        content: "Sure, one moment.",
+        __openclaw: { id: "voice:call:2" },
+      },
+    ],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-1",
+        role: "user",
+        text: "Fetch the news.",
+        isStreaming: false,
+        transcriptId: "voice:call:1",
+      },
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Sure, one moment.",
+        isStreaming: false,
+        transcriptId: "voice:call:2",
+      },
+    ],
+  });
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
+  expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(2);
+});
+
 it("keeps a saved voice turn above the live captions that followed it", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();
