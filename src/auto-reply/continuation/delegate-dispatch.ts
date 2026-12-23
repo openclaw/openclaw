@@ -69,6 +69,10 @@ import {
   spawnResultNeverDispatched,
 } from "./delegate-store.js";
 import { formatDelegateTaskForSystemEvent } from "./delegate-system-event.js";
+import {
+  matchesRequesterOccurrence,
+  resolveClaimedRequesterOccurrence,
+} from "./requester-occurrence.js";
 import { checkContinuationBudget, type ChainState } from "./scheduler.js";
 import { releaseHeldDelegateClaimPayload } from "./session-reset.js";
 import { bindContinuationOwner } from "./system-event-ownership.js";
@@ -76,10 +80,6 @@ import { hasCrossSessionDelegateTargeting } from "./targeting-pure.js";
 import type { PendingContinuationDelegate } from "./types.js";
 
 export { resetDelegateDispatchHedgesForTests } from "./delegate-dispatch-hedge.js";
-import {
-  matchesRequesterOccurrence,
-  resolveClaimedRequesterOccurrence,
-} from "./requester-occurrence.js";
 
 const log = createSubsystemLogger("continuation/delegate-dispatch");
 

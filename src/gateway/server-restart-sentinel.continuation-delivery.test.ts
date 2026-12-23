@@ -515,14 +515,13 @@ describe("restart recovery of queued continuation deliveries", () => {
       task: "ownerless delegate task",
       expectedRequesterOccurrence: expected,
     });
-    const entry = JSON.parse(
-      JSON.stringify({
-        ...payload,
-        id: "ownerless-record-notice",
-        enqueuedAt: Date.now(),
-        retryCount: 0,
-      }),
-    );
+    const storedEntry = JSON.stringify({
+      ...payload,
+      id: "ownerless-record-notice",
+      enqueuedAt: Date.now(),
+      retryCount: 0,
+    });
+    const entry = JSON.parse(storedEntry);
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
       agentId: "main",
