@@ -142,20 +142,31 @@ export function createDeviceEnrollment(inputs: {
         return { ok: false, refused: "no_matching_request" };
       }
       const relay = inputs.relay;
-      const readProof = () =>
-        relay.readProof(
-          entry.request.clawId,
-          holder,
-          entry.id,
-          signal ?? AbortSignal.timeout(10000),
-          operationId,
-        );
       const approvalExpiresAtMs = Date.now() + APPROVAL_WAIT_MS;
       const assertApproval = () => {
         if (Date.now() >= approvalExpiresAtMs) {
           throw new MembershipApprovalExpired();
         }
         assertCurrent();
+      };
+      const readProof = async () => {
+        const deadline = AbortSignal.timeout(Math.max(1, approvalExpiresAtMs - Date.now()));
+        try {
+          return await relay.readProof(
+            entry.request.clawId,
+            holder,
+            entry.id,
+            AbortSignal.any([signal ?? AbortSignal.timeout(10000), deadline]),
+            operationId,
+          );
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (deadline.aborted) {
+            throw new MembershipApprovalExpired();
+          }
+          assertApproval();
+          throw error;
+        }
       };
       entry.completing = true;
       try {
@@ -185,7 +196,10 @@ export function createDeviceEnrollment(inputs: {
         return entry.result ? { ok: true } : { ok: false, refused: "not_committed" };
       } catch (error) {
         if (error instanceof MembershipApprovalExpired) {
-          return { ok: false, refused: "approval_expired" };
+          return {
+            ok: false,
+            refused: current(entry) ? "approval_expired" : "device_not_confirmed",
+          };
         }
         throw error;
       } finally {

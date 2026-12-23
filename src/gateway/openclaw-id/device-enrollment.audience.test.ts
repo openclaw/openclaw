@@ -266,6 +266,59 @@ it.each(["while waiting", "during the last check", "before the write", "with its
   },
 );
 
+it.each(["fails", "hangs"])(
+  "asks for approval again when the last check %s past the approval deadline",
+  async (mode) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = fixture();
+    const api = f.open();
+    await api.serve(signal);
+    const waiting = api.pending()!;
+    const start = Date.now();
+    f.claim.mockImplementationOnce(async () => {
+      vi.setSystemTime(start + 2 * 60_000 - 20);
+      return null;
+    });
+    f.claim.mockImplementationOnce(async (_claw, _holder, _id, read) => {
+      if (mode === "hangs") {
+        await new Promise<void>((resolve) => {
+          read.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      vi.setSystemTime(start + 2 * 60_000);
+      throw new Error("Relay read failed");
+    });
+    expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({
+      ok: false,
+      refused: "approval_expired",
+    });
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(api.pending()).toEqual(waiting);
+    expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+  },
+);
+
+it("keeps relay failures distinct and reports a request that ended with its approval", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  f.claim.mockRejectedValueOnce(new Error("Relay read failed"));
+  await expect(api.approve(waiting.operationId, waiting.code, guard)).rejects.toThrow(
+    "Relay read failed",
+  );
+  f.claim.mockImplementationOnce(async () => {
+    vi.setSystemTime(waiting.expiresAtMs);
+    throw new Error("Relay read failed");
+  });
+  expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({
+    ok: false,
+    refused: "device_not_confirmed",
+  });
+  expect(f.complete).not.toHaveBeenCalled();
+});
+
 it("claims only an exact approval and retains the read-only kit path", async () => {
   const requests: Request[] = [];
   const relay = createCeremonyRelay("https://discovery.test", async (url, options) => {
