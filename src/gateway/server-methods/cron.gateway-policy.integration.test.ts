@@ -1413,6 +1413,40 @@ async function withSharedOwner(
   );
 }
 
+it("keeps persisted app authority when another administrator pauses a job", async () => {
+  await withSharedOwner(async ({ cron, rpc, tokenAdmin, source, readJobs }) => {
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "fixture-runtime",
+      namespace: "fixture-calendar",
+      payload: { account: "original-account", apps: [{ id: "calendar" }] },
+    };
+    const { id } = await cron.add(
+      { ...jobInput, enabled: true },
+      {
+        ...ownedBy("gateway-owner", source),
+        captureRuntimeAuthority: () => runtimeAuthority,
+      },
+    );
+    cron.stop();
+    await cron.start();
+    const before = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "stored job",
+    );
+    expect(Object.getPrototypeOf(before.runtimeAuthority?.payload)).toBeNull();
+    await rpc(tokenAdmin, { id, patch: { enabled: false } });
+    const saved = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "paused job",
+    );
+    expect(saved.enabled).toBe(false);
+    expect(saved.runtimeAuthority).toEqual(before.runtimeAuthority);
+    expect(saved.runtimeAuthorityRecoveryRequired).toBeUndefined();
+    expect(saved.operatorSource).toEqual(before.operatorSource);
+  });
+});
+
 it.each([
   ["command", "command", commandJob.delivery],
   ["on-exit", "agentTurn", jobInput.delivery],

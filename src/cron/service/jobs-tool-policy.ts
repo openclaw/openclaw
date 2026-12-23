@@ -209,6 +209,21 @@ export function cronJobNameEntersPrompt(job: Pick<CronStoredJob, "payload">) {
   );
 }
 
+function runtimeAuthoritiesEqual(
+  previous: CronRuntimeAuthority | undefined,
+  next: CronRuntimeAuthority | undefined,
+) {
+  if (previous === next) {
+    return true;
+  }
+  if (!previous || !next) {
+    return false;
+  }
+  const a = cloneCronRuntimeAuthority(previous);
+  const b = cloneCronRuntimeAuthority(next);
+  return a !== undefined && b !== undefined && isDeepStrictEqual(a, b);
+}
+
 export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronStoredJob) {
   const scriptExecutionChanged =
     resolveCronScriptCopyEditRevision(previous, next) !==
@@ -220,7 +235,7 @@ export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronS
     executionChanged:
       (cronJobNameEntersPrompt(next) && next.name !== previous.name) ||
       scriptExecutionChanged ||
-      !isDeepStrictEqual(previous.runtimeAuthority, next.runtimeAuthority) ||
+      !runtimeAuthoritiesEqual(previous.runtimeAuthority, next.runtimeAuthority) ||
       previous.runtimeAuthorityRecoveryRequired !== next.runtimeAuthorityRecoveryRequired,
   };
 }
