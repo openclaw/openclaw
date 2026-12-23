@@ -5,7 +5,7 @@ import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { resolveCronReplacementRevision } from "../config-revision.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
@@ -79,8 +79,13 @@ export function cronJobMessageActionAuthorityInputsEqual(
 }
 
 export function resolveCronJobRunRevision(job: CronStoredJob): string {
-  const { operatorSource: _operatorSource, ...definition } = job;
-  return resolveCronReplacementRevision(definition);
+  const {
+    operatorSource: _operatorSource,
+    description: _description,
+    displayName: _displayName,
+    ...definition
+  } = job;
+  return resolveCronJobConfigRevision(definition);
 }
 
 export function resolveCronRequesterExecutionRevision(job: CronStoredJob): string {

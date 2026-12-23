@@ -73,7 +73,7 @@ async function takeRunSlot(
   const ended = () =>
     signal.aborted || (state.lifecycleGeneration !== pending.generation && !state.handedOver);
   let parkProvider = wait.parkProvider;
-  const expectedRevision = wait.replacement ? resolveCronReplacementRevision(run.job) : undefined;
+  let expectedRevision: string | undefined;
   const reconcile = async (parkForReplacement: boolean) => {
     const { job, runSlot, stale } = await runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({
@@ -89,6 +89,9 @@ async function takeRunSlot(
       }),
     );
     parkProvider = undefined;
+    if (job && parkForReplacement) {
+      expectedRevision = resolveCronReplacementRevision(job);
+    }
     if (job && (runSlot || parkForReplacement)) {
       wait.onGranted(runSlot && job.state.extraRunSlotReceiptId === run.runReceipt.receiptId);
     }

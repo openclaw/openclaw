@@ -376,12 +376,16 @@ function drainCronQueueInDatabase(
       error: row.error_text ?? "cron: queued request was cancelled",
     }));
   const receipts = rows.filter((row) => row.status === "running").map(receiptFromRow);
+  const waitingAgents = new Set<string>();
   const queued = receipts
-    .filter(
-      (receipt) =>
-        jobs.get(receipt.jobId)?.state.queuedAtMs === receipt.startedAtMs ||
-        waitsForCronRunSlot(jobs.get(receipt.jobId), receipt.receiptId),
-    )
+    .filter((receipt) => {
+      const job = jobs.get(receipt.jobId);
+      if (waitsForCronRunSlot(job, receipt.receiptId)) {
+        waitingAgents.add(receipt.agentId);
+        return true;
+      }
+      return job?.state.queuedAtMs === receipt.startedAtMs;
+    })
     .toSorted((left, right) => {
       const leftSlot = parseCronScheduledRunId(left.receiptId)?.scheduledSlotMs ?? left.startedAtMs;
       const rightSlot =
@@ -483,6 +487,7 @@ function drainCronQueueInDatabase(
     const withoutRunSlot = checksCondition && startsWithoutRunSlot(job, receipt.receiptId);
     if (
       (input.schedulingPaused && context.mode === "scheduled") ||
+      (context.mode === "on-exit" && job.idleOnly && waitingAgents.has(agentId)) ||
       (checksCondition && checkingCount >= MAX_CONCURRENT_CONDITION_CHECKS) ||
       (!withoutRunSlot && !hasRunSlot())
     ) {

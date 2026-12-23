@@ -379,6 +379,8 @@ it("checks conditions while every run slot is busy and runs a fired payload when
 it.each([
   ["description", { description: "new label" }, 1],
   ["no-op", { enabled: true }, 1],
+  ["alert threshold", { failureAlert: { after: 2 } }, 1],
+  ["before parking", { payload: { kind: "agentTurn", message: "different" } }, 1],
   ["changed work", { payload: { kind: "agentTurn", message: "different" } }, 0],
   ["disabled", { enabled: false }, 0],
   ["removed", undefined, 0],
@@ -387,6 +389,7 @@ it.each([
   const session = new AbortController();
   const nowMs = Date.now();
   const job = dueJob("once", nowMs);
+  job.failureAlert = { after: 1 };
   const store = await seedJobs([job]);
   const replacement = createDeferred();
   const execute = vi.fn();
@@ -394,6 +397,9 @@ it.each([
     storePath: store.storePath,
     nowMs: () => nowMs,
     runIsolatedAgentJob: async ({ waitForReplacement }) => {
+      if (action === "before parking") {
+        await update(state, job.id, patch);
+      }
       await waitForReplacement?.(replacement.promise, session.signal);
       execute();
       return { status: "ok" };
@@ -408,10 +414,10 @@ it.each([
     );
     if (action === "reset") {
       session.abort(new Error("Session reset"));
-    } else if (patch) {
-      await update(state, job.id, patch);
-    } else {
+    } else if (action === "removed") {
       await remove(state, job.id);
+    } else if (action !== "before parking") {
+      await update(state, job.id, patch);
     }
   } finally {
     replacement.resolve();
