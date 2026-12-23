@@ -366,7 +366,7 @@ Some targets behave differently:
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
 | `status: "no_reply"` | The turn ended without text, or the target already answered directly.                                              |
 | `replyTruncated`     | The full reply was not available. Ask the target for the missing part or a file.                                   |
-| `note`               | Sent, not read yet. Do not resend during that run.                                                                 |
+| `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
 
