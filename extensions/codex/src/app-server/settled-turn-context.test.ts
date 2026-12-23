@@ -219,6 +219,61 @@ it("still rejects a suppressed-prompt turn whose evidence carries a prompt row",
   }
 });
 
+it.each([{ sizes: [65536] }, { sizes: [65537] }, { sizes: [32768, 32768] }])(
+  "keeps current tool output in the finalization context for $sizes bytes",
+  async ({ sizes }) => {
+    const turn = settledTurn();
+    const content = sizes.map((size) => ({ type: "text", text: "x".repeat(size) }));
+    turn[2] = message(
+      { role: "toolResult", toolCallId: "call-2", toolName: "message", content },
+      "turn-2:tool:call-2:result",
+    );
+    const context = await captureContext(turn);
+    expect(context?.data?.at(-1)).toMatchObject({
+      type: "function_call_output",
+      output: content.map((part) => part.text).join("\n"),
+    });
+  },
+);
+
+it.each([0, 1])("counts the error prefix in the current turn byte budget (+%i)", async (extra) => {
+  const turn = settledTurn();
+  const prefix = "[Tool result status: error]\n";
+  const expected = settledItems();
+  expected[2] = { type: "function_call_output", call_id: "call-2", output: prefix };
+  const overhead = expected.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0);
+  const text = "x".repeat(512 * 1024 - overhead + extra);
+  turn[2] = message(
+    {
+      role: "toolResult",
+      toolCallId: "call-2",
+      toolName: "message",
+      isError: true,
+      content: [{ type: "text", text }],
+    },
+    "turn-2:tool:call-2:result",
+  );
+  const context = await captureContext(turn);
+  if (extra) {
+    expect(context).toBeUndefined();
+  } else {
+    expect(context?.data?.at(-1)).toMatchObject({ output: prefix + text });
+  }
+});
+
+it("omits a prior oversized tool pair instead of expanding its field budget", async () => {
+  const turn = settledTurn();
+  const prior = [
+    user("Look up Alice.", "prior:prompt"),
+    call("lookup", "prior:call", "lookup"),
+    result("lookup", "x".repeat(65537), "prior:result", "lookup"),
+  ];
+  const context = await captureContext(turn, [...prior, ...turn]);
+  expect(context?.data?.slice(-3)).toEqual(settledItems());
+  expect(JSON.stringify(context?.data)).not.toContain("lookup");
+  expect(JSON.stringify(context?.data)).toContain("Earlier conversation was omitted");
+});
+
 it.each([
   { budget: "items", overflow: 1 },
   { budget: "bytes", overflow: 0 },
