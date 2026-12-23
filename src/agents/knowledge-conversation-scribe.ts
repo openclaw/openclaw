@@ -34,6 +34,7 @@ export class ConversationScribeWork {
   };
   private more = true;
   private listOffset = 0;
+  private unlisted = new Set<string>();
   explicitPages = false;
   private visibility?: "self" | "tree";
   private unavailable = 0;
@@ -110,7 +111,8 @@ export class ConversationScribeWork {
       if (mode === "self" || mode === "tree") {
         this.visibility = mode;
       }
-      if (this.batch && typeof data.listOffset === "number") {
+      const inventoryPage = this.batch && typeof data.listOffset === "number";
+      if (inventoryPage) {
         if (data.listOffset !== this.listOffset) {
           throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
         }
@@ -118,6 +120,9 @@ export class ConversationScribeWork {
           throw new Error(
             `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
           );
+        }
+        if (data.listOffset === 0) {
+          this.unlisted = new Set(this.listed.keys());
         }
       }
       this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
@@ -147,8 +152,20 @@ export class ConversationScribeWork {
           ) {
             this.created.set(row.key, row.createdAt);
           }
+          this.unlisted.delete(row.key);
           this.listed.set(row.key, activity);
         }
+      }
+      if (inventoryPage && data.hasMore === false && this.unlisted.size) {
+        this.invalidatePlan();
+        for (const key of this.unlisted) {
+          this.listed.delete(key);
+          this.created.delete(key);
+          if (this.windows.get(key)?.state !== "published") {
+            this.windows.delete(key);
+          }
+        }
+        this.unlisted.clear();
       }
     } else if (
       name === "knowledge_plan_conversations" &&
@@ -225,21 +242,25 @@ export class ConversationScribeWork {
         return;
       }
       const window = typeof data.sessionKey === "string" && this.windows.get(data.sessionKey);
-      if (
-        !window ||
-        !outstanding(window) ||
-        error ||
-        data.view !== undefined ||
-        !Array.isArray(data.messages) ||
-        data.windowReset === true
-      ) {
+      if (!window || data.view !== undefined) {
         return;
       }
-      if (data.offset === 0) {
+      const reset = data.windowReset === true;
+      if (reset && window.state === "incomplete") {
+        window.state = "pending";
+        window.exhausted = false;
+      }
+      if (!outstanding(window) || (!reset && error)) {
+        return;
+      }
+      if (reset || data.offset === 0) {
         window.complete = false;
         window.through = undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
+      }
+      if (reset || !Array.isArray(data.messages)) {
+        return;
       }
       if (data.offset !== (window.nextOffset ?? 0)) {
         return;

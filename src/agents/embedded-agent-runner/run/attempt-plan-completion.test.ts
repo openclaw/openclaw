@@ -499,6 +499,11 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
   page(1, false);
   expect(work.publicationWindow(key, 1000)).toBe(1046);
+  observe("sessions_history", { sessionKey: key, offset: 0, windowReset: true, messages: [] });
+  expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+  expect(work.check()).toContain("offset 0");
+  page(0, false);
+  expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
 it("skips a complete empty source and still checkpoints the readable source", () => {
@@ -571,6 +576,11 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   });
   expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
   expect(work.check()).toContain(readable);
+  const listing = { fullInventory: true, archived: false, sessions: [] };
+  observe("sessions_list", { ...listing, listOffset: 0, hasMore: true, nextOffset: 200 });
+  expect(work.check()).toContain("offset 200");
+  observe("sessions_list", { ...listing, listOffset: 200, hasMore: false });
+  expect(work.inventory()).toMatchObject({ outstanding: [], sources: [] });
 });
 
 it("does not skip a terminal empty page after readable messages", () => {
