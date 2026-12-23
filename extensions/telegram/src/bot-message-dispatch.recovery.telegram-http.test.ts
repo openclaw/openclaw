@@ -775,6 +775,41 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect((await uploadTexts()).map((text) => text.trim()).join("")).toBe("ABC");
   });
 
+  it.each([false, true])(
+    "sends a final text with buttons once without its files when richMessages is %s",
+    async (richMessages) => {
+      const { cfg, dispatch, files } = await rejectedFilesCase("text-after-files", () => false);
+      await dispatch(async () => undefined, {
+        cfg,
+        allowErrors: true,
+        telegramCfg: { richMessages },
+        producer: async ({ dispatcher }) => {
+          dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
+          await dispatcher.waitForIdle();
+          dispatcher.sendFinalReply({
+            text: "Pick one.",
+            mediaUrls: files,
+            presentation: {
+              blocks: [
+                {
+                  type: "buttons",
+                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
+                },
+              ],
+            },
+          });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+      });
+      const sent = acceptedCalls.map((call) => JSON.stringify(call.fields));
+      const withText = sent.filter((fields) => fields.includes("Pick one."));
+      expect(withText).toHaveLength(1);
+      expect(withText[0]).toContain("https://example.com/retry");
+      expect(sent.join()).not.toContain("Choose an option.");
+      expect((await uploadTexts()).map((text) => text.trim()).join("")).toBe("ABC");
+    },
+  );
+
   it("sends the text once when a blocked voice message comes before a file", async () => {
     const { cfg, dispatch, files, workspace } = await rejectedFilesCase(
       "blocked-voice",

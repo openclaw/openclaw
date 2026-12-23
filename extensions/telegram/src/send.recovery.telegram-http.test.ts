@@ -508,6 +508,37 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  const splitAlbum = (entry: "reply" | "message tool") => {
+    const text = "x".repeat(1100);
+    const mediaUrls = photos.slice(0, 3);
+    return entry === "reply"
+      ? deliver([{ text, mediaUrls }])
+      : sendMessageTelegram("123", text, { ...mediaOptions(), mediaUrls });
+  };
+  const uploadedPhotos = () =>
+    requests
+      .filter(({ method }) => method === "sendPhoto")
+      .map(({ fields }) => resolveTelegramTestUpload(fields, "photo").name);
+
+  it("sends every photo and the text of a split message tool album once", async () => {
+    rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS");
+    const result = await splitAlbum("message tool");
+    expectMethods("sendMediaGroup", "sendPhoto", "sendPhoto", "sendPhoto", "sendMessage");
+    expect(uploadedPhotos()).toEqual(["album-0.png", "album-1.png", "album-2.png"]);
+    expect(requests.at(-1)!.fields.text).toBe("x".repeat(1100));
+    expect(result.receipt?.platformMessageIds).toEqual(["2", "3", "4", "5"]);
+  });
+
+  it.each(["reply", "message tool"] as const)(
+    "stops a split %s album without resending when the connection drops",
+    async (entry) => {
+      rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS", "", { resetConnection: true });
+      await expectPartial(splitAlbum(entry), ["2"]);
+      expectMethods("sendMediaGroup", "sendPhoto", "sendPhoto");
+      expect(uploadedPhotos()).toEqual(["album-0.png", "album-1.png"]);
+    },
+  );
+
   it.each(["photo-rejected", "unrelated-rejection"] as const)(
     "keeps album recovery and caption ordering under %s",
     async (outcome) => {
