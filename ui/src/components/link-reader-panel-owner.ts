@@ -64,6 +64,7 @@ export function createLinkReaderPanel(
   let requestAbort: AbortController | null = null;
   let recoveryScope: string | undefined;
   let returnFocus: HTMLElement | null = null;
+  let clickedGitHubTarget: LinkReaderTarget | undefined;
   let entryTrigger: HTMLElement | undefined;
   let scrollContent = false;
   let focusAddress = false;
@@ -275,6 +276,7 @@ export function createLinkReaderPanel(
     }
   }
   function abortRequest(): void {
+    clickedGitHubTarget = undefined;
     const active = activeTab();
     if (active?.view.status === "ready" && active.view.refreshing) {
       active.reloadPending = true;
@@ -445,6 +447,14 @@ export function createLinkReaderPanel(
         createTab(target);
       }
       if (
+        detail?.trigger instanceof HTMLAnchorElement &&
+        target.reader.linkReader.detailMethod === "github.detail" &&
+        activeTab()?.view.status === "idle" &&
+        currentTarget()?.href === target.href
+      ) {
+        clickedGitHubTarget = currentTarget() ?? undefined;
+      }
+      if (
         props.embedded &&
         (detail?.activation === "touch" || (props.mobile && detail?.activation === "keyboard")) &&
         detail.trigger instanceof HTMLElement
@@ -530,6 +540,8 @@ export function createLinkReaderPanel(
     const generation = client.connectionGeneration;
     const requestRecoveryScope = client.recoveryScope;
     const previous = tab.view.status === "ready" ? tab.view : undefined;
+    const openOnFailure = clickedGitHubTarget === target;
+    clickedGitHubTarget = undefined;
     const focusedRetry = retryTrigger;
     retryTrigger = undefined;
     if (section && (!previous || previous.refreshing || previous.sections[section] !== "idle")) {
@@ -663,6 +675,11 @@ export function createLinkReaderPanel(
       }
     } catch (error) {
       if (isCurrent()) {
+        if (openOnFailure) {
+          closeTab(tab.id);
+          window.location.assign(target.href);
+          return;
+        }
         const retryable =
           !(error instanceof GatewayRequestError) ||
           error.retryable ||

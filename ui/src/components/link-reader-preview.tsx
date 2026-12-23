@@ -298,8 +298,12 @@ const renderErrorContent = createPreviewRenderer<{
 }>(
   (props) => {
     const target = () => props.value.target;
+    const quiet = () => target().reader.linkReader.detailMethod === "github.detail";
     const item = () => parseGitHubLinkTarget(target().href);
     const sourceLabel = () => {
+      if (quiet()) {
+        return t("linkReader.previewNotAvailable");
+      }
       const current = item();
       return current
         ? t(current.kind === "pull" ? "linkReader.previewPullRequest" : "linkReader.previewIssue", {
@@ -309,9 +313,9 @@ const renderErrorContent = createPreviewRenderer<{
     };
     return (
       <>
-        <div class="link-reader-hovercard__error-header">
-          <span class="link-reader-hovercard__error-source">
-            <Show when={item()}>
+        <div class="link-reader-hovercard__error-header" data-quiet={quiet() ? "true" : undefined}>
+          <span class="link-reader-hovercard__error-source" role={quiet() ? "status" : undefined}>
+            <Show when={quiet() || item()}>
               <BrandIcon name="github" />
             </Show>
             <span>{sourceLabel()}</span>
@@ -323,14 +327,21 @@ const renderErrorContent = createPreviewRenderer<{
             </span>
           </CardLink>
         </div>
-        <div class="link-reader-hovercard__error-body">
-          <div class="link-reader-hovercard__title">{t("linkReader.previewUnavailable")}</div>
-          <ErrorNotice message={props.value.message} />
-        </div>
+        <Show when={!quiet()}>
+          <div class="link-reader-hovercard__error-body">
+            <div class="link-reader-hovercard__title">{t("linkReader.previewUnavailable")}</div>
+            <ErrorNotice message={props.value.message} />
+          </div>
+        </Show>
       </>
     );
   },
-  () => t("linkReader.previewUnavailable"),
+  ({ target }) =>
+    t(
+      target.reader.linkReader.detailMethod === "github.detail"
+        ? "linkReader.previewNotAvailable"
+        : "linkReader.previewUnavailable",
+    ),
 );
 
 export function renderPreviewError(
@@ -442,6 +453,7 @@ export function renderPreview(
 
 export type CacheEntry = {
   generation: number | undefined;
+  failed?: true;
   enrichment?: "needed" | "pending";
   preview?: ControlUiLinkReaderPreview;
   expiresAt: number;

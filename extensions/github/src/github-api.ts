@@ -540,8 +540,9 @@ export async function withOptionalGitHubAuth<T>(
           error instanceof ControlUiGitHubError &&
           error.statusCode === 429 &&
           anonymousError instanceof ControlUiGitHubError &&
-          anonymousError.statusCode === 429 &&
-          (error.retryAfterMs ?? Infinity) < (anonymousError.retryAfterMs ?? Infinity)
+          (anonymousError.statusCode === 404 ||
+            (anonymousError.statusCode === 429 &&
+              (error.retryAfterMs ?? Infinity) < (anonymousError.retryAfterMs ?? Infinity)))
         ) {
           throw error;
         }

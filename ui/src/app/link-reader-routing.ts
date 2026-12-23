@@ -1,4 +1,5 @@
 import type { ControlUiLinkReaderDescriptor } from "../../../src/shared/control-ui-link-reader.js";
+import { linkReaderHovercardBootstrap } from "../components/link-reader-hovercard-registration.ts";
 import { resolveLinkReaderTarget, EMPTY_LINK_READERS } from "../components/link-reader-target.ts";
 import {
   LINK_READER_PANEL_TOGGLE_EVENT,
@@ -113,6 +114,14 @@ export function startLinkReaderRouting(
     }
     const target = resolveLinkReaderTarget(anchor.href, availableLinkReaders(gateway));
     if (!target) {
+      return;
+    }
+    if (
+      target.reader.linkReader.detailMethod === "github.detail" &&
+      linkReaderHovercardBootstrap.providerFor(anchor)?.hasFailedPreview?.(target)
+    ) {
+      event.preventDefault();
+      window.location.assign(target.href);
       return;
     }
     const activation = event.isTrusted

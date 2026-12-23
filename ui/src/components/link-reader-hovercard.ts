@@ -1,6 +1,10 @@
 import { HovercardOwner } from "./link-reader-hovercard-owner.ts";
 import type { HovercardMethods, HovercardProperties } from "./link-reader-hovercard.types.ts";
-import { EMPTY_LINK_READERS, LINK_READER_HOVERCARD_PROVIDER_TAG } from "./link-reader-target.ts";
+import {
+  type LinkReaderTarget,
+  EMPTY_LINK_READERS,
+  LINK_READER_HOVERCARD_PROVIDER_TAG,
+} from "./link-reader-target.ts";
 
 const defaults: HovercardProperties = {
   client: null,
@@ -70,6 +74,10 @@ export class LinkReaderHovercardProvider
 
   activateFromBootstrap(...args: Parameters<HovercardMethods["activateFromBootstrap"]>): void {
     this.#owner.activateFromBootstrap(...args);
+  }
+
+  hasFailedPreview(target: LinkReaderTarget): boolean {
+    return this.#owner.hasFailedPreview(target);
   }
 
   prefetch(...args: Parameters<HovercardMethods["prefetch"]>): Promise<void> {

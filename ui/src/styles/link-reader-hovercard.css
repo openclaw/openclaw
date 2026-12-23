@@ -228,6 +228,19 @@
   font-size: var(--control-ui-text-sm);
 }
 
+.link-reader-hovercard:has(.link-reader-hovercard__error-header[data-quiet]) {
+  min-height: 0;
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  padding: 12px 16px;
+}
+
+.link-reader-hovercard__error-header[data-quiet] {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .link-reader-hovercard__error-source,
 .link-reader-hovercard__error-open {
   display: inline-flex;

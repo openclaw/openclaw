@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  ControlUiGitHubError,
+  withOptionalGitHubAuth,
   fetchGitHubApi,
   fetchGitHubJson,
   fetchGitHubJsonPage,
@@ -35,6 +37,16 @@ it("keeps slow failed-fetch diagnostics at debug", async () => {
   await expect(request(publicRepo)).rejects.toThrow("Could not reach GitHub");
   expect(log.debug).toHaveBeenCalledOnce();
   expect(log.info).not.toHaveBeenCalled();
+});
+
+it("keeps the rate limit when an anonymous retry cannot find the item", async () => {
+  const limited = new ControlUiGitHubError(429, "Rate limited", { upstreamStatus: 403 });
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(limited)
+    .mockRejectedValueOnce(new ControlUiGitHubError(404, "Not found"));
+  await expect(withOptionalGitHubAuth("fixture", read)).rejects.toBe(limited);
+  expect(read).toHaveBeenLastCalledWith(undefined);
 });
 
 it.each(["pending", "rejected"])(

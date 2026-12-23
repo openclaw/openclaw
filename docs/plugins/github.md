@@ -135,10 +135,10 @@ when available. Search does not discover repositories or search private content.
 - Long text and patches are cut, and incomplete content is labeled.
 - Hover previews can be up to one minute old, or older when marked stale. Reopen a
   stale hovercard after 30 seconds, or use **Refresh** for current data.
-- Rate limits, deleted items, and unavailable services show their explanation in
-  the reader and hovercards, with GitHub's retry delay when available. Use
-  **Retry**, **Refresh**, or **Open on GitHub**; the server's API quota is
-  separate from your signed-in browser session.
+- If a github.com preview is unavailable, the hovercard links to GitHub. If the
+  reader can’t load a link you click, it opens on GitHub in the current browser
+  tab. Use **Back** to return to OpenClaw. The Gateway’s API quota is separate
+  from your signed-in browser session.
 
 ## Plugin author integration
 

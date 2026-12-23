@@ -305,12 +305,21 @@ describe("openclaw-link-reader-hovercard-provider", () => {
       vi.fn().mockRejectedValue(new GatewayRequestError({ code: "UNAVAILABLE", message })),
     );
     await hover(anchor);
-    expect(card()?.textContent).toContain("Couldn’t load preview");
-    expect(card()?.textContent).toContain(message);
+    expect(provider.hasFailedPreview({ href: scenario.url, reader: scenario.reader })).toBe(true);
+    expect(provider.hasFailedPreview({ href: scenario.url, reader: { ...scenario.reader } })).toBe(
+      false,
+    );
+    const status = scenario.branded ? "Preview not available" : message;
+    if (scenario.branded) {
+      expect(card()?.textContent).not.toContain(message);
+      expect(card()?.textContent).not.toContain("Couldn’t load preview");
+    } else {
+      expect(card()?.textContent).toContain("Couldn’t load preview");
+    }
     const source = card()?.querySelector(".link-reader-hovercard__error-source");
-    expect(source?.textContent?.trim()).toBe(scenario.label);
+    expect(source?.textContent?.trim()).toBe(scenario.branded ? status : scenario.label);
     expect(Boolean(source?.querySelector("svg.icon--filled"))).toBe(scenario.branded);
-    expect(card()?.querySelector('[role="status"]')?.textContent).toBe(message);
+    expect(card()?.querySelector('[role="status"]')?.textContent).toBe(status);
     const externalLink = card()?.querySelector<HTMLAnchorElement>("a");
     expect(externalLink?.textContent?.trim()).toBe("Open on " + scenario.reader.label);
     expect(externalLink?.href).toBe(scenario.url);
@@ -320,10 +329,11 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     await vi.advanceTimersByTimeAsync(120);
     expect(card()).toBeNull();
     await hover(anchor);
-    expect(card()?.textContent).toContain(message);
+    expect(card()?.textContent).toContain(status);
     expect(request).toHaveBeenCalledTimes(1);
     leave(anchor);
     await vi.advanceTimersByTimeAsync(30_000);
+    expect(provider.hasFailedPreview({ href: scenario.url, reader: scenario.reader })).toBe(false);
     await hover(anchor);
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -337,7 +347,7 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     const { anchor, provider } = createLink();
     connect(provider, vi.fn().mockResolvedValue(value));
     await hover(anchor);
-    expect(card()?.textContent).toContain("Couldn’t load preview");
+    expect(card()?.textContent).toContain("Preview not available");
     expect(card()?.textContent).not.toContain("Wrong");
   });
 

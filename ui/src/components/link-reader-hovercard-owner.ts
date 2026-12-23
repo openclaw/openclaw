@@ -253,6 +253,11 @@ export class HovercardOwner {
     this.syncInlineStates();
   }
 
+  hasFailedPreview(target: LinkReaderTarget): boolean {
+    this.syncPreviewContext();
+    return this.host.readers.includes(target.reader) && this.previews.get(target)?.failed === true;
+  }
+
   async prefetch(target: LinkReaderTarget, signal: AbortSignal): Promise<void> {
     if (
       !this.host.isConnected ||
@@ -408,8 +413,13 @@ export class HovercardOwner {
         this.show(anchor, request.preview);
       }
     } else if (request?.state === "error" && (this.hovercard.card || this.hovercard.held)) {
-      this.show(anchor, request.preview ?? this.seedPreview(target), true, () =>
-        linkReaderErrorMessage(request.error),
+      this.show(
+        anchor,
+        target.reader.linkReader.detailMethod === "github.detail"
+          ? undefined
+          : (request.preview ?? this.seedPreview(target)),
+        true,
+        () => linkReaderErrorMessage(request.error),
       );
     }
   }

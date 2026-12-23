@@ -123,6 +123,7 @@ export class LinkReaderPreviewCache {
             client.connected &&
             client.connectionGeneration === entry.generation
           ) {
+            entry.failed = true;
             entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
           } else if (this.entries.get(key) === entry) {
             if (previous?.preview) {

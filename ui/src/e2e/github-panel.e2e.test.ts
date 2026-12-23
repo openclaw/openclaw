@@ -420,6 +420,20 @@ suite.define(() => {
       },
     );
   });
+  it("opens an unavailable GitHub link in the same tab on the first click", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      await installReader(page, `Review the [pull request](${pullUrl}).`, {
+        featureMethods: ["chat.startup", "chat.metadata", "github.detail"],
+        methodResponses: { "github.detail": null },
+      });
+      await page.route(pullUrl, (route) => route.fulfill({ body: "GitHub destination" }));
+      await page.goto(suite.server.baseUrl + "chat");
+      await named(page, "link", "pull request").click();
+      await page.waitForURL(pullUrl);
+      expect(page.context().pages()).toHaveLength(1);
+    });
+  });
+
   it("keeps unavailable GitHub checks compact and usable", async () => {
     await suite.withPage({ viewport: { width: 1500, height: 940 } }, async ({ page }) => {
       await installReader(page, `Review the [pull request](${pullUrl}).`, {
