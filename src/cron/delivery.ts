@@ -48,6 +48,7 @@ export { resolveCronDeliveryPlan } from "./delivery-plan.js";
 type CronAnnounceTarget = {
   channel: string;
   to: string;
+  ownerPeerId?: string;
   threadId?: string | number;
   accountId?: string;
   sessionKey?: string;
@@ -85,11 +86,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
   const delivery = params.target;
   params.abortSignal.throwIfAborted();
   const channelId = normalizeAnyChannelId(delivery.channel) ?? delivery.channel;
-  const messaging = getLoadedChannelPluginForRead(channelId)?.messaging;
   const transform = createChannelReplyTransform({
     cfg: params.cfg,
     accountId: delivery.accountId,
-    messaging,
+    messaging: getLoadedChannelPluginForRead(channelId)?.messaging,
   });
   const sourcePayloads = Array.isArray(params.payload) ? params.payload : [params.payload];
   const normalized = normalizeDirectCronDeliveryPayloads({
@@ -186,24 +186,21 @@ export async function sendCronAnnouncePayloadStrict(params: {
       })
     : normalized.payload;
   let inspectionUrl: string | undefined;
-  if (params.inspectionUrl) {
+  const route = params.transcriptRoute;
+  const peerId = route ? route.chatType === "direct" && route.peer.id : delivery.ownerPeerId;
+  if (params.inspectionUrl && peerId) {
     try {
-      const route =
-        params.transcriptRoute ??
-        (await messaging?.resolveOutboundSessionRoute?.({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          accountId: delivery.accountId,
-          target: delivery.to,
-        }));
-      if (
-        route?.chatType === "direct" &&
+      const isOwner = (senderId: string) =>
         decideChannelOwnerPrincipal(params.cfg, {
           channelId,
           accountId: delivery.accountId ?? "",
-          senderId: route.peer.id,
-        })
-      ) {
+          senderId,
+        });
+      const slackUser =
+        channelId === "slack"
+          ? /^team:T[A-Z0-9]+:user:([UW][A-Z0-9]+)$/i.exec(peerId)?.[1]
+          : undefined;
+      if (isOwner(peerId) || (slackUser && isOwner(slackUser))) {
         inspectionUrl = params.inspectionUrl;
       }
     } catch {}

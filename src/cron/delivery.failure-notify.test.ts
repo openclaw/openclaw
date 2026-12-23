@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as channels from "../channels/plugins/registry-loaded.js";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";
 import {
@@ -6,6 +7,7 @@ import {
   PlatformMessageNotDispatchedError,
   type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
@@ -119,6 +121,21 @@ describe("sendCronAnnouncePayloadStrict", () => {
     to: "123",
   } as const;
 
+  it("sends an unrouted alert once without a link or another route lookup", async () => {
+    const resolveOutboundSessionRoute = vi.fn().mockResolvedValue(null);
+    vi.spyOn(channels, "getLoadedChannelPluginForRead").mockReturnValue({
+      ...createChannelTestPluginBase({ id: "slack" }),
+      messaging: { resolveOutboundSessionRoute },
+    });
+    const result = await send({
+      target: { channel: "slack", to: "channel:D12345678" },
+      inspectionUrl: "https://control.example.test/automations",
+    });
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ status: "sent", payloads: [{ text: "Automation failed" }] });
+    expect(resolveOutboundSessionRoute).not.toHaveBeenCalled();
+  });
+
   it("delivers the report even if owner lookup fails", async () => {
     const result = await send({
       cfg: {
@@ -133,6 +150,20 @@ describe("sendCronAnnouncePayloadStrict", () => {
       inspectionUrl: "https://control.example.invalid/automations",
     });
     expect(result).toMatchObject({ status: "sent", payloads: [{ text: "Automation failed" }] });
+  });
+
+  it("links a workspace-qualified Slack DM to the plain user owner", async () => {
+    const id = "team:T12345678:user:U12345678";
+    const inspectionUrl = "https://control.example.test/automations";
+    const result = await send({
+      cfg: { commands: { ownerAllowFrom: ["slack:U12345678"] } },
+      target: { channel: "slack", to: id },
+      transcriptRoute: { ...directRoute, peer: { kind: "direct", id }, to: id },
+      inspectionUrl,
+    });
+    expect(result).toMatchObject({
+      payloads: [{ text: `Automation failed\nInspect: ${inspectionUrl}` }],
+    });
   });
 
   it.each(["telegram", "discord", "signal"])(
