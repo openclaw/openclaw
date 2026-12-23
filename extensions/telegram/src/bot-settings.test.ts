@@ -14,7 +14,6 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   return body ? JSON.parse(body) : {};
 }
 
-/** A Bot API stand-in; `mode` decides whether it applies, ignores or rejects the change. */
 async function startBotApi(mode: "applies" | "ignores" | "rejects") {
   const changes: unknown[] = [];
   let readsAll = false;
@@ -38,7 +37,12 @@ async function startBotApi(mode: "applies" | "ignores" | "rejects") {
                 ok: true,
                 result: isChange
                   ? true
-                  : { id: 1, is_bot: true, first_name: "Bot", can_read_all_group_messages: readsAll },
+                  : {
+                      id: 1,
+                      is_bot: true,
+                      first_name: "Bot",
+                      can_read_all_group_messages: readsAll,
+                    },
               },
         ),
       );

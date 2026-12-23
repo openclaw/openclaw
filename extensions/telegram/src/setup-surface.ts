@@ -164,27 +164,30 @@ export const telegramSetupWizard: ChannelSetupWizard = {
         "Telegram DM access warning",
       );
     }
-    const readsAllGroupMessages = bot?.canReadAllGroupMessages;
-    if (typeof readsAllGroupMessages === "boolean" && options?.onPostWriteHook) {
+    if (options?.onPostWriteHook) {
+      const current = bot?.canReadAllGroupMessages;
       const botName = bot?.username ? `@${bot.username}` : "this bot";
-      const readAll = await prompter.confirm({
-        message: `Let ${botName} receive every message in all its groups? (Telegram privacy mode is ${readsAllGroupMessages ? "off" : "on"})`,
-        initialValue: readsAllGroupMessages,
+      const readAll =
+        typeof current === "boolean"
+          ? await prompter.confirm({
+              message: `Let ${botName} receive every message in all its groups? (Telegram privacy mode is ${current ? "off" : "on"})`,
+              initialValue: current,
+            })
+          : undefined;
+      options.onPostWriteHook({
+        channel,
+        accountId,
+        run: async ({ cfg: savedCfg, runtime }) => {
+          if (readAll === undefined || readAll === current) {
+            return;
+          }
+          const { setTelegramReadsAllGroupMessages } = await import("./bot-settings.js");
+          await setTelegramReadsAllGroupMessages({ cfg: savedCfg, accountId, token, readAll });
+          runtime.log(
+            `Telegram privacy mode is now ${readAll ? "off" : "on"} for ${botName}. If group messages do not follow the change, remove and re-add the bot.`,
+          );
+        },
       });
-      if (readAll !== readsAllGroupMessages) {
-        // Telegram changes only after the config is saved, so a cancelled setup leaves the bot alone.
-        options.onPostWriteHook({
-          channel,
-          accountId,
-          run: async ({ cfg: savedCfg, runtime }) => {
-            const { setTelegramReadsAllGroupMessages } = await import("./bot-settings.js");
-            await setTelegramReadsAllGroupMessages({ cfg: savedCfg, accountId, token, readAll });
-            runtime.log(
-              `Telegram privacy mode is now ${readAll ? "off" : "on"} for ${botName}. If group messages do not follow the change, remove and re-add the bot.`,
-            );
-          },
-        });
-      }
     }
     return { cfg: next };
   },

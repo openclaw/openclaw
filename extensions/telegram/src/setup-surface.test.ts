@@ -4,7 +4,7 @@ import {
   createTestWizardPrompter,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
+import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { setTelegramReadsAllGroupMessages } from "./bot-settings.js";
@@ -25,6 +25,9 @@ vi.mock("./bot-settings.js", () => ({
 }));
 
 type ConfigureParams = Parameters<ReturnType<typeof createPluginSetupWizardConfigure>>[0];
+type PostWriteHook = Parameters<
+  NonNullable<NonNullable<ConfigureParams["options"]>["onPostWriteHook"]>
+>[0];
 
 async function setupBot(...textValues: string[]) {
   const { prompter } = createQueuedWizardPrompter({ textValues });
@@ -55,39 +58,66 @@ describe("Telegram setup", () => {
     );
   });
   it.each([
-    { from: false, answer: true, changes: 1 },
-    { from: true, answer: false, changes: 1 },
-    { from: false, answer: false, changes: 0 },
-    { from: true, answer: true, changes: 0 },
-  ])(
-    "changes privacy mode only after saving, from $from to $answer",
-    async ({ from, answer, changes }) => {
-      vi.mocked(probeTelegram).mockResolvedValueOnce({
-        ok: true,
-        elapsedMs: 1,
-        bot: { username: "my_bot", canReadAllGroupMessages: from },
-      });
-      const { prompter } = createQueuedWizardPrompter({ textValues: ["bot-secret"] });
-      const confirm = vi.fn(async ({ message }: { message: string }) =>
-        message.includes("every message") ? answer : false,
-      );
-      const onPostWriteHook =
-        vi.fn<NonNullable<NonNullable<ConfigureParams["options"]>["onPostWriteHook"]>>();
-      const { cfg } = await runSetupWizardConfigure({
-        configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
-        cfg: { channels: { telegram: { accounts: { default: { botToken: "previous" } } } } },
-        prompter: { ...prompter, confirm },
-        options: { secretInputMode: "plaintext" as const, onPostWriteHook },
-      });
-      expect(confirm).toHaveBeenCalledWith({
-        message: expect.stringContaining("Let @my_bot receive every message in all its groups?"),
-        initialValue: from,
-      });
+    { name: "turns it off", passes: [[false, true]], applied: [true] },
+    { name: "turns it on", passes: [[true, false]], applied: [false] },
+    { name: "keeps the current setting", passes: [[false, false]], applied: [] },
+    {
+      name: "drops a change the next pass declines",
+      passes: [
+        [false, true],
+        [false, false],
+      ],
+      applied: [],
+    },
+    {
+      name: "drops a change when the next pass cannot check",
+      passes: [
+        [false, true],
+        [null, true],
+      ],
+      applied: [],
+    },
+  ] satisfies { name: string; passes: [boolean | null, boolean][]; applied: boolean[] }[])(
+    "$name only after saving",
+    async ({ passes, applied }) => {
+      const hooks = new Map<string, PostWriteHook>();
+      let cfg: OpenClawConfig = {
+        channels: { telegram: { accounts: { default: { botToken: "previous" } } } },
+      };
+      for (const [current, answer] of passes) {
+        vi.mocked(probeTelegram).mockResolvedValueOnce({
+          ok: true,
+          elapsedMs: 1,
+          bot: { username: "my_bot", canReadAllGroupMessages: current },
+        });
+        const { prompter } = createQueuedWizardPrompter({ textValues: ["bot-secret"] });
+        const confirm = vi.fn(async ({ message }: { message: string }) =>
+          message.includes("every message") ? answer : false,
+        );
+        ({ cfg } = await runSetupWizardConfigure({
+          configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+          cfg,
+          prompter: { ...prompter, confirm },
+          options: {
+            secretInputMode: "plaintext" as const,
+            onPostWriteHook: (hook) => hooks.set(`${hook.channel}:${hook.accountId}`, hook),
+          },
+        }));
+        if (current !== null) {
+          expect(confirm).toHaveBeenCalledWith({
+            message: expect.stringContaining(
+              "Let @my_bot receive every message in all its groups?",
+            ),
+            initialValue: current,
+          });
+        }
+      }
       expect(setTelegramReadsAllGroupMessages).not.toHaveBeenCalled();
-      expect(onPostWriteHook).toHaveBeenCalledTimes(changes);
-      await onPostWriteHook.mock.calls[0]?.[0].run({ cfg, runtime: createRuntimeSpies() });
+      for (const hook of hooks.values()) {
+        await hook.run({ cfg, runtime: createRuntimeSpies() });
+      }
       expect(vi.mocked(setTelegramReadsAllGroupMessages).mock.calls).toEqual(
-        changes ? [[{ cfg, accountId: "default", token: "bot-secret", readAll: answer }]] : [],
+        applied.map((readAll) => [{ cfg, accountId: "default", token: "bot-secret", readAll }]),
       );
     },
   );

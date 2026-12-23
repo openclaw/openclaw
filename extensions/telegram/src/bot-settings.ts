@@ -1,9 +1,7 @@
-// Bot-wide Telegram settings that only a person running setup may change.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { withTelegramApiContext } from "./send-context.js";
 
-/** Turns privacy mode off (`readAll`) or on, then confirms it with Telegram. */
 export async function setTelegramReadsAllGroupMessages(params: {
   cfg: OpenClawConfig;
   accountId: string;
