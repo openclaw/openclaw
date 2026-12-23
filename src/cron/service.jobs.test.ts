@@ -650,7 +650,7 @@ it.each(["update", "declaration"] as const)(
       namespace: "codex.apps",
       payload: { account: "local-editor", apps: [{ id: "calendar" }] },
     };
-    const options = {
+    const mutationOptions = {
       captured: true,
       runtimeAuthority,
       toolsAllowProvenance: {
@@ -662,8 +662,13 @@ it.each(["update", "declaration"] as const)(
     const plan = planCronJobMutation(
       { version: 1, jobs: [job] },
       mutation === "update"
-        ? { kind: "update", id: job.id, patch: { payload: definition.payload }, options }
-        : { kind: "add", input: definition, matchingJobIds: [job.id], options },
+        ? {
+            kind: "update",
+            id: job.id,
+            patch: { payload: definition.payload },
+            options: mutationOptions,
+          }
+        : { kind: "add", input: definition, matchingJobIds: [job.id], options: mutationOptions },
       { nowMs: NOW, defaultAgentId: "main" },
     );
     expect(plan.job?.inferenceBinding).toBeUndefined();
