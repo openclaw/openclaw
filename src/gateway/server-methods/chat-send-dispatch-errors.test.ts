@@ -23,6 +23,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { getAgentEventLifecycleGeneration, onAgentRuntimeEvent } from "../../infra/agent-events.js";
+import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   GatewayDrainingError,
@@ -198,6 +199,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { unstarted: true, stateContention: true, flattenedStartup: true },
     { stateContention: true },
     { restartFailure: true },
+    { unstarted: true, resetDuringFailure: true },
     { missingProfile: true, policyFailure: false, sessionChanged: false },
     { missingProfile: false, policyFailure: true, sessionChanged: false },
     { missingProfile: false, policyFailure: false, sessionChanged: true },
@@ -211,6 +213,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       sessionChanged,
       stateContention,
       restartFailure,
+      resetDuringFailure,
       unstarted,
       rolloverTimeout,
       providerTimeout,
@@ -255,13 +258,17 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         });
         const previewGroup = chatRunState.runs.get(runId)?.liveTextGroup;
         const dedupe = new Map();
+        const activeRunAbort = registerRpcSourceForTest({
+          runId,
+          ...target,
+          storeScope: target.storePath,
+        });
+        if (resetDuringFailure) {
+          activeRunAbort.controller.abort(createAgentRunDirectAbortError("reset"));
+        }
         const lifecycle = createChatSendDispatchErrorLifecycle({
           admission: {
-            activeRunAbort: registerRpcSourceForTest({
-              runId,
-              ...target,
-              storeScope: target.storePath,
-            }),
+            activeRunAbort,
             cleanupAdmittedRun: vi.fn(),
             lifecycleGeneration,
           },
@@ -695,11 +702,26 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { reason: new Error("restart interrupted dispatch"), stopReason: undefined },
     { reason: createAgentRunRestartAbortError(), stopReason: "restart" },
     { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted" },
+    {
+      reason: createAgentRunDirectAbortError("reset"),
+      stopReason: "aborted",
+      rejection: "wrapped",
+    },
+    {
+      reason: createAgentRunDirectAbortError("reset"),
+      stopReason: "aborted",
+      rejection: "released",
+    },
     { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted", refusal: "settled" },
     { reason: createAgentRunDirectAbortError("reset"), stopReason: undefined, refusal: "failed" },
+    {
+      reason: createAgentRunDirectAbortError("reset"),
+      stopReason: undefined,
+      rejection: "preparation",
+    },
   ])(
-    "classifies dispatch rejection from typed cancellation: $stopReason, refusal: $refusal",
-    async ({ reason, stopReason, refusal }) => {
+    "classifies dispatch rejection from typed cancellation: $stopReason, refusal: $refusal, rejection: $rejection",
+    async ({ reason, stopReason, refusal, rejection }) => {
       const registration = registerRpcSourceForTest({
         runId: "signal-only-dispatch-rejection",
         sessionId: "sess-main",
@@ -740,9 +762,14 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       const chatRunState = createChatRunState();
       const dedupe = new Map();
       const broadcast = vi.fn();
+      using persist = vi
+        .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
+        .mockResolvedValue(undefined);
+      const recordFailureNotice = vi.fn();
       const lifecycle = createChatSendDispatchErrorLifecycle({
         admission: {
           activeRunAbort: registration,
+          recordFailureNotice,
           cleanupAdmittedRun: vi.fn(),
           lifecycleGeneration: "test-generation",
         },
@@ -772,9 +799,32 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         userTurnRecorder: recorder,
       });
 
-      await lifecycle.handleError(new Error("operator source authority is no longer active"));
+      let failure =
+        refusal || stopReason === "aborted"
+          ? reason
+          : new Error("operator source authority is no longer active");
+      if (rejection === "preparation") {
+        failure = new Error("Invalid TTS preference path: expected a string");
+      } else if (rejection === "released") {
+        failure = createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);
+      } else if (rejection === "wrapped") {
+        failure = Object.assign(new Error("Preparation interrupted", { cause: reason }), {
+          name: "AbortError",
+        });
+      }
+      await lifecycle.handleError(failure);
       await lifecycle.finalize();
       expect(settle).toHaveBeenCalledTimes(refusal ? 1 : 0);
+      expect(persist).toHaveBeenCalledOnce();
+      const data = persist.mock.calls[0]?.[0].event.data;
+      if (stopReason) {
+        expect(data).toMatchObject({ aborted: true, stopReason });
+        expect(recordFailureNotice).not.toHaveBeenCalled();
+      } else {
+        expect(data).not.toHaveProperty("aborted");
+        expect(data).not.toHaveProperty("stopReason");
+        expect(recordFailureNotice).toHaveBeenCalledOnce();
+      }
 
       expect(dedupe.get("chat:signal-only-dispatch-rejection")).toMatchObject({
         ok: stopReason !== undefined,
