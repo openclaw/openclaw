@@ -3,16 +3,24 @@ import {
   isAgentRunResetAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
+import {
+  matchesSubagentChildSessionIdentity,
+  matchesSubagentChildSessionOwner,
+} from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
+  isSubagentRunLive,
   listLiveSubagentSessions,
   listYieldWaitingSessions,
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -33,7 +41,9 @@ import {
   activeSessionOperations,
   getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
+  hasReplyOperationExecutionStarted,
 } from "../sessions/session-controller.state.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
 import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
@@ -42,6 +52,7 @@ type IndependentExecution = {
   runId: string;
   context: NonNullable<ReturnType<typeof getAgentRunContext>>;
   ownership: ReturnType<typeof getAgentRunContextOwnership>;
+  child: ReturnType<typeof subagentRuns.get>;
 };
 
 export type SessionIdentity = {
@@ -56,6 +67,7 @@ export type SessionIdentity = {
   liveChild?: boolean;
   directChat?: boolean;
   interruptedOperation?: ReplyOperation;
+  chatRecorder?: UserTurnTranscriptRecorder;
   independentRuns?: Map<string, IndependentExecution>;
   completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
@@ -66,23 +78,50 @@ export function resolveRestartSelectionForWrite(
   entry: InternalSessionEntry,
 ): SessionIdentity {
   const operation = session.interruptedOperation;
-  if (!operation || !isAgentRunResetAbortReason(operation.abortSignal.reason)) {
+  if (!operation) {
     return session;
   }
-  const writer = entry.lifecycleRunId;
+  if (!isAgentRunResetAbortReason(operation.abortSignal.reason)) {
+    const recorder = session.chatRecorder;
+    if (
+      recorder &&
+      !entry.lifecycleRunId &&
+      !entry.resumeAfterRestart &&
+      !session.liveChild &&
+      !session.independentRuns?.size &&
+      !hasReplyOperationExecutionStarted(operation) &&
+      !getOperationBackendRunIds(operation)?.size &&
+      recorder.getPendingInputMessage?.() &&
+      !recorder.isPendingInputConsumed?.() &&
+      !recorder.hasPersisted()
+    ) {
+      return { ...session, needsResume: false };
+    }
+    return session;
+  }
+  const writer = entry.activeWriterRunId;
   const selected = writer ? session.independentRuns?.get(writer) : undefined;
   if (
     !writer ||
-    writer !== entry.activeWriterRunId ||
     !selected ||
+    !matchesRestartResumeWriter(entry, Boolean(selected.child)) ||
     getAgentRunContext(writer) !== selected.context ||
     getAgentRunContextOwnership(writer) !== selected.ownership ||
-    selected.context.sessionKey !== session.sessionKey ||
-    selected.context.sessionId !== entry.sessionId ||
+    !matchesSessionTranscriptRef(selected.context, session.sessionKey, entry.sessionId) ||
     selected.context.agentId !== session.agentId ||
     isCronOwnedRestartRun(selected.context) ||
     !hasAgentRunContextExecutionOwner(writer) ||
     getOperationBackendRunIds(operation)?.has(writer)
+  ) {
+    return { ...session, needsResume: false };
+  }
+  const child = selected.child;
+  if (
+    child &&
+    (!isSubagentRunLive(child) ||
+      subagentRuns.isCompletionAuthorityRetired(child) ||
+      !matchesSubagentChildSessionOwner(child, session.sessionKey, session.agentId) ||
+      !matchesSubagentChildSessionIdentity(child, entry))
   ) {
     return { ...session, needsResume: false };
   }
@@ -93,6 +132,8 @@ export function resolveRestartSelectionForWrite(
     storePath: session.storePath,
     needsResume: session.needsResume,
     sourceRunId: writer,
+    liveChild: Boolean(child),
+    operatorSource: child?.requesterOperatorSource,
   };
 }
 
@@ -180,7 +221,12 @@ export async function selectLiveRestartResumeSessions(
       }
     }
     const selected = sessions.get(key)!;
-    if (root === start && input.independentRun && input.sessionId === selected.sessionId) {
+    if (
+      root === start &&
+      input.independentRun &&
+      selected.sessionId &&
+      matchesSessionTranscriptRef(input, selected.sessionKey, selected.sessionId)
+    ) {
       (selected.independentRuns ??= new Map()).set(
         input.independentRun.runId,
         input.independentRun,
@@ -195,6 +241,7 @@ export async function selectLiveRestartResumeSessions(
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
       selected.interruptedOperation = input.interruptedOperation;
+      selected.chatRecorder = input.chatRecorder;
       selected.completionInput = input.completionInput;
       independentRoots.add(key);
     } else if (!independentRoots.has(key) && root.sourceChildRunId) {
@@ -214,7 +261,7 @@ export async function selectLiveRestartResumeSessions(
       }
     }
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
-    if (operation.abortSignal.aborted && !restartAborted) {
+    if (operation.abortSignal.aborted && !restartAborted && !reset) {
       summary.record(
         operation.agentId ??
           parseAgentSessionKey(operation.key)?.agentId ??
@@ -235,6 +282,10 @@ export async function selectLiveRestartResumeSessions(
       (!provenance || provenance.kind === "external_user")
         ? input.protocolRunId
         : undefined;
+    const sourceRunId =
+      claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
+        ? chatInputRunId
+        : undefined;
     const directChat =
       parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
       (chatInputRunId ||
@@ -250,10 +301,8 @@ export async function selectLiveRestartResumeSessions(
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
       operatorSource: captureSessionRestartOperatorSource(operation),
-      sourceRunId:
-        claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
-          ? chatInputRunId
-          : undefined,
+      sourceRunId,
+      chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
       interruptedOperation: operation,
       ...(input?.continuationCaller ||
       isSubagentCompletionSourceId(input?.sourceTurnId) ||
@@ -289,7 +338,12 @@ export async function selectLiveRestartResumeSessions(
         sessionKey: run.sessionKey,
         agentId: run.agentId,
         sessionId: run.sessionId,
-        independentRun: { runId, context: run, ownership: getAgentRunContextOwnership(runId) },
+        independentRun: {
+          runId,
+          context: run,
+          ownership: getAgentRunContextOwnership(runId),
+          child: subagentRuns.get(runId),
+        },
       });
     }
   }
