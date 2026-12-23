@@ -333,7 +333,18 @@ describe("Codex app-server turn params", () => {
         approvalsReviewer: "guardian_subagent",
         config: {
           ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
-          ...(trigger === "user" ? { include_collaboration_mode_instructions: false } : {}),
+          ...(trigger === "user"
+            ? { include_collaboration_mode_instructions: false }
+            : {
+                "features.apps": false,
+                apps: {
+                  _default: {
+                    enabled: false,
+                    destructive_enabled: false,
+                    open_world_enabled: false,
+                  },
+                },
+              }),
         },
         sandbox: "danger-full-access",
         serviceTier: "flex",

@@ -247,6 +247,7 @@ describe("production lint suppressions", () => {
         "src/config/sessions/session-transcript-reconcile.sql-observer.test-support.ts|typescript/unbound-method|1",
         "src/config/sessions/transcript-json-normalize.ts|unicorn/prefer-structured-clone|1",
         "src/config/zod-schema.channel-messaging-common.ts|typescript/no-generated-empty-object-type|1",
+        "src/cron/service/jobs.ts|unicorn/prefer-structured-clone|2",
         "src/cron/store/job-mutations.ts|unicorn/prefer-structured-clone|1",
         "src/gateway/control-ui-plugin-tabs.ts|unicorn/no-array-sort|4",
         "src/gateway/health/collector.ts|unicorn/no-array-sort|3",

@@ -186,10 +186,7 @@ export function cronOwnerDeviceSource(job: CronStoredJob) {
     : undefined;
 }
 
-export function resolveCronScriptCopyEditRevision(
-  previous: CronStoredJob,
-  next: CronStoredJob,
-): string {
+function resolveCronScriptCopyEditRevision(previous: CronStoredJob, next: CronStoredJob): string {
   return resolveCronOperatorExecutionRevision({
     ...next,
     name: previous.name,

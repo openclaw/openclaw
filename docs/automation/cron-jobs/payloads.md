@@ -81,7 +81,7 @@ A signed-in operator can ask the agent to schedule an `agentTurn` back into the 
 
 - Your access is checked again on each run. If it was revoked, the job is disabled and asks you to recreate it from a signed-in turn.
 - Rotating a shared Gateway token or password disables jobs created through it. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
-- Changing what the job runs requires fresh authority from the original requester; a refused edit leaves the job unchanged. Pausing, enabling, rescheduling, and changing only its display label keep the saved authority. Changing a name that enters the agent, system-event, or script prompt changes what runs and requires the same authority.
+- Executable edits require fresh authority from the original requester; refusal leaves the job unchanged. Pause, enable, schedule, and display-label edits retain it. Names used in agent, system-event, or script prompts are executable edits.
 - Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.
 - Disabling or removing a job cancels its active run, but a turn it started in another session (for example with `sessions_send`) keeps running.
@@ -94,9 +94,7 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 A job created by a channel sender runs with that linked person's current role; a configured command owner keeps owner access. A sender without a linked profile gets `gateway.roles.default` and its sandbox.
 
-If a job has saved app-account access, changing what it runs or changing its authenticated requester retires that access unless the edit supplies fresh app authorization. Changes that preserve execution and its requester keep it. To restore app access, edit or recreate the job from a fresh authenticated turn in the intended app account.
-
-If a job needs fresh authorization, `openclaw automations status` shows a `reauthorizationRequired` count and each blocked job has a flag. Save the `toolsAllow` list again from the creator's signed-in turn, or recreate the job from the intended account.
+Execution or requester changes retire saved app access unless freshly authorized. Control edits retain it. `openclaw automations status` flags blocked jobs and reports `reauthorizationRequired`. Restore access by saving `toolsAllow` or recreating the job from a fresh signed-in turn in the intended account.
 
 ### Inference account continuity
 
