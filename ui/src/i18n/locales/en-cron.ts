@@ -208,7 +208,7 @@ const enCron = {
       saveUsingOwnAccountHelp:
         "Future runs use your account and permissions. Connected apps may need reauthorization. This does not run the automation now.",
       saveUsingOwnAccountReauthorize:
-        "Saved using your account. Reauthorize connected apps from a new authenticated conversation using your account before using them.",
+        "Saved using your account. Ask Codex to save the tool permissions again from a fresh authenticated turn in the automation’s original session and account, or recreate the automation from your account.",
       cancelTransfer: "Cancel transfer",
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
       transferDraftChanged:

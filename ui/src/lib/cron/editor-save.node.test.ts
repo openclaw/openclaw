@@ -160,7 +160,11 @@ describe("automation save editor ownership", () => {
       payloadText: "Reviewed instructions",
     };
     await expect(addCronJob(state, "self")).resolves.toEqual({ saved: true, jobId: stored.id });
-    expect(getCronFeedback(state, "cronNotice")).toMatch(/reauthoriz/i);
+    const notice = getCronFeedback(state, "cronNotice");
+    expect(notice).toContain(
+      "fresh authenticated turn in the automation’s original session and account",
+    );
+    expect(notice).toContain("recreate the automation from your account");
   });
 
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {

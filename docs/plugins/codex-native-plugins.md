@@ -150,7 +150,9 @@ broader limits.
 - **Edits:** changing what an automation runs or changing its authenticated requester
   retires saved app access unless the edit supplies fresh app authorization.
   Subsequent runs have Codex apps disabled until the owner saves `toolsAllow`
-  from a new authenticated turn in the intended account or recreates the automation.
+  from a fresh authenticated Codex turn in the automation's recorded owner session
+  and account. If that session is unavailable, recreate the automation from the
+  intended account.
 - **Jobs without recorded app access:** they run without Codex apps. Recreate or
   reauthorize the job from a new authenticated owner turn.
 - **Managed settings:** if Codex requirements, a managed file, or MDM requires
