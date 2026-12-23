@@ -152,21 +152,17 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 ### Send a recording
 
-In a local workspace, choose a model marked **Audio input** and drop a WAV or MP3 file
-into the main chat or New session. The badge describes the model, not the current session.
-Remote workspaces, sessions that run the model on a worker, and setups that require a cloud
-worker profile cannot send the recording directly to the model.
+In a local workspace, choose a model marked **Audio input** and drop a WAV or MP3 into
+Chat or New session. The badge describes the model. Remote workspaces, worker inference
+and required cloud worker profiles prevent direct audio input.
 
-When you start a session in an existing device folder, remove all attachments first.
-Once the chat is open, it accepts only images, and only if the model can read them.
-For a recording, refer to the path of a file already in the device folder instead.
+Start sessions in existing device folders without attachments. Once open, these chats accept
+only images the model can read. Refer to recordings by their path in the folder instead.
 
-Where uploads are allowed, the normal attachment limits still apply. Only recordings
-recognized as WAV or MP3 count toward the 16 MiB audio limit per message. Other audio
-formats use [ordinary file handling](/nodes/audio). If the WAV and MP3 recordings together
-exceed 16 MiB, Chat rejects the entire message when it includes a microphone clip.
-Without a microphone clip, Chat uses ordinary file handling instead, as it does when the
-session cannot send audio directly to the model.
+Normal upload limits apply. Only recognized WAV and MP3 audio counts toward the 16 MiB
+limit per message. Above it, Chat rejects the whole message if it includes a microphone
+clip. Uploads alone use [ordinary file handling](/nodes/audio) above the limit, for other
+formats or when direct audio input is unavailable.
 
 To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
 default):
