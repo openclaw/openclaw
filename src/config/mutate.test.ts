@@ -426,10 +426,15 @@ describe("config mutate helpers", () => {
       fileLockMocks.withFileLock.mockRejectedValueOnce(failure);
       const snapshot = createSnapshot({ hash: "hash-1", path: configPath, sourceConfig: {} });
 
-      await expect(replaceConfigFile({ snapshot, nextConfig: {} })).rejects.toMatchObject({
-        message: `OpenClaw cannot write to the config directory ${configuredDir}. Check its ownership and write permissions, then run openclaw doctor --fix. Underlying error: ${failure.message}`,
-        cause: failure,
-      });
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+        async () => {
+          await expect(replaceConfigFile({ snapshot, nextConfig: {} })).rejects.toMatchObject({
+            message: `OpenClaw cannot write to the config directory ${configuredDir}. Check its ownership and write permissions, then run openclaw doctor --fix. Underlying error: ${failure.message}`,
+            cause: failure,
+          });
+        },
+      );
     },
   );
 
