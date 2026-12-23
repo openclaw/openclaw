@@ -44,9 +44,7 @@ extension OpenClawChatView {
         transcript: ChatTranscriptPresentation,
         inputs: ChatRowPassInputs) -> some View
     {
-        if let first = cell.forwardedUpdates.first, let source = self.viewModel.forwardedSource(for: first) {
-            ChatForwardedUpdatesRow(messages: cell.forwardedUpdates, source: source, variant: self.markdownVariant)
-        } else if let part = cell.part {
+        if let part = cell.part {
             if case let .row(.message(message)) = part, message.isInterruptedReply, message.presentationOwnsFooter {
                 VStack(alignment: .leading, spacing: 6) {
                     if !message.content.isEmpty {
@@ -102,6 +100,8 @@ struct ChatRowPassInputs {
     var peers: [UUID: ChatPeerPlacement] = [:]
     /// "↩ name" lines by the row that shows them.
     var replyLines: [UUID: ChatReplyLine] = [:]
+    /// Consecutive messages forwarded from one chat, by row.
+    var forwarded: [UUID: ChatForwardedPlacement] = [:]
 
     @MainActor
     func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {

@@ -589,6 +589,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     /// Another person wrote this message; it leads and takes their color.
     @Environment(\.openClawChatPeer) var chatPeer
+    @Environment(\.openClawChatForwardedRun) private var isForwardedRun
     let message: OpenClawChatMessage
     var liveToolCalls: [OpenClawChatPendingToolCall] = []
     var metadata: ChatMessageMetadata?
@@ -772,14 +773,24 @@ enum ChatUserMessageDisclosurePolicy {
     static let collapsedLineLimit = 12
     static let collapsedCharacterLimit = 700
 
-    static func collapsedPreview(_ text: String) -> String? {
+    /// A forwarded message folds only when that hides more than the "Show more" line adds.
+    static func forwardedPreview(_ text: String) -> String? {
+        guard self.collapsedPreview(text, lines: 6, characters: 200) != nil else { return nil }
+        return self.collapsedPreview(text, lines: 3, characters: 100)
+    }
+
+    static func collapsedPreview(
+        _ text: String,
+        lines lineLimit: Int = Self.collapsedLineLimit,
+        characters: Int = Self.collapsedCharacterLimit) -> String?
+    {
         let units = text.utf16
         var end = units.startIndex
         var lines = 1
-        for _ in 0..<Self.collapsedCharacterLimit {
+        for _ in 0..<characters {
             guard end < units.endIndex else { return nil }
             if units[end] == 0x0A {
-                if lines == Self.collapsedLineLimit { break }
+                if lines == lineLimit { break }
                 lines += 1
             }
             units.formIndex(after: &end)
@@ -872,6 +883,14 @@ extension ChatMessageBubble {
                     #else
                     self.userBubble(text: text, textColor: textColor)
                     #endif
+                } else if self.isForwardedRun {
+                    self.messageContent(
+                        text: ChatMessageVisibleText.visibleText(in: self.message),
+                        textColor: textColor)
+                        .padding(self.bubblePadding)
+                        .background(OpenClawChatTheme.assistantBubble)
+                        .clipShape(self.bubbleShape)
+                        .frame(maxWidth: self.column.bubbleAndMediaMaxWidth, alignment: .leading)
                 } else {
                     // Assistant replies are plain text on the column, like the web chat.
                     self.messageContent(text: text, textColor: textColor)
@@ -947,9 +966,9 @@ extension ChatMessageBubble {
         let omittedImageAttachmentCount = self.omittedImageAttachmentCount
         #endif
         return VStack(alignment: .leading, spacing: 10) {
-            if self.isUser {
+            if self.isUser || self.isForwardedRun {
                 VStack(alignment: .leading, spacing: 4) {
-                    self.userMessageText(text: text, textColor: textColor)
+                    self.collapsibleText(text: text, textColor: textColor)
                 }
             } else {
                 #if os(iOS)
@@ -1076,8 +1095,10 @@ extension ChatMessageBubble {
     #endif
 
     @ViewBuilder
-    private func userMessageText(text: String, textColor: Color) -> some View {
-        let preview = ChatUserMessageDisclosurePolicy.collapsedPreview(text)
+    private func collapsibleText(text: String, textColor: Color) -> some View {
+        let preview = self.isForwardedRun
+            ? ChatUserMessageDisclosurePolicy.forwardedPreview(text)
+            : ChatUserMessageDisclosurePolicy.collapsedPreview(text)
 
         // The web clamps the rendered Markdown, so a collapsed prompt keeps its quotes and formatting.
         ChatMarkdownRenderer(
@@ -1085,7 +1106,7 @@ extension ChatMessageBubble {
                 (self.userMessageExpanded ? nil : preview) ?? text,
                 mentions: preview == nil || self.userMessageExpanded ? self.message.sourceMetadata?
                     .humanMentions : nil),
-            context: .user,
+            context: self.isUser ? .user : .assistant,
             variant: self.markdownVariant,
             typography: .response,
             textColor: textColor)
@@ -1122,7 +1143,8 @@ extension ChatMessageBubble {
             .buttonStyle(.plain)
             .accessibilityValue(String(
                 localized: self.userMessageExpanded ? "Expanded" : "Collapsed"))
-            .accessibilityIdentifier("chat-user-message-disclosure-toggle")
+            .accessibilityIdentifier(
+                self.isUser ? "chat-user-message-disclosure-toggle" : "chat-forwarded-message-disclosure-toggle")
         }
     }
 

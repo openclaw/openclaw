@@ -14,7 +14,6 @@ struct ChatAssistantListCell: Identifiable {
     let position: Int
     private let partIndex: Int
     private(set) var hasLaterAnswer = false
-    private(set) var forwardedUpdates: [OpenClawChatMessage] = []
 
     var part: ChatAssistantRunGroup.Part? {
         self.partIndex < self.group.parts.count ? self.group.parts[self.partIndex] : nil
@@ -32,7 +31,6 @@ struct ChatAssistantListCell: Identifiable {
     /// an activity run is named by its first call, and a tool result merges into its call's row.
     /// The reading position finds the cell again by what it still shows.
     var readingMembers: Set<String> {
-        if !self.forwardedUpdates.isEmpty { return Self.readingMembers(of: self.forwardedUpdates) }
         guard case let .row(row)? = self.part else { return [] }
         switch row {
         case let .message(message): return Self.readingMembers(of: [message])
@@ -117,7 +115,7 @@ struct ChatAssistantListCell: Identifiable {
                     liveRunID: liveRunID,
                     hasLiveContent: hasLive,
                     searchActive: search)
-                next = ChatAssistantListCell.cells(groups[...], groupForwarded: !search)
+                next = ChatAssistantListCell.cells(groups[...])
             }
             self.last = Snapshot(
                 owner: owner,
@@ -167,36 +165,14 @@ struct ChatAssistantListCell: Identifiable {
         }
     }
 
-    static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>, groupForwarded: Bool = true) -> [Self] {
+    static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>) -> [Self] {
         var cells: [Self] = []
         var lastAnswers: [String: Int] = [:]
         cells.reserveCapacity(groups.reduce(0) { $0 + $1.cellCount })
-        #if os(iOS)
-        var previousSource: String?
-        #endif
         for group in groups {
             if case let .run(run, _, segment) = group.id, segment > 0, group.includesLive || group.answerID != nil {
                 lastAnswers[run] = segment
             }
-            #if os(iOS)
-            if groupForwarded, group.runID == nil, !group.includesLive, group.parts.count == 1,
-               case let .row(.message(message)) = group.parts[0], let source = message.forwardedUpdateKey
-            {
-                if previousSource == source {
-                    let index = cells.count - 1
-                    if cells[index].forwardedUpdates.isEmpty,
-                       case let .row(.message(first))? = cells[index].part
-                    {
-                        cells[index].forwardedUpdates.append(first)
-                    }
-                    cells[index].forwardedUpdates.append(message)
-                    continue
-                }
-                previousSource = source
-            } else {
-                previousSource = nil
-            }
-            #endif
             self.append(group, to: &cells)
         }
         if !lastAnswers.isEmpty {

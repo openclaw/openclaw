@@ -107,14 +107,14 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(height(.reset), height(.compaction), accuracy: 1)
     }
 
-    func testForwardedUpdatesFoldOnlyConsecutiveTextFromOneSessionOutsideSearch() throws {
+    func testConsecutiveForwardedMessagesNameTheirChatOnce() throws {
         func forwarded(_ key: String) throws -> OpenClawChatMessage {
             try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
             {"role":"assistant","content":"Update","provenance":{"kind":"inter_session","sourceTool":"sessions_send"},\
             "senderSession":{"sessionKey":"\(key)","label":"Field notes"}}
             """.utf8))
         }
-        let first = try forwarded("agent:main:field"), second = try forwarded("agent:main:field")
+        let run = try (0..<3).map { _ in try forwarded("agent:main:field") }
         let other = try forwarded("agent:other:field"), resumed = try forwarded("agent:main:field")
         let ordinary = OpenClawChatMessage(
             role: "assistant",
@@ -122,24 +122,23 @@ final class ChatHistoryProjectionTests: XCTestCase {
             timestamp: nil)
         var media = try forwarded("agent:main:field")
         media.content = [.init(type: "image", mimeType: "image/png")]
-        let messages = [first, second, other, resumed, media, ordinary]
-        let model = self.model()
-        defer { model.detachTransport() }
-        let history = ChatAssistantListCell.History()
-        func cells(_ search: Bool) -> [ChatAssistantListCell] {
-            history.project(
-                rows: messages.map(ChatTranscriptRow.message),
-                model: model,
-                liveRunID: nil,
-                hasLive: false,
-                search: search)
-        }
-        let folded = cells(false)
-        XCTAssertEqual(folded.map(\.id), [first, other, resumed, media, ordinary].map { .row($0.id) })
-        XCTAssertEqual(folded.first?.forwardedUpdates.map(\.id), [first.id, second.id])
-        XCTAssertEqual(folded.first?.readingMembers, ["message:\(first.id)", "message:\(second.id)"])
-        XCTAssertTrue(folded.dropFirst().allSatisfy(\.forwardedUpdates.isEmpty))
-        XCTAssertEqual(cells(true).map(\.id), messages.map { .row($0.id) })
+        let messages = run + [other, resumed, media, ordinary]
+        let placements = ChatForwardedRuns.placements(in: messages.map(ChatTranscriptRow.message))
+        XCTAssertEqual(
+            messages.map { placements[$0.presentationID]?.showsSource },
+            [true, false, false, nil, nil, nil, nil])
+    }
+
+    func testForwardedMessageFoldsOnlyWhenItHidesSeveralLines() throws {
+        XCTAssertNil(ChatUserMessageDisclosurePolicy.forwardedPreview("The north trail is open again."))
+        XCTAssertNil(ChatUserMessageDisclosurePolicy.forwardedPreview("One\nTwo\nThree\nFour\nFive"))
+        let list = (1...8).map { "- Stop \($0)" }.joined(separator: "\n")
+        XCTAssertEqual(
+            ChatUserMessageDisclosurePolicy.forwardedPreview(list), "- Stop 1\n- Stop 2\n- Stop 3")
+        let long = String(repeating: "Trail ", count: 60)
+        let preview = try XCTUnwrap(ChatUserMessageDisclosurePolicy.forwardedPreview(long))
+        XCTAssertTrue(long.hasPrefix(preview))
+        XCTAssertLessThanOrEqual(preview.count, 100)
     }
 
     func testWorkReplyClassificationPreservesVisibleText() {
@@ -372,6 +371,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
                 sources: [],
                 calls: [],
                 reply: nil,
+                forwarded: nil,
+                expanded: false,
                 tokens: nil,
                 variant: .standard,
                 options: [],

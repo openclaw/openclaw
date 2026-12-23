@@ -30,7 +30,7 @@ private struct ChatMessageActionText: Identifiable {
 @MainActor
 public struct OpenClawChatView: View {
     // The caller owns model lifetime; transport replacement can preserve presentation identity.
-    let viewModel: OpenClawChatViewModel
+    private let viewModel: OpenClawChatViewModel
     private let resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @State private var contentWidth: CGFloat = 0
@@ -86,7 +86,7 @@ public struct OpenClawChatView: View {
     private let loadsOnAppear: Bool
     private let drawsBackground: Bool
     private let style: Style
-    let markdownVariant: ChatMarkdownVariant
+    private let markdownVariant: ChatMarkdownVariant
     private let userAccent: Color?
     private let displayOptions: OpenClawChatDisplayOptions
     private let assistantName: String?
@@ -901,7 +901,7 @@ extension OpenClawChatView {
             liveRunID: runs.count == 1 ? runs.first : nil,
             hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
-        let spacing = ChatRowSpacing(cells, peers: inputs.peers)
+        let spacing = ChatRowSpacing(cells, peers: inputs.peers, forwarded: inputs.forwarded)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
         let queueContinues = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
         let ungroupedLiveCell = cells.last.flatMap { cell in
@@ -1180,14 +1180,17 @@ extension OpenClawChatView {
         #endif
         #if os(iOS)
         let contextWindowTokens: Int? = nil
+        let forwarded = self.isSearchPresented ? [:] : ChatForwardedRuns.placements(in: transcript.rows)
         #else
         let contextWindowTokens = self.viewModel.contextUsage?.contextWindowTokens
+        let forwarded: [UUID: ChatForwardedPlacement] = [:]
         #endif
         return ChatRowPassInputs(
             contextWindowTokens: contextWindowTokens,
             liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(calls),
             peers: ChatPeerAuthorship.placements(in: transcript.rows, model: self.viewModel),
-            replyLines: transcript.replyLines)
+            replyLines: transcript.replyLines,
+            forwarded: forwarded)
     }
 
     @ViewBuilder
@@ -1245,6 +1248,8 @@ extension OpenClawChatView {
                 sources: sources,
                 calls: msg.workRunID.flatMap { inputs.liveToolCalls[$0] } ?? [],
                 reply: inputs.replyLines[msg.presentationID],
+                forwarded: inputs.forwarded[msg.presentationID],
+                expanded: self.expandedUserMessageIDs.contains(msg.id),
                 tokens: inputs.contextWindowTokens,
                 variant: self.markdownVariant,
                 options: self.displayOptions,
@@ -1311,7 +1316,9 @@ extension OpenClawChatView {
             mediaPlaybackAllowed: self.mediaPlaybackAllowed), actionMessage: actionMessage)
         let row = VStack(alignment: isOwn ? .trailing : .leading, spacing: 4) {
             #if os(iOS)
-            if let source = self.viewModel.forwardedSource(for: msg) {
+            if inputs.forwarded[msg.presentationID]?.showsSource != false,
+               let source = self.viewModel.forwardedSource(for: msg)
+            {
                 ChatForwardedAttributionLine(
                     source: source,
                     sharingChanges: self.viewModel.forwardedSharingChanges,
@@ -1338,6 +1345,7 @@ extension OpenClawChatView {
             }
             .frame(maxWidth: .infinity, alignment: isOwn ? .trailing : .leading)
             #if os(iOS)
+            .environment(\.openClawChatForwardedRun, inputs.forwarded[msg.presentationID] != nil)
             .environment(\.imageComment, (isUser || isAssistant) && !self.interactionsDisabled ? ChatImageComment(
                 dictation: self.dictationControl,
                 send: { [weak viewModel] text, attachment in
