@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import { vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { OwnedStdioProcess } from "../process/owned-stdio.js";
 
 export const commandSuccess = {
   code: 0,
@@ -63,20 +63,38 @@ export function createGmailConfig(
   };
 }
 
-export class WatcherChild extends EventEmitter {
+export class WatcherChild implements OwnedStdioProcess {
   alive = true;
-  stdout = new PassThrough();
-  stderr = new PassThrough();
-  kill = vi.fn((signal = "SIGTERM") => {
-    queueMicrotask(() => this.exit(null, signal));
-    return true;
-  });
-  constructor(readonly pid?: number) {
-    super();
+  readonly supportsRawOutput = true;
+  private readonly events = new EventEmitter();
+  private readonly root = createDeferred<Awaited<ReturnType<OwnedStdioProcess["wait"]>>>();
+  private readonly tree = createDeferred();
+  readonly wait = () => this.root.promise;
+  readonly waitForExtinction = () => this.tree.promise;
+  readonly dispose = vi.fn();
+  readonly kill = vi.fn((signal: NodeJS.Signals = "SIGTERM") => this.exit(null, signal));
+  constructor(readonly pid: number) {}
+  onStdout = (listener: (chunk: string) => void) => void this.events.on("stdout", listener);
+  onStderr = (listener: (chunk: string) => void) => void this.events.on("stderr", listener);
+  onExit: OwnedStdioProcess["onExit"] = (listener) => void this.events.on("exit", listener);
+  onError: OwnedStdioProcess["onError"] = (listener) => void this.events.on("failure", listener);
+  writeStderr(chunk: string) {
+    this.events.emit("stderr", chunk);
   }
-  exit(code: number | null = 1, signal: string | null = null) {
+  fail(error: Error, source: Parameters<Parameters<OwnedStdioProcess["onError"]>[0]>[1]) {
+    this.events.emit("failure", error, source);
+  }
+  exitRoot(code: number | null = 1, signal: NodeJS.Signals | null = null) {
     this.alive = false;
-    this.emit("exit", code, signal);
-    this.emit("close", code, signal);
+    this.events.emit("exit", code, signal);
+  }
+  exit(code: number | null = 1, signal: NodeJS.Signals | null = null) {
+    this.exitRoot(code, signal);
+    this.root.resolve({ code, signal });
+    this.tree.resolve();
+  }
+  loseCleanup(error: Error) {
+    this.root.reject(error);
+    this.tree.reject(error);
   }
 }

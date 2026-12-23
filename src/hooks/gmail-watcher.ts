@@ -1,13 +1,19 @@
-import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { computeBackoff } from "../infra/backoff.js";
+import { computeBackoff, sleepWithAbort } from "../infra/backoff.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { releaseChildProcessOutputAfterExit } from "../process/child-process.js";
 import { formatCommandResult } from "../process/command-error.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { killProcessTree } from "../process/kill-tree.js";
+import {
+  closeOwnedStdioProcess,
+  createOwnedStdioProcess,
+  OwnedStdioCleanupError,
+  type OwnedStdioProcess,
+} from "../process/owned-stdio.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { hasBinary } from "../skills/loading/config.js";
 import { inspectGog, type GogInspection } from "./gmail-gog.js";
 import { ensureTailscaleEndpoint } from "./gmail-setup-utils.js";
@@ -28,12 +34,12 @@ const log = createSubsystemLogger("gmail-watcher");
 const GMAIL_WATCHER_STDERR_TAIL_CHARS = 512;
 const GMAIL_BIND_RETRY_LIMIT = 3;
 const GMAIL_BIND_BACKOFF = { initialMs: 5_000, maxMs: 20_000, factor: 2, jitter: 0 };
+const GMAIL_RESPAWN_DELAY_MS = 5_000;
+const GMAIL_STOP_GRACE_MS = 3_000;
 
-let watcherProcess: ChildProcess | null = null;
+let gogServe: { stop: () => Promise<void> } | undefined;
 let renewalScope: GatewaySchedulerScope | undefined;
-let shuttingDown = false;
 let currentConfig: GmailHookRuntimeConfig | null = null;
-let respawnTimeout: ReturnType<typeof setTimeout> | null = null;
 
 async function startGmailWatch(
   cfg: Pick<GmailHookRuntimeConfig, "account" | "label" | "topic">,
@@ -59,83 +65,90 @@ async function startGmailWatch(
   }
 }
 
-function spawnGogServe(
+function launchGogServe(
   cfg: GmailHookRuntimeConfig,
   executable: string,
   transport: GmailTokenTransport,
-  bindRetries = 0,
-): ChildProcess {
-  const args = buildGogWatchServeArgs(cfg, transport);
+  signal: AbortSignal,
+): Promise<OwnedStdioProcess> {
   log.info(`starting gog ${buildGogWatchServeLogArgs(cfg, transport).join(" ")}`);
-  let addressInUse = false;
-  let spawnFailed = false;
-  let stderrTail = "";
-  const invocation = resolveGogServeInvocation(args, executable);
-
-  const child = spawn(invocation.command, invocation.args, {
-    stdio: ["ignore", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-    windowsHide: invocation.windowsHide,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    ...(transport === "env"
-      ? {
-          env: {
-            ...process.env,
+  return createOwnedStdioProcess({
+    argv: [executable, ...buildGogWatchServeArgs(cfg, transport)],
+    env: {
+      ...process.env,
+      ...(transport === "env"
+        ? {
             [GMAIL_WATCH_PUSH_TOKEN_ENV]: cfg.pushToken,
             [GMAIL_WATCH_HOOK_TOKEN_ENV]: cfg.hookToken,
-          },
-        }
-      : {}),
+          }
+        : {}),
+    },
+    exactEnv: true,
+    abortSignal: signal,
+    terminateOnHostLoss: true,
   });
+}
 
-  child.stdout?.on("error", (err) => {
-    log.error(`gog stdout error: ${String(err)}`);
-  });
-  child.stdout?.on("data", (data: Buffer) => {
-    const line = data.toString().trim();
+async function runGogServe(child: OwnedStdioProcess, signal: AbortSignal) {
+  let addressInUse = false;
+  let stderrTail = "";
+  child.onStdout((chunk) => {
+    const line = chunk.trim();
     if (line) {
       log.info(`[gog] ${line}`);
     }
   });
-
-  child.stderr?.on("error", (err) => {
-    log.error(`gog stderr error: ${String(err)}`);
-  });
-  child.stderr?.on("data", (data: Buffer) => {
-    const chunk = data.toString();
+  child.onStderr((chunk) => {
     const combined = stderrTail + chunk;
-    if (!addressInUse && /address already in use|EADDRINUSE/i.test(combined)) {
-      addressInUse = true;
-    }
+    addressInUse ||= /address already in use|EADDRINUSE/i.test(combined);
     stderrTail = combined.slice(-GMAIL_WATCHER_STDERR_TAIL_CHARS);
     const line = chunk.trim();
-    if (!line) {
-      return;
-    }
-    log.warn(`[gog] ${line}`);
-  });
-
-  child.on("error", (err) => {
-    if (child.pid === undefined) {
-      spawnFailed = true;
-    }
-    log.error(`gog process error: ${String(err)}`);
-  });
-
-  const releaseOutput = releaseChildProcessOutputAfterExit(child);
-  child.once("exit", () => {
-    if (!shuttingDown && watcherProcess === child && process.platform !== "win32" && child.pid) {
-      killProcessTree(child.pid, { force: true, detached: true });
+    if (line) {
+      log.warn(`[gog] ${line}`);
     }
   });
-
-  child.once("close", (code, signal) => {
-    releaseOutput();
-    if (shuttingDown || watcherProcess !== child) {
-      return;
+  child.onError((err, source) => {
+    if (source !== "stdin") {
+      log.error(`gog ${source} error: ${String(err)}`);
     }
-    if (spawnFailed) {
-      watcherProcess = null;
+  });
+  child.stdin?.end();
+
+  const exited = child.wait().catch(() => undefined);
+  const finished = createDeferredCore();
+  const finish = () => finished.resolve();
+  child.onExit(finish);
+  void exited.then(finish);
+  signal.addEventListener("abort", finish, { once: true });
+  if (signal.aborted) {
+    finish();
+  }
+  await finished.promise;
+  signal.removeEventListener("abort", finish);
+
+  child.kill("SIGTERM");
+  await settlesWithin(
+    Promise.allSettled([exited, child.waitForExtinction?.()]),
+    GMAIL_STOP_GRACE_MS,
+  );
+  try {
+    await closeOwnedStdioProcess(child, { force: true });
+  } catch (err) {
+    log.warn(`gog process cleanup could not be confirmed: ${formatErrorMessage(err)}`);
+  }
+  return { addressInUse, exit: await exited };
+}
+
+async function superviseGogServe(
+  firstChild: OwnedStdioProcess,
+  relaunch: () => Promise<OwnedStdioProcess>,
+  signal: AbortSignal,
+): Promise<void> {
+  let child = firstChild;
+  let bindRetries = 0;
+  for (;;) {
+    const { addressInUse, exit } = await runGogServe(child, signal);
+    if (signal.aborted) {
       return;
     }
     if (addressInUse && bindRetries >= GMAIL_BIND_RETRY_LIMIT) {
@@ -143,108 +156,62 @@ function spawnGogServe(
         `gog serve failed to bind after ${GMAIL_BIND_RETRY_LIMIT} retries (address already in use); stopping restarts. ` +
           "Stop the other process and restart the Gmail watcher, or set OPENCLAW_SKIP_GMAIL_WATCHER=1 if it is managed separately.",
       );
-      watcherProcess = null;
       return;
     }
-    const nextBindRetries = addressInUse ? bindRetries + 1 : 0;
-    const delayMs = addressInUse ? computeBackoff(GMAIL_BIND_BACKOFF, nextBindRetries) : 5_000;
+    bindRetries = addressInUse ? bindRetries + 1 : 0;
+    const delayMs = addressInUse
+      ? computeBackoff(GMAIL_BIND_BACKOFF, bindRetries)
+      : GMAIL_RESPAWN_DELAY_MS;
     log.warn(
       addressInUse
-        ? `gog serve failed to bind (address already in use); retry ${nextBindRetries}/${GMAIL_BIND_RETRY_LIMIT} in ${delayMs / 1000}s`
-        : `gog exited (code=${code}, signal=${signal}); restarting in 5s`,
+        ? `gog serve failed to bind (address already in use); retry ${bindRetries}/${GMAIL_BIND_RETRY_LIMIT} in ${delayMs / 1000}s`
+        : `gog exited (code=${exit?.code ?? null}, signal=${exit?.signal ?? null}); restarting in ${delayMs / 1000}s`,
     );
-    watcherProcess = null;
-    respawnTimeout = setTimeout(() => {
-      respawnTimeout = null;
-      if (shuttingDown || currentConfig !== cfg) {
-        return;
-      }
-      watcherProcess = spawnGogServe(cfg, executable, transport, nextBindRetries);
-    }, delayMs);
-  });
-
-  return child;
+    await sleepWithAbort(delayMs, signal);
+    child = await relaunch();
+  }
 }
 
-function settleProcess(proc: ChildProcess): Promise<void> {
-  if (process.platform === "win32" && (proc.exitCode != null || proc.signalCode != null)) {
-    return Promise.resolve();
-  }
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    let processSettled = false;
-    let graceElapsed = false;
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    const settle = () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (graceTimer) {
-        clearTimeout(graceTimer);
-      }
-      if (finalTimeout) {
-        clearTimeout(finalTimeout);
-      }
-      proc.removeListener("exit", settleAfterEscalation);
-      proc.removeListener("close", settleAfterEscalation);
-      proc.removeListener("error", settleAfterEscalation);
-      resolve();
-    };
-    const settleAfterEscalation = () => {
-      processSettled = true;
-      if (graceElapsed) {
-        settle();
-      }
-    };
-    const finalTimeout = setTimeout(() => {
-      if (!settled) {
-        log.warn("gog process did not exit after SIGKILL; giving up");
-        settle();
-      }
-    }, 8_000);
-
-    proc.on("exit", settleAfterEscalation);
-    proc.on("close", settleAfterEscalation);
-    proc.on("error", settleAfterEscalation);
-
-    if (typeof proc.pid === "number") {
-      const graceMs = 3_000;
-      killProcessTree(proc.pid, {
-        graceMs,
-        detached: process.platform !== "win32",
-      });
-      graceTimer = setTimeout(() => {
-        graceElapsed = true;
-        if (processSettled) {
-          settle();
+function startGogServe(
+  cfg: GmailHookRuntimeConfig,
+  executable: string,
+  transport: GmailTokenTransport,
+  startupSignal?: AbortSignal,
+) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const launch = (launchSignal: AbortSignal) =>
+    launchGogServe(cfg, executable, transport, launchSignal);
+  const launched = launch(startupSignal ? AbortSignal.any([signal, startupSignal]) : signal);
+  const done = launched.then(
+    (child) =>
+      superviseGogServe(child, () => launch(signal), signal).catch((err: unknown) => {
+        if (!signal.aborted || err instanceof OwnedStdioCleanupError) {
+          log.error(`gog process error: ${String(err)}`);
         }
-      }, graceMs + 25);
-    } else {
-      try {
-        proc.kill("SIGTERM");
-      } catch {}
-      graceElapsed = true;
-    }
-  });
+      }),
+    () => {},
+  );
+  return {
+    launched,
+    stop: () => {
+      controller.abort();
+      return done;
+    },
+  };
 }
 
 async function stopWatcherResources(onProcessStop?: () => void): Promise<void> {
-  shuttingDown = true;
-  if (respawnTimeout) {
-    clearTimeout(respawnTimeout);
-    respawnTimeout = null;
-  }
   const renewal = renewalScope;
   await renewal?.stop();
   if (renewalScope === renewal) {
     renewalScope = undefined;
   }
-  if (watcherProcess) {
+  if (gogServe) {
     onProcessStop?.();
-    const proc = watcherProcess;
-    watcherProcess = null;
-    await settleProcess(proc);
+    const serve = gogServe;
+    gogServe = undefined;
+    await serve.stop();
   }
 }
 
@@ -301,9 +268,8 @@ export async function startGmailWatcherService(
   }
   currentConfig = runtimeConfig;
 
-  if (watcherProcess || renewalScope || respawnTimeout) {
+  if (gogServe || renewalScope) {
     await stopWatcherResources();
-    shuttingDown = false;
   }
 
   let inspection: GogInspection;
@@ -366,13 +332,25 @@ export async function startGmailWatcherService(
     log.warn("gmail watch start failed, but continuing with serve");
   }
 
-  shuttingDown = false;
   if (transport === "legacy-argv") {
     log.warn(
       `${inspection.support === "indeterminate" ? "Could not verify Gog token environment support. " : "Selected Gog lacks token environment support. "}${GMAIL_INSECURE_TOKEN_ARGS_WARNING}`,
     );
   }
-  watcherProcess = spawnGogServe(runtimeConfig, executable, transport);
+  const serve = startGogServe(runtimeConfig, executable, transport, options.signal);
+  gogServe = serve;
+  try {
+    await serve.launched;
+  } catch (err) {
+    const cancelled = gogServe !== serve || options.signal?.aborted;
+    if (!cancelled || err instanceof OwnedStdioCleanupError) {
+      throw err;
+    }
+  }
+  if (gogServe !== serve || options.signal?.aborted) {
+    await serve.stop();
+    return cancelledGmailWatcherStart(runtimeConfig);
+  }
   const renewMs = runtimeConfig.renewEveryMinutes * 60_000;
   const renewal = options.scheduler.scope();
   renewalScope = renewal;
