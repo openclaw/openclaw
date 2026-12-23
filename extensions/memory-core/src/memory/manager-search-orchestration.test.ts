@@ -271,20 +271,19 @@ describe("memory index", () => {
   it("keeps the native keyword contribution in hybrid search", async () => {
     const embeddings = await import("./embeddings.js");
     const createProvider = embeddings.createEmbeddingProvider;
-    using _provider = vi
-      .spyOn(embeddings, "createEmbeddingProvider")
-      .mockImplementation(async (...args) => {
-        const result = await createProvider(...args);
-        if (result.provider) {
-          result.provider.embedBatch = async (inputs) =>
-            inputs.map((input) =>
-              (typeof input === "string" ? input : input.text).trim() === "Support ticket number 9."
-                ? [0.49, Math.sqrt(1 - 0.49 ** 2), 0]
-                : [0, 1, 0],
-            );
-        }
-        return result;
-      });
+    using providerSpy = vi.spyOn(embeddings, "createEmbeddingProvider");
+    providerSpy.mockImplementation(async (...args) => {
+      const result = await createProvider(...args);
+      if (result.provider) {
+        result.provider.embedBatch = async (inputs) =>
+          inputs.map((input) =>
+            (typeof input === "string" ? input : input.text).trim() === "Support ticket number 9."
+              ? [0.49, Math.sqrt(1 - 0.49 ** 2), 0]
+              : [0, 1, 0],
+          );
+      }
+      return result;
+    });
     await writeMemory("2026-01-12.md", "");
     await writeMemory(
       "answer.md",
@@ -308,7 +307,8 @@ describe("memory index", () => {
       { provider: "openai", minScore: 0.35, ftsTokenizer: "trigram", outputDimensionality: 3 },
       true,
     );
-    using query = vi.spyOn(provider(manager), "embed").mockResolvedValue([1, 0, 0]);
+    using query = vi.spyOn(provider(manager), "embed");
+    query.mockResolvedValue([1, 0, 0]);
 
     const results = await manager.search("port number");
     expect(results[0]?.path).toBe("memory/note-009.md");
