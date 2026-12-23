@@ -712,12 +712,13 @@ function withTranscriptContextSnapshot<T>(
           }
           const exceptional = (request: ModelContextRequest) =>
             navigation.get(request.entry.seq)?.exceptional === true;
-          const projectExceptional = (request: ModelContextRequest) =>
+          const projectExceptional = (request: ModelContextRequest, hydrate = false) =>
             projectModelContextJson(
               readPayload(request.entry).rows[0]!.event_json,
               false,
               request.omitCheckpoint,
               request.toolResultOmission,
+              hydrate,
             );
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
@@ -843,7 +844,7 @@ function withTranscriptContextSnapshot<T>(
                 if (!exceptional(request)) {
                   return true;
                 }
-                hydrate(request.entry, projectExceptional(request));
+                hydrate(request.entry, projectExceptional(request, true));
                 return false;
               });
               for (const batch of chunkItems(native, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
@@ -864,6 +865,7 @@ function withTranscriptContextSnapshot<T>(
                         omission,
                         transcriptPredicateSql(database.db, "message_role"),
                         nativeJsonValid,
+                        true,
                       ).as("event_json"),
                     ];
                   })

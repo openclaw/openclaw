@@ -17,6 +17,7 @@ export function projectSessionModelContextEntry(
     omitCheckpoint,
     toolResultOmission,
   }: { entry: SessionTreeEntry; omitCheckpoint: boolean; toolResultOmission?: string },
+  hydrate = false,
 ): SessionTreeEntry {
   const event = {
     ...original,
@@ -30,6 +31,14 @@ export function projectSessionModelContextEntry(
   }
   const [message] = projectModelContextMessages([event.message]);
   const projected = { ...event, message: message! };
+  if (
+    !hydrate &&
+    projected.message.role === "toolResult" &&
+    Reflect.get(projected.message, "openclawUnsettledToolResult") === true
+  ) {
+    projected.message = { ...projected.message };
+    Reflect.deleteProperty(projected.message, "openclawUnsettledToolResult");
+  }
   if (omitCheckpoint && projected.message.role === "assistant") {
     projected.message = { ...projected.message };
     delete projected.message.providerReplay;

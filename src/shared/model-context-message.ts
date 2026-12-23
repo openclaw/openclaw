@@ -9,12 +9,19 @@ import {
 
 export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = ["upstreamUserText"] as const;
 
-export const SETTLED_TOOL_RESULT_STATUSES: readonly string[] = [
-  "completed",
-  "success",
-  "ok",
-  "failed",
-  "error",
+export const UNSETTLED_TOOL_RESULT_STATUSES: readonly string[] = [
+  "running",
+  "started",
+  "queued",
+  "pending",
+  "approval-pending",
+  "skipped",
+  "waiting",
+  "inProgress",
+  "in_progress",
+  "interrupted",
+  "unknown",
+  "accepted",
 ];
 
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
@@ -36,8 +43,8 @@ const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, un
   const status = details?.status;
   if (
     details?.reason === "missing_tool_result" ||
-    (status != null &&
-      (typeof status !== "string" || !SETTLED_TOOL_RESULT_STATUSES.includes(status)))
+    details?.reason === "outcome-unknown" ||
+    (typeof status === "string" && UNSETTLED_TOOL_RESULT_STATUSES.includes(status))
   ) {
     sanitized.openclawUnsettledToolResult = true;
   }

@@ -15,6 +15,7 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
     Reflect.get(message, "openclawUnsettledToolResult") === true ||
     details?.openclawSyntheticMissingToolResult === true ||
     details?.reason === "missing_tool_result" ||
+    details?.reason === "outcome-unknown" ||
     asOptionalRecord(metadata?.toolOutput)?.outcome === "unknown"
   ) {
     return false;
@@ -29,11 +30,20 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
   }
   const status = details?.status;
   return (
-    status === undefined ||
-    status === "completed" ||
-    status === "success" ||
-    status === "ok" ||
-    status === "failed" ||
-    status === "error"
+    typeof status !== "string" ||
+    ![
+      "running",
+      "started",
+      "queued",
+      "pending",
+      "approval-pending",
+      "skipped",
+      "waiting",
+      "inProgress",
+      "in_progress",
+      "interrupted",
+      "unknown",
+      "accepted",
+    ].includes(status)
   );
 }

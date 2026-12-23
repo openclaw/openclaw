@@ -24,7 +24,7 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   MODEL_CONTEXT_PRIVATE_METADATA_KEYS,
-  SETTLED_TOOL_RESULT_STATUSES,
+  UNSETTLED_TOOL_RESULT_STATUSES,
 } from "../../shared/model-context-message.js";
 import { projectSessionModelContextEntry } from "./session-model-context-entry.js";
 import {
@@ -41,13 +41,18 @@ export function projectModelContextJson(
   navigation: boolean,
   omitCheckpoint = false,
   toolResultOmission?: string,
+  hydrate = false,
 ): string {
   // SAFETY: This is the same canonical entry decoded by the native context reader.
   const entry = JSON.parse(raw) as SessionTreeEntry;
   return JSON.stringify(
     navigation
       ? projectSessionModelContextNavigation(entry)
-      : projectSessionModelContextEntry(entry, { entry, omitCheckpoint, toolResultOmission }),
+      : projectSessionModelContextEntry(
+          entry,
+          { entry, omitCheckpoint, toolResultOmission },
+          hydrate,
+        ),
   );
 }
 
@@ -57,20 +62,26 @@ function projectDeepModelContextSql(
   navigation: boolean,
   omitCheckpoint: Expression<number> = sql.lit(0),
   toolResultOmission: Expression<string | null> = sql.lit(null),
+  hydrate = false,
 ) {
   const name = "openclaw_deep_model_context";
   if (!registeredDeepProjectors.has(db)) {
-    db.function(name, { deterministic: true, directOnly: true }, (raw, nav, omit, omission) => {
-      if (typeof raw !== "string") {
-        throw new TypeError("Deep transcript projection requires canonical JSON text");
-      }
-      return projectModelContextJson(
-        raw,
-        nav === 1,
-        omit === 1,
-        typeof omission === "string" ? omission : undefined,
-      );
-    });
+    db.function(
+      name,
+      { deterministic: true, directOnly: true },
+      (raw, nav, omit, omission, selected) => {
+        if (typeof raw !== "string") {
+          throw new TypeError("Deep transcript projection requires canonical JSON text");
+        }
+        return projectModelContextJson(
+          raw,
+          nav === 1,
+          omit === 1,
+          typeof omission === "string" ? omission : undefined,
+          selected === 1,
+        );
+      },
+    );
     registeredDeepProjectors.add(db);
   }
   return getNodeSqliteKysely<Record<string, never>>(db).fn<string>(name, [
@@ -78,6 +89,7 @@ function projectDeepModelContextSql(
     sql.lit(navigation ? 1 : 0),
     omitCheckpoint,
     toolResultOmission,
+    sql.lit(hydrate ? 1 : 0),
   ]);
 }
 
@@ -88,9 +100,10 @@ export function projectModelContextEventSql(
   toolResultOmission?: Expression<string | null>,
   role: Expression<unknown> = jsonPathValue(db, event, sql.lit("$.message.role")),
   nativeJsonValid: Expression<unknown> = jsonValid(db, event),
+  hydrate = false,
 ): RawBuilder<string> {
   if (isPostgresSqlConnection(db)) {
-    const model = postgresModelEventSql(event, role);
+    const model = postgresModelEventSql(event, role, hydrate);
     const bounded = toolResultOmission
       ? /* kysely-allow-raw: Replace only an explicitly omitted tool body in native JSONB. */ sql`CASE WHEN ${toolResultOmission} IS NOT NULL AND ${role} = 'toolResult'
           THEN jsonb_set(${model}, '{message,content}', jsonb_build_array(jsonb_build_object('type', 'text', 'text', ${toolResultOmission}::text)))
@@ -116,9 +129,11 @@ export function projectModelContextEventSql(
     true,
   );
   const marked = /* kysely-allow-raw: Only carry the unsettled fact across the projection. */ sql`CASE
-    WHEN ${status} NOT IN (${sql.join(SETTLED_TOOL_RESULT_STATUSES)}) OR ${reason} = 'missing_tool_result'
+    WHEN ${status} IN (${sql.join(UNSETTLED_TOOL_RESULT_STATUSES)}) OR ${reason} IN ('missing_tool_result', 'outcome-unknown')
     THEN ${unsettled} ELSE ${receipt} END`;
-  const modelEvent = /* kysely-allow-raw: Decode a compressed tool event only once. */ sql<string>`CASE WHEN ${role} = 'toolResult' THEN (
+  const modelEvent = !hydrate
+    ? /* kysely-allow-raw: The v1 projection excludes replay facts. */ sql<string>`CASE WHEN ${role} = 'toolResult' THEN ${jsonRemovePaths(db, projected, [sql.lit("$.message.details")])} ELSE ${projected} END`
+    : /* kysely-allow-raw: Decode a compressed tool event only once. */ sql<string>`CASE WHEN ${role} = 'toolResult' THEN (
     SELECT ${jsonRemovePaths(db, marked, [sql.lit("$.message.details")])}
     FROM (SELECT ${projected} AS receipt LIMIT 1)
   ) ELSE ${projected} END`;
@@ -134,7 +149,7 @@ export function projectModelContextEventSql(
         true,
       )} ELSE ${modelEvent} END`
     : modelEvent;
-  return /* kysely-allow-raw: use owner-held validity without decoding compressed bodies to choose their projection. */ sql<string>`CASE WHEN NOT ${nativeJsonValid} THEN ${projectDeepModelContextSql(db, event, false, omitCheckpoint, toolResultOmission)}
+  return /* kysely-allow-raw: use owner-held validity without decoding compressed bodies to choose their projection. */ sql<string>`CASE WHEN NOT ${nativeJsonValid} THEN ${projectDeepModelContextSql(db, event, false, omitCheckpoint, toolResultOmission, hydrate)}
     WHEN ${omitCheckpoint} = 1
     THEN ${jsonRemovePaths(db, boundedEvent, [sql.lit("$.message.providerReplay")])} ELSE ${boundedEvent} END`;
 }
@@ -383,14 +398,21 @@ export function projectPostgresModelContextRowsSql(
   )`;
 }
 
-function postgresModelEventSql(event: Expression<unknown>, role: Expression<unknown>) {
+function postgresModelEventSql(
+  event: Expression<unknown>,
+  role: Expression<unknown>,
+  hydrate = false,
+) {
   let projected = event;
   for (const key of MODEL_CONTEXT_PRIVATE_METADATA_KEYS) {
     projected = /* kysely-allow-raw: Closed private metadata paths retain the existing model projection. */ sql`(${projected}::jsonb #- ${sql.lit(`{message,__openclaw,${key}}`)}::text[])`;
   }
+  if (!hydrate) {
+    return /* kysely-allow-raw: Stored projection excludes replay metadata. */ sql`CASE WHEN ${role} = 'toolResult' THEN ${projected} #- '{message,details}' ELSE ${projected} END`;
+  }
   return /* kysely-allow-raw: Keep the model payload binary until byte accounting or hydration. */ sql`CASE WHEN ${role} = 'toolResult'
-    THEN (CASE WHEN ${projected} #>> '{message,details,status}' NOT IN (${sql.join(SETTLED_TOOL_RESULT_STATUSES)})
-      OR ${projected} #>> '{message,details,reason}' = 'missing_tool_result'
+    THEN (CASE WHEN ${projected} #>> '{message,details,status}' IN (${sql.join(UNSETTLED_TOOL_RESULT_STATUSES)})
+      OR ${projected} #>> '{message,details,reason}' IN ('missing_tool_result', 'outcome-unknown')
       THEN jsonb_set(${projected}, '{message,openclawUnsettledToolResult}', 'true'::jsonb)
       ELSE ${projected} END) #- '{message,details}' ELSE ${projected} END`;
 }

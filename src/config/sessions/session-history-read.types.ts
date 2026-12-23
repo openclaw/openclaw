@@ -48,6 +48,7 @@ export type SessionTranscriptContextSelection =
   | { compaction: true };
 
 export type SessionTranscriptModelContext = {
+  unsettledToolResultIds?: string[];
   events: TranscriptEvent[];
   version?: SessionTranscriptContextVersion;
   forkFacts?: SessionModelContextForkFacts;

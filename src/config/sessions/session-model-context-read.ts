@@ -101,6 +101,18 @@ export function projectSessionModelContext(
       )
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  // Settlement is replay metadata, not part of the v1 byte-accounted event.
+  let unsettledToolResultIds: string[] | undefined;
+  for (const payload of payloads.values()) {
+    if (
+      payload.type === "message" &&
+      payload.message.role === "toolResult" &&
+      Reflect.get(payload.message, "openclawUnsettledToolResult") === true
+    ) {
+      (unsettledToolResultIds ??= []).push(payload.id);
+      Reflect.deleteProperty(payload.message, "openclawUnsettledToolResult");
+    }
+  }
   const retired = new Set<ContextEntry>();
   for (const { entry, beforePromptBoundary } of selected) {
     const payload = beforePromptBoundary ? payloads.get(entry) : undefined;
@@ -226,6 +238,7 @@ export function projectSessionModelContext(
     }
   }
   return {
+    ...(unsettledToolResultIds ? { unsettledToolResultIds } : {}),
     events: [...(header ? [header] : []), ...contextEntries],
     version,
   };

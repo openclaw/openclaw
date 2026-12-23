@@ -105,8 +105,8 @@ export function readSessionActorMemoryContext(
     }),
     tree.nodes,
   );
-  const project = (request: ModelContextRequest) =>
-    projectSessionModelContextEntry(originalEntries.get(request.entry.seq)!, request);
+  const project = (request: ModelContextRequest, hydrate = false) =>
+    projectSessionModelContextEntry(originalEntries.get(request.entry.seq)!, request, hydrate);
   return projectSessionModelContext(
     {
       header: rows.find((row) => isRecord(row.event) && row.event.type === "session")?.event,
@@ -120,7 +120,9 @@ export function readSessionActorMemoryContext(
           ]),
         ),
       readModelEntries: (requests) =>
-        new Map(requests.map((request) => [request.entry, structuredClone(project(request))])),
+        new Map(
+          requests.map((request) => [request.entry, structuredClone(project(request, true))]),
+        ),
     },
     limits,
   );

@@ -631,7 +631,7 @@ async function appendLargeToolExchange(
   options: {
     answer?: boolean;
     unansweredCall?: boolean;
-    extraResult?: { isError: boolean; details: Record<string, string> };
+    extraResult?: { toolName?: string; isError: boolean; details: Record<string, string> };
     commentaryAfterResult?: Record<string, unknown>;
     answerFields?: Record<string, unknown>;
   } = {},
@@ -648,7 +648,14 @@ async function appendLargeToolExchange(
     content: [
       { type: "toolCall", id: "lookup", name: "read", arguments: { path: "LOOKUP_ARGUMENT.txt" } },
       ...(options.unansweredCall || options.extraResult
-        ? [{ type: "toolCall" as const, id: "pending", name: "read", arguments: {} }]
+        ? [
+            {
+              type: "toolCall" as const,
+              id: "pending",
+              name: options.extraResult?.toolName ?? "read",
+              arguments: {},
+            },
+          ]
         : []),
     ],
     stopReason: "toolUse",
@@ -736,12 +743,13 @@ function mixedAnswer(...blocks: string[]) {
   };
 }
 
-it("resumes when a finished answer contains both commentary and final text", async () => {
+it("resumes after a created goal when an answer contains both commentary and final text", async () => {
   const seed = hostSeedParams();
   const { params } = seed;
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   await appendLargeToolExchange(seed, {
+    extraResult: { toolName: "create_goal", isError: false, details: { status: "created" } },
     answerFields: mixedAnswer("[[reply_to_current]] TOOL_HEAVY_ANSWER"),
   });
   params.contextTokenBudget = 32_000;
