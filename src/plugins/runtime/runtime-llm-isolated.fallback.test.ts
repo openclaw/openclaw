@@ -271,6 +271,20 @@ it("keeps the backup's live rate limit after a CLI weekly limit", async () => {
   expect(harness).toHaveBeenCalledOnce();
 });
 
+it("keeps a CLI backup's terminal stop after a live primary rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider
+    .mockReset()
+    .mockReturnValueOnce(undefined)
+    .mockReturnValueOnce("backup-cli");
+  harness.mockResolvedValueOnce(isolatedErrorReply("429 primary limit; Retry-After: 30 seconds"));
+  const error = weeklyLimit();
+  recordModelFallbackStop(error);
+  mocks.runCliAgent.mockRejectedValueOnce(error);
+  await expect(complete()).rejects.toMatchObject({ code: "LLM_COMPLETION_FAILED", cause: error });
+  expect(harness).toHaveBeenCalledOnce();
+  expect(mocks.runCliAgent).toHaveBeenCalledOnce();
+});
+
 it("reports the backup's own failure after a live primary rate limit", async () => {
   mocks.resolveCliRuntimeExecutionProvider.mockReset();
   harness

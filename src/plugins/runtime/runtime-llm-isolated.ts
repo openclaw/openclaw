@@ -264,8 +264,12 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
           throw new IsolatedFallbackStop(error);
         }
       },
-    }).catch((error: unknown) => {
-      throw liveRateLimit && isFailoverError(error) ? liveRateLimit : error;
+    }).catch(async (error: unknown) => {
+      if (!liveRateLimit || !isFailoverError(error)) {
+        throw error;
+      }
+      const { hasModelFallbackStop } = await import("../../agents/failover-error.js");
+      throw hasModelFallbackStop(error) ? error : liveRateLimit;
     });
     return result;
   } catch (cause) {
