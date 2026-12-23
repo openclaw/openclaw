@@ -539,14 +539,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
   prepared?: RestartConnection | null,
-): Promise<RestartConnection | null> {
+): Promise<RestartConnection | null | undefined> {
   if (remainingUpdateBudget(deadline) === 0) {
     return null;
   }
   const connection =
     prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
   if (!connection) {
-    return null;
+    return undefined;
   }
   try {
     const response = await callGatewayBeforeDeadline<{ ok: boolean }>(deadline, {
@@ -778,7 +778,7 @@ async function updateWithoutGateway(
     return outcome.record;
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
-    if (!(await requestLocalGatewayRestart(deadline))) {
+    if ((await requestLocalGatewayRestart(deadline)) === null) {
       throw new Error(
         "Plugin maintenance completed, but the Gateway restart could not be confirmed. Run `openclaw update status` before retrying the restart.",
       );

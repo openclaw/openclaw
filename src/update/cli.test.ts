@@ -549,7 +549,7 @@ it.each(["status", "restart"] as const)(
   },
 );
 
-it.each(["expired", "unavailable"] as const)(
+it.each(["expired", "unavailable", "no-local"] as const)(
   "distinguishes completed plugin maintenance from an %s restart",
   async (outcome) => {
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -569,22 +569,35 @@ it.each(["expired", "unavailable"] as const)(
         }),
       );
     }
-    await expect(
-      runReleaseUpdateCli({
-        json: true,
-        restart: true,
-        runningRoot: root,
-        yes: true,
-        tag: VERSION,
-        timeoutMs: 5_000,
-      }),
-    ).rejects.toThrow(
-      "Plugin maintenance completed, but the Gateway restart could not be confirmed",
-    );
+    if (outcome === "no-local") {
+      const gateway = await import("../gateway/call.js");
+      vi.spyOn(gateway, "prepareLocalGatewayRestartConnection").mockResolvedValueOnce(undefined);
+    }
+    const updating = runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      yes: true,
+      tag: VERSION,
+      timeoutMs: 5_000,
+    });
+    if (outcome === "no-local") {
+      await updating;
+      expect(process.exitCode).toBe(0);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "skipped", reason: "already-current" }),
+      );
+    } else {
+      await expect(updating).rejects.toThrow(
+        "Plugin maintenance completed, but the Gateway restart could not be confirmed",
+      );
+      expect(json).not.toHaveBeenCalled();
+    }
     expect(sent).toEqual(
-      outcome === "expired" ? [] : [expect.objectContaining({ method: "gateway.restart.request" })],
+      outcome === "unavailable"
+        ? [expect.objectContaining({ method: "gateway.restart.request" })]
+        : [],
     );
-    expect(json).not.toHaveBeenCalled();
     expect(prepared).toHaveLength(1);
   },
 );
