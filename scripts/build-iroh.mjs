@@ -7,7 +7,6 @@ if (import.meta.main) {
   if (isIrohBuildCurrent(crateDir)) {
     console.log("iroh binding is current; skipping build.");
   } else {
-    // Reuse the crate's pinned napi CLI. Cargo runs here so rustup reads its toolchain file.
     const result = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], {
       cwd: crateDir,
       stdio: "inherit",

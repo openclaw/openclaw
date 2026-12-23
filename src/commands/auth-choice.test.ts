@@ -1,4 +1,3 @@
-// Auth choice tests cover auth choice application, provider config, and credential prompts.
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -42,8 +41,6 @@ vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
     `${process.env.OPENCLAW_STATE_DIR ?? "/tmp/openclaw-state"}/agents/${agentId}/agent`,
   resolveAgentWorkspaceDir: (configForTest: unknown, agentId: string) =>
     `/tmp/openclaw-workspaces/${agentId}`,
-  // Required by src/agents/model-runtime-policy.ts, which is transitively
-  // imported through provider-auth-choice -> runtime-plugin-install.
   resolveSessionAgentIds: () => ({ defaultAgentId: "main", sessionAgentId: "main" }),
   listAgentEntries: () => [],
 }));
@@ -81,7 +78,6 @@ const testAuthProfileStores = vi.hoisted(
   () => new Map<string, { profiles: Record<string, StoredAuthProfile> }>(),
 );
 
-// These tests verify profile payloads, not file locking; keep auth stores in memory.
 function resolveTestAuthStoreKey(agentDir?: string): string {
   return agentDir?.trim() || process.env.OPENCLAW_AGENT_DIR || "__main__";
 }

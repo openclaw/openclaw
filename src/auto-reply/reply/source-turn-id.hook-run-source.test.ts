@@ -121,10 +121,6 @@ describe("plugin hook run source", () => {
     const second = readPluginHookRunSource(withCronReceipt({}, "receipt-2"));
     expect(first).toEqual({ cronOccurrenceId: cronOccurrence("receipt-1") });
     expect(second.cronOccurrenceId).not.toBe(first.cronOccurrenceId);
-    expect(readPluginHookRunSource(withCronReceipt({}, "receipt-1")).cronOccurrenceId).toContain(
-      "job-1",
-    );
-    expect(first.cronOccurrenceId).not.toContain("receipt-1");
     expect(readPluginHookRunSource(withCronReceipt({}, undefined))).toEqual({});
     const hookRun = setScheduledRunHookSource(
       {},

@@ -51,9 +51,10 @@ type RunwayUploadContext = {
   fetchFn: typeof fetch;
 };
 
-const VEO_MODELS = new Set(["veo3.1", "veo3.1_fast", "veo3"]);
+const VEO_31_MODELS = new Set(["veo3.1", "veo3.1_fast"]);
+const VEO_MODELS = new Set([...VEO_31_MODELS, "veo3"]);
 const VEO_31_DURATION_SECONDS = new Set([4, 6, 8]);
-const IMAGE_MODELS = ["gen4.5", "gen4_turbo", ...VEO_MODELS];
+const TURBO_MODEL = "gen4_turbo";
 const VIDEO_EDIT_MODEL = "aleph2";
 const VEO_IMAGE_SIZES = new Set(["1280:720", "720:1280", "1080:1920", "1920:1080"]);
 const RUNWAY_EDIT_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "3:4", "4:3", "21:9"] as const;
@@ -67,15 +68,38 @@ const GENERATE_CAPABILITIES = {
 const ALEPH_CAPABILITIES = {
   videoToVideo: {
     enabled: true,
+    supportsDuration: false,
     maxVideos: 1,
     maxInputVideos: 1,
     aspectRatios: [...RUNWAY_EDIT_ASPECT_RATIOS, "3:2", "2:3"],
     supportsAspectRatio: true,
   },
 } as const;
-const VEO_CAPABILITIES = {
+function resolveVeoCapabilities(model: string) {
+  const generate = {
+    ...GENERATE_CAPABILITIES,
+    maxDurationSeconds: Math.max(...VEO_31_DURATION_SECONDS),
+    supportsAudio: VEO_31_MODELS.has(model),
+  };
+  return {
+    generate,
+    imageToVideo: {
+      ...generate,
+      enabled: true,
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    },
+  };
+}
+const GEN4_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
-  imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
+  imageToVideo: {
+    ...GENERATE_CAPABILITIES,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+    aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS,
+  },
 };
 
 function isRunwayTaskComplete(payload: RunwayTaskDetailResponse): boolean {
@@ -113,7 +137,7 @@ function readRunwayFailureMessage(failure: unknown): string | undefined {
 async function resolveSourceUri(
   asset: VideoGenerationSourceAsset | undefined,
   fallbackMimeType: string,
-  upload?: RunwayUploadContext,
+  upload: RunwayUploadContext,
 ): Promise<string | undefined> {
   if (!asset) {
     return undefined;
@@ -127,10 +151,14 @@ async function resolveSourceUri(
   }
   const mimeType = normalizeOptionalString(asset.mimeType) ?? fallbackMimeType;
   const prefix = `data:${mimeType};base64,`;
-  if (!upload || prefix.length + 4 * Math.ceil(asset.buffer.length / 3) <= MAX_DATA_URI_CHARS) {
+  if (prefix.length + 4 * Math.ceil(asset.buffer.length / 3) <= MAX_DATA_URI_CHARS) {
     return prefix + asset.buffer.toString("base64");
   }
-  const filename = `input${extensionForMime(mimeType) ?? getFileExtension(asset.fileName) ?? ".mp4"}`;
+  const extension =
+    extensionForMime(mimeType) ??
+    getFileExtension(asset.fileName) ??
+    extensionForMime(fallbackMimeType);
+  const filename = `input${extension}`;
   const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } = upload.http;
   const { uploadUrl, fields, runwayUri } = await postJsonResponse({
     url: `${baseUrl}/v1/uploads`,
@@ -241,7 +269,7 @@ async function buildCreateBody(
     throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
   }
   const promptImage = imageToVideo
-    ? await resolveSourceUri(req.inputImages?.[0], "image/png")
+    ? await resolveSourceUri(req.inputImages?.[0], "image/png", upload)
     : undefined;
   if (imageToVideo && !promptImage) {
     throw new Error("Runway image-to-video input is missing image data.");
@@ -250,6 +278,7 @@ async function buildCreateBody(
     model,
     promptText: req.prompt,
     ...(imageToVideo ? { promptImage } : {}),
+    ...(VEO_31_MODELS.has(model) && typeof req.audio === "boolean" ? { audio: req.audio } : {}),
     ratio,
     duration,
   };
@@ -289,24 +318,31 @@ export default definePluginEntry({
       id: "runway",
       label: "Runway",
       defaultModel: DEFAULT_RUNWAY_MODEL,
-      models: [...IMAGE_MODELS, VIDEO_EDIT_MODEL],
+      models: [DEFAULT_RUNWAY_MODEL, TURBO_MODEL, ...VEO_MODELS, VIDEO_EDIT_MODEL],
       isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "runway", ...ctx }),
       catalogByModel: {
+        [DEFAULT_RUNWAY_MODEL]: {
+          modes: ["generate", "imageToVideo"],
+          capabilities: GEN4_CAPABILITIES,
+        },
+        [TURBO_MODEL]: {
+          modes: ["imageToVideo"],
+          capabilities: { imageToVideo: GEN4_CAPABILITIES.imageToVideo },
+        },
         [VIDEO_EDIT_MODEL]: { modes: ["videoToVideo"], capabilities: ALEPH_CAPABILITIES },
         ...Object.fromEntries(
           Array.from(VEO_MODELS, (model) => [
             model,
-            { modes: ["generate", "imageToVideo"] as const, capabilities: VEO_CAPABILITIES },
+            {
+              modes: ["generate", "imageToVideo"] as const,
+              capabilities: resolveVeoCapabilities(model),
+            },
           ]),
         ),
       },
       resolveModelCapabilities: ({ model }) =>
-        VEO_MODELS.has(model) ? VEO_CAPABILITIES : undefined,
-      capabilities: {
-        generate: GENERATE_CAPABILITIES,
-        imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
-        ...ALEPH_CAPABILITIES,
-      },
+        VEO_MODELS.has(model) ? resolveVeoCapabilities(model) : undefined,
+      capabilities: { ...GEN4_CAPABILITIES, ...ALEPH_CAPABILITIES },
       async generateVideo(req): Promise<VideoGenerationResult> {
         const fetchFn = fetch;
         const imageCount = req.inputImages?.length ?? 0;
@@ -422,6 +458,14 @@ export default definePluginEntry({
             status: normalizeOptionalString(completed.status),
             endpoint,
             outputUrls,
+            ...(req.durationSeconds !== undefined &&
+            typeof requestBody.duration === "number" &&
+            requestBody.duration !== req.durationSeconds
+              ? {
+                  requestedDurationSeconds: req.durationSeconds,
+                  normalizedDurationSeconds: requestBody.duration,
+                }
+              : {}),
           },
         };
       },

@@ -11,7 +11,10 @@ import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/type
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
-import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  hasLiveRequesterChildWait,
+  readLiveSessionSubagentYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   sessionWorktreeAvailability,
@@ -29,6 +32,7 @@ import {
 } from "../config/sessions.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
+import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildProjectedAgentRunIndex } from "../infra/agent-run-registry.js";
@@ -37,6 +41,8 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionCommunicationPolicy } from "../sessions/communication-policy.js";
 import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-status.js";
+import { hasQueuedSessionControllerTurn } from "../sessions/session-controller.mailbox.js";
+import { captureSessionTarget, type SessionTarget } from "../sessions/session-controller.target.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { deriveSessionUnread } from "../shared/session-unread.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
@@ -69,10 +75,10 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 import {
+  applySessionYieldWait,
   resolveEstimatedSessionCostUsd,
   prepareGatewaySessionBackgroundProcessScope,
   readStoreChildSessionLinks,
-  type SessionChildLink,
   resolveSessionChildController,
 } from "./session-utils-core.js";
 import {
@@ -86,6 +92,8 @@ import {
   buildSessionListRowMetadataContext,
   projectSessionRowChildLinks,
   resolveTranscriptUsageFallbacks,
+  reuseSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
 } from "./session-utils-projection.js";
 import { parseGroupKey } from "./session-utils-store.js";
 import type { GatewaySessionRow, SessionListModelCatalog } from "./session-utils.types.js";
@@ -96,8 +104,8 @@ export function readSessionRowInputs(params: {
   cfg: OpenClawConfig;
   storePath: string;
   storeAgentId?: string;
+  physicalPaths?: SessionTarget["physicalPaths"];
   active?: boolean;
-  /** A supplied resident model avoids transcript reads; null uses only stored model facts. */
   activeModel?: { provider: string; model: string } | null;
   terminalModel?: { modelProvider: string; model: string } | null;
   store: Record<string, SessionEntry>;
@@ -116,7 +124,7 @@ export function readSessionRowInputs(params: {
     GatewaySessionRow,
     "derivedTitle" | "lastMessagePreview" | "lastAssistantMessage"
   >;
-  childLinks?: readonly SessionChildLink[];
+  childLinks?: ProjectedSessionRowChildLinks;
   excludedChildKeys?: ReadonlySet<string>;
   rowContext?: SessionListRowContext;
   configuredAgentIds?: ReadonlySet<string>;
@@ -170,7 +178,6 @@ export function readSessionRowInputs(params: {
         })
       : undefined;
   const { provider, model } = selectedModel ?? {};
-  // Display aliases do not change the selected route's catalog or runtime policy.
   const activeModel = resolveGatewaySessionActiveModel({
     cfg,
     active: params.active,
@@ -217,6 +224,7 @@ export function readSessionRowInputs(params: {
       cfg,
       key,
       storePath,
+      physicalPaths: params.physicalPaths,
       entry,
       lightweight,
       preparedRuntimeOwnership: params.preparedRuntimeOwnership,
@@ -253,7 +261,6 @@ export function readSessionRowInputs(params: {
         thinkingProjection.agentRuntime,
       ),
       contextWindowProfile,
-      // Fast mode is a model property; a session without a model has none.
       fastModeState:
         provider && model
           ? resolveFastModeState({ cfg, provider, model, agentId, sessionEntry: entry })
@@ -278,11 +285,13 @@ export function readSessionRowInputs(params: {
       includeSwarmSummary: params.rowContext !== undefined,
       childLinks:
         params.childLinks ??
-        readStoreChildSessionLinks({
-          store,
-          key,
-          subagentRunsByChildSessionKey: rowContext.subagentRunsByChildSessionKey,
-        }),
+        projectSessionRowChildLinks(
+          readStoreChildSessionLinks({
+            store,
+            key,
+            subagentRunsByChildSessionKey: rowContext.subagentRunsByChildSessionKey,
+          }),
+        ),
       usageByFallbackModel,
       freshSessionTotalTokens,
       estimatedCostUsd: lightweight
@@ -297,6 +306,7 @@ export function readSessionRowInputs(params: {
     },
     presentation: {
       now,
+      active: params.active,
       subagentRuns: rowContext.subagentRuns,
       projectedAgentRuns: rowContext.projectedAgentRuns,
       projectedSubagentActivity: rowContext.projectedSubagentActivity,
@@ -328,8 +338,6 @@ export function materializeSessionRow(
   const { cfg, key, entry } = input;
   const observerDigest =
     entry?.observerDigest &&
-    // Strictly newer: a run end and restart can share a millisecond, and the
-    // prior run's digest must not project onto the replacement run.
     (entry.startedAt === undefined || entry.observerDigest.updatedAt > entry.startedAt)
       ? entry.observerDigest
       : undefined;
@@ -340,8 +348,6 @@ export function materializeSessionRow(
   const controlUiBasePath = normalizeControlUiBasePath(cfg.gateway?.controlUi?.basePath);
   const pinnedAt = isPinnableSessionEntry(key, entry) ? entry?.pinnedAt : undefined;
   const classification = sessionClassificationForRow(cfg, key, input.agentId, entry);
-  // Custody identifiers stay in storage for recovery; clients receive their friendly display name.
-  // Explicit human labels and ordinary conversations retain normal label precedence.
   const generatedPublicationLabel =
     classification.classification === "github-publication" &&
     /^github-publication-(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/iu.test(
@@ -351,7 +357,6 @@ export function materializeSessionRow(
   const row: GatewaySessionRow = {
     key,
     sessionModelRevision: sessionModelRevision(entry, undefined, input.preparedRuntimeOwnership),
-    // Only explicitly requested summaries may clear swarm state in event merges.
     ...definedSessionRowField("swarm", input.includeSwarmSummary ? input.swarm : undefined),
     ...definedSessionRowField("visibility", entry ? (entry.visibility ?? "shared") : undefined),
     ...definedSessionRowField("incognito", entry?.incognito),
@@ -387,7 +392,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("createdSurface", entry?.createdSurface),
     ...definedSessionRowFields(projectSessionRowProfiles(input)),
     ...definedSessionRowField("createdAt", entry?.createdAt),
-    ...definedSessionRowField("forkSource", entry?.forkSource),
+    ...definedSessionRowField("forkSource", projectPublicForkSource(entry?.forkSource)),
     ...definedSessionRowField("previousSessionId", entry?.previousSessionId),
     kind: resolveGatewaySessionKind(key, entry),
     ...definedSessionRowField("label", generatedPublicationLabel ? undefined : entry?.label),
@@ -429,6 +434,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("archiveReason", entry?.archiveReason),
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
+    ...definedSessionRowField("sidebarParentKey", entry?.$sidebarParentKey),
     ...definedSessionRowField("pinnedAt", pinnedAt),
     ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
     ...definedSessionRowField("snoozedAt", entry?.snoozedAt),
@@ -450,6 +456,7 @@ export function materializeSessionRow(
     ),
     ...definedSessionRowField("lastInteractionAt", entry?.lastInteractionAt),
     ...definedSessionRowField("lastActivityAt", entry?.lastActivityAt),
+    ...definedSessionRowField("promptCacheExpiresAt", entry?.promptCacheExpiresAt),
     ...definedSessionRowField("sessionId", entry?.sessionId),
     ...definedSessionRowField("lifecycleRevision", entry?.lifecycleRevision),
     ...definedSessionRowField("systemSent", entry?.systemSent),
@@ -486,7 +493,6 @@ export function materializeSessionRow(
     ...definedSessionRowField("providerReview", projectSessionRowProviderReview(key, entry)),
     ...definedSessionRowField("lastRunId", entry?.lastRunId),
     ...definedSessionRowField("hasAutomation", input.hasAutomation),
-    // Navigation lineage is persisted; runtime control is exposed separately above.
     ...definedSessionRowField("parentSessionKey", entry?.parentSessionKey),
     ...definedSessionRowField("parentSessionId", entry?.parentSessionId),
     ...definedSessionRowField("responseUsage", entry?.responseUsage),
@@ -542,7 +548,16 @@ export function materializeSessionRow(
       parsedKey: parseAgentSessionKey(key),
       backgroundProcessScope: prepareGatewaySessionBackgroundProcessScope(input),
       storePath: input.storePath,
-      // Materialization already owns config and workspace-entry invalidation.
+      goalTarget:
+        entry?.goal?.status === "active" && input.storePath
+          ? captureSessionTarget({
+              sessionKey: key,
+              agentId: input.agentId,
+              storeScope: input.storePath,
+              incarnation: entry.sessionId,
+              physicalPaths: input.physicalPaths,
+            })
+          : undefined,
       unscopedHostRoot: Boolean(
         entry &&
         isUnscopedSessionHostWorkspace({ cfg, agentId: input.agentId, sessionKey: key, entry }),
@@ -564,18 +579,16 @@ export function materializeSessionRow(
       freshSessionTotalTokens: input.freshSessionTotalTokens,
       estimatedCostUsd: input.estimatedCostUsd,
       subagentRunInputs: input.subagentRunInputs,
-      // The relation reader returns the previous frozen list when its child facts match.
       childLinks:
-        input.childLinks === previous?.source.childLinks
-          ? previous?.source.childLinks
+        !input.childLinks || input.childLinks === previous?.source.childLinks
+          ? input.childLinks
           : freezeTrustedJsonSnapshot(
-              projectSessionRowChildLinks(input.childLinks, previous?.source.childLinks),
+              reuseSessionRowChildLinks(input.childLinks, previous?.source.childLinks),
             ),
     }),
   });
 }
 
-/** Writers replace published facts; config and live indexes keep their own owners. */
 export function replaceSessionRowFacts(
   materialized: SessionRowMaterialization,
   row?: Partial<GatewaySessionRow>,
@@ -601,16 +614,28 @@ type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
 export function readSessionRowYieldWait(
   { row, source }: SessionRowMaterialization,
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
+  now = Date.now(),
+  active = false,
 ) {
-  return {
-    background,
-    subagent: readLiveSessionSubagentYieldWait({
-      sessionKey: row.key,
-      agentId: source.agentId,
-      storePath: source.storePath,
-      entry: source.entry,
-    }),
-  };
+  const { entry, storePath, agentId, goalTarget } = source;
+  const target = { sessionKey: row.key, agentId, storePath, entry, goalTarget };
+  const subagent = readLiveSessionSubagentYieldWait(target);
+  let goalRunState: GatewaySessionRow["goalRunState"];
+  if (entry?.goal?.status === "active") {
+    if (
+      active ||
+      row.hasActiveRun ||
+      (goalTarget && hasQueuedSessionControllerTurn(row.key, goalTarget))
+    ) {
+      goalRunState = "continuing";
+    } else {
+      goalRunState =
+        background.waiting || subagent || hasLiveRequesterChildWait(target, { now })
+          ? "waiting"
+          : "idle";
+    }
+  }
+  return { background, subagent, goalRunState };
 }
 
 export function presentSessionRow(
@@ -626,27 +651,10 @@ export function presentSessionRow(
   const { source } = materialized;
   const { entry, freshSessionTotalTokens } = source;
   const { now } = options;
-  // Stamp the temporal projection, not the reusable materialized inputs.
-  // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const { background, subagent: subagentWait } =
-    options.yieldWait ?? readSessionRowYieldWait(materialized);
-  if (background.count > 0) {
-    row.backgroundProcessCount = background.count;
-  }
-  if (subagentWait || background.waiting) {
-    row.yieldWaitReasons = [];
-    if (subagentWait === "children") {
-      row.yieldWaitReasons.push("children");
-    }
-    if (background.waiting) {
-      row.yieldWaitReasons.push("background-command");
-      row.waitingForBackgroundProcess = true;
-    }
-    if (subagentWait === "message") {
-      row.yieldWaitReasons.push("message");
-    }
-  }
+  const yieldWait =
+    options.yieldWait ?? readSessionRowYieldWait(materialized, undefined, now, options.active);
+  applySessionYieldWait(row, yieldWait);
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });
   const { subagent, fields } =
@@ -678,6 +686,9 @@ export function presentSessionRow(
     totalTokensFresh: row.totalTokensFresh,
     totalTokensVersion: row.totalTokensFresh ? SESSION_TOTAL_TOKENS_VERSION : undefined,
   });
+  if (row.goal?.status === "active") {
+    row.goalRunState = options.active || row.hasActiveRun ? "continuing" : yieldWait.goalRunState;
+  }
   row.estimatedCostUsd =
     source.estimatedCostUsd ??
     asNonNegativeFiniteNumber(source.lightweight ? undefined : usage?.estimatedCostUsd);

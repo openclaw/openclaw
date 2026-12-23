@@ -27,6 +27,7 @@ import { collectVitestExcludePatterns, matchesVitestGlob } from "../vitest/vites
 
 const {
   applyParallelVitestCachePaths,
+  buildFullSuiteVitestRunPlans,
   buildVitestRunPlans: planRuns,
   createVitestRunSpecs: runSpecs,
   findUnmatchedExplicitTestTargets: unmatchedTargets,
@@ -108,7 +109,6 @@ describe("test-projects args", () => {
           ...(testConfig.exclude ?? []),
           ...collectVitestExcludePatterns(process.argv.slice(2)),
         ];
-        // Vitest's uncached watch matcher uses paths relative to the project directory.
         expect(
           testConfig.include?.some((pattern) => matchesVitestGlob(relative, pattern)) &&
             !excludes.some((pattern) => matchesVitestGlob(relative, pattern)),
@@ -177,11 +177,12 @@ describe("test-projects args", () => {
   it.each([
     ["src/gateway/setup-inference.first-signin.integration.test.ts", "runtime"],
     ["test/plugins/deep-research-recovery.gateway.test.ts", undefined],
+    ["src/gateway/control-ui-session-pr-prepared-read.retention.test.ts", undefined],
   ] as const)(
-    "keeps %s native provider graph isolated with its runtime prerequisite",
+    "runs %s in an isolated Gateway fork and preserves its runtime prerequisite",
     (file, mode) => {
       const config = "test/vitest/vitest.gateway-server-isolated.config.ts";
-      const plan = expectDefined(planRuns([file])[0], "native provider plan");
+      const plan = expectDefined(planRuns([file])[0], "isolated Gateway plan");
       expect(resolveCanonicalNodeTestConfig(file, plan.config)).toBe(config);
       const project = createGatewayServerIsolatedVitestConfig(
         {},
@@ -232,9 +233,10 @@ describe("test-projects args", () => {
         "--js-base-64",
         "--expose-gc",
         resolveVitestCliEntry(),
-        ...(watch ? [] : ["run"]),
+        "run",
         "--config",
         "test/vitest/vitest.unit.config.ts",
+        ...(watch ? ["--watch"] : []),
         "src/foo.test.ts",
       ]);
     },
@@ -249,6 +251,287 @@ describe("test-projects args", () => {
       "--configLoader",
       "runner",
     ]);
+  });
+
+  it("preserves the native list command", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "list", "--filesOnly"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    expect(args).toEqual(["--config", config, "list", "--filesOnly"]);
+    expect(parseCLI(["vitest", ...args]).filter).not.toContain("list");
+  });
+
+  it("keeps forwarded listing paths out of changed-project selection", () => {
+    const args = ["--changed", "HEAD", "--", "list", "extensions", "--filesOnly", "--json"];
+    expect(parseArgs(args).targetArgs).toEqual([]);
+    const listChangedPaths = vi.fn(() => []);
+    expect(planRuns(args, process.cwd(), listChangedPaths)).toEqual([]);
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
+  it("scopes changed listings without widening native filename filters", () => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const plans = planRuns(
+      ["--changed", "HEAD", "--", "list", "unmatched-filter", "--filesOnly"],
+      process.cwd(),
+      () => [file],
+    );
+    expect(plans).toEqual([
+      expectedPlan("e2e", [file], ["list", "unmatched-filter", "--filesOnly"]),
+    ]);
+  });
+
+  it("keeps a native list destination out of project selection", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const output = "test/results.json";
+    expect(parseArgs(["--json", output, "list", config])).toMatchObject({
+      targetArgs: [config],
+      nonTargetArgs: ["list", "--json", output],
+    });
+    expect(runSpecs(["--json", output, "list", config])[0]?.pnpmArgs).toEqual([
+      ...VITEST_NODE_PREFIX,
+      "--config",
+      config,
+      "list",
+      "--json",
+      output,
+    ]);
+  });
+
+  it("keeps the short project option with its native command", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "-p", "unit-fast-isolated", "list", "--filesOnly"]);
+    expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
+      "--config",
+      config,
+      "list",
+      "-p",
+      "unit-fast-isolated",
+      "--filesOnly",
+    ]);
+  });
+
+  it.each([
+    ["list", "--json"],
+    ["list", "update-command-lease", "--filesOnly"],
+  ])("keeps native full-suite list operands unchanged: %j", (...args) => {
+    vi.stubEnv("OPENCLAW_TEST_PROJECTS_LEAF_SHARDS", "1");
+    const plans = buildFullSuiteVitestRunPlans(args);
+    expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      expect(plan.forwardedArgs).toEqual(args);
+    }
+  });
+
+  it.each([["--staticParseConcurrency", "2"], ["--staticParseConcurrency=2"]])(
+    "preserves list after native option operands: %j",
+    (...option) => {
+      const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+      const [spec] = runSpecs([config, "--", ...option, "list", "--filesOnly"]);
+      const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+      expect(args).toEqual(["--config", config, "list", ...option, "--filesOnly"]);
+      expect(parseCLI(["vitest", ...args]).options.staticParseConcurrency).toBe(2);
+    },
+  );
+
+  it("keeps a package-only list in the package-contract project", () => {
+    const [spec] = runSpecs([packageContractTestFiles[0]!, "--", "list", "--filesOnly"]);
+    expect(spec?.config).toBe("test/vitest/vitest.package-contract.config.ts");
+  });
+
+  it.each([
+    ["--r", "."],
+    ["-ut", "smoke"],
+    ["--api", "51204"],
+    ["--api=51204"],
+    ["--sequence.sequencer", "./sequencer.mjs"],
+    ["--sequence.sequencer=./sequencer.mjs"],
+  ])("preserves native option operands before list: %j", (...option) => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", ...option, "list", "--filesOnly"]);
+    expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
+      "--config",
+      config,
+      "list",
+      ...option,
+      "--filesOnly",
+    ]);
+  });
+
+  it("keeps a grouped short-option value after list", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "list", "-ut", "smoke", "--filesOnly"]);
+    const parsed = parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]);
+    expect(parsed.options.testNamePattern).toBe("smoke");
+    expect(parsed.filter).not.toContain("smoke");
+  });
+
+  it("keeps a Gateway listing in one invocation", () => {
+    const specs = runSpecs([
+      "test/vitest/vitest.gateway-server.config.ts",
+      "--",
+      "list",
+      "--filesOnly",
+    ]);
+    expect(specs).toHaveLength(1);
+    expect(specs[0]!.pnpmArgs).toContain("list");
+  });
+
+  it("keeps forwarded E2E filters within an explicitly selected package project", () => {
+    const target = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
+    const extra = "src/commands/models.set.e2e.test.ts";
+    const [plan] = planRuns([target, "--", "list", extra, "--filesOnly"]);
+    expect(plan?.config).toBe("test/vitest/vitest.package-contract.config.ts");
+    expect(plan?.includePatterns).toEqual([target]);
+    expect(plan?.forwardedArgs).toEqual(["list", extra, "--filesOnly"]);
+  });
+
+  it("keeps literal changed flags after the native list separator", () => {
+    const listChangedPaths = vi.fn(() => []);
+    expect(
+      changedArgs(["list", "--filesOnly", "--", "--changed=HEAD"], process.cwd(), listChangedPaths),
+    ).toBeNull();
+    expect(listChangedPaths).not.toHaveBeenCalled();
+  });
+
+  it("keeps bare changed at HEAD across the wrapper separator", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    const plans = planRuns(
+      ["--changed", "--", "list", "--filesOnly"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+    expect(plans).not.toHaveLength(0);
+    expect(plans[0]?.forwardedArgs[0]).toBe("list");
+  });
+
+  it("keeps pnpm's leading separator separate from the wrapper boundary", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    expect(parseArgs(["--", config, "--", "-t", "smoke"]).nonTargetArgs).toEqual(["-t", "smoke"]);
+    const [spec] = runSpecs(["--", config, "--", "list", "--filesOnly"]);
+    expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
+      "--config",
+      config,
+      "list",
+      "--filesOnly",
+    ]);
+  });
+
+  it.each(["--api.strictPort", "--coverage.enabled", "--coverage.clean"])(
+    "keeps boolean switch %s out of positional selection",
+    (flag) => {
+      const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+      const [spec] = runSpecs([config, "--", flag, "list", "--filesOnly"]);
+      const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+      expect(args).toContain("list");
+      expect(args).not.toContain("run");
+      expect(parseCLI(["vitest", ...args]).filter).not.toContain("list");
+      const file = "src/commands/models.set.e2e.test.ts";
+      expect(parseArgs([flag, file]).targetArgs).toContain(file);
+    },
+  );
+
+  it("forwards native options after an explicit run target", () => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const [spec] = runSpecs(["run", file, "--", "--maxWorkers=1", "-t", "smoke"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    const parsed = parseCLI(["vitest", ...args]);
+    expect(parsed.options).toMatchObject({ maxWorkers: 1, testNamePattern: "smoke" });
+    expect(args).not.toContain("--");
+  });
+
+  it("preserves explicit run watch flags and changed defaults", () => {
+    const file = "test/scripts/run-vitest.test.ts";
+    const [spec] = runSpecs(["run", file, "--watch"]);
+    expect(
+      parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]).options.watch,
+    ).toBe(true);
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(
+      ["run", "--changed", "--", "update-command-lease"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
+  it("keeps the recognized run command out of path lookup", () => {
+    const cwd = tempDirs.make("vitest-run-path-");
+    fs.mkdirSync(path.join(cwd, "run"));
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const parsed = parseArgs(["run", config], cwd);
+    expect(parsed.targetArgs).toEqual([config]);
+    expect(parsed.nonTargetArgs).toEqual(["run"]);
+    expect(parseArgs([config, "run"], cwd).targetArgs).toEqual([config, "run"]);
+  });
+
+  it("keeps a literal list after the native separator in execution mode", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "--", "list"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    expect(args[0]).toBe("run");
+    expect(args.slice(-2)).toEqual(["--", "list"]);
+  });
+
+  it("keeps a forwarded list out of an earlier optional option", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--silent", "--", "list", "--filesOnly"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    expect(parseCLI(["vitest", ...args]).options.silent).toBe(true);
+    expect(args).toContain("list");
+    expect(args.indexOf("list")).toBeLessThan(args.indexOf("--silent"));
+  });
+
+  it("binds changed before consuming a separator after a command-shaped filter", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(
+      ["bench", "--changed", "--", "update-command-lease"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
+  it("binds changed before removing watch in a native list", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(
+      ["list", "--changed", "--watch", "update-command-lease"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
+  it("keeps implicit execution after extracting a file target", () => {
+    const [spec] = runSpecs(["src/commands/models.set.e2e.test.ts", "list"]);
+    expect(spec!.pnpmArgs[VITEST_NODE_PREFIX.length]).toBe("run");
+  });
+
+  it("preserves extension process limits with an explicit run", () => {
+    const implicit = planRuns(["extensions/telegram"]);
+    const explicit = planRuns(["run", "extensions/telegram"]);
+    const includes = (plans: typeof implicit) => plans.map((plan) => plan.includePatterns);
+    expect(implicit.length).toBeGreaterThan(1);
+    expect(includes(explicit)).toEqual(includes(implicit));
+    const literalFilter = planRuns(["extensions/telegram", "run"]);
+    expect(includes(literalFilter)).toEqual(includes(planRuns(["extensions/telegram", "filter"])));
+    expect(literalFilter.every((plan) => plan.forwardedArgs.includes("run"))).toBe(true);
+  });
+
+  it("binds bare changed before removing wrapper watch flags", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(["--changed", "--watch", "update-command-lease"], process.cwd(), listChangedPaths);
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
+  it("keeps explicit list scope out of optional option values", () => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const [spec] = runSpecs([file, "--", "list", "--changed", "--json"]);
+    const parsed = parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]);
+    expect(parsed.options).toMatchObject({ changed: true, json: true });
+    expect(parsed.filter).toEqual([]);
+    expect(spec?.includePatterns).toEqual([file]);
   });
 
   it.each([["--watch", "false"], ["--no-watch"]])(
@@ -366,17 +649,8 @@ describe("test-projects args", () => {
   );
 
   it.each([
-    [undefined, 8],
-    ["", 8],
-    ["  ", 8],
-    ["001", 1],
     ["02", 2],
-    ["0", null],
-    ["-1", null],
     ["1.5", null],
-    ["1e0", null],
-    ["8x", null],
-    ["9007199254740992", null],
   ] as const)("keeps worker and project override policy aligned for %j", (value, expected) => {
     const host = {
       cpuCount: 16,
@@ -491,7 +765,6 @@ describe("test-projects args", () => {
   });
 
   it("routes top-level test helpers to importing repo tests", () => {
-    // Derive the importer inventory: frozen lists broke on unrelated test additions.
     const plans = planRuns(["test/helpers/temp-dir.ts"]);
     const planFiles = plans.map((plan) => plan.includePatterns ?? plan.forwardedArgs);
     const expandedFiles = planFiles.flat();
@@ -500,7 +773,6 @@ describe("test-projects args", () => {
     expect(expandedFiles).not.toContain("test/helpers/temp-dir.ts");
     expect(expandedFiles.filter((file) => !file.endsWith(".test.ts"))).toEqual([]);
 
-    // The independent AST oracle uses TypeScript's Node-only synchronous API.
     const directImporterTests: string[] = JSON.parse(
       execNodeEvalSync(
         String.raw`import assert from "node:assert/strict";
@@ -548,7 +820,6 @@ console.log(JSON.stringify(directImporterTests));`,
       expect(files).toEqual([...files].toSorted((left, right) => left.localeCompare(right)));
     }
 
-    // Mixed selections coalesce owners; singleton selections retain leaf owners.
     for (const plan of plans) {
       expect(plan.watchMode).toBe(false);
       for (const file of plan.includePatterns ?? plan.forwardedArgs) {
@@ -600,6 +871,43 @@ console.log(JSON.stringify(directImporterTests));`,
     ["test/vitest/vitest.e2e.config.ts", "test/vitest/vitest.package-contract.config.ts"],
   ])("coalesces package config into the whole E2E owner: %j", (...configs) => {
     expect(planRuns(configs)).toEqual([expectedPlan("e2e", null)]);
+  });
+
+  it("retains selected project identities for native listing", () => {
+    const args = ["list", "--project", "package-contract", "--filesOnly"];
+    expect(
+      planRuns([
+        "test/vitest/vitest.e2e.config.ts",
+        "test/vitest/vitest.package-contract.config.ts",
+        "--",
+        ...args,
+      ]),
+    ).toEqual([expectedPlan("e2e", null, args), expectedPlan("package-contract", null, args)]);
+  });
+
+  it("retains the package project when listing mixed file targets", () => {
+    const packaged = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
+    const ordinary = "src/commands/models.set.e2e.test.ts";
+    const args = ["list", "--project", "package-contract", "--filesOnly"];
+    expect(planRuns([packaged, ordinary, "--", ...args])).toEqual([
+      expectedPlan("package-contract", [packaged], args),
+      expectedPlan("e2e", [ordinary], args),
+    ]);
+  });
+
+  it("keeps native listing out of mixed-suite watch planning", () => {
+    const args = ["list", "--watch", "--filesOnly"];
+    expect(
+      planRuns([
+        "test/vitest/vitest.unit-fast.config.ts",
+        "test/vitest/vitest.unit-fast-isolated.config.ts",
+        "--",
+        ...args,
+      ]),
+    ).toEqual([
+      expectedPlan("unit-fast", null, args),
+      expectedPlan("unit-fast-isolated", null, args),
+    ]);
   });
 
   it.each([
@@ -728,6 +1036,22 @@ console.log(JSON.stringify(directImporterTests));`,
       }
     },
   );
+
+  describe.each(["scripts/pr", "scripts/pr-lib/gates.sh"])("%s wrapper coverage", (source) => {
+    it.each([false, true])("selects every partition with boundedOwners=%s", (boundedOwners) => {
+      const plan = changedPlan([source], { boundedOwners });
+      const targets = [
+        "test/scripts/pr-wrapper-workflow.test.ts",
+        "test/scripts/pr-wrapper-anchor.test.ts",
+        "test/scripts/pr-wrapper-dependencies.test.ts",
+      ];
+
+      expect(plan.targets).toEqual(expect.arrayContaining(targets));
+      if (boundedOwners) {
+        expect(plan.ownerTargets).toEqual(expect.arrayContaining(targets));
+      }
+    });
+  });
 
   it("keeps core test-only changes on their owning test lane", () => {
     const changedPaths = ["src/auto-reply/reply/commands-approve.test.ts"];

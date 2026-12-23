@@ -1,6 +1,3 @@
-// kind=ws streams: one tunnel stream carries one WebSocket to the Gateway
-// ingress socket. Each message is one frame: opcode byte (1 text, 2 binary,
-// 8 close + 2-byte code + reason) then data. Either side closes, then FINs.
 import net from "node:net";
 import WebSocket, { type RawData } from "ws";
 import {
@@ -15,14 +12,9 @@ import { FrameReader, writeFrame } from "./frames.js";
 import { responseHeaders } from "./headers.js";
 import type { GatewayIngressTarget } from "./http-proxy.js";
 
-// Pause the Gateway socket while this many frames wait for tunnel credit.
 const HIGH_WATER = 16;
 const LOW_WATER = 4;
 
-/**
- * Proxies one WebSocket. Resolves with 101, the Gateway's refusal status, or
- * "reset" once the tunnel side is finished; never rejects.
- */
 export function proxyWs(params: {
   head: WsRequestHead;
   reader: FrameReader;
@@ -44,7 +36,6 @@ export function proxyWs(params: {
     const out = new FrameQueue(send, ws);
     let opened = false;
 
-    // The Gateway refused the upgrade: pass its status and headers back, then finish.
     ws.on("unexpected-response", (_req, res) => {
       res.resume();
       out.push(
@@ -80,8 +71,6 @@ export function proxyWs(params: {
   });
 }
 
-// Ordered writer toward the tunnel that pauses the Gateway socket when the
-// tunnel is slower than the Gateway.
 class FrameQueue {
   private tail: Promise<void> = Promise.resolve();
   private pending = 0;
@@ -116,7 +105,6 @@ class FrameQueue {
   }
 }
 
-// Copies client frames to the Gateway socket until close or end of stream.
 async function pumpClient(reader: FrameReader, ws: WebSocket, send: IrohSendStream): Promise<void> {
   for (;;) {
     const frame = await reader.next();
@@ -147,7 +135,6 @@ async function pumpClient(reader: FrameReader, ws: WebSocket, send: IrohSendStre
   }
 }
 
-// Sends one message, waiting for the socket when a lot is already buffered.
 function sendWs(ws: WebSocket, data: string | Uint8Array): Promise<void> | undefined {
   if (ws.readyState !== WebSocket.OPEN) {
     return undefined;
@@ -161,7 +148,6 @@ function sendWs(ws: WebSocket, data: string | Uint8Array): Promise<void> | undef
   });
 }
 
-// Close codes an endpoint may send (RFC 6455 section 7.4).
 function isSendableCloseCode(code: number | null): code is number {
   return (
     code !== null &&

@@ -22,7 +22,13 @@ async function readPendingInputSource<T>(
   pendingOnly: boolean,
   includeCompletion: boolean,
   consume: (snapshot: PendingInputSourceSnapshot) => T,
-  registeredRun?: RegisteredRunOccurrence,
+  {
+    registeredRun,
+    requesterSettleOnly,
+  }: {
+    registeredRun?: RegisteredRunOccurrence;
+    requesterSettleOnly?: true;
+  } = {},
 ) {
   const sessionId = scope.sessionId;
   const sessionKey = scope.sessionKey;
@@ -48,6 +54,7 @@ async function readPendingInputSource<T>(
               idempotencyKey,
               pendingOnly,
               includeCompletion,
+              requesterSettleOnly,
             },
           },
           binding.authority,
@@ -83,6 +90,7 @@ async function readPendingInputSource<T>(
           kind: "source",
           sessionKey: resolveSqliteSessionKey(sessionKey, resolved.agentId),
           registeredRun,
+          requesterSettleOnly,
           sessionId,
           idempotencyKey,
           pendingOnly,
@@ -116,11 +124,31 @@ export function hasRegisteredRunInput(
     false,
     ({ committed }) =>
       committed?.idempotencyKey === wireKey && committed["__openclaw"]?.steerTargetRunId == null,
-    registeredRun,
+    { registeredRun },
   );
 }
 
-/** A successor can claim a yielded session's writer before consuming its own input. */
+export async function hasCommittedRequesterSettleInput(
+  scope: PendingInputScope,
+  idempotencyKey: string,
+): Promise<boolean> {
+  return (
+    (await readPendingInputSource(
+      scope,
+      idempotencyKey,
+      false,
+      false,
+      ({ current, pending, committed, committedRequesterSettle }) =>
+        current &&
+        !pending &&
+        (committedRequesterSettle === true ||
+          (committed?.provenance?.sourceTool === "subagent_settle" &&
+            readMessageIdempotencyKey(committed) === idempotencyKey)),
+      { requesterSettleOnly: true },
+    )) ?? false
+  );
+}
+
 export async function readQueuedWriterInputForYieldedSession(
   scope: Omit<PendingInputScope, "sessionId">,
   entry: InternalSessionEntry,
@@ -151,7 +179,6 @@ export async function readQueuedWriterInputForYieldedSession(
   );
 }
 
-/** Read one admitted source for explicit retry comparison; this never authorizes replay. */
 export function readSessionSubmittedInput(
   scope: PendingInputScope,
   idempotencyKey: string,
@@ -194,7 +221,6 @@ export async function readSessionSubmittedInput(
         ? {
             message,
             ...(snapshot.completion ? { completion: snapshot.completion } : {}),
-            // A consumed receipt still supplies the original request, not its aggregate transcript.
             source: pending ? ("pending" as const) : ("transcript" as const),
             ...(pending && pending.consumed_event_id == null
               ? { state: pending.state, endCause: readSessionPendingInputEndCause(pending) }

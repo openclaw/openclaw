@@ -15,7 +15,6 @@ import { createPersonalGitHubOAuthLifecycle } from "./github-personal-oauth.js";
 import type { PersonalGitHubSessionActionV2 } from "./github-personal-publication.js";
 import { personalGitHubStatusAsync as personalGitHubStatus } from "./github-personal-status.js";
 import {
-  SESSION_ID,
   SESSION_KEY,
   createTestGitHubPublicationCoordinator,
   overrideCommands,
@@ -40,7 +39,6 @@ afterEach(() => {
   profileCatalogs.clear();
 });
 
-/** Gateway startup prepares profile authority again after database admission closes. */
 async function preparePersonalPublicationProfileCatalog() {
   const catalog = await prepareUserProfileCatalog();
   profileCatalogs.add(catalog);
@@ -65,23 +63,6 @@ async function preparePersonalPublicationFixtureV2(fixture: PersonalClient, sign
 }
 
 export const preparePersonalPublicationFixtureAction = preparePersonalPublicationFixtureV2;
-
-export function readPersonalPublicationFixtureStatus(
-  fixture: Pick<PersonalFixture, "coordinator" | "action">,
-  requestId: string,
-) {
-  return fixture.coordinator.personalStatusAsync(
-    fixture.action,
-    {
-      sessionKey: SESSION_KEY,
-      agentId: "main",
-      sessionId: SESSION_ID,
-      lifecycleRevision: fixture.action.lifecycleRevision,
-    },
-    requestId,
-    undefined,
-  );
-}
 
 export function personalPublicationRequest(
   { generation }: { generation: string },

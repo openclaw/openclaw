@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
+import { buildReplyUsageState } from "./reply-usage-state.js";
 
 type Usage = Parameters<typeof resolveResponseUsageLine>[0]["usage"];
 
@@ -39,6 +40,47 @@ it("renders a full footer from a reply usage snapshot", async () => {
   });
   expect(line).toBe("claude-opus-4-6|medium|false|false|75|272000|0.03771985|45s");
 });
+it.each([
+  [{ input: 1000, cacheRead: 0, cacheTelemetry: { state: "unavailable" } }, "unknown"],
+  [{ input: 1000 }, "unknown"],
+  [{ input: 1000, cacheRead: 0 }, "0"],
+  [{ input: 20, cacheRead: 60, cacheWrite: 20 }, "60"],
+] as const)(
+  "keeps cache coverage separate from context size for the turn and last call (%j)",
+  async (lastCallUsage, lastRate) => {
+    const usage = {
+      input: 1050,
+      cacheRead: 900,
+      cacheWrite: 50,
+      cacheTelemetry: { state: "unavailable" as const },
+      cacheUnmeasuredInput: 1000,
+    };
+    const replyUsageState = buildReplyUsageState({
+      config: {},
+      agentId: "main",
+      sessionId: "usage",
+      usage,
+      lastCallUsage,
+      contextUsedTokens: 2000,
+    });
+    const text =
+      "{usage.cache_hit_pct|unknown}/{usage.last.cache_hit_pct|unknown}/{context.used_tokens}";
+    const line = await resolveResponseUsageLine({
+      preparePricing: () => captureModelCostPricing({}, "/synthetic/usage-contract-agent"),
+      config: {
+        messages: {
+          responseUsage: "full",
+          usageTemplate: { output: { sep: "", surfaces: { discord: [{ text }] } } },
+        },
+      },
+      channel: "discord",
+      usage,
+      replyUsageState,
+    });
+    expect(line).toBe(`90/${lastRate}/2000`);
+  },
+);
+
 const usageLine = "Usage: 12 in / 3 out";
 
 it("marks a standalone usage footer as non-terminal status", () => {

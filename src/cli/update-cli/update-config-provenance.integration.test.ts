@@ -1,4 +1,3 @@
-// Real config IO; update packages, provider authentication, and host actions are stubbed.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,7 +112,6 @@ const bindingRepairRuntimePath = fileURLToPath(
 let previousRegistry: ReturnType<typeof getActivePluginRegistry>;
 beforeEach(() => {
   const loadModule = pluginModuleLoader.getCachedPluginModuleLoader;
-  // Keep the real repair in the same graph as this fixture's channel registry.
   vi.spyOn(pluginModuleLoader, "getCachedPluginModuleLoader").mockImplementation((options) =>
     options.modulePath === bindingRepairRuntimePath
       ? () => legacyBindingRepair
@@ -284,7 +282,6 @@ it.each([
           }),
         );
       } else if (flow === "resume") {
-        // The real exit is a process boundary, not part of config persistence.
         vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
         vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
         await resumePostCoreUpdate({

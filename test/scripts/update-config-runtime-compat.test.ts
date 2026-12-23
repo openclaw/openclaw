@@ -106,7 +106,6 @@ assert.equal(spawns, 0);`;
 });
 
 it("returns candidate reads larger than the reader's stdout buffer intact", async () => {
-  // About 1 MB: well past macOS pipe and Linux socketpair buffers.
   const { alias } = await candidateFixture(
     simpleRuntime("", '{ valid: true, text: "🦞 café ".repeat(100_000) }', true),
   );
@@ -171,7 +170,6 @@ export function normalRuntimeApi() { return process.pid; }
      export function createConfigIO() { return { readBestEffortConfig: async () => ({ generation }) }; }
      export async function readConfigFileSnapshot() { return { generation }; }`,
     },
-    // Keep the diagnostic over 500 code points even under a short temp root.
     path.join("nested-fixture-".repeat(12), "candidate-".repeat(12)),
   );
   const dependencyFile = path.join(root, "node_modules", "handoff-dependency", "advanced.js");

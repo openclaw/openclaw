@@ -1,7 +1,3 @@
-// Owner microbenchmark, not whole-Gateway load: eight interleaved synthetic streams,
-// 64 subscribers, small assistant deltas, tool start/result, and lifecycle cleanup.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-event-routing-measure.ts
-// --events 20000 [--allocation]. Run CPU and sampled-allocation passes separately.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

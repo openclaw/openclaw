@@ -19,7 +19,6 @@ export type PluginsSearchOptions = {
 
 function formatPackageSearchLine(entry: ClawHubPackageSearchResult): string {
   const pkg = entry.package;
-  // A selector keeps legacy unscoped results from resolving as local plugin-ID shortcuts.
   const installSpec = isBareNpmPackageName(pkg.name) ? `${pkg.name}@latest` : pkg.name;
   const flags = [
     pkg.family,

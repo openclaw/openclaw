@@ -1,21 +1,28 @@
-// Telegram ingress coalescing regression: durable queue → core drain → grammY → inbound buffer.
-// Both Telegram inbound buffers (album, forward-burst debounce) defer their spooled
-// participant the same way, so both depend on deferredLaneOccupancy="release" to admit
-// later same-lane members. Cover them together — a lane regression breaks both at once.
+import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  createTestRegistry,
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { getSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TelegramTurnAdoptionLifecycle } from "./bot-handlers.types.js";
 import {
   holdTelegramMediaTimeouts,
   resolveFlushTimerForDelay,
 } from "./bot-media-timers.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
+import { telegramPlugin } from "./channel.js";
+import { telegramPromptContextHistory } from "./group-history-window.js";
 import type {
   TelegramIngressMonitorOptions,
   TelegramIngressResources,
@@ -29,12 +36,16 @@ import {
   voiceUpdate,
 } from "./telegram-ingress-coalescing.test-support.js";
 
+const nativeSkillCommands = [
+  { name: "buffer_skill", skillName: "buffer-skill", description: "Fixture skill" },
+];
+
 const downstreamTurns = vi.hoisted(() =>
   vi.fn(
     async (
       _ctx: MsgContext,
       _abortSignal?: AbortSignal,
-      _turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"],
+      _turnAdoptionLifecycle?: TelegramTurnAdoptionLifecycle,
     ) => ({
       queuedFinal: false,
       counts: { block: 0, final: 0, tool: 0 },
@@ -110,11 +121,10 @@ vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   resolveHumanDelayConfig: vi.fn(() => undefined),
 }));
 
-// Preserve production initialization order before the fixture imports those modules.
 await import("./bot.js");
 await import("openclaw/plugin-sdk/reply-runtime");
 await import("./telegram-ingress-drain-factory.js");
-await import("./runtime.js");
+const { getTelegramRuntime } = await import("./runtime.js");
 await import("./runtime.test-support.js");
 const ingressSpool = await import("./telegram-ingress-spool.js");
 const { openTelegramIngressQueue, telegramQueueEventId } = ingressSpool;
@@ -183,7 +193,6 @@ describe("Telegram durable ingress coalescing", () => {
     }
   }
 
-  // Incident 2026-11-17: getFile never answered while getMe and sends still worked.
   function createHangingGetFileTransport() {
     const firstGetFile = createDeferred<void>();
     const getFileCalls: string[] = [];
@@ -211,7 +220,6 @@ describe("Telegram durable ingress coalescing", () => {
     };
   }
 
-  /** Advance the clock while staying inside the 300 s adoption stall watchdog. */
   async function advanceInsideWatchdog(totalMs: number, signal: AbortSignal) {
     for (let elapsedMs = 0; elapsedMs < totalMs; elapsedMs += 5_000) {
       await withinTest(vi.advanceTimersByTimeAsync(5_000), signal);
@@ -221,7 +229,6 @@ describe("Telegram durable ingress coalescing", () => {
   it("delivers a voice note whose getFile hangs as text and does not hold the chat behind it", async ({
     signal,
   }) => {
-    // The monitor captures Date.now at construction, so install the clock first.
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
     });
@@ -242,7 +249,6 @@ describe("Telegram durable ingress coalescing", () => {
       );
       await withinTest(firstGetFile, signal);
       expect(getFileCalls).toHaveLength(1);
-      // Each getFile attempt times out; only the media owner's own outcome can settle it.
       await advanceInsideWatchdog(130_000, signal);
       expect(getFileCalls).toHaveLength(3);
       await withinTest(
@@ -257,7 +263,6 @@ describe("Telegram durable ingress coalescing", () => {
         ),
         signal,
       );
-      // No replay: the voice note was delivered once, as text with a notice.
       expect(getFileCalls).toHaveLength(3);
       const bodies = downstreamTurns.mock.calls.map(([ctx]) => ctx.Body).join("\n");
       expect(bodies).toContain("[media unavailable: download failed]");
@@ -303,7 +308,6 @@ describe("Telegram durable ingress coalescing", () => {
         }),
         signal,
       );
-      // Four members at ~93 s each would outlive the watchdog; one album shares one budget.
       await advanceInsideWatchdog(140_000, signal);
       await withinTest(
         vi.waitFor(
@@ -330,7 +334,6 @@ describe("Telegram durable ingress coalescing", () => {
   it("keeps a timed-out update retryable while its original middleware is still waiting", async ({
     signal,
   }) => {
-    // The monitor captures Date.now at construction, so install the clock first.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const enteredBlocker = createDeferred<void>();
     const finishBlocker = createDeferred<void>();
@@ -382,7 +385,6 @@ describe("Telegram durable ingress coalescing", () => {
         }),
         signal,
       );
-      // A pending duplicate must not let its same-lane follower overtake it.
       await withinTest(
         vi.waitFor(async () => {
           expect(await queue.listPending({ limit: "all" })).toMatchObject([
@@ -419,6 +421,397 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it.for([
+    { kind: "single", edited: "Monday" },
+    { kind: "topic", edited: "Monday" },
+    { kind: "batch", edited: "Monday" },
+    { kind: "group", edited: "Monday" },
+    { kind: "forward", edited: "/reset" },
+    { kind: "fragment", edited: "Shorter fix" },
+    { kind: "path", edited: "/tmp and /tools are directory names" },
+    { kind: "skill reference", edited: "Use $buffer-skill" },
+    { kind: "older runtime", edited: "/reset", keepOriginal: true },
+    { kind: "custom reset", edited: "/fresh replacement task", keepOriginal: true },
+    { kind: "native skill", edited: "/buffer_skill", keepOriginal: true },
+    { kind: "hidden slash skill", edited: "/hiddenbuffer run it", keepOriginal: true },
+    { kind: "group command", edited: "RoboClaw /think high", keepOriginal: true },
+    { kind: "album command", edited: "/reset", keepOriginal: true },
+    { kind: "album soft reset", edited: "/reset soft", keepOriginal: true },
+    { kind: "album directive", edited: "/think high", keepOriginal: true },
+    { kind: "album disabled builtin", edited: "/config show", keepOriginal: true },
+    { kind: "album code reset", edited: "/reset" },
+    { kind: "group album replacement", edited: "Replacement", keepOriginal: true },
+    { kind: "disabled slash skill", edited: "/hiddenbuffer run it", keepOriginal: true },
+  ])(
+    "uses pre-flush edits without changing command handling: $kind",
+    async (testCase, { signal, onTestFinished }) => {
+      const group = testCase.kind.startsWith("group");
+      const topic = testCase.kind === "topic";
+      const album = testCase.kind.includes("album");
+      const replacement = testCase.kind === "group album replacement";
+      const forward = testCase.kind === "forward";
+      const codeReset = testCase.kind === "album code reset";
+      const keepHistory = forward || codeReset;
+      const fragment = testCase.kind === "fragment";
+      const batched = album || forward || fragment || testCase.kind === "batch";
+      const nativeSkill = testCase.kind === "native skill";
+      const hiddenSkill = testCase.kind === "hidden slash skill";
+      const disabledSkill = testCase.kind === "disabled slash skill";
+      const workspaceSkill = hiddenSkill || disabledSkill;
+      const textCommandsDisabled =
+        testCase.kind === "album command" ||
+        testCase.kind === "album soft reset" ||
+        testCase.kind === "album directive";
+      if (textCommandsDisabled) {
+        const previous = getActivePluginRegistry();
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+        );
+        onTestFinished(() => {
+          if (previous) {
+            setActivePluginRegistry(previous);
+          } else {
+            resetPluginRuntimeStateForTest();
+          }
+        });
+      }
+      const workspace = path.join(stateDir, "workspace");
+      const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
+      const sessionKey = "agent:main:telegram:direct:111";
+      if (workspaceSkill) {
+        const skillDir = path.join(workspace, "skills", "hiddenbuffer");
+        await fs.mkdir(skillDir, { recursive: true });
+        await fs.writeFile(
+          path.join(skillDir, "SKILL.md"),
+          "---\nname: hiddenbuffer\ndescription: Buffered edit skill fixture.\nuser-invocable: true\n---\nRead the request.\n",
+        );
+      }
+      if (disabledSkill) {
+        await upsertSessionEntry({
+          agentId: "main",
+          storePath,
+          sessionKey,
+          entry: {
+            sessionId: "buffered-skill-session",
+            updatedAt: Date.now(),
+            toolOverrides: { skills: { hiddenbuffer: false } },
+          },
+        });
+      }
+      if (nativeSkill) {
+        const skills = await import("openclaw/plugin-sdk/skill-commands-runtime");
+        const prepareSkills = vi
+          .spyOn(skills, "prepareSkillCommandsForAgents")
+          .mockResolvedValue(nativeSkillCommands);
+        onTestFinished(() => prepareSkills.mockRestore());
+      }
+      const dispatchFailure = createDeferred<Error>();
+      const { monitor, bot } = await createMonitor({
+        onRuntimeError: (error) => {
+          runtimeErrors.push(error);
+          dispatchFailure.resolve(error instanceof Error ? error : new Error(String(error)));
+        },
+        config: {
+          ...(testCase.kind === "album disabled builtin"
+            ? { commands: { native: false, text: true, config: false } }
+            : {}),
+          ...(nativeSkill ? { commands: { native: true, nativeSkills: true } } : {}),
+          ...(workspaceSkill
+            ? {
+                commands: { native: false, nativeSkills: false, text: true },
+                skills: { allowBundled: [] },
+              }
+            : {}),
+          ...(testCase.kind === "custom reset" ? { session: { resetTriggers: ["/fresh"] } } : {}),
+          ...(disabledSkill
+            ? {
+                session: {
+                  store: storePath,
+                  dmScope: "per-channel-peer",
+                },
+              }
+            : {}),
+          ...(textCommandsDisabled ? { commands: { text: false } } : {}),
+          agents: {
+            ...(testCase.kind === "path"
+              ? {
+                  defaults: {
+                    models: { "anthropic/claude-opus-4-6": { alias: "tools" } },
+                  },
+                }
+              : {}),
+            entries: {
+              main: {
+                groupChat: { mentionPatterns: ["RoboClaw"] },
+                ...(workspaceSkill ? { workspace } : {}),
+                ...(hiddenSkill ? { skills: ["allowed"] } : {}),
+              },
+            },
+          },
+          messages: { groupChat: { visibleReplies: "automatic" } },
+          channels: {
+            telegram: {
+              ...(keepHistory ? { dmHistoryLimit: 10 } : {}),
+              dmPolicy: "allowlist",
+              allowFrom: ["111"],
+              groupPolicy: "allowlist",
+              groupAllowFrom: ["111"],
+              groups: { "*": { requireMention: false } },
+            },
+          },
+        },
+      });
+      if (testCase.kind === "older runtime") {
+        delete getTelegramRuntime().channel.commands.hasExecutableCommand;
+      }
+      const requestedFiles: unknown[] = [];
+      if (replacement) {
+        bot.api.config.use(async (previous, method, payload, requestSignal) => {
+          if (method === "getFile") {
+            requestedFiles.push(payload);
+          }
+          return await previous(method, payload, requestSignal);
+        });
+      }
+      useIngressTimers();
+      const originalText = fragment ? "x".repeat(4096) : "Friday";
+      const makeUpdate = (updateId: number, messageId: number, text: string) => {
+        const update = album
+          ? photoUpdate({ updateId, messageId, caption: text })
+          : forward
+            ? forwardedTextUpdate({ updateId, messageId, text })
+            : textUpdate({ updateId, messageId, text });
+        return {
+          ...update,
+          message: {
+            ...update.message,
+            ...(topic ? { message_thread_id: 77, is_topic_message: true } : {}),
+            ...(group
+              ? {
+                  chat: {
+                    id: -111,
+                    type: "supergroup" as const,
+                    title: "Planning",
+                    is_forum: false,
+                  },
+                }
+              : {}),
+          },
+        };
+      };
+      const original = makeUpdate(701, keepHistory ? 2 : 1, originalText);
+      const second = makeUpdate(702, keepHistory ? 3 : 2, fragment ? "ture" : "Keep this");
+      const editedMessage = textCommandsDisabled ? second.message : original.message;
+      const edit = (update_id: number, text: string) => ({
+        update_id,
+        edited_message: {
+          ...editedMessage,
+          edit_date: editedMessage.date,
+          ...(album ? { caption: text } : { text }),
+          ...(codeReset
+            ? { caption_entities: [{ type: "code" as const, offset: 0, length: text.length }] }
+            : {}),
+          ...(replacement
+            ? { photo: photoUpdate({ updateId: 704, messageId: 9 }).message.photo }
+            : {}),
+          ...(nativeSkill && text === testCase.edited
+            ? { entities: [{ type: "bot_command" as const, offset: 0, length: text.length }] }
+            : fragment && text === testCase.edited
+              ? { entities: [{ type: "bold" as const, offset: 8, length: 3 }] }
+              : {}),
+        },
+      });
+      monitor.start();
+      try {
+        if (keepHistory) {
+          const prior = captureNextDownstreamTurn();
+          await monitor.admit(
+            textUpdate({ updateId: 700, messageId: 1, text: "Prior planning context" }),
+          );
+          await monitor.waitForIdle();
+          await vi.advanceTimersByTimeAsync(300);
+          await withinTest(prior, signal);
+          await monitor.waitForDeferredClaims();
+          downstreamTurns.mockClear();
+        }
+        await monitor.admit(original);
+        await monitor.waitForIdle();
+        if (batched) {
+          await monitor.admit(second);
+          await monitor.waitForIdle();
+        }
+        await monitor.admit(edit(704, testCase.edited));
+        await monitor.waitForIdle();
+        expect(downstreamTurns).not.toHaveBeenCalled();
+        const dispatched = captureNextDownstreamTurn();
+        await vi.advanceTimersByTimeAsync(forward ? 1_000 : 300);
+        const turn = await withinTest(Promise.race([dispatched, dispatchFailure.promise]), signal);
+        if (turn instanceof Error) {
+          throw turn;
+        }
+        await monitor.waitForDeferredClaims();
+        if (disabledSkill) {
+          expect(turn.SessionKey).toBe(sessionKey);
+          expect(
+            getSessionEntry({ agentId: "main", storePath, sessionKey })?.toolOverrides,
+          ).toEqual({
+            skills: { hiddenbuffer: false },
+          });
+        }
+        if (topic) {
+          expect(telegramBotInfoForTest.has_topics_enabled).toBe(false);
+          expect(getTelegramRuntime().channel.commands.hasExecutableCommand).toHaveBeenCalledWith(
+            expect.any(Array),
+            expect.any(Object),
+            expect.objectContaining({
+              skillContext: expect.objectContaining({ sessionKey: turn.SessionKey }),
+            }),
+          );
+        }
+        const expected = testCase.keepOriginal
+          ? originalText
+          : codeReset
+            ? "`/reset`"
+            : testCase.edited;
+        expect(turn.RawBody).toBe(
+          fragment ? "Shorter **fix**ture" : batched ? `${expected}\nKeep this` : expected,
+        );
+        if (album) {
+          expect(turn.media).toHaveLength(2);
+          expect(
+            telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
+              (message) => message.messageId === String(second.message.message_id),
+            )?.body,
+          ).toBe("Keep this");
+        }
+        if (forward) {
+          expect(turn.CommandInterpretationSuppressed).toBe(true);
+        }
+        if (keepHistory) {
+          expect(telegramPromptContextHistory(turn.ChannelStructuredContext ?? [])).toContainEqual(
+            expect.objectContaining({ body: "Prior planning context" }),
+          );
+        }
+        if (replacement) {
+          expect(requestedFiles).toEqual([
+            expect.objectContaining({ file_id: "photo-1" }),
+            expect.objectContaining({ file_id: "photo-2" }),
+          ]);
+        }
+        if (testCase.keepOriginal) {
+          expect(turn.CommandSource).toBeUndefined();
+        }
+        expect(downstreamTurns).toHaveBeenCalledOnce();
+        expect(runtimeErrors).toEqual([]);
+      } finally {
+        await monitor.stop();
+      }
+    },
+  );
+
+  it.for(["added", "removed"] as const)(
+    "keeps the album anchor when a caption is $0",
+    async (kind, { signal }) => {
+      const reaction = createDeferred<unknown>();
+      const { monitor, bot } = await createMonitor({
+        config: {
+          messages: { ackReaction: "👀", ackReactionScope: "all" },
+          channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+        },
+      });
+      bot.api.config.use(async (previous, method, payload, requestSignal) => {
+        if (method === "setMessageReaction") {
+          reaction.resolve(payload);
+        }
+        return await previous(method, payload, requestSignal);
+      });
+      useIngressTimers();
+      const updates = [kind === "added" ? undefined : "First caption", "Second caption"].map(
+        (caption, index) => {
+          const update = photoUpdate({ updateId: 741 + index, messageId: 1 + index, caption });
+          Object.assign(update.message, {
+            reply_to_message: textUpdate({
+              updateId: 700 + index,
+              messageId: 91 + index,
+              text: `Reply target ${index + 1}`,
+            }).message,
+          });
+          return update;
+        },
+      );
+      const original = updates[0]!.message;
+      monitor.start();
+      try {
+        for (const update of updates) {
+          await monitor.admit(update);
+          await monitor.waitForIdle();
+        }
+        await monitor.admit({
+          update_id: 743,
+          edited_message: {
+            ...original,
+            edit_date: original.date,
+            caption: kind === "added" ? "New caption" : "",
+          },
+        });
+        await monitor.waitForIdle();
+        const dispatched = captureNextDownstreamTurn();
+        await vi.advanceTimersByTimeAsync(300);
+        const turn = await withinTest(dispatched, signal);
+        await monitor.waitForDeferredClaims();
+        const anchorId = kind === "added" ? 2 : 1;
+        expect(turn).toMatchObject({
+          RawBody: kind === "added" ? "New caption\nSecond caption" : "Second caption",
+          MessageSid: "2",
+          ProviderUpdateId: kind === "added" ? "742" : "741",
+          ReplyToId: String(90 + anchorId),
+          ReplyToBody: `Reply target ${anchorId}`,
+        });
+        expect(await withinTest(reaction.promise, signal)).toMatchObject({ message_id: anchorId });
+        expect(turn.media).toHaveLength(2);
+        expect(runtimeErrors).toEqual([]);
+      } finally {
+        await monitor.stop();
+      }
+    },
+  );
+
+  it("applies the latest same-second DM caption edit only to the original photo", async ({
+    signal,
+  }) => {
+    const { monitor } = await createMonitor();
+    const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
+    const original = photoUpdate({ updateId: 801, messageId: 1, caption: "Old" });
+    const message = { ...original.message, media_group_id: undefined };
+    const edit = (update_id: number, caption: string, photo = message.photo) => ({
+      update_id,
+      edited_message: { ...message, edit_date: message.date, caption, photo },
+    });
+    monitor.start();
+    try {
+      await monitor.admit({ update_id: original.update_id, message });
+      await withinTest(headDispatched.promise, signal);
+      await monitor.admit(edit(803, "Latest"));
+      await monitor.waitForIdle();
+      await monitor.admit(edit(802, "Earlier"));
+      await monitor.waitForIdle();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
+      expect(turn.RawBody).toBe("Old");
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
+      const replacement = photoUpdate({ updateId: 804, messageId: 2 }).message.photo;
+      await monitor.admit(edit(804, "Replacement", replacement));
+      await monitor.waitForIdle();
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Old");
+      releaseHead.resolve();
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      await tombstones(801, 802, 803, 804);
+    } finally {
+      releaseHead.resolve();
+      await monitor.stop();
+    }
+  });
+
   it("keeps a later album alive and ordered behind a slowly adopting album", async ({ signal }) => {
     const { monitor } = await createMonitor({ adoptionStallTimeoutMs: 1_000 });
     const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
@@ -426,7 +819,6 @@ describe("Telegram durable ingress coalescing", () => {
     monitor.start();
     try {
       await withinTest(admitAlbum(monitor, "A", 1_001), signal);
-      // Freeze the claim clock while dispatch finishes its real worker I/O.
       await withinTest(headDispatched.promise, signal);
       await withinTest(admitAlbum(monitor, "B", 1_003), signal);
       await withinTest(vi.advanceTimersByTimeAsync(3_000), signal);
@@ -459,7 +851,6 @@ describe("Telegram durable ingress coalescing", () => {
       );
       await withinTest(monitor.waitForIdle(), signal);
       await withinTest(vi.advanceTimersByTimeAsync(1_000), signal);
-      // Freeze the claim clock while each flushed turn finishes its real worker I/O.
       await withinTest(turnsDeferred[0].promise, signal);
       await withinTest(
         monitor.admit(forwardedTextUpdate({ updateId: 1_402, messageId: 2, text: "Batch B" })),
@@ -467,7 +858,6 @@ describe("Telegram durable ingress coalescing", () => {
       );
       await withinTest(monitor.waitForIdle(), signal);
       await withinTest(vi.advanceTimersByTimeAsync(1_000), signal);
-      // A deferred head releases the sender key; B queues behind it in the session lane.
       await withinTest(turnsDeferred[1].promise, signal);
       await withinTest(vi.advanceTimersByTimeAsync(9_000), signal);
       const queue = openTelegramIngressQueue({ stateDir });
@@ -504,7 +894,6 @@ describe("Telegram durable ingress coalescing", () => {
     const headFinished = createDeferred<void>();
     saveRemoteMedia.mockImplementationOnce(async () => {
       fetchStarted.resolve();
-      // An uncooperative download must not retain the queue after its claim settles.
       await releaseFetch.promise;
       throw new Error("released stuck album download");
     });
@@ -520,10 +909,8 @@ describe("Telegram durable ingress coalescing", () => {
       await fetchStarted.promise;
       await admitAlbum(monitor, "B", 1_103);
       expect(downstreamTurns).not.toHaveBeenCalled();
-      // Observe this attempt's disposition without the monitor reclaiming retryable rows.
       await monitor.pause();
       await vi.advanceTimersByTimeAsync(1_000);
-      // B's dispatch needs worker I/O after A's claims settle; keep time frozen.
       await followerDispatched;
       await monitor.waitForDeferredClaims();
       expect(downstreamTurns).toHaveBeenCalledOnce();
@@ -573,7 +960,6 @@ describe("Telegram durable ingress coalescing", () => {
           await vi.advanceTimersByTimeAsync(10);
         }
       }
-      // B closes at 50 ms; A's last member moves its close to 60 ms.
       await vi.advanceTimersByTimeAsync(40);
       await monitor.waitForDeferredClaims();
       expect(downstreamTurns.mock.calls.map(([turn]) => turn.RawBody)).toEqual([
@@ -613,7 +999,6 @@ describe("Telegram durable ingress coalescing", () => {
     const dispatched = captureNextDownstreamTurn();
     const queue = openTelegramIngressQueue({ stateDir });
     try {
-      // Pause the pump, not durable admission: the next member has not reached the buffer.
       await spoolBehindPausedPump({ monitor, queue, stateDir, ...testCase });
       const held = createDeferred<void>();
       const scheduleHeldTimer = quietTimers.getMockImplementation();
@@ -832,7 +1217,6 @@ describe("Telegram durable ingress coalescing", () => {
 
     await monitor.admit(forwardedTextUpdate({ updateId: 301, messageId: 1, text: "First note" }));
     await monitor.waitForIdle();
-    // Live Test Server bursts delivered the photo member up to 790 ms after the text.
     await vi.advanceTimersByTimeAsync(790);
     await monitor.admit(forwardedPhotoUpdate({ updateId: 302, messageId: 2 }));
     await monitor.waitForIdle();
@@ -865,7 +1249,6 @@ describe("Telegram durable ingress coalescing", () => {
     try {
       monitor.start();
       await monitor.waitForIdle();
-      // Both members are buffered before either attachment downloads.
       expect(saveRemoteMedia).not.toHaveBeenCalled();
       forwardWindow.flush();
       await monitor.waitForDeferredClaims();

@@ -1,4 +1,3 @@
-// Irc tests cover config schema plugin behavior.
 import { describe, expect, it } from "vitest";
 import { IrcChannelConfigSchema } from "./config-schema.js";
 

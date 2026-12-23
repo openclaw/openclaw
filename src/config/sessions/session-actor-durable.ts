@@ -15,7 +15,6 @@ import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { createSessionActorReplica } from "./session-actor-replica.js";
 import { createSessionActor } from "./session-actor.js";
 
-/** Capture once; every command borrows the existing physical writer admission. */
 export async function captureDurableSessionActor(params: {
   database: OpenClawAgentDatabaseOptions & { path: string };
   target: SessionActorTarget & {
@@ -80,7 +79,6 @@ function bindDurableSessionActor(
           execution.fileIdentity?.physicalIdentity,
           assertCurrent,
           async (_execution, preparedSource) => {
-            // Cold preparation retains exclusive admission; a qualified append cannot reopen.
             if (prepared) {
               prepared.assertCurrent();
             } else {
@@ -125,7 +123,6 @@ type AcquisitionTarget = {
   sessionKey: string;
 };
 
-/** One actor contract selects either its durable worker or memory owner at acquisition. */
 export function createSessionActorFactory(
   database: OpenClawAgentDatabaseOptions & { path: string },
 ) {

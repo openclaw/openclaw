@@ -45,7 +45,6 @@ it("finalizes fixture calls and releases their timers, database workers, and dir
       }, delay);
       const owner = ownership.getStore();
       if (owner) {
-        // Database idle timers inherit caller context but are not call timers.
         pending.set(timer, delay === timerMs[owner] ? owner : "database-timer");
         if (delay === timerMs[owner]) {
           allocated[owner]++;
@@ -65,14 +64,12 @@ it("finalizes fixture calls and releases their timers, database workers, and dir
   let turn: ReturnType<(typeof fixtures)[number]["manager"]["continueCall"]> | undefined;
   let turnResult: Awaited<typeof turn>;
 
-  // LIFO: verification follows fixture teardown; recovery and observers retire last.
   onTestFinished(() => {
     scheduling.mockRestore();
     cancelling.mockRestore();
     ownership.disable();
   });
   onTestFinished(async () => {
-    // Failure cleanup uses carrier hangup, not the fixture's synthetic event.
     for (const { manager } of fixtures) {
       for (const call of manager.getActiveCalls()) {
         await manager.endCall(call.callId);
@@ -129,7 +126,6 @@ it("finalizes fixture calls and releases their timers, database workers, and dir
       );
     }
   }
-  // Durable call updates can span loop turns; wait for the actual transcript timer.
   await withinTest(
     awaitGateBeforeSettlement(
       transcriptAllocated.promise,
@@ -139,7 +135,6 @@ it("finalizes fixture calls and releases their timers, database workers, and dir
     signal,
   );
   expect(allocated).toEqual({ duration: 2, transcript: 1 });
-  // Database admission workers can finish before fixture teardown; call timers must stay live.
   expect([...pending.values()].filter((owner) => owner !== "database-timer").toSorted()).toEqual([
     "duration",
     "duration",

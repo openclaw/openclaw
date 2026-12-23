@@ -16,7 +16,8 @@ import {
   flushBrowserResponses as flush,
   type BrowserRequestEnvelope,
 } from "./browser-panel-controller-test-support.ts";
-import { browserRequestActions } from "./browser-panel-stream.test-support.ts";
+import { browserRequestActions, minted } from "./browser-panel-stream.test-support.ts";
+import { screencastFrame, TestScreencastSocket } from "./browser-screencast-test-support.ts";
 import {
   bareNameAddress,
   normalizeBrowserUrlDraft,
@@ -37,7 +38,7 @@ function mountPanel(properties: Partial<Panel> = {}) {
   const mounted = mountSolid(() => panel);
   return { panel, mounted };
 }
-function toggle(panel: Panel, detail: { open: boolean; newTab?: boolean }) {
+function toggle(panel: Panel, detail: { open: boolean; newTab?: boolean; url?: string }) {
   panel.handleToggleRequest(new CustomEvent("openclaw:browser-toggle", { detail }));
 }
 async function annotate(panel: Panel) {
@@ -70,6 +71,7 @@ function attachAnnotationOverlay(panel: HTMLElement) {
 describe("Browser panel", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("innerWidth", 1440);
     stubResizeObserver();
   });
 
@@ -161,6 +163,78 @@ describe("Browser panel", () => {
       "Couldn’t load the browser view",
     );
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
+  });
+
+  it("requires release before handback and cancels when the tab disappears", async () => {
+    stubScreenshotMedia();
+    const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
+    const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
+    const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
+    vi.stubGlobal("WebSocket", function (url: string) {
+      const socket = new TestScreencastSocket(url);
+      queueMicrotask(() => {
+        socket.receive(JSON.stringify({ type: "ready", ...account }));
+        socket.receive(screencastFrame(account.url));
+      });
+      return socket;
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:private-frame");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    let held = true;
+    let pending = true;
+    let tabs = [account, other];
+    const { client } = createBrowserClient(
+      async ({ method, path, query }) => {
+        if (path === "/tabs") {
+          return { running: true, tabs };
+        }
+        if (path === "/screencast") {
+          return { ...minted, targetId: account.targetId, url: account.url };
+        }
+        if (path === "/control") {
+          if (method === "DELETE") {
+            held = false;
+          }
+          return {
+            available: true,
+            controlled: held,
+            byYou: held,
+            login: pending ? { id: "request", tab } : undefined,
+          };
+        }
+        if (path === "/login" && method === "DELETE") {
+          pending = false;
+          return { ok: true };
+        }
+        const selected = query?.targetId === "other" ? other : account;
+        return path === "/screenshot"
+          ? { path: "/fresh.png", targetId: selected.targetId, url: selected.url }
+          : createBrowserPanelTestMetrics(selected.url);
+      },
+      { screencast: true },
+    );
+    const { panel, mounted } = mountPanel({
+      client,
+      sessionKey: "agent:main:chat",
+      preferredTab: { tab, revision: "1" },
+    });
+    const button = (name: string) => mounted.getByRole("button", { name });
+    const handback = () => button("I’m done");
+    await waitForSolid(() => expect(button("Release control")).toBeTruthy());
+    expect(handback().hasAttribute("disabled")).toBe(true);
+    button("Release control").click();
+    await waitForSolid(() => expect(handback().hasAttribute("disabled")).toBe(false));
+    expect(pending).toBe(true);
+    panel.selectHostedTab("other");
+    await waitForSolid(() => expect(panel.activeHostedTabId).toBe("other"));
+    panel.presented = false;
+    await panel.updateComplete;
+    tabs = [other];
+    panel.presented = true;
+    await waitForSolid(() => expect(button("Cancel")).toBeTruthy());
+    expect(mounted.queryByRole("button", { name: "I’m done" })).toBeNull();
+    button("Cancel").click();
+    await waitForSolid(() => expect(pending).toBe(false));
   });
 
   it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
@@ -263,11 +337,25 @@ describe("Browser panel", () => {
     );
   });
 
+  it("withdraws the open Browser reservation when the same panel becomes embedded", async () => {
+    persistedDock();
+    const { panel } = mountPanel({ embedded: false });
+    await panel.updateComplete;
+    const reserve = () =>
+      document.documentElement.style.getPropertyValue("--oc-browser-reserve-right");
+    expect(reserve()).toBe("560px");
+    panel.embedded = true;
+    await panel.updateComplete;
+    expect(reserve()).toBe("0px");
+    panel.embedded = false;
+    await panel.updateComplete;
+    expect(reserve()).toBe("560px");
+  });
+
   it("keeps an open dock's reservation while an embedded panel renders and unmounts", async () => {
     persistedDock();
     const dock = document.createElement("openclaw-browser-panel");
     const embedded = document.createElement("openclaw-browser-panel");
-    // Chat side panels mount their Browser with the static `embedded` attribute.
     embedded.setAttribute("embedded", "");
     dock.available = embedded.available = true;
     mountSolid(() => [dock, embedded]);
@@ -388,16 +476,93 @@ describe("Browser panel", () => {
     await expect(pending).resolves.toBe(false);
   });
 
-  it("starts a fresh browser tab draft when an embedded panel receives a new-tab request", async () => {
-    const { panel } = mountPanel();
-    await panel.updateComplete;
+  it.each([
+    [undefined, "about:blank"],
+    ["", "about:blank"],
+    ["   ", "about:blank"],
+    [" example.test ", "https://example.test/"],
+  ])("opens the requested new tab for URL %j", async (url, expected) => {
+    stubScreenshotMedia();
+    const { client, request } = createBrowserPageClient("target-1");
+    const { panel } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    toggle(panel, { open: true, newTab: true, url });
+    expect(request).toHaveBeenCalledWith(
+      "browser.request",
+      expect.objectContaining({
+        path: "/tabs/open",
+        body: { url: expected },
+      }),
+    );
+  });
 
+  it("keeps an explicitly reselected parent in front while a new tab opens", async () => {
+    stubScreenshotMedia();
+    const parent = createBrowserPanelTestTab("parent", "https://example.test/parent", "Parent");
+    const blank = createBrowserPanelTestTab("blank", "about:blank", "");
+    const opening = createDeferred<typeof blank>();
+    const tabs = [parent];
+    const { client } = createBrowserClient(async ({ path, body }) => {
+      if (path === "/tabs/open") {
+        const tab = await opening.promise;
+        tabs.push(tab);
+        return tab;
+      }
+      if (path === "/tabs") {
+        return { running: true, tabs: [...tabs] };
+      }
+      const tab = tabs.find((entry) => entry.tabId === body?.targetId) ?? parent;
+      if (path === "/screenshot") {
+        return { path: "/fresh.png", targetId: tab.targetId, url: tab.url };
+      }
+      if (path === "/act") {
+        return createBrowserPanelTestMetrics(tab.url, tab.title);
+      }
+      return { ok: true };
+    });
+    const { panel } = mountPanel({ client, tabsInHeader: false });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    toggle(panel, { open: true, newTab: true });
+    panel.querySelector<HTMLButtonElement>('[data-tab-value="parent"]')!.click();
+    opening.resolve(blank);
+    await waitForSolid(() => expect(panel.hostedTabs).toHaveLength(2));
+    expect(panel.activeHostedTabId).toBe("parent");
+    expect(panel.querySelector<HTMLInputElement>(".bp-url")!.value).toBe(parent.url);
+  });
+
+  it("opens a requested sign-in after leaving a new tab draft in an empty panel", async () => {
+    stubScreenshotMedia();
+    const account = createBrowserPanelTestTab("account", "https://example.test/account", "Account");
+    const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
+    let requested = false;
+    const { client } = createBrowserClient(async ({ path }) => {
+      if (path === "/tabs") {
+        return { running: true, tabs: requested ? [account] : [] };
+      }
+      if (path === "/control" || path === "/login") {
+        return { available: true, login: requested ? { id: "request", tab } : null };
+      }
+      return path === "/screenshot"
+        ? { path: "/fresh.png", targetId: account.targetId, url: account.url }
+        : createBrowserPanelTestMetrics(account.url);
+    });
+    const { panel, mounted } = mountPanel({ client, sessionKey: "agent:main:chat" });
+    await panel.updateComplete;
+    await flush();
     toggle(panel, { open: true, newTab: true });
     await panel.updateComplete;
     await Promise.resolve();
-
-    expect(document.activeElement).toBe(panel.querySelector(".bp-url"));
+    const address = panel.querySelector<HTMLInputElement>(".bp-url")!;
+    expect(document.activeElement).toBe(address);
+    address.blur();
+    requested = true;
+    toggle(panel, { open: true });
+    await waitForSolid(() =>
+      expect(mounted.getByRole("button", { name: "I’m done" })).toBeTruthy(),
+    );
+    expect(panel.activeHostedTabId).toBe("account");
   });
+
   it("directs disabled element inspection to page annotation", async () => {
     stubScreenshotMedia();
     const { client, request } = createBrowserPageClient("target-1");
@@ -512,7 +677,6 @@ describe("Browser panel", () => {
         if (envelope.path === "/tabs/focus") {
           return { ok: true };
         }
-        // The panel's background takeover check; this node-routed tab carries no connection.
         if (envelope.path === "/control") {
           return { available: false, controlled: false, byYou: false };
         }
@@ -610,11 +774,26 @@ describe("Browser panel", () => {
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },
+      { outcome: "fallback failed", text: "synthetic fallback password" },
+      { outcome: "fallback refused", text: "synthetic unsupported password" },
     ])("consumes paste and redacts $outcome errors", async ({ outcome, text }) => {
       const { panel, request } = await mountForm({ evaluateDisabled: true });
       expect((await action(panel, "Inspect element")).getAttribute("aria-disabled")).toBe("true");
-      if (outcome === "failed") {
-        request.mockRejectedValueOnce(new Error(`Request failed: ${text}`));
+      const fallback = outcome === "fallback failed" || outcome === "fallback refused";
+      if (fallback) {
+        request.mockRejectedValueOnce(unsupported());
+      }
+      if (outcome === "fallback refused") {
+        const message = `Unsupported insertText: ${text}`;
+        request.mockRejectedValueOnce(
+          new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message,
+            details: { code: "ACT_EXISTING_SESSION_UNSUPPORTED", error: message },
+          }),
+        );
+      } else if (outcome !== "accepted") {
+        request.mockRejectedValueOnce(new Error(`ACT_EXISTING_SESSION_UNSUPPORTED: ${text}`));
       }
       const event = paste(text, ["text/plain", "text/html"]);
       const bubbled = vi.fn();
@@ -624,18 +803,43 @@ describe("Browser panel", () => {
 
       expect(event.defaultPrevented).toBe(true);
       expect(bubbled).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledExactlyOnceWith("browser.request", {
+      const sent = {
         method: "POST",
         path: "/operator/input",
         target: "node",
         node: "browser-node",
-        // Typed text is the person using the page, so the panel marks it as operator input.
         query: { operatorInput: true, profile: "work" },
         body: { targetId: "form-tab", inputs: [{ kind: "insertText", text }] },
-      });
-      if (outcome === "failed") {
-        await panel.updateComplete;
-        expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t paste");
+      };
+      expect(request).toHaveBeenNthCalledWith(1, "browser.request", sent);
+      if (fallback) {
+        expect(request).toHaveBeenNthCalledWith(2, "browser.request", {
+          ...sent,
+          path: "/act",
+          body: { targetId: "form-tab", kind: "insertText", text },
+        });
+      }
+      expect(request).toHaveBeenCalledTimes(fallback ? 2 : 1);
+      await panel.updateComplete;
+      if (outcome === "accepted") {
+        expect(panel.querySelector('[role="alert"]')).toBeNull();
+      } else {
+        const alert = await waitForSolid(() => {
+          const notice = panel.querySelector('[role="alert"]');
+          expect(notice).not.toBeNull();
+          return notice;
+        });
+        expect(alert?.firstElementChild?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "This browser doesn’t support inserting text this way. Use a browser managed by OpenClaw instead."
+            : "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.",
+        );
+        expect(alert?.querySelector("details")?.open).toBe(false);
+        expect(alert?.querySelector("details code")?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "No text was inserted by this action."
+            : "The text may already be in the field, even if the preview looks empty.",
+        );
         expect(panel.textContent).not.toContain(text);
       }
     });
@@ -741,7 +945,6 @@ describe("Browser panel", () => {
         await panel.updateComplete;
         const bursts = request.mock.calls.map(([, envelope]) => envelope?.body?.inputs);
         if (navigated) {
-          // Keys typed before the user saw the new document never reach it.
           expect(bursts).toEqual([[{ kind: "press", key: "a" }]]);
           expect(panel.querySelector('[role="status"]')?.textContent).toContain(
             "input typed before it loaded was not sent",
@@ -924,7 +1127,6 @@ describe("Browser panel", () => {
       key(input, { key: "b", cancelable: true });
       key(input, { key: "c", cancelable: true });
       const fallbackB = createDeferred<unknown>();
-      // Burst [a] meets the unsupported profile and falls back; burst [b, c] follows.
       first.reject(unsupported());
       request.mockImplementationOnce(async () => ({ ok: true }));
       request.mockImplementationOnce(async () => fallbackB.promise);

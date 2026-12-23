@@ -1,9 +1,13 @@
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import { readSqliteDatabaseScopedWriteToken } from "../../infra/sqlite-database-admission.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  retireSqliteDatabaseWriteScopes,
+} from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { bindSqliteWorkerDatabase } from "../../infra/sqlite-worker-binding.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
@@ -28,19 +32,19 @@ import type {
   SessionLifecycleProjectionCommit,
   SessionLifecycleProjectionCommitted,
 } from "./session-lifecycle-projection.types.js";
+import { SessionEntryLifecycleUpsertConflictError } from "./session-mutation-conflict-error.js";
 import type { SessionEntry } from "./types.js";
 
 export function commitSessionLifecycleProjection(
   input: SessionLifecycleProjectionCommit,
-  { writeTransaction, admit, options }: AgentWorkerOperationContext,
+  { open, writeTransaction, admit, options }: AgentWorkerOperationContext,
 ) {
-  return writeTransaction("session.lifecycle.project", "Session lifecycle", (database) => {
+  const commit = (database: OpenClawAgentDatabase) => {
     const progressCardResetKeys: string[] = [];
     const projectionReconcileSessionIds: string[] = [];
     const postimages: SessionEntryWritePostimages = new Map();
     const archivedPrevious = new Map<string, SessionEntry>();
     const upsert = input.projected.upsertedEntries[0];
-    // Compound lifecycle changes keep their ordinary cold-read fallback.
     const publishActorEntry =
       input.projected.upsertedEntries.length === 1 &&
       input.projected.removals.length === 0 &&
@@ -54,7 +58,6 @@ export function commitSessionLifecycleProjection(
       input.removalPlans,
       {
         resetScope: { agentId: input.agentId, path: database.path, env: options.env },
-        currentEntrySnapshot: publishActorEntry?.snapshot(),
         postimages,
         onArchived: (sessionKey, previous) => archivedPrevious.set(sessionKey, previous),
         onResetBoundary: ({
@@ -114,9 +117,18 @@ export function commitSessionLifecycleProjection(
     ) {
       publishActorEntry?.publish(postimages, candidate.publication);
     }
-    const receipt = transferSessionEntryWorkerCandidate(database, admit, candidate);
-    return receipt;
-  });
+    return transferSessionEntryWorkerCandidate(database, admit, candidate);
+  };
+  try {
+    return writeTransaction("session.lifecycle.project", "Session lifecycle", commit);
+  } catch (error) {
+    if (error instanceof SessionEntryLifecycleUpsertConflictError) {
+      // Retire after rollback. Inside the transaction this would be staged for a
+      // commit that never happens, leaving the retry with the same stale entry.
+      retireSqliteDatabaseWriteScopes(open().db, [error.sessionKey]);
+    }
+    throw error;
+  }
 }
 
 type LifecycleProjectionPreparation = {
@@ -145,7 +157,6 @@ export type SessionLifecyclePlanningOperations = {
   };
 };
 
-/** Private planning commands borrow the executor's admitted connection. */
 export function bindSqliteWorkerBackend(
   binding: { agentId: string },
   context: { database: EngineConnection; databasePath: string },
@@ -177,7 +188,6 @@ export function bindSqliteWorkerBackend(
             !upsert.relatedSessionKeys?.some((key) => key !== upsert.sessionKey.trim())
               ? prepareSessionActorEntryPatch(database, upsert.sessionKey.trim())?.snapshot()
               : undefined;
-          // Related-parent builders still require their complete multi-entry projection.
           const store = reuseEntry
             ? {}
             : retained &&
@@ -206,8 +216,6 @@ export function bindSqliteWorkerBackend(
           input.selected,
         );
       };
-      // Without removals, bounded row reads share this worker without yielding.
-      // Archive recovery is an independent hint carried across asynchronous builders.
       return command.type === "prepare" && command.input.removals.length === 0
         ? prepare()
         : runSqliteReadSnapshotSync(database.db, prepare);

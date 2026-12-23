@@ -1,5 +1,3 @@
-/** Pending native preparation must transfer only live invocation authority to the child owner. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   installSpawnAuthorityFixture,
@@ -206,7 +204,6 @@ describe("pending spawn preparation authority", () => {
     const gateway = createPreparationGateway(context, deleted);
     spawnTesting.setDepsForTest({
       forkSessionEntryFromParent: async (params) => {
-        // Hold a genuine preceding database writer, then enqueue the real fork owner.
         blocker = runExclusiveSqliteSessionWrite(
           resolveSqliteStoreScope(storePath),
           writerGate.wait,
@@ -400,7 +397,6 @@ describe("pending spawn preparation authority", () => {
     );
     const wrappedOutcome = wrapped.catch((error: unknown) => error);
     try {
-      // A rejected spawn never enters preparation; report it instead of waiting for the test timeout.
       const childSessionKey = await awaitGateBeforeSettlement(
         entered.promise,
         wrapped,

@@ -97,9 +97,7 @@ function createInternalCoreAliasFixture(prefix: string) {
   const coreSourceParent = writeFile(path.join(root, "src", "host-probe.js"));
   return {
     coreSourceParent,
-    loaderModulePath,
     moduleUrl: pathToFileURL(loaderModulePath).href,
-    root,
     sourcePath,
   };
 }
@@ -204,8 +202,6 @@ describe("installOpenClawPluginSdkNativeResolver", () => {
     };
     installOpenClawPluginSdkNativeResolver(narrowOptions);
     installOpenClawPluginSdkNativeResolver(broadOptions);
-    // A demand outside the nested root gives the broad host precedence even
-    // though it was installed second; the later path was not demanded yet.
     expectSdk(broadEntry, broad.root);
     expectSdk(narrowEntry, broad.root, "channel-outbound", ".js");
 
@@ -260,7 +256,6 @@ describe("installOpenClawPluginSdkNativeResolver", () => {
       path.join(root, "dist/plugin-sdk/broken-entry.js"),
       'throw new Error("sdk load boom");\n',
     );
-    // Internal alias scans are host snapshots; keep the alias-free host separate.
     const aliasFreeRoot = path.join(root, "alias-free-host");
     writeJsonFile(path.join(aliasFreeRoot, "package.json"), { name: "openclaw", type: "module" });
     const aliasFreeLoaderPath = writeFile(path.join(aliasFreeRoot, "loader.js"));
@@ -351,7 +346,6 @@ console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy
 
     try {
       for (const runtime of new Set([process.execPath, resolveTestNodeExecPath()])) {
-        // Exercise Node hooks even when the test runner uses Bun's separate resolver.
         const probeArgs =
           process.versions.bun && runtime === process.execPath
             ? [probePath]
@@ -383,6 +377,7 @@ console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy
         "transports",
         "internal/tool-schema",
         "internal/runtime",
+        "internal/env-api-keys",
         "internal/openai-responses-payload-policy",
         "internal/google",
         "internal/google-model-family",

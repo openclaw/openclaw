@@ -53,7 +53,6 @@ export const devicePairingJoinReadOperations = {
 function joinCodeDatabase(db: EngineConnection) {
   if (!initializedDatabases.has(db)) {
     ensureDevicePairingJoinCodeSchema(db);
-    // A refused commit also rolls back first-use DDL.
     deferSqlitePostCommitPublication(db, () => initializedDatabases.add(db));
   }
   return getNodeSqliteKysely<JoinCodeDatabase>(db);
@@ -96,7 +95,6 @@ export function redeemDevicePairingJoinCodeInWorker(
       .where("shortcode", "=", input.shortcode)
       .returning(["payload_json", "expires_at_ms"]),
   );
-  // Malformed rows must still be burned before their result is discarded.
   if (!row || typeof row.payload_json !== "string" || typeof row.expires_at_ms !== "number") {
     return undefined;
   }

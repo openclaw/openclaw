@@ -383,7 +383,6 @@ it.each<{
   authModes: PreparedModelRuntimeSnapshot["authModes"];
   acquired: boolean;
 }>([
-  // No configured primary: credentials or runtime policy alone never plan a model.
   { name: "no credentials", config: {}, authModes: {}, acquired: false },
   { name: "unrelated credentials", config: {}, authModes: { acme: "api_key" }, acquired: false },
   { name: "API-key default", config: {}, authModes: { openai: "api_key" }, acquired: false },
@@ -423,7 +422,6 @@ it.each<{
     await prewarmDefaultNativeModelCatalog(config);
     expect(loadNativeModelCatalog).toHaveBeenCalledTimes(acquired ? 1 : 0);
 
-    // Skipping speculative startup must not disable discovery on the first native turn.
     expect(
       await loadProviderScopedThinkingCatalog({
         config,

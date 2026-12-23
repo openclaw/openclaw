@@ -1,9 +1,4 @@
 import { projectRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
-/**
- * Projects agent tool schemas into JSON-safe runtime shapes and diagnostics.
- * Provider/runtime dispatch uses this module to drop incompatible tools before
- * sending schemas to model APIs.
- */
 import type { AnyAgentTool } from "./tools/common.js";
 
 export { projectRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
@@ -18,7 +13,6 @@ export type RuntimeToolSchemaDiagnostic = {
   readonly violations: readonly string[];
 };
 
-/** Runtime tool list split into compatible tools and schema diagnostics. */
 type RuntimeToolSchemaInspection<TTool extends Pick<AnyAgentTool, "name" | "parameters">> = {
   readonly tools: TTool[];
   readonly diagnostics: readonly RuntimeToolSchemaDiagnostic[];
@@ -108,21 +102,18 @@ function inspectToolEntries<TTool extends Pick<AnyAgentTool, "name" | "parameter
   return { tools: compatibleTools, diagnostics };
 }
 
-/** Inspects runtime tool schemas and returns diagnostics without filtering tools. */
 export function inspectRuntimeToolInputSchemas(
   tools: readonly Pick<AnyAgentTool, "name" | "parameters">[],
 ): RuntimeToolSchemaDiagnostic[] {
   return [...inspectToolEntries(tools, "runtime").diagnostics];
 }
 
-/** Filters tools to those with schemas accepted by the runtime as-is. */
 export function filterRuntimeCompatibleTools<
   TTool extends Pick<AnyAgentTool, "name" | "parameters">,
 >(tools: readonly TTool[]): RuntimeToolSchemaInspection<TTool> {
   return inspectToolEntries(tools, "runtime");
 }
 
-/** Filters tools to those that providers can normalize before dispatch. */
 export function filterProviderNormalizableTools<
   TTool extends Pick<AnyAgentTool, "name" | "parameters">,
 >(tools: readonly TTool[]): RuntimeToolSchemaInspection<TTool> {

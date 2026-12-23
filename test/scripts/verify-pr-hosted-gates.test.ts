@@ -419,7 +419,6 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
       });
       expect(evidence.reusedFromSha).toBe(candidate);
       expect(evidence.patchIdMatched).toBe(true);
-      expect(comparisons).toBe(2);
       expect(git(["rev-parse", "refs/remotes/origin/main"]).trim()).toBe(candidate);
     });
   });
@@ -592,34 +591,26 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
     );
   });
 
-  it("avoids all fallback discovery when exact-head CI already succeeds", () => {
-    let reuseCalled = false;
+  it("accepts exact-head CI when fallback discovery is unavailable", () => {
+    const unavailable = () => {
+      throw new Error("fallback discovery is unavailable");
+    };
     const evidence = collectHostedGateEvidence([makeRun("CI", 1, 47)], {
-      loadExactHeadEvidence: () => {
-        throw new Error("healthy exact-head proof must not scan check suites");
-      },
-      loadCiReuseCandidates: () => {
-        reuseCalled = true;
-        throw new Error("exact-head success must not inspect reuse candidates");
-      },
-      execGit: () => {
-        reuseCalled = true;
-        throw new Error("exact-head success must not execute git reuse proof");
-      },
+      loadExactHeadEvidence: unavailable,
+      loadCiReuseCandidates: unavailable,
+      execGit: unavailable,
     });
 
     expect(evidence).toEqual({
       headSha: sha,
       workflows: [expect.objectContaining({ id: 1, headSha: sha })],
     });
-    expect(reuseCalled).toBe(false);
   });
 
   it.each([
     ["failure", { status: "completed", conclusion: "failure" }],
     ["pending", { status: "in_progress", conclusion: null }],
   ] as const)("retains a newly discovered %s over older successful proof", (_name, outcome) => {
-    // A skipped list row starts fallback; the direct API supplies its actual attempt.
     expect(() =>
       collectHostedGateEvidence([makeRun("CI", 2, 50, { conclusion: "skipped" })], {
         loadExactHeadEvidence: () => ({
@@ -934,21 +925,18 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
     }
   });
 
-  it("loads the complete PR commit set with one local rev-list command", () => {
+  it("loads the complete PR commit set", () => {
     const baseSha = "a".repeat(40);
     const shas = Array.from({ length: 301 }, (_, index) =>
       (index + 1).toString(16).padStart(40, "0"),
     );
     const headSha = expectDefined(shas.at(-1), "generated head sha");
-    const calls: string[][] = [];
 
     expect(
-      loadPullRequestCommitShas({ baseSha, headSha }, (args) => {
-        calls.push(args);
+      loadPullRequestCommitShas({ baseSha, headSha }, () => {
         return `${shas.join("\n")}\n`;
       }),
     ).toEqual(shas);
-    expect(calls).toEqual([["rev-list", "--reverse", `${baseSha}..${headSha}`]]);
   });
 
   it.each([

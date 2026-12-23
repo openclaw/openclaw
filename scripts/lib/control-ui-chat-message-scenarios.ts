@@ -37,7 +37,6 @@ function transcript() {
 }
 
 const fixture: NonNullable<EngineScenario["fixtureOverrides"]> = (_sandbox, base) => ({
-  // A single canonical source lets the mock's setHistoryMessages model rewind.
   historyMessages: transcript(),
   sessionTranscripts: {},
   sessions: base.sessions.map((row) => ({ ...row, reasoningLevel: "on" })),
@@ -59,7 +58,6 @@ function group(page: Page, id: string) {
 
 async function revealActions(page: Page, id = answerId) {
   const target = bubble(page, id);
-  // Touch exposes the same footer through the product's tap-to-reveal behavior.
   if (await page.evaluate(() => matchMedia("(pointer: coarse)").matches)) {
     await target.tap();
   } else {
@@ -83,7 +81,6 @@ async function contextMenu(page: Page, target: Locator) {
   await target.click({ button: "right" });
   const menu = page.locator(".chat-reply-context-menu");
   await menu.waitFor({ state: "visible" });
-  // The menu installs outside-click and Escape dismissal on the next frame.
   await frames(page);
   return menu;
 }
@@ -96,8 +93,6 @@ async function noRequests(gateway: MockGatewayControls, method: string) {
 
 async function preparePreviousMessages(page: Page) {
   await prepareChat(page);
-  // The long final answer can occupy the virtualizer's entire window. Scroll to
-  // its leading edge before looking up predecessor rows that are not mounted yet.
   await page.locator(`${activePane} .chat-thread`).evaluate((thread, entryId) => {
     const answer = thread.querySelector(`[data-entry-id="${entryId}"]`);
     if (!answer) {
@@ -117,7 +112,6 @@ async function prepareToolRows(page: Page) {
     .last();
   await work.click();
   await expectExpanded(work, true);
-  // Expansion can leave the tool rows outside the mobile virtualizer's window.
   await work.scrollIntoViewIfNeeded();
   await frames(page);
   const activity = page
@@ -184,7 +178,6 @@ function workTranscript() {
     });
   }
   work.push(message("assistant", "The five deployment reports passed validation.", 397));
-  // The settled answer keeps prepareChat's shared readiness witness.
   return [
     ...prefix,
     ...work,
@@ -195,8 +188,6 @@ function workTranscript() {
 
 const workFixture: NonNullable<EngineScenario["fixtureOverrides"]> = (sandbox, base) => ({
   ...fixture(sandbox, base),
-  // Completed-work rollups belong to dashboard sessions; channel-shaped keys
-  // intentionally retain their uncollapsed canonical transcript.
   sessionKey: workSessionKey,
   sessions: base.sessions.map((row) =>
     Object.assign({}, row, {
@@ -207,7 +198,6 @@ const workFixture: NonNullable<EngineScenario["fixtureOverrides"]> = (sandbox, b
   historyMessages: workTranscript(),
 });
 
-/** Real message UI paths; clipboard transport is a deterministic OS boundary in both engines. */
 export function createChatMessageScenarios(): readonly EngineScenario[] {
   const scenarios: EngineScenario[] = [
     {
@@ -254,7 +244,6 @@ export function createChatMessageScenarios(): readonly EngineScenario[] {
         await revealActions(page);
       },
       run: async (page, gateway) => {
-        // The success label changes to "Copied!", so retain the control by its stable class.
         const copy = group(page, answerId).locator(".chat-copy-btn");
         await copy.click();
         await page.waitForFunction(

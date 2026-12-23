@@ -22,7 +22,6 @@ import {
   buildProviderReplayFamilyHooks,
   normalizeModelCompat,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -61,15 +60,14 @@ import {
   isMinimaxM31ModelId,
   isMinimaxLegacyThinkingModel,
   MINIMAX_M31_MODEL_ID,
-  MINIMAX_M31_THINKING_LEVELS,
+  resolveMinimaxM31Effort,
 } from "./thinking.js";
 import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider.js";
 
-const FAST_MODE_HOOKS = buildProviderStreamFamilyHooks("minimax-fast-mode");
 const M31_MAX_TOKENS = buildMinimaxApiModelDefinition(MINIMAX_M31_MODEL_ID).maxTokens;
 
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
-  const underlying = FAST_MODE_HOOKS.wrapStreamFn?.(ctx) ?? ctx.streamFn ?? streamSimple;
+  const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
     if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
       return underlying(model, context, options);
@@ -81,8 +79,6 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
           asOptionalRecord(model.compat)?.defaultThinkingLevel === "adaptive" &&
           (options?.reasoning === undefined || options.reasoning === "high")))
     ) {
-      // The host lowers adaptive to high; this provider default means no wire control.
-      // Remove the SDK's implicit disabled field before explicit caller payload hooks.
       return underlying(model, context, {
         ...options,
         reasoning: undefined,
@@ -102,24 +98,19 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
       return underlying(model, context, options);
     }
     const requested = options?.reasoning ?? ctx.thinkingLevel;
-    // Runtime streams cap reasoning at "high"; keep the session's xhigh/max for M3.1.
     const thinkingLevel =
       requested === "high" && (ctx.thinkingLevel === "xhigh" || ctx.thinkingLevel === "max")
         ? ctx.thinkingLevel
         : requested;
-    const effort = MINIMAX_M31_THINKING_LEVELS.find((level) => level === thinkingLevel) ?? "max";
-    // The Anthropic client uses a manual budget for non-Claude models. Give that
-    // calculation room to retain signed history; the payload keeps the real cap below.
+    const effort = resolveMinimaxM31Effort(thinkingLevel);
     const resolvedModel =
       model.maxTokens < M31_MAX_TOKENS ? { ...model, maxTokens: M31_MAX_TOKENS } : model;
-    // Resolve mandatory thinking before the client converts prior assistant messages.
     return streamWithPayloadPatch(
       underlying,
       resolvedModel,
       context,
       { ...options, reasoning: effort, thinkingBudgets: undefined },
       (payload) => {
-        // M3.1 requires adaptive thinking and uses effort instead of a token budget.
         payload.thinking = { type: "adaptive" };
         payload.output_config = {
           ...(isRecord(payload.output_config) ? payload.output_config : {}),
@@ -224,7 +215,6 @@ async function resolvePortalCatalog(ctx: ProviderCatalogContext): Promise<Provid
     return null;
   }
   if (!normalizeOptionalString(auth.discoveryApiKey) && isNonSecretApiKeyMarker(apiKey)) {
-    // Legacy callbacks may omit material; only matching selection facts can complete it.
     if (
       auth.profileId &&
       profileAuth.source === "profile" &&
