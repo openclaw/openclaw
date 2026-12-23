@@ -225,6 +225,7 @@ export function emitToolRun(params: {
   toolCallId: string;
   args?: Record<string, unknown>;
   isError: boolean;
+  executionStarted?: boolean;
   result: unknown;
 }): void {
   params.emit({
@@ -238,6 +239,7 @@ export function emitToolRun(params: {
     toolName: params.toolName,
     toolCallId: params.toolCallId,
     isError: params.isError,
+    executionStarted: params.executionStarted,
     result: params.result,
   });
 }

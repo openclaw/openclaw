@@ -4,6 +4,7 @@ import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-opti
 import { buildProviderLoginRecovery } from "../../../auto-reply/provider-login-recovery.js";
 import {
   addReplyPayloadMediaFailures,
+  appendReplyMediaFailures,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   hasReplyPayloadSpeechContent,
@@ -111,6 +112,7 @@ export function buildEmbeddedRunPayloads(params: {
   cleanYield?: boolean;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
+  toolMetas?: EmbeddedRunAttemptResult["toolMetas"];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
   assistantMessageIndex?: number;
   assistantTranscriptOwned?: boolean;
@@ -421,7 +423,7 @@ export function buildEmbeddedRunPayloads(params: {
         const ttsFacts =
           shouldUseCanonicalFinalAnswer && !omitAssistantText ? storedDelivery?.tts : undefined;
         const cleanedText = omitAssistantText
-          ? ""
+          ? (appendReplyMediaFailures(undefined, mediaFailures ?? []) ?? "")
           : parseReplyDirectives(
               ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
             ).text;
@@ -489,7 +491,7 @@ export function buildEmbeddedRunPayloads(params: {
       assistantMessageIndex: segment.messageEnd,
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
-      omitAssistantText: endsInToolNarration(segment),
+      omitAssistantText: endsInToolNarration(segment, params.toolMetas ?? []),
     });
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });

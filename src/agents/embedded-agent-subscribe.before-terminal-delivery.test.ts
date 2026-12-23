@@ -79,8 +79,9 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
     result: unknown = { content: [{ type: "text", text: "Read complete." }] },
     isError = false,
     toolCallId = toolName,
+    executionStarted = true,
   ) => {
-    emitToolRun({ emit, toolName, toolCallId, args: {}, result, isError });
+    emitToolRun({ emit, toolName, toolCallId, args: {}, result, isError, executionStarted });
   };
   const events = (stream: string) =>
     onAgentEvent.mock.calls
@@ -134,6 +135,7 @@ function payloads(subscription: ReturnType<typeof setup>["subscription"]) {
   return buildEmbeddedRunPayloads({
     assistantTexts: subscription.assistantTexts,
     answerSegments: subscription.answerSegments,
+    toolMetas: subscription.toolMetas,
     assistantMessageIndex: subscription.getLastAssistantTextMessageIndex(),
     lastAssistant: currentAssistant,
     currentAssistant: currentAssistant ?? null,
@@ -331,7 +333,7 @@ it.each(["read", "skipped"] as const)(
       skipped,
     );
     h.message(progress);
-    h.tool("read", result, skipped);
+    h.tool("read", result, skipped, "read", !skipped);
     if (!skipped) {
       h.rawMessage(result);
     }
@@ -345,13 +347,37 @@ it.each(["read", "skipped"] as const)(
     h.message(final);
     h.turn(final);
     await h.finish([progress, first, final]);
-    // A1 only introduced a tool call, so it never answered the first message.
-    const expected = skipped ? ["A3"] : ["A2", "A3"];
+    const expected = [skipped ? "A1" : "A2", "A3"];
     expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
     expect(h.replies().map((payload) => payload.text)).toEqual(expected);
     expect(h.subscription.answerSegments).toHaveLength(1);
   },
 );
+
+it.each([
+  { name: "note", text: "A1", earlier: [] },
+  { name: "note after an interrupted tool", text: "A1", interrupted: true, earlier: [] },
+  { name: "rejected attachment", text: "A1\nMEDIA:http://example.com/a.png", earlier: [1] },
+])("does not resend a steered pre-tool $name", async ({ text, interrupted = false, earlier }) => {
+  const h = setup({ deferred: true });
+  const progress = assistantMessage([{ type: "text", text }, readCall()], "toolUse");
+  const final = answer("A3");
+  const result = readResult(
+    interrupted ? "Interrupted by a new message." : "Read complete.",
+    interrupted,
+  );
+  h.message(progress);
+  h.tool("read", result, interrupted);
+  h.rawMessage(result);
+  h.turn(progress, [result]);
+  h.rawMessage(user("Next question"));
+  h.message(final);
+  h.turn(final);
+  await h.finish([progress, final]);
+  const expected = [...earlier.map(() => expect.stringMatching(/^(?!.*A1).*not attached/i)), "A3"];
+  expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
+  expect(h.replies().map((payload) => payload.text)).toEqual(expected);
+});
 
 it("preserves the undelivered prefix when a deferred answer extends it", async () => {
   const h = setup({ deferred: true, blockReplyBreak: "text_end" });

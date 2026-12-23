@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  appendReplyMediaFailures,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
@@ -505,14 +506,21 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
   const releaseDeferredReplies = () => {
+    const isNarration = (index: number | undefined) => {
+      const segment =
+        index === undefined
+          ? undefined
+          : state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+      return segment !== undefined && endsInToolNarration(segment, state.toolMetas);
+    };
     const isSuperseded = (index: number | undefined) => {
       if (index === undefined) {
         return false;
       }
-      const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
-      if (segment && endsInToolNarration(segment)) {
+      if (isNarration(index)) {
         return true;
       }
+      const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
       return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
     };
     for (const scope of deferredAssistantScopes) {
@@ -537,9 +545,12 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     }
     const replies = state.deferredBlockReplies.splice(0);
     for (const payload of replies) {
-      const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+      const metadata = getReplyPayloadMetadata(payload);
+      const index = metadata?.assistantMessageIndex;
       if (!payload.isReasoning && isSuperseded(index)) {
-        payload.text = undefined;
+        payload.text = isNarration(index)
+          ? appendReplyMediaFailures(undefined, metadata?.assistantMediaFailures ?? [])
+          : undefined;
         setReplyPayloadMetadata(payload, { blockSourceText: undefined });
       }
     }

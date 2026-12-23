@@ -186,38 +186,66 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
     ).toEqual([true, undefined]);
   });
 
+  const note = "Checking the first file.";
+  const ran = { toolName: "read", toolCallId: "read-1" };
   it.each([
-    { name: "plain", directive: "", media: [] },
+    { name: "tool succeeded", toolMetas: [ran], earlier: [] },
+    { name: "tool interrupted", toolMetas: [{ ...ran, isError: true }], earlier: [] },
     {
-      name: "with an attachment",
-      directive: "\nMEDIA:/tmp/report.pdf",
-      media: [{ text: undefined, mediaUrls: ["/tmp/report.pdf"] }],
+      name: "attachment",
+      text: `${note}\nMEDIA:/tmp/report.pdf`,
+      toolMetas: [ran],
+      earlier: [{ text: undefined, mediaUrls: ["/tmp/report.pdf"] }],
     },
-  ])("omits steered pre-tool narration but keeps its media ($name)", ({ directive, media }) => {
-    const narration = makeAgentAssistantMessage({
-      stopReason: "toolUse",
-      content: [
-        { type: "text", text: `Checking the first file.${directive}` },
-        { type: "toolCall", id: "read-1", name: "read", arguments: {} },
-      ],
-    });
-    const final = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "Both files are fine." }],
-    });
-    const payloads = buildPayloads({
-      assistantTexts: ["Checking the first file.", "Both files are fine."],
-      answerSegments: [
-        { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: narration },
-      ],
-      lastAssistant: final,
-      currentAssistant: final,
-      assistantMessageIndex: 2,
-    });
-    expect(payloads.map(({ text, mediaUrls }) => ({ text, mediaUrls }))).toEqual([
-      ...media,
-      { text: "Both files are fine.", mediaUrls: undefined },
-    ]);
-  });
+    {
+      name: "rejected attachment",
+      text: `${note}\nMEDIA:http://example.com/a.png`,
+      toolMetas: [ran],
+      earlier: [{ text: expect.stringMatching(/^(?!.*Checking).*not attached/i) }],
+    },
+    {
+      name: "tool skipped",
+      toolMetas: [{ ...ran, isError: true, executionStarted: false as const }],
+      earlier: [{ text: note }],
+    },
+    { name: "tool never ran", toolMetas: [], earlier: [{ text: note }] },
+    {
+      name: "tool ended the turn",
+      toolMetas: [{ ...ran, terminate: true }],
+      earlier: [{ text: note }],
+    },
+    {
+      name: "text marked final",
+      textSignature: JSON.stringify({ v: 1, id: "item", phase: "final_answer" }),
+      toolMetas: [ran],
+      earlier: [{ text: note }],
+    },
+  ])(
+    "keeps only answers and media from a steered tool call ($name)",
+    ({ text = note, textSignature, toolMetas, earlier }) => {
+      const beforeTool = makeAgentAssistantMessage({
+        stopReason: "toolUse",
+        content: [
+          { type: "text", text, ...(textSignature ? { textSignature } : {}) },
+          { type: "toolCall", id: "read-1", name: "read", arguments: {} },
+        ],
+      });
+      const final = makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Both files are fine." }],
+      });
+      const payloads = buildPayloads({
+        assistantTexts: [text, "Both files are fine."],
+        answerSegments: [
+          { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: beforeTool },
+        ],
+        toolMetas,
+        lastAssistant: final,
+        currentAssistant: final,
+        assistantMessageIndex: 2,
+      });
+      expect(payloads).toMatchObject([...earlier, { text: "Both files are fine." }]);
+    },
+  );
 
   it.each([
     ...["text", "input_text", "output_text"].map(

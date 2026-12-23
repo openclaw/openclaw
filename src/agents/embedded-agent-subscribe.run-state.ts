@@ -6,6 +6,7 @@ import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-direct
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
+import { extractAssistantTextForPhase } from "../shared/chat-message-content.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -97,11 +98,29 @@ type AnswerSegment = {
   sourceReplyDeliveryState?: ReplyDeliveryState;
 };
 
-/** A message steered in during a tool call seals narration, not an answer to the earlier input. */
+/**
+ * Text before a tool call is narration once that tool ran and the run went on. A steered
+ * message can interrupt the tool, so an error result still counts as having run.
+ * The text stays the answer when it is marked final, when every tool was skipped or blocked,
+ * or when the tool intentionally ended the turn.
+ */
 export function endsInToolNarration(
-  segment: Pick<AnswerSegment, "keptAnswer" | "lastAssistant">,
+  { keptAnswer, lastAssistant }: Pick<AnswerSegment, "keptAnswer" | "lastAssistant">,
+  toolMetas: EmbeddedRunAttemptResult["toolMetas"],
 ): boolean {
-  return !segment.keptAnswer && segment.lastAssistant.stopReason === "toolUse";
+  return (
+    !keptAnswer &&
+    lastAssistant.stopReason === "toolUse" &&
+    !extractAssistantTextForPhase(lastAssistant, { phase: "final_answer" }) &&
+    lastAssistant.content.some(
+      (block) =>
+        block.type === "toolCall" &&
+        toolMetas.some(
+          (meta) =>
+            meta.toolCallId === block.id && meta.executionStarted !== false && !meta.terminate,
+        ),
+    )
+  );
 }
 
 export class EmbeddedAgentSubscribeState {
