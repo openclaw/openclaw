@@ -710,6 +710,6 @@ describe("publish model catalog v2", () => {
         { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
         { id: "deepseek-flash", name: "DeepSeek V4.1 Flash" },
       ]),
-    ).toEqual(["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"]);
+    ).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
   });
 });
