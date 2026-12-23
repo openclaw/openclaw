@@ -123,3 +123,17 @@ it("refuses to change a different bot from the one that was approved", async () 
   ).rejects.toThrow(/not the bot that was approved/);
   expect(changes).toEqual([]);
 });
+
+it("refuses an account whose token belongs to another account", async () => {
+  const { connection, changes } = await startBotApi("applies");
+  const account = { botToken: "123:test", apiRoot: connection.apiRoot };
+  await expect(
+    telegramBotSettings.describe({
+      cfg: { channels: { telegram: { accounts: { alerts: account, work: account } } } },
+      accountId: "work",
+      setting: "read_all_group_messages",
+      enabled: true,
+    }),
+  ).rejects.toThrow(/shares a token with account "alerts"/);
+  expect(changes).toEqual([]);
+});

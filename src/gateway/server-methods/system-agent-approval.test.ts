@@ -274,7 +274,7 @@ describe("Full Access delegated chat", () => {
     };
   }
 
-  it.each(["approved", "denied", "unavailable"] as const)(
+  it.each(["approved", "denied", "unavailable", "inactive"] as const)(
     "asks a person before changing a bot setting under Full Access: %s",
     async (outcome) => {
       const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "bot setting");
@@ -291,16 +291,20 @@ describe("Full Access delegated chat", () => {
       });
       const previousRegistry = getActivePluginRegistry();
       setActivePluginRegistry(
-        createTestRegistry([
-          {
-            pluginId: "telegram",
-            source: "test",
-            plugin: {
-              ...createChannelTestPluginBase({ id: "telegram" }),
-              botSettings: { describe: describeSetting, apply },
-            },
-          },
-        ]),
+        createTestRegistry(
+          outcome === "inactive"
+            ? []
+            : [
+                {
+                  pluginId: "telegram",
+                  source: "test",
+                  plugin: {
+                    ...createChannelTestPluginBase({ id: "telegram" }),
+                    botSettings: { describe: describeSetting, apply },
+                  },
+                },
+              ],
+        ),
       );
       const pending = fixture.callChat("Let the bot read all group messages", {
         fullPermission: true,
@@ -313,14 +317,15 @@ describe("Full Access delegated chat", () => {
             fixture.requested.promise.then(() => "requested"),
             pending.then(() => "completed"),
           ]),
-        ).toBe(outcome === "unavailable" ? "completed" : "requested");
+        ).toBe(outcome === "approved" || outcome === "denied" ? "requested" : "completed");
         expect(apply).not.toHaveBeenCalled();
-        if (outcome === "unavailable") {
+        if (outcome === "unavailable" || outcome === "inactive") {
           expectReplyParts(
             (await pending).payload,
             "No change was made",
-            "Could not check the bot",
+            outcome === "inactive" ? "telegram is not active here" : "Could not check the bot",
           );
+          expect(describeSetting).toHaveBeenCalledTimes(outcome === "inactive" ? 0 : 1);
           fixture.expectRequests(0);
           expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
           return;

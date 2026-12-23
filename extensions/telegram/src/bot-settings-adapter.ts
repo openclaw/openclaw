@@ -2,6 +2,10 @@ import type {
   ChannelBotSettingChange,
   ChannelBotSettingsAdapter,
 } from "openclaw/plugin-sdk/channel-contract";
+import {
+  findTelegramTokenOwnerAccountId,
+  formatDuplicateTelegramTokenReason,
+} from "./account-inspect.js";
 import { resolveTelegramAccount } from "./accounts.js";
 
 async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChange) {
@@ -13,6 +17,12 @@ async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChang
   const account = resolveTelegramAccount({ cfg, accountId });
   if (!account.enabled || !account.token) {
     throw new Error(`Telegram account "${account.accountId}" is not enabled with a bot token.`);
+  }
+  const ownerAccountId = findTelegramTokenOwnerAccountId({ cfg, accountId: account.accountId });
+  if (ownerAccountId) {
+    throw new Error(
+      formatDuplicateTelegramTokenReason({ accountId: account.accountId, ownerAccountId }),
+    );
   }
   const connection = {
     accountId: account.accountId,
