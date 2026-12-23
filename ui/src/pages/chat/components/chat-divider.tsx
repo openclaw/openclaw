@@ -119,7 +119,7 @@ export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }
 
 function NoticeBody(props: { text: string }) {
   const undelivered = () =>
-    /^(OpenClaw did not deliver a message this chat sent to )(\S+) \(runId [^)\r\n]+\)(.*)$/u.exec(
+    /^(OpenClaw did not deliver a message this chat sent to )(.+) \(runId [^)\r\n]+\)(.*)$/su.exec(
       props.text,
     );
   return (
