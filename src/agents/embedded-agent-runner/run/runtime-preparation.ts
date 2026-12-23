@@ -1,4 +1,4 @@
-import { resolveSupportedThinkingLevel, type ThinkLevel } from "../../../auto-reply/thinking.js";
+import { prepareThinkingPolicy, type ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderModelProfilePolicy } from "../../../plugins/provider-model-profiles.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
@@ -7,6 +7,7 @@ import { isAgentHarnessV3 } from "../../harness/types.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
+import { resolveConfiguredThinkingDefault } from "../../model-thinking-default.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
@@ -34,6 +35,11 @@ import type { RunEmbeddedAgentParams } from "./params.js";
 import { resolveInitialThinkLevel } from "./runtime-resolution.js";
 import type { EmbeddedRunThinking } from "./types.js";
 
+type AttemptThinkingDecision = {
+  thinking: EmbeddedRunThinking;
+  canRetryThinkingLevel: (level: ThinkLevel) => boolean;
+};
+
 export async function prepareEmbeddedRunTransport(input: {
   assertCurrent: () => void;
   getAuthDeadline?: () => CommandQueueTaskDeadline | undefined;
@@ -59,6 +65,7 @@ export async function prepareEmbeddedRunTransport(input: {
     api: string;
     harnessId: string;
     preparedModelProfile: PreparedCandidateModelProfile;
+    thinkingDecision: AttemptThinkingDecision;
   };
 }) {
   const params = input.runParams;
@@ -277,41 +284,61 @@ export async function prepareEmbeddedRunTransport(input: {
     nativeSessionRuntime?.auth === "native" &&
     nativeSessionRuntime.harness === agentHarness &&
     isAgentHarnessV3(agentHarness);
-  let initialThinkLevel: ThinkLevel | undefined;
-  if (nativeThinking) {
-    initialThinkLevel = params.thinkingExplicit === false ? undefined : params.thinkLevel;
-  } else {
-    const requestedThinkLevel = resolveInitialThinkLevel({
-      // The candidate planner may have resolved a default before the route hook ran.
-      // Carry explicit choices across model changes and resolve implicit ones on the target.
-      requested:
-        modelSelectionChangedByHook && params.thinkingExplicit === false
-          ? undefined
-          : params.thinkLevel,
-      config: params.config,
-      agentId: params.agentId,
+  const resolveAttemptThinking = (rotated: boolean): AttemptThinkingDecision => {
+    if (nativeThinking) {
+      const level = params.thinkingExplicit === false ? undefined : params.thinkLevel;
+      return {
+        thinking: { kind: "native", ...(level === undefined ? {} : { requestedLevel: level }) },
+        canRetryThinkingLevel: () => false,
+      };
+    }
+    const activeModel = models.effective;
+    const required = activeModel.compat?.thinkingRequired;
+    const policy = prepareThinkingPolicy({
       provider,
-      modelId,
-      model: models.effective,
+      model: modelId,
+      catalogResolver: () => activeModel,
       agentRuntime: agentHarness.id,
       preparedModelProfile,
     });
-    initialThinkLevel =
-      modelSelectionChangedByHook || agentHarness.id === "openclaw"
-        ? resolveSupportedThinkingLevel({
+    const embedded = agentHarness.id === "openclaw";
+    const requested =
+      params.thinkingExplicit === false
+        ? undefined
+        : (params.requestedThinkLevel ?? params.thinkLevel);
+    let level: ThinkLevel;
+    if (modelSelectionChangedByHook || (embedded && (rotated || requested !== undefined))) {
+      level = policy.select(
+        requested ??
+          resolveConfiguredThinkingDefault({
+            cfg: params.config ?? {},
+            agentId: params.agentId,
             provider,
             model: modelId,
-            level: requestedThinkLevel,
-            catalogResolver: () => models.effective,
-            agentRuntime: agentHarness.id,
-            preparedModelProfile,
-          })
-        : requestedThinkLevel;
-  }
-  const attemptedThinking = new Set<ThinkLevel>();
-  const authState: EmbeddedRunAuthState<ThinkLevel | undefined> = {
+          }),
+      ).level;
+    } else {
+      const initial = resolveInitialThinkLevel({
+        requested: params.thinkLevel,
+        config: params.config,
+        agentId: params.agentId,
+        provider,
+        modelId,
+        model: activeModel,
+        agentRuntime: agentHarness.id,
+        preparedModelProfile,
+        policy,
+      });
+      level = embedded ? policy.select(initial).level : initial;
+    }
+    return {
+      thinking: { kind: "resolved", level },
+      canRetryThinkingLevel: (candidate) =>
+        !(candidate === "off" && required) && policy.supports(candidate),
+    };
+  };
+  const authState: EmbeddedRunAuthState = {
     models,
-    thinkLevel: initialThinkLevel,
     apiKeyInfo: null,
     lastProfileId: undefined,
     runtimeAuthState: null,
@@ -408,8 +435,6 @@ export async function prepareEmbeddedRunTransport(input: {
     authStorage,
     profileCandidates,
     lockedProfileId,
-    initialThinkLevel,
-    attemptedThinking,
     fallbackConfigured: input.fallbackConfigured,
     allowTransientCooldownProbe: params.allowTransientCooldownProbe === true,
     authProfileFailurePolicy: params.authProfileFailurePolicy,
@@ -477,14 +502,12 @@ export async function prepareEmbeddedRunTransport(input: {
           prepared.commit();
           authState.lastProfileId = candidate;
         }
-        authState.thinkLevel = initialThinkLevel;
-        attemptedThinking.clear();
         return true;
       }
       authState.profileIndex = preparedAuthAttempts.length;
       return false;
     };
-    const advanceAttemptAuthProfile = pluginHarnessOwnsAuthBootstrap
+    const advanceProfile = pluginHarnessOwnsAuthBootstrap
       ? advancePluginHarnessAuthAttempt
       : authController.advanceAuthProfile;
 
@@ -503,6 +526,20 @@ export async function prepareEmbeddedRunTransport(input: {
         authState.lastProfileId = forwardedPluginHarnessProfileId;
       }
     }
+    let decision =
+      input.refreshTransport?.thinkingDecision ??
+      resolveAttemptThinking(authState.profileIndex > 0);
+    let retry: Extract<EmbeddedRunThinking, { kind: "resolved" }> | undefined;
+    const attemptedThinking = new Set<ThinkLevel>();
+    const advanceAttemptAuthProfile = async () => {
+      if (!(await advanceProfile())) {
+        return false;
+      }
+      decision = resolveAttemptThinking(true);
+      retry = undefined;
+      attemptedThinking.clear();
+      return true;
+    };
     input.markStartupStage("auth");
     input.notifyExecutionPhase("auth", { provider, model: modelId });
     return {
@@ -525,12 +562,25 @@ export async function prepareEmbeddedRunTransport(input: {
       pluginHarnessOwnsAuthBootstrap,
       attemptedThinking,
       advanceAttemptAuthProfile,
-      maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
+      maybeRefreshRuntimeAuthForAuthError: async (errorText: string, retried: boolean) => {
+        const previous = resolvedRuntimeModel;
+        const refreshed = await authController.maybeRefreshRuntimeAuthForAuthError(
+          errorText,
+          retried,
+        );
+        if (refreshed && previous !== resolvedRuntimeModel) {
+          decision = resolveAttemptThinking(authState.profileIndex > 0);
+          if (retry && !decision.canRetryThinkingLevel(retry.level)) {
+            retry = undefined;
+          }
+        }
+        return refreshed;
+      },
       stopRuntimeAuthRefreshTimer: authController.close,
       getApiKeyInfo: () => authState.apiKeyInfo,
       setThinkLevel: (next: ThinkLevel | undefined) => {
-        if (!nativeThinking && next !== undefined) {
-          authState.thinkLevel = next;
+        if (decision.thinking.kind === "resolved" && next !== undefined) {
+          retry = next === decision.thinking.level ? undefined : { kind: "resolved", level: next };
         }
       },
       resolveRunAttemptAuthProfileStore: (): AuthProfileStore => {
@@ -549,18 +599,7 @@ export async function prepareEmbeddedRunTransport(input: {
         );
       },
       snapshot: () => {
-        let thinking: EmbeddedRunThinking;
-        if (nativeThinking) {
-          thinking = {
-            kind: "native",
-            ...(initialThinkLevel === undefined ? {} : { requestedLevel: initialThinkLevel }),
-          };
-        } else {
-          if (authState.thinkLevel === undefined) {
-            throw new Error("Host-prepared thinking is missing its resolved level.");
-          }
-          thinking = { kind: "resolved", level: authState.thinkLevel };
-        }
+        const thinking = retry ?? decision.thinking;
         return {
           agentHarness,
           pluginHarnessOwnsTransport,
@@ -581,6 +620,7 @@ export async function prepareEmbeddedRunTransport(input: {
               }
             : activePreparedAuthPlan,
           thinking,
+          canRetryThinkingLevel: decision.canRetryThinkingLevel,
           thinkLevel: thinking.kind === "native" ? thinking.requestedLevel : thinking.level,
           apiKeyInfo: authState.apiKeyInfo,
           lastProfileId: authState.lastProfileId,

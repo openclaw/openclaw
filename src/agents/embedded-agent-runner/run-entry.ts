@@ -567,12 +567,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             | undefined;
           try {
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
-            const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
             const route = resolveCandidateRoute(
               provider,
               model,
               agentHarnessRuntimeOverride,
               runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
+            );
+            const target = route.kind === "embedded" ? resolvedModelSelection : undefined;
+            const plan = await planCandidate(
+              target?.provider ?? provider,
+              target?.modelId ?? model,
+              agentHarnessRuntimeOverride,
             );
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };

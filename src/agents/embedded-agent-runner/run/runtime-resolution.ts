@@ -2,7 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveThinkingSelectionForModel, type ThinkLevel } from "../../../auto-reply/thinking.js";
+import { prepareThinkingPolicy, type ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import { isCatalogOnlyProfileDefault } from "../../../plugins/provider-manifest-defaults.js";
@@ -130,6 +130,7 @@ export function resolveInitialThinkLevel(params: {
   >;
   agentRuntime?: string;
   preparedModelProfile?: PreparedCandidateModelProfile;
+  policy?: ReturnType<typeof prepareThinkingPolicy>;
 }): ThinkLevel {
   if (params.requested) {
     return params.requested;
@@ -158,22 +159,25 @@ export function resolveInitialThinkLevel(params: {
   if (configured !== undefined) {
     return configured;
   }
-  const thinking = resolveThinkingSelectionForModel({
-    ...identity,
-    agentRuntime: params.agentRuntime,
-    preparedModelProfile: params.preparedModelProfile,
-    catalogResolver: () => ({
-      provider: params.provider,
-      id: params.model.id ?? params.modelId,
-      api: params.model.api,
-      baseUrl: params.model.baseUrl,
-      compat: params.model.compat,
-      parameterCount: params.model.parameterCount,
-      params: params.model.params,
-      reasoning: params.model.reasoning,
-      thinkingLevelMap: params.model.thinkingLevelMap,
-    }),
-  });
+  const policy =
+    params.policy ??
+    prepareThinkingPolicy({
+      ...identity,
+      agentRuntime: params.agentRuntime,
+      preparedModelProfile: params.preparedModelProfile,
+      catalogResolver: () => ({
+        provider: params.provider,
+        id: params.model.id ?? params.modelId,
+        api: params.model.api,
+        baseUrl: params.model.baseUrl,
+        compat: params.model.compat,
+        parameterCount: params.model.parameterCount,
+        params: params.model.params,
+        reasoning: params.model.reasoning,
+        thinkingLevelMap: params.model.thinkingLevelMap,
+      }),
+    });
+  const thinking = policy.select();
   return thinking.requestedProfileDefault ? thinking.level : resolveLegacyDefault();
 }
 

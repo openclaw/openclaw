@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   prepareProfileOwnedThinkingRow,
@@ -25,6 +26,7 @@ const {
   listThinkingLevels,
   normalizeReasoningLevel,
   normalizeThinkLevel,
+  prepareThinkingPolicy,
   resolveProviderThinkingLevel,
   resolveSupportedThinkingLevel,
   resolveThinkingDefaultForModel,
@@ -45,6 +47,79 @@ function thinkingModel(entry: Omit<ThinkingCatalogEntry, "provider" | "id"> = {}
   };
 }
 const baseLevels = ["off", "minimal", "low", "medium", "high"];
+
+it("uses one provider result for the default, explicit selection and retry eligibility", () => {
+  const params = thinkingModel({ reasoning: true });
+  const catalogResolver = vi.fn(() => params.catalog[0]);
+  mocks.profile
+    .mockReturnValueOnce({ levels: [{ id: "low" }], defaultLevel: "low" })
+    .mockReturnValueOnce({ levels: [{ id: "off" }, { id: "high" }], defaultLevel: "high" });
+  const first = prepareThinkingPolicy({ ...params, catalogResolver });
+  expect(first.select().level).toBe("low");
+  expect(first.select("off")).toStrictEqual({
+    requestedLevel: "off",
+    level: "low",
+    supported: false,
+  });
+  expect(first.supports("low")).toBe(true);
+  expect(catalogResolver).toHaveBeenCalledOnce();
+  expect(mocks.profile).toHaveBeenCalledOnce();
+
+  const second = prepareThinkingPolicy({ ...params, catalogResolver });
+  expect(second.select().level).toBe("high");
+  expect(second.supports("off")).toBe(true);
+  expect(first.supports("off")).toBe(false);
+  expect(first.select().level).toBe("low");
+  expect(catalogResolver).toHaveBeenCalledTimes(2);
+  expect(mocks.profile).toHaveBeenCalledTimes(2);
+});
+
+it("keeps explicit choices inside the surviving menu across reordered, aliased and excluded levels", () => {
+  const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] satisfies ThinkLevel[];
+  const aliases: Partial<Record<ThinkLevel, string>> = {
+    minimal: "min",
+    medium: "mid",
+    xhigh: "extra-high",
+    max: "maximum",
+  };
+  fc.assert(
+    fc.property(
+      fc.shuffledSubarray(levels, { minLength: 1 }),
+      fc.subarray(levels),
+      fc.boolean(),
+      fc.constantFrom(...levels, "adaptive" as const),
+      (menu, excluded, adaptive, requested) => {
+        const available: ThinkLevel[] = menu.filter((level) => !excluded.includes(level));
+        if (adaptive) {
+          available.push("adaptive");
+        }
+        fc.pre(available.length > 0);
+        const params = thinkingModel({
+          reasoning: true,
+          compat: {
+            thinkingLevels: menu.map((level) => aliases[level] ?? level),
+            adaptiveThinking: adaptive,
+          },
+          thinkingLevelMap: Object.fromEntries(excluded.map((level) => [level, null])),
+        });
+        const policy = prepareThinkingPolicy(params);
+        const result = policy.select(requested);
+        expect(policy.supports(requested)).toBe(available.includes(requested));
+        expect(result.requestedLevel).toBe(requested);
+        expect(result.supported).toBe(available.includes(requested));
+        expect(available).toContain(result.level);
+        expect(resolveThinkingSelectionForModel({ ...params, level: result.level })).toStrictEqual({
+          requestedLevel: result.level,
+          level: result.level,
+          supported: true,
+        });
+        if (result.supported) {
+          expect(result.level).toBe(requested);
+        }
+      },
+    ),
+  );
+});
 
 describe("profile-owned catalog defaults", () => {
   function input(row = prepareProfileOwnedThinkingRow()) {

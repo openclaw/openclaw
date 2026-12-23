@@ -10,6 +10,7 @@ import { isUnsupportedReasoningEffortParameterError } from "../failover/message-
 export function pickFallbackThinkingLevel(params: {
   message?: string;
   attempted: Set<ThinkLevel>;
+  canRetry?: (level: ThinkLevel) => boolean;
 }): ThinkLevel | undefined {
   const raw = params.message?.trim() ?? "";
   if (isUnsupportedReasoningEffortParameterError(raw)) {
@@ -24,7 +25,9 @@ export function pickFallbackThinkingLevel(params: {
   ) {
     return undefined;
   }
-  if (requiresReasoning && !params.attempted.has("minimal")) {
+  const canRetry = (level: ThinkLevel) =>
+    !params.attempted.has(level) && params.canRetry?.(level) !== false;
+  if (requiresReasoning && canRetry("minimal")) {
     return "minimal";
   }
   const fragment = raw.match(/supported values(?: are)?:\s*([^\n.]+)/i)?.[1] ?? "";
@@ -35,11 +38,11 @@ export function pickFallbackThinkingLevel(params: {
       : fragment.split(/,|\band\b/gi).map((entry) => entry.replace(/^[^a-zA-Z]+|[^a-zA-Z]+$/g, "")),
   );
   if (supported.length === 0) {
-    return /not supported/i.test(raw) && !params.attempted.has("off") ? "off" : undefined;
+    return /not supported/i.test(raw) && canRetry("off") ? "off" : undefined;
   }
   for (const entry of supported) {
     const normalized = normalizeThinkLevel(entry);
-    if (normalized && isProviderThinkLevel(normalized) && !params.attempted.has(normalized)) {
+    if (normalized && isProviderThinkLevel(normalized) && canRetry(normalized)) {
       return normalized;
     }
   }

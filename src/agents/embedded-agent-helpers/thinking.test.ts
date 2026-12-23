@@ -16,6 +16,27 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("medium");
   });
 
+  it("never retries a disallowed level, including implicit off and minimal", () => {
+    const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "off"] as const;
+    for (let mask = 0; mask < 1 << levels.length; mask++) {
+      const allowed = new Set<string>(levels.filter((_, index) => mask & (1 << index)));
+      const attempted = new Set(["high" as const]);
+      const pick = (message: string) =>
+        pickFallbackThinkingLevel({
+          message,
+          attempted,
+          canRetry: (level) => allowed.has(level),
+        });
+      expect(pick('Unsupported reasoning_effort. Supported values are: "high", "max", "low"')).toBe(
+        allowed.has("max") ? "max" : allowed.has("low") ? "low" : undefined,
+      );
+      expect(pick("400 think value is not supported")).toBe(allowed.has("off") ? "off" : undefined);
+      expect(pick("Reasoning is mandatory for this endpoint")).toBe(
+        allowed.has("minimal") ? "minimal" : undefined,
+      );
+    }
+  });
+
   it("skips already attempted values", () => {
     const result = pickFallbackThinkingLevel({
       message: 'Unsupported reasoning_effort. Supported values are: "high", "medium"',

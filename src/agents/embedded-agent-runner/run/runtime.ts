@@ -78,6 +78,7 @@ export async function prepareEmbeddedRunRuntime(
         effectiveModel: transport === initial ? admitted.effectiveModel : transportModel,
         transportConfig,
         thinking: admitted.thinking,
+        canRetryThinkingLevel: admitted.canRetryThinkingLevel,
         thinkLevel: admitted.thinkLevel,
         preparedModelProfile: admitted.preparedModelProfile,
         modelContextWindow: admitted.modelContextWindow,
@@ -123,7 +124,7 @@ export async function prepareEmbeddedRunRuntime(
       resolveRunAttemptAuthProfileStore: () => transport.resolveRunAttemptAuthProfileStore(),
       snapshot,
       refreshTransportForConnectionError: async () => {
-        const current = transport.snapshot();
+        const current = snapshot();
         const source = current.activePreparedAuthPlan.credentialSource;
         const localNoAuth =
           source?.kind === "none" &&
@@ -201,6 +202,10 @@ export async function prepareEmbeddedRunRuntime(
                     api: initialSnapshot.effectiveModel.api,
                     harnessId: initialSnapshot.agentHarness.id,
                     preparedModelProfile,
+                    thinkingDecision: {
+                      thinking: current.thinking,
+                      canRetryThinkingLevel: current.canRetryThinkingLevel,
+                    },
                   },
                   preparedModelRuntime: fresh,
                   runParams: {

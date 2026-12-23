@@ -231,6 +231,91 @@ it.each([undefined, [] as string[]])(
   },
 );
 
+it.each([
+  ["fixture", "alternate", "xhigh", "high", "xhigh"],
+  ["alternate", "primary", "off", "low", "off"],
+  ["alternate", "alternate", undefined, "low", "medium"],
+  ["fixture", "primary", "xhigh", "high", "high"],
+] as const)(
+  "plans %s/%s from the original %s pin after a model hook",
+  async (provider, modelId, pin, admitted, expected) => {
+    await withOpenClawTestState({ label: "hook-effort" }, async (state) => {
+      const cfg = createModelFallbackConfig("fixture/primary", ["fixture/backup"]);
+      cfg.agents = {
+        defaults: {
+          ...cfg.agents?.defaults,
+          models: {
+            "fixture/primary": { params: { thinking: "low" } },
+            "alternate/alternate": { params: { thinking: "medium" } },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const registry = createEmptyPluginRegistry();
+      registry.typedHooks.push({
+        pluginId: "local-routing",
+        hookName: "before_model_resolve",
+        source: "test",
+        handler: () => ({ providerOverride: provider, modelOverride: modelId }),
+      });
+      setActivePluginRegistry(registry);
+      initializeGlobalHookRunner(registry);
+      const primary = { provider: "fixture", model: "primary" };
+      const thinking = {
+        pinnedLevel: pin,
+        selected: { ...primary, level: admitted, explicit: true },
+        catalog: [
+          {
+            provider: "fixture",
+            id: "primary",
+            reasoning: true,
+            compat: { thinkingLevels: ["low", "high"] },
+          },
+          {
+            provider,
+            id: modelId,
+            reasoning: true,
+            compat: { thinkingLevels: ["off", "medium", "xhigh"] },
+          },
+          {
+            provider: "fixture",
+            id: "backup",
+            reasoning: true,
+            compat: { thinkingLevels: ["off", "high"] },
+          },
+        ],
+      };
+      const attempts: unknown[] = [];
+      await runEmbeddedAgentEntry({
+        selection: { cfg, ...primary, agentDir: state.agentDir() },
+        thinking,
+        modelResolve: { prompt: "Synthetic effort routing" },
+        identity: { runId: "hook-effort", agentId: "main", sessionId: "hook-effort" },
+        harness: createDirectHarness(state.workspaceDir, "openclaw"),
+        behavior: { kind: "maintenance" },
+        sessionOverride: { kind: "preserve" },
+        runCandidate: async (candidateProvider, model, { plan, resolvedModelSelection }) => {
+          attempts.push([
+            candidateProvider,
+            model,
+            resolvedModelSelection?.modelId,
+            plan.thinkLevel,
+          ]);
+          if (attempts.length === 1) {
+            throw new FailoverError("Synthetic endpoint unavailable", { reason: "timeout" });
+          }
+          return makeResult({ provider: candidateProvider, model });
+        },
+      });
+      expect(attempts).toEqual([
+        ["fixture", "primary", modelId, expected],
+        ["fixture", "backup", undefined, pin === "off" ? "off" : "high"],
+      ]);
+      expect(thinking.pinnedLevel).toBe(pin);
+    });
+  },
+);
+
 it.each([false, true])(
   "validates the profile after a route hook (override=%s)",
   async (override) => {

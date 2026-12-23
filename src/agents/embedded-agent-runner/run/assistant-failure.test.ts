@@ -611,6 +611,42 @@ describe("handleEmbeddedAssistantFailure", () => {
     ]);
   });
 
+  it("keeps the newly committed effort after an assistant auth refresh", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: "401 invalid API key",
+      }),
+    );
+    input.runtime.thinkLevel = "high";
+    input.getThinkLevel = () => "low";
+    input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      authRetryPending: true,
+      thinkLevel: "low",
+    });
+  });
+
+  it("skips a disallowed effort suggested by an assistant failure", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: 'Unsupported reasoning_effort. Supported values are: "high", "medium"',
+      }),
+    );
+    input.preparedRuntime.attemptedThinking = new Set(["low"]);
+    input.runtime.canRetryThinkingLevel = (level) => level !== "high";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
+  });
+
   it("uses the prepared OpenAI owner for structured Responses failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const assistant = buildEmbeddedRunnerAssistant({

@@ -289,6 +289,34 @@ describe("handleEmbeddedPromptFailure", () => {
     expect(params.traceAttempts[0]).not.toHaveProperty("status");
   });
 
+  it("keeps the newly committed effort after a prompt auth refresh", async () => {
+    const input = makeParams({
+      promptError: new Error("401 invalid API key"),
+      maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => true),
+    });
+    input.runtime.thinkLevel = "high";
+    input.getThinkLevel = () => "low";
+    expect(await handleEmbeddedPromptFailure(input)).toMatchObject({
+      action: "retry",
+      authRetryPending: true,
+      thinkLevel: "low",
+    });
+  });
+
+  it("skips a disallowed effort suggested by a prompt failure", async () => {
+    const input = makeParams({
+      promptError: new Error(
+        'Unsupported reasoning_effort. Supported values are: "high", "medium"',
+      ),
+      attemptedThinking: new Set(["low"]),
+    });
+    input.runtime.canRetryThinkingLevel = (level) => level !== "high";
+    expect(await handleEmbeddedPromptFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
+  });
+
   it.each(["401 invalid API key", "Reasoning is mandatory for this endpoint"])(
     "does not recover a recorded terminal failure despite provider-shaped text: %s",
     async (message) => {

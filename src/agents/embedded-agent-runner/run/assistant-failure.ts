@@ -100,7 +100,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     ReturnType<PreparedRuntime["snapshot"]>,
     "thinkLevel" | "lastProfileId" | "pluginHarnessOwnsTransport"
   > &
-    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking">>;
+    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking" | "canRetryThinkingLevel">>;
   providerOwner: PreparedProviderFailoverOwner | undefined;
   getThinkLevel: () => ThinkLevel | undefined;
   runtimeAuthRetry: boolean;
@@ -157,6 +157,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       : pickFallbackThinkingLevel({
           message: failedAssistant?.errorMessage,
           attempted: preparedRuntime.attemptedThinking,
+          canRetry: runtime.canRetryThinkingLevel,
         });
   const authFailure = isAuthAssistantError(failedAssistant);
   const rateLimitFailure = isRateLimitAssistantError(failedAssistant);
@@ -311,6 +312,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   ) {
     return buildOutcome(input, {
       action: "retry",
+      thinkLevel: input.getThinkLevel(),
       authRetryPending: true,
       assistantProfileFailureReason,
     });
