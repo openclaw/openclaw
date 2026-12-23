@@ -417,6 +417,42 @@ describe("maybePruneSandboxes", () => {
     },
   );
 
+  it("stops legacy admission at the idle budget while still removing expired runtimes", async () => {
+    const entries = Array.from({ length: 40 }, (_, index) =>
+      entry(`idle-${String(index).padStart(2, "0")}`, "main", {
+        workspaceLayoutVersion: undefined,
+        lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+      }),
+    );
+    const expired = entry("zz-expired", "main", { workspaceLayoutVersion: undefined });
+    entries.push(expired);
+    registryMocks.readRegistry.mockResolvedValue({ entries });
+    const layout = await import("./workspace-layout.js");
+    const repair = vi.spyOn(layout, "runSharedSandboxWorkspaceRepair").mockResolvedValue({
+      pending: true,
+      repaired: 0,
+      warnings: [],
+      registryMayHaveChanged: false,
+      pendingRoots: ["/unavailable-shared-root"],
+    });
+    const admit = vi.fn(async () => "a".repeat(64));
+    const prepare = vi
+      .spyOn(layout, "createSharedSandboxWorkspacePruneAdmission")
+      .mockReturnValue(admit);
+    try {
+      await maybePruneSandboxes(pruneConfig);
+    } finally {
+      prepare.mockRestore();
+      repair.mockRestore();
+    }
+    expect(backendMocks.stopRuntime).toHaveBeenCalledTimes(32);
+    expect(admit).toHaveBeenCalledTimes(33);
+    expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ entry: expired }),
+      expect.objectContaining({ id: "a".repeat(64) }),
+    );
+  });
+
   it("advances past more than a batch of persistently failing runtimes", async () => {
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);

@@ -73,6 +73,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   assertCurrent?: () => void;
   entries: TEntry[];
   startAfter?: string;
+  canStopIdle?: () => boolean;
   remove: (
     entry: TEntry,
     prune: SandboxRegistryPrune,
@@ -110,7 +111,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     };
     const retire = shouldPruneSandboxRegistryEntry(entry, prune)
       ? params.remove
-      : shouldStopIdleContainer(entry, now)
+      : shouldStopIdleContainer(entry, now) && params.canStopIdle?.() !== false
         ? params.stopIdle
         : undefined;
     if (!retire) {
@@ -174,10 +175,8 @@ async function pruneSandboxContainers(
     assertCurrent,
     entries,
     startAfter: cursor.afterContainerName,
+    canStopIdle: () => idleStops < MAX_IDLE_STOPS_PER_PASS,
     stopIdle: (entry, prune, assertPruneCurrent, legacyRuntimeId) => {
-      if (idleStops >= MAX_IDLE_STOPS_PER_PASS) {
-        return Promise.resolve();
-      }
       return withSandboxRegistryEntryLock(entry, () =>
         withSandboxContainerLifecycle(entry.containerName, undefined, async () => {
           const current = await readRegistryEntry(entry.containerName);
