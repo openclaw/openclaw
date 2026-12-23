@@ -8,7 +8,10 @@ import type { ProgressPost } from "../agents/embedded-agent-helpers/messaging-de
 import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { ReplyCompletion, ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
-import type { ReplyMessageInjectionOutcome } from "../auto-reply/reply/message-injection-authority.js";
+import type {
+  ReplyMessageInjectionOutcome,
+  ReplyMessageInjectionReply,
+} from "../auto-reply/reply/message-injection-authority.js";
 import type { FollowupQueueDisposition } from "../auto-reply/reply/queue-policy.js";
 import type { FollowupRunPayload } from "../auto-reply/reply/queue/followup-run-payload.types.js";
 import type { QueueSettings } from "../auto-reply/reply/queue/queue-settings.types.js";
@@ -709,6 +712,10 @@ export type ReplyPreRunRejectionCode =
   | "session-directive-rejected";
 
 export type ReplyOperationRunState = {
+  steeredReply?: {
+    target: ReplyMessageInjectionTarget;
+    reply: Promise<ReplyMessageInjectionReply>;
+  };
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;

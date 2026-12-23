@@ -570,6 +570,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (cliSessionId && userMessageIds.length > 0) {
           params.onNativeCompletedReply?.({
             text: result.text ? nextText : "",
+            terminal: !interim,
             cliSessionId,
             userMessageIds: [...new Set(userMessageIds)],
           });

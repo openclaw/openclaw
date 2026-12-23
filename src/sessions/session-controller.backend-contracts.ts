@@ -13,6 +13,7 @@ import type {
 } from "../auto-reply/get-reply-options.types.js";
 import type {
   MessageInjectionRuntimeReason,
+  ReplyMessageInjectionReply,
   ReplyMessageInjectionRejectionReason,
 } from "../auto-reply/reply/message-injection-authority.js";
 import type { OriginatingChannelType } from "../auto-reply/templating.js";
@@ -187,14 +188,14 @@ export type ReplyTurnParticipants = {
 
 export type ReplyBackendQueueMessageResult =
   | {
-      reply: Promise<string>;
+      reply: Promise<ReplyMessageInjectionReply>;
       transcriptCommit?: undefined;
       errorMessage?: undefined;
     }
   | {
       transcriptCommit: "unconfirmed";
       errorMessage: string;
-      reply?: Promise<string>;
+      reply?: Promise<ReplyMessageInjectionReply>;
     };
 
 export type ReplyBackendMessageInjection = {

@@ -130,7 +130,7 @@ it.each([true, false])(
       expect(settled).toBe(false);
       fixture.complete();
     }
-    expect(await queued.reply).toBe("forty-two");
+    expect((await queued.reply).text).toBe("forty-two");
     expect(onNativeInputCommitted).not.toHaveBeenCalled();
     fixture.complete({
       result: "Original final.",
@@ -142,7 +142,7 @@ it.each([true, false])(
     expect(fixture.parser.getOutput()?.rawFinalText).toBe("Original final.");
     expect(fixture.parser.hasTerminalResult()).toBe(true);
     fixture.execution.abort();
-    expect(await queued.reply).toBe("forty-two");
+    expect((await queued.reply).text).toBe("forty-two");
   },
 );
 
@@ -226,7 +226,7 @@ it("accepts singular identity on a terminal result without consuming the origina
     user_message_uuids: undefined,
     openclaw_interim_result: false,
   });
-  expect(await queued.reply).toBe("forty-two");
+  expect(await queued.reply).toMatchObject({ text: "forty-two", terminal: true });
   expect(fixture.parser.getOutput()?.text).toBe("<final>MARKER</final>");
   expect(fixture.parser.hasTerminalResult()).toBe(true);
   fixture.execution.abort();

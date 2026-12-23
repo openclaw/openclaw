@@ -110,9 +110,11 @@ export class MessageInjectionPolicyMismatchError extends Error {
   }
 }
 
+export type ReplyMessageInjectionReply = { text: string; terminal: boolean };
+
 export type ReplyMessageInjectionOutcome =
   | { status: "indeterminate"; errorMessage: string }
-  | { status: "accepted"; reply?: Promise<string> }
+  | { status: "accepted"; reply?: Promise<ReplyMessageInjectionReply> }
   | { status: "failed"; error: Error }
   | {
       status: "rejected";

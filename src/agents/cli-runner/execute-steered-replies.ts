@@ -20,7 +20,7 @@ export function createCliSteeredReplies(prepareText: (text: string) => string) {
       let identity: NativeInput | undefined;
       const earlyResults: CliNativeCompletedReply[] = [];
       let settled = false;
-      const completion = createDeferredCore<string>();
+      const completion = createDeferredCore<CliNativeCompletedReply>();
       const reply = completion.promise;
       void reply.catch(() => {});
       const cleanup = () => {
@@ -60,7 +60,7 @@ export function createCliSteeredReplies(prepareText: (text: string) => string) {
         }
         settled = true;
         cleanup();
-        completion.resolve(result.text);
+        completion.resolve(result);
       };
       observers.add(observe);
       executionSignal.addEventListener("abort", abortExecution, { once: true });

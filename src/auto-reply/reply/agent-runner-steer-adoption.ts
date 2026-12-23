@@ -21,10 +21,7 @@ import {
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
 import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
-import {
-  canInjectReplyMessageTarget,
-  waitForReplyMessageInjectionReply,
-} from "../../sessions/session-controller.message-injection.js";
+import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
   prepareReplyMessageJoin,
@@ -532,16 +529,11 @@ export async function runActiveReplySteer(
       startIfIdle: typingSignals.shouldStartImmediately,
     });
     await touchActiveSessionEntry();
-    if (waitForReply && finalization.outcome.reply) {
-      const signals = [resolveFollowupAbortSignal(followupRun), params.opts?.abortSignal].filter(
-        (signal) => signal !== undefined,
-      );
-      const replyText = await waitForReplyMessageInjectionReply(
-        finalization.outcome.reply,
-        injectionTarget,
-        signals.length > 0 ? AbortSignal.any(signals) : undefined,
-      );
-      return markReplyPayloadForSourceSuppressionDelivery({ text: replyText });
+    if (waitForReply && finalization.outcome.reply && replyOperationRunState) {
+      replyOperationRunState.steeredReply = {
+        target: injectionTarget,
+        reply: finalization.outcome.reply,
+      };
     }
     return "handled";
   } finally {

@@ -43,6 +43,7 @@ export type CliNativeReply = {
 
 export type CliNativeCompletedReply = {
   text: string;
+  terminal: boolean;
   cliSessionId: string;
   userMessageIds: readonly string[];
 };

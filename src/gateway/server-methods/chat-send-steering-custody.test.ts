@@ -83,7 +83,7 @@ describe("steering input custody", () => {
     await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
     fixture.params.queueMode = "steer";
     const operation = expectDefined(fixture.activeRun, "original reply operation");
-    const reply = createDeferred<string>();
+    const reply = createDeferred<{ text: string; terminal: boolean }>();
     const accepted = createDeferred();
     const fallback = createDeferred();
     const failure = createDeferred<never>();
@@ -177,7 +177,7 @@ describe("steering input custody", () => {
         fixture.context.resolveGatewayContext,
       );
       const sourceSettled = source?.input.settlement.promise ?? Promise.resolve();
-      reply.resolve("The requested number is forty-two.");
+      reply.resolve({ text: "The requested number is forty-two.", terminal: false });
       expect(
         await withinTest(
           Promise.race([
@@ -189,6 +189,7 @@ describe("steering input custody", () => {
           ]),
           signal,
         ),
+        "The steered voice message must carry forty-two.",
       ).toMatchObject({
         message: {
           content: [{ type: "text", text: "The requested number is forty-two." }],
@@ -206,7 +207,7 @@ describe("steering input custody", () => {
       expect(operation.result).toBeNull();
       expect(finals).toEqual(["spoken-question", "typed-question"]);
     } finally {
-      reply.resolve("The requested number is forty-two.");
+      reply.resolve({ text: "The requested number is forty-two.", terminal: false });
     }
   });
 

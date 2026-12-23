@@ -4,6 +4,7 @@ import { formatErrorMessage as formatError } from "../../../infra/errors.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { isAlreadyDeliveredToolResult } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import {
   controlTalkAgentRun,
@@ -399,7 +400,9 @@ export function submitTalkRealtimeRelayToolResult(params: {
       session,
       callId: params.callId,
       result: params.result,
-      options: params.options,
+      options: isAlreadyDeliveredToolResult(params.result)
+        ? suppressedToolResultOptions(session)
+        : params.options,
       onAccepted,
     });
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);

@@ -1,7 +1,10 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TalkClientToolCallResult } from "../../../../../packages/gateway-protocol/src/schema/channels.js";
 import type { AgentWaitResult as GatewayAgentWaitResult } from "../../../../../src/agents/run-wait.types.js";
-import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../../../src/talk/agent-consult-tool.js";
+import {
+  REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  buildAlreadyDeliveredToolResult,
+} from "../../../../../src/talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
   buildRealtimeVoiceAgentControlSpeechMessage,
@@ -225,6 +228,10 @@ export function waitForChatResult(params: {
           if (result?.status === "timeout") {
             return;
           }
+          if (result?.terminalReply?.disposition === "silent") {
+            settle("");
+            return;
+          }
           emptyFinalFallbackTimer = window.setTimeout(() => {
             settle("OpenClaw finished with no text.");
           }, EMPTY_FINAL_FALLBACK_GRACE_MS);
@@ -427,7 +434,7 @@ export async function submitRealtimeTalkConsult(params: {
     if (params.detachSignal?.aborted) {
       return;
     }
-    await submitOnce({ result });
+    await submitOnce(result ? { result } : buildAlreadyDeliveredToolResult());
   } catch (error) {
     if (submitted) {
       throw error;

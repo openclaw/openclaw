@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isAlreadyDeliveredToolResult } from "../../../../../src/talk/agent-consult-tool.js";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -566,7 +567,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         output: JSON.stringify(result),
       },
     });
-    this.requestResponseCreate();
+    if (!isAlreadyDeliveredToolResult(result)) {
+      this.requestResponseCreate();
+    }
   }
 
   private requestResponseCreate(): void {

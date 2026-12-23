@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   buildRealtimeVoiceAgentConsultWorkingResponse,
+  buildAlreadyDeliveredToolResult,
 } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
@@ -45,12 +46,7 @@ function buildForcedConsultSpeechPrompt(text: string): string {
   ].join("\n");
 }
 
-export function buildAlreadyDeliveredToolResult(): Record<string, string> {
-  return {
-    status: "already_delivered",
-    message: "OpenClaw already delivered this consult result internally. Do not repeat it.",
-  };
-}
+export { buildAlreadyDeliveredToolResult } from "../../../talk/agent-consult-tool.js";
 
 function completeForcedTerminalProviderResult(
   session: RelaySession,

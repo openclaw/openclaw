@@ -16,6 +16,7 @@ import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js"
 import {
   MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
+  type ReplyMessageInjectionReply,
 } from "../../auto-reply/reply/message-injection-authority.js";
 import { emitMessageReceivedHooks } from "../../auto-reply/reply/message-received-hooks.js";
 import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecycle.js";
@@ -63,6 +64,7 @@ import { recordAcceptedSessionParticipantInput } from "../../sessions/session-pa
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
+import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
@@ -86,11 +88,23 @@ function isTalkAgentConsultInput(ctx: RuntimeMsgContext): boolean {
   );
 }
 
-async function waitForSteeredTalkReply(
-  reply: Promise<string>,
-  target: ReplyMessageInjectionTarget,
-  sourceRef: RpcSourceRef | undefined,
-): Promise<string> {
+export async function finalizeSteeredTalkReply(params: {
+  reply: Promise<ReplyMessageInjectionReply>;
+  target: ReplyMessageInjectionTarget;
+  sourceRef?: RpcSourceRef;
+  context: GatewayRequestContext;
+  session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey">;
+}): Promise<void> {
+  const { reply, target, sourceRef, context, session } = params;
+  const { agentId, clientRunId, sessionKey } = session;
+  const originalVoice = resolveClientVoiceRunBinding(target.runId);
+  const incomingVoice = resolveClientVoiceRunBinding(clientRunId);
+  const originalOwnsVoice =
+    originalVoice !== undefined &&
+    incomingVoice !== undefined &&
+    originalVoice.agentId === incomingVoice.agentId &&
+    originalVoice.voiceSessionId === incomingVoice.voiceSessionId &&
+    originalVoice.sessionKey === incomingVoice.sessionKey;
   const expiresAt = sourceRef?.adapter.timing?.expiresAtMs;
   const timeoutMs = expiresAt === undefined ? undefined : expiresAt - Date.now();
   if (timeoutMs !== undefined && timeoutMs <= 0) {
@@ -102,7 +116,49 @@ async function waitForSteeredTalkReply(
     logTimeout: false,
   });
   try {
-    return await waitForReplyMessageInjectionReply(reply, target, deadline.signal);
+    const result = await waitForReplyMessageInjectionReply(reply, target, deadline.signal);
+    if (sourceRef?.input.abortSignal.aborted || context.chatRunState.hasAbortMarker(clientRunId)) {
+      return;
+    }
+    const silent = result.terminal && originalOwnsVoice;
+    const terminalReply = silent
+      ? { disposition: "silent" as const }
+      : { disposition: "visible" as const, text: result.text };
+    setGatewayDedupeEntry({
+      dedupe: context.dedupe,
+      key: `chat:${clientRunId}`,
+      session: captureAgentJobSession(
+        sourceRef
+          ? {
+              ...getRpcSourceIdentity(sourceRef),
+              lifecycleGeneration: getRpcSourceLifecycleGeneration(sourceRef),
+            }
+          : undefined,
+      ),
+      entry: {
+        ts: Date.now(),
+        ok: true,
+        payload: { runId: clientRunId, status: "ok", terminalReply },
+      },
+    });
+    broadcastChatFinal({
+      context,
+      runId: clientRunId,
+      sessionKey,
+      agentId,
+      terminalEntry: sourceRef,
+      ...(!silent
+        ? {
+            suppressDisplay: true as const,
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: result.text }],
+              timestamp: Date.now(),
+              stopReason: "stop",
+            },
+          }
+        : {}),
+    });
   } finally {
     deadline.cleanup();
   }
@@ -665,13 +721,14 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
       finalization.status === "accepted" && isTalkAgentConsultInput(ctx)
         ? finalization.outcome.reply
         : undefined;
-    const replyText = pendingReply
-      ? await waitForSteeredTalkReply(pendingReply, params.target, params.sourceRef)
-      : undefined;
-    if (
-      params.sourceRef?.input.abortSignal.aborted ||
-      context.chatRunState.hasAbortMarker(clientRunId)
-    ) {
+    if (pendingReply) {
+      await finalizeSteeredTalkReply({
+        reply: pendingReply,
+        target: params.target,
+        sourceRef: params.sourceRef,
+        context,
+        session,
+      });
       return true;
     }
     setGatewayDedupeEntry({
@@ -691,9 +748,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         payload: {
           runId: clientRunId,
           status: progressRefresh ? "accepted" : indeterminate ? "error" : "ok",
-          ...(replyText
-            ? { terminalReply: { disposition: "visible" as const, text: replyText } }
-            : {}),
           ...(indeterminate ? { summary: indeterminate } : {}),
         },
         ...(!progressRefresh && indeterminate
@@ -717,17 +771,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         sessionKey,
         agentId,
         terminalEntry: params.sourceRef,
-        ...(replyText
-          ? {
-              suppressDisplay: true as const,
-              message: {
-                role: "assistant",
-                content: [{ type: "text", text: replyText }],
-                timestamp: Date.now(),
-                stopReason: "stop",
-              },
-            }
-          : {}),
       });
     }
   }

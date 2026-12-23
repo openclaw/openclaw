@@ -329,30 +329,45 @@ describe("RealtimeTalkSession consult handoff", () => {
     });
   });
 
-  it("submits the no-text fallback after an empty final and completed Gateway run", async () => {
-    vi.useFakeTimers();
-    const { request, submit, start } = consultFixture(
-      (events) => {
-        window.setTimeout(() => events.final(), 0);
-      },
-      () => ({ runId: "run-1", status: "ok" }),
-    );
+  it.each([false, true])(
+    "settles an empty final with the Gateway silence disposition %s",
+    async (silent) => {
+      vi.useFakeTimers();
+      const { request, submit, start } = consultFixture(
+        (events) => {
+          window.setTimeout(() => events.final(), 0);
+        },
+        () => ({
+          runId: "run-1",
+          status: "ok",
+          ...(silent ? { terminalReply: { disposition: "silent" } } : {}),
+        }),
+      );
 
-    const consult = start();
+      const consult = start();
 
-    await vi.advanceTimersByTimeAsync(499);
-    expect(submit).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    await consult;
+      await vi.advanceTimersByTimeAsync(499);
+      if (!silent) expect(submit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await consult;
 
-    expect(request).toHaveBeenCalledWith("agent.wait", {
-      runId: "run-1",
-      timeoutMs: 120_000,
-    });
-    expect(submit).toHaveBeenCalledWith("call-1", {
-      result: "OpenClaw finished with no text.",
-    });
-  });
+      expect(request).toHaveBeenCalledWith("agent.wait", {
+        runId: "run-1",
+        timeoutMs: 120_000,
+      });
+      expect(submit).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledWith(
+        "call-1",
+        silent
+          ? {
+              status: "already_delivered",
+              message:
+                "OpenClaw already delivered this consult result internally. Do not repeat it.",
+            }
+          : { result: "OpenClaw finished with no text." },
+      );
+    },
+  );
 
   it.each([
     {

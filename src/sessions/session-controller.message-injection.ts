@@ -15,6 +15,7 @@ import {
   enqueueMessageInjection,
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
+  type ReplyMessageInjectionReply,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
@@ -86,11 +87,11 @@ function usesReplyOperationToolAuthority(
 export { canInjectReplyMessageTarget } from "./session-controller.message-injection-backend.js";
 
 export async function waitForReplyMessageInjectionReply(
-  reply: Promise<string>,
+  reply: Promise<ReplyMessageInjectionReply>,
   target: ReplyMessageInjectionTarget,
   signal?: AbortSignal,
-): Promise<string> {
-  const text = await racePromiseWithAbortSignal(
+): Promise<ReplyMessageInjectionReply> {
+  const result = await racePromiseWithAbortSignal(
     Promise.race([
       reply,
       target[replyMessageInjectionTargetOwner].ownerSettlement.then(() => {
@@ -100,10 +101,10 @@ export async function waitForReplyMessageInjectionReply(
     signal,
   );
   signal?.throwIfAborted();
-  if (!text.trim()) {
+  if (!result.text.trim()) {
     throw new Error("No answer was returned for this voice request.");
   }
-  return text;
+  return result;
 }
 
 export function captureReplyMessageInjectionTarget(
