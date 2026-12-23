@@ -707,7 +707,7 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
   expect(saved).toContain("LARGE_RESULT");
 });
 
-function mixedAnswer(text: string) {
+function mixedAnswer(...blocks: string[]) {
   return {
     endTurn: true,
     content: [
@@ -716,11 +716,11 @@ function mixedAnswer(text: string) {
         text: "STILL_ANALYZING",
         textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
       },
-      {
+      ...blocks.map((text) => ({
         type: "text",
         text,
         textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
-      },
+      })),
     ],
   };
 }
@@ -748,6 +748,7 @@ it.each([
     { answerFields: { content: [{ type: "text", text: "  no_reply  " }] } },
   ],
   ["commentary followed by a silent final answer", { answerFields: mixedAnswer("NO_REPLY") }],
+  ["a silent reply split across final blocks", { answerFields: mixedAnswer("NO_RE", "PLY") }],
   ["a call that never got its result", { unansweredCall: true }],
   [
     "only streamed commentary after the result",

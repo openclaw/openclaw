@@ -142,7 +142,7 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
       unphased.push(part.text);
     }
   }
-  const answer = (hasExplicitPhase ? finals : unphased).join("\n").trim();
+  const answer = (hasExplicitPhase ? finals : unphased).join("").trim();
   return answer.length > 0 && !isSilentReplyText(answer);
 }
 
