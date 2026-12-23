@@ -49,7 +49,7 @@ function legacyFetchCredential(
   provider: PluginWebFetchProviderEntry,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-): true | SecretRef | undefined {
+): true | SecretRef | null | undefined {
   const defaults = config.secrets?.defaults;
   const primary =
     provider.getConfiguredCredentialValue?.(config) ??
@@ -66,14 +66,14 @@ function legacyFetchCredential(
     paths = fallback ? [fallback.path] : [];
   }
   if (isLegacySecretRefEnvMarker(value)) {
-    return undefined;
+    return null;
   }
   const ref = coerceSecretRef(value, defaults);
   if (!ref) {
     return normalizeOptionalSecretInput(value) ? true : undefined;
   }
   if (ref.source === "env" && !provider.envVars.includes(ref.id)) {
-    return undefined;
+    return null;
   }
   const authored = paths.some((path) => {
     if (!(path.startsWith(`plugins.entries.${provider.pluginId}.config.`) || path === legacyPath)) {
@@ -82,7 +82,7 @@ function legacyFetchCredential(
     const stored = coerceSecretRef(readObjectPath(config, path.split("."), "canonical"), defaults);
     return stored && secretRefKey(stored) === secretRefKey(ref);
   });
-  return authored ? ref : undefined;
+  return authored ? ref : null;
 }
 
 export function describeLegacyWebFetchSourceEdit(provider: string): string {
@@ -132,10 +132,12 @@ export async function preserveLegacyWebFetchProvider(
   const ranked = sortPluginEntriesForAutoDetect(
     entries.filter((entry) => Number.isFinite(entry.autoDetectOrder)),
   );
+  let confirmedKeyless = ranked.length > 0 && ranked.length === entries.length;
   const cache: SecretRefResolveCache = {};
   for (const entry of ranked) {
     const credential = legacyFetchCredential(entry, config, env);
     if (!credential) {
+      confirmedKeyless &&= credential !== null;
       continue;
     }
     if (credential !== true) {
@@ -154,6 +156,7 @@ export async function preserveLegacyWebFetchProvider(
         cache,
       });
       if (!normalizeOptionalSecretInput(resolved.get(secretRefKey(credential)))) {
+        confirmedKeyless = false;
         continue;
       }
     }
@@ -180,6 +183,8 @@ export async function preserveLegacyWebFetchProvider(
       ],
     };
   }
-  onNoCandidate?.();
+  if (confirmedKeyless) {
+    onNoCandidate?.();
+  }
   return unchanged;
 }

@@ -906,6 +906,7 @@ export async function upgradeStateDirectory(params: {
   );
   if (
     result.status !== "refused" &&
+    fetchConfig.plugins?.enabled !== false &&
     fetchConfig.tools?.web?.fetch?.enabled !== false &&
     requiresGatewayOnlyWebFetch(fetchConfig)
   ) {

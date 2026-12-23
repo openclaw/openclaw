@@ -115,6 +115,12 @@ describe("legacy credential-ordered fetch provider migration", () => {
       expect(pinned.config.tools?.web?.fetch?.provider).toBe("working");
       expect(pinned.config.plugins).toBe(config.plugins);
       expect((await preserveLegacyWebFetchProvider(pinned.config, {})).config).toBe(pinned.config);
+      await writeFile(file, "{}");
+      const confirmedKeyless = vi.fn();
+      expect(
+        (await preserveLegacyWebFetchProvider(config, {}, undefined, confirmedKeyless)).config,
+      ).toBe(config);
+      expect(confirmedKeyless).not.toHaveBeenCalled();
     });
   });
 
@@ -200,7 +206,14 @@ describe("legacy credential-ordered fetch provider migration", () => {
         { ...entry("reader"), getConfiguredCredentialFallback: getFallback },
         entry("firecrawl", 50),
       ]);
-      const result = await preserveLegacyWebFetchProvider(config, keys);
+      const confirmedKeyless = vi.fn();
+      const result = await preserveLegacyWebFetchProvider(
+        config,
+        keys,
+        undefined,
+        confirmedKeyless,
+      );
+      expect(confirmedKeyless).not.toHaveBeenCalled();
       expect(result.config.tools?.web?.fetch?.provider).toBe(expected);
       expect(result.warnings).toBeUndefined();
       expect(getFallback).not.toHaveBeenCalled();
