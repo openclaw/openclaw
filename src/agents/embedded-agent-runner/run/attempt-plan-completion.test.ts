@@ -533,6 +533,11 @@ it("skips a complete empty source and still checkpoints the readable source", ()
     nextOffset: 1,
   });
   observe("sessions_history", { sessionKey: empty, messages: [], offset: 1, hasMore: false });
+  work.resumeAfterRefresh();
+  work.inventory();
+  work.observe("knowledge_plan_conversations", { details: { status: "error" } }, true);
+  expect(work.formatReport("Scribe status: on — 0 remaining")).toContain("1 remaining");
+  expect(work.check()).toContain(readable);
   observe("sessions_history", {
     sessionKey: readable,
     messages: [{ timestamp: 1234 }],
@@ -586,6 +591,11 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
     "agent:main:scribe",
     "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
   )!;
+  for (const nextOffset of [200, 400, 600]) {
+    work.observe("sessions_list", { details: { sessions: [], hasMore: true, nextOffset } }, false);
+    expect(work.check()).toContain(`offset ${nextOffset}`);
+  }
+  expect(work.failure).toBeUndefined();
   work.observe("sessions_list", { details: { sessions: [{ key }], hasMore: false } }, false);
   work.observe("knowledge_plan_conversations", { details: { pending: [key], covered: [] } }, false);
   const { session } = await createTestSession();

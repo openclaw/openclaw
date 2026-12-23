@@ -115,8 +115,8 @@ export class ConversationScribeWork {
             `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
           );
         }
-        this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
       }
+      this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
       this.explicitPages = false;
       this.more = data.hasMore === true;
       const ownJob = parseCronRunScopeSuffix(this.sessionKey).baseSessionKey;
@@ -163,7 +163,7 @@ export class ConversationScribeWork {
         !this.more &&
         typeof data.remaining === "number" &&
         typeof data.coveredCount === "number" &&
-        data.pending.length +
+        data.pending.filter((key) => !this.pending.has(key)).length +
           data.remaining +
           data.coveredCount +
           (this.pending.size - (this.snapshot?.start ?? 0)) ===
@@ -173,6 +173,7 @@ export class ConversationScribeWork {
       }
       for (const key of data.pending) {
         if (typeof key === "string" && !this.pending.has(key)) {
+          this.covered.delete(key);
           this.pending.set(key, this.listed.get(key));
         }
       }
@@ -196,7 +197,11 @@ export class ConversationScribeWork {
           continue;
         }
         const updatedAt = this.listed.get(row.sessionKey);
-        if (updatedAt !== undefined && row.updatedAt === updatedAt) {
+        if (
+          !this.pending.has(row.sessionKey) &&
+          updatedAt !== undefined &&
+          row.updatedAt === updatedAt
+        ) {
           this.covered.set(row.sessionKey, row.through);
           this.incompleteHistory.delete(row.sessionKey);
         }
@@ -325,17 +330,6 @@ export class ConversationScribeWork {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
     if (!this.snapshot) {
-      for (const key of this.pending.keys()) {
-        if (
-          !this.completeHistory.has(key) &&
-          !this.nextHistoryOffset.has(key) &&
-          !this.incompleteHistory.has(key) &&
-          !this.missing.has(key) &&
-          !this.published.has(key)
-        ) {
-          this.pending.delete(key);
-        }
-      }
       const sources = [];
       let unavailable = 0;
       for (const [sessionKey, updatedAt] of this.listed) {
@@ -362,6 +356,7 @@ export class ConversationScribeWork {
       this.unavailable = unavailable;
       this.snapshot = { sources, unavailable, start: this.pending.size };
     }
+    const outstanding: string[] = [];
     let batchLimit = this.batch;
     for (const key of this.pending.keys()) {
       if (
@@ -369,10 +364,14 @@ export class ConversationScribeWork {
         (!this.emptyHistory.has(key) && !this.missing.has(key) && !this.exhausted.has(key))
       ) {
         batchLimit--;
+        if (!this.published.has(key)) {
+          outstanding.push(key);
+        }
       }
     }
     return {
       sources: this.snapshot.sources,
+      outstanding,
       unavailable: this.snapshot.unavailable,
       offset: this.pending.size - this.snapshot.start,
       batchLimit: Math.max(0, batchLimit),
@@ -417,6 +416,7 @@ export class ConversationScribeWork {
     if (!status || /^scribe status\s*:\s*failed\b/i.test(status)) {
       return undefined;
     }
+    let unfinished = 0;
     let skipped = 0;
     let incomplete = this.unavailable;
     for (const key of this.pending.keys()) {
@@ -427,13 +427,16 @@ export class ConversationScribeWork {
         skipped++;
       } else if (this.incompleteHistory.has(key)) {
         incomplete++;
+      } else {
+        unfinished++;
       }
     }
     const state =
-      incomplete || /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
+      unfinished || incomplete || /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
         ? "needs attention"
         : "on";
-    const deferred = this.remaining === undefined ? "" : `, ${this.remaining} remaining`;
+    const deferred =
+      this.remaining === undefined ? "" : `, ${this.remaining + unfinished} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
     return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${scope}`;
   };

@@ -381,7 +381,7 @@ export function createKnowledgeService(
             const offset = batch.offset ?? 0;
             const pending = plan.pending.slice(offset, offset + batch.batchLimit);
             return {
-              pending,
+              pending: [...(batch.outstanding ?? []), ...pending],
               covered: [],
               coveredCount: plan.covered.length,
               remaining: plan.pending.length - offset - pending.length,

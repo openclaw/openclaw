@@ -16,7 +16,6 @@ import {
   getProgressPost,
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
-import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
@@ -180,14 +179,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       closeGeneration();
       return refresh.run(run);
     },
-    conversationScribe:
-      callbacks.toolBindings?.knowledge_scribe === "conversations" && callbacks.sessionKey
-        ? ConversationScribeWork.fromPrompt(
-            callbacks.sessionKey,
-            callbacks.prompt,
-            callbacks.config?.agents?.defaults?.userTimezone,
-          )
-        : undefined,
     providerRetries: createProviderRetryState(),
     get supersededRuntimeRetries() {
       return supersededRuntimeRetries;
