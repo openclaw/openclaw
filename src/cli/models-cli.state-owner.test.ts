@@ -380,7 +380,7 @@ it.each(["literal", "reference", "bound", "external", "unavailable"] as const)(
       expect(mocks.gateway).toHaveBeenCalledTimes(1);
       const output = error.mock.calls.flat().join("\n");
       expect(output).toContain(
-        kind === "unavailable" ? "Authentication status unavailable" : 'Provider "openai"',
+        kind === "unavailable" ? "Authentication status unavailable" : 'shared key for "openai"',
       );
       if (kind !== "unavailable") {
         expect(output).toContain(
