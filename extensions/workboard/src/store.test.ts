@@ -1487,6 +1487,21 @@ describe("WorkboardStore", () => {
     },
   );
 
+  it("rejects a 13th distinct label without writing a card", async () => {
+    const store = createStore();
+    const labels = Array.from({ length: 12 }, (_, index) => `l${index}`);
+    const card = await createCard(store, "Repeated labels", {
+      labels: [...labels, ...labels, " "],
+    });
+    expect(card.labels).toEqual(labels);
+
+    const message = "labels supports at most 12 entries.";
+    const tooMany = [...labels, "l12"];
+    await expectRejected(createCard(store, "Too many labels", { labels: tooMany }), message);
+    await expectRejected(store.update(card.id, { labels: tooMany }), message);
+    expect(await store.list()).toEqual([card]);
+  });
+
   it("leaves the card unchanged when completion notification validation fails", async () => {
     const store = createStore();
     const card = await createCard(store, "Reject invalid notification", {

@@ -160,7 +160,7 @@ Sessions boards never hold cards. Deleting one removes its pins but no sessions.
 | `notes`     | optional, up to 4000 characters                                                                               |
 | `status`    | `triage`, `backlog`, `todo`, `scheduled`, `ready`, `running`, `review`, `blocked`, `done`                     |
 | `priority`  | `low`, `normal`, `high`, `urgent`                                                                             |
-| `labels`    | free-form strings, up to 40 characters each; only the first 12 distinct labels are kept                       |
+| `labels`    | up to 12 distinct free-form strings, up to 40 characters each; duplicates and empty entries are ignored       |
 | `agentId`   | optional assigned agent                                                                                       |
 | linked refs | optional task, run, session, or source URL                                                                    |
 | `execution` | optional metadata for a Codex/Claude run started from the card (engine, mode, model, session, run id, status) |
@@ -168,8 +168,9 @@ Sessions boards never hold cards. Deleting one removes its pins but no sessions.
 | `skills`    | on create: up to 20 entries, up to 80 characters each                                                         |
 | comments    | up to 2000 characters each                                                                                    |
 
-Values over a length limit are rejected, for example `labels must be 40 characters or fewer.` Create and update
-RPCs also reject unsupported top-level `metadata` keys.
+Values over a length limit are rejected, for example `labels must be 40 characters or fewer.` More than 12
+distinct labels are rejected with `labels supports at most 12 entries.` Create and update RPCs also reject
+unsupported top-level `metadata` keys.
 
 Cards also keep attempts, comments, links, proof, artifacts, attachments, worker logs, claims, diagnostics,
 notifications, and these recent events:
