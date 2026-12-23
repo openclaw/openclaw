@@ -1,4 +1,3 @@
-import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { localEmbeddings } from "../../embeddings/local.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -15,9 +14,11 @@ export async function findRelatedChats(
   const openings = await readOpenings(candidates);
   const eligible = candidates.filter((row) => openings.has(row));
   if (!eligible.length) {
-    return { rows: [], indexing: false };
+    return [];
   }
-  const ranking = localEmbeddings.search({
+  const request = getAsyncWorkSignal();
+  const timeout = AbortSignal.timeout(20_000);
+  const result = await localEmbeddings.search({
     query,
     documents: eligible.map((row) => ({
       title: deriveSessionTitle(row.entry)?.slice(0, 256),
@@ -25,14 +26,12 @@ export async function findRelatedChats(
     })),
     limit: Math.min(limit, 5),
     minScore: 0.3244,
-    signal: getAsyncWorkSignal(),
+    signal: request ? AbortSignal.any([request, timeout]) : timeout,
   });
-  const result = await raceWithTimeout(ranking, 1500, () => undefined);
-  return {
-    rows:
-      result?.hits
-        .filter((hit) => hit.score >= result.hits[0]!.score - 0.12)
-        .map((hit) => eligible[hit.index]!) ?? [],
-    indexing: result === undefined,
-  };
+  if (!result) {
+    throw new Error("Related chat search is unavailable");
+  }
+  return result.hits
+    .filter((hit) => hit.score >= result.hits[0]!.score - 0.12)
+    .map((hit) => eligible[hit.index]!);
 }

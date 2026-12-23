@@ -549,7 +549,11 @@ describe("CommandPalette search", () => {
   it("labels related chats only on misses and ignores a late reply after an exact match", async () => {
     const exact = createSessionResult("agent:main:tap", "Dripping tap");
     const stale = createDeferred<typeof exact>();
-    const extra = vi.fn().mockResolvedValueOnce(exact).mockReturnValue(stale.promise);
+    const extra = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Model unavailable"))
+      .mockResolvedValueOnce(exact)
+      .mockReturnValue(stale.promise);
     const { palette, context, query } = await mountSearch({
       methods: ["sessions.search"],
       request: (method, params) => {
@@ -566,15 +570,17 @@ describe("CommandPalette search", () => {
       options?.search === "dripping tap" && !options.archivedFilter
         ? exact
         : { ...exact, count: 0, sessions: [] };
+    await searchPalette(palette, "missing model");
+    expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
     await searchPalette(palette, "leaky fixture");
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     await searchPalette(palette, "leaking faucet");
-    expect(extra).toHaveBeenCalledTimes(2);
+    expect(extra).toHaveBeenCalledTimes(3);
     await searchPalette(palette, "dripping tap");
     stale.resolve(createSessionResult("agent:main:old", "Old result"));
     await settlePalette(palette, 0);
-    expect(extra).toHaveBeenCalledTimes(2);
+    expect(extra).toHaveBeenCalledTimes(3);
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     expect(query(".cmd-palette__group-label")?.textContent).not.toContain("Related chats");
     expect(findPaletteOption(palette, "Old result")).toBeUndefined();

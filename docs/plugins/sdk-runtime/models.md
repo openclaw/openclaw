@@ -10,6 +10,34 @@ sidebarTitle: "Model helpers"
 
 Call a model, resolve model-selection policy, and resolve provider auth without importing host internals. Part of the [Plugin runtime helpers](/plugins/sdk-runtime) reference.
 
+## Local embeddings
+
+With [Local embeddings](/concepts/experimental-features#local-embeddings) enabled in Labs, the host can rank text across languages locally.
+Pass only documents the caller can read. Check access again before showing a result.
+
+```ts
+const result = await api.runtime.embeddings?.search({
+  query,
+  documents: pages.map(({ title, body }) => ({ title, text: body })),
+  limit: 5,
+  signal,
+});
+```
+
+Each entry in `result.hits` has an `index` into the supplied array and a cosine `score`. Choose
+`minScore` for your own data. The call waits for the supplied documents to be indexed.
+Keep keyword results if the capability is absent or returns `null`.
+
+Ranking stores document digests and vectors in a shared cache on the computer running OpenClaw.
+Entries do not expire. Deleting a document or disabling Local embeddings leaves them on disk.
+Only documents supplied in the current call can appear in the results.
+
+For a single vector use `api.runtime.embeddings?.embed(text, { signal })`.
+Compare only vectors with the same returned model identity. Split long pages into
+short passages. This implementation keeps the first 511 tokens and the last one
+when an input exceeds 512 tokens. The service shares a local worker across
+callers and never reads a plugin's data on its own.
+
 ## Requester-admitted model catalog
 
 Check `api.runtime.capabilities?.includes("requester-model-catalog-v1")` before

@@ -28,8 +28,6 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
 
-Labs includes Local embeddings, Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
-
 - **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
 
@@ -45,17 +43,9 @@ These features have left Labs:
 
 ## Local embeddings
 
-Turn on **Settings → Labs → Local embeddings** to try chat search by meaning.
-Use the usual search box. If word search finds nothing, **Related chats** can show
-up to five suggestions based on chat titles and the first exchange. OpenClaw
-skips incognito chats. You can search in a different language from the chat.
+Local embeddings is off by default. When word search misses, **Related chats** suggests up to five chats across languages using titles and openings. OpenClaw skips incognito chats.
 
-On first use, OpenClaw downloads [MinishLab’s multilingual Blink model and tokenizer](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (about 76 MB, checked 2026-12-23) to the computer running OpenClaw and verifies both files. You can keep searching while OpenClaw indexes older chats.
-The model runs locally. No chat text goes to the download service.
-
-[Plugins](/plugins/sdk-runtime#local-embeddings) can also compare text they already
-have access to. Turning the switch off stops the worker and leaves the model
-and cached vectors on disk for reuse. This setting does not change memory search.
+First use downloads and verifies [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Searches and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. Turning it off stops processing but keeps downloaded files and cached vectors. Memory search is unchanged.
 
 ## Usage-ranked tool index
 

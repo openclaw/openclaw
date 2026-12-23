@@ -7,9 +7,8 @@ import {
 } from "../config/runtime-snapshot.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
-import { resolvePackageRuntimeProcessEntrypointUrl } from "../infra/runtime-process-package-url.js";
-import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type Search = {
@@ -35,15 +34,15 @@ function createHost() {
   let worker: ChildProcess | undefined;
   let queue = Promise.resolve();
   let retryAt = 0;
-  let generation = 0;
+  let workerEpoch = 0;
   function stop() {
-    generation++;
+    workerEpoch++;
     worker?.kill();
     worker = undefined;
     retryAt = 0;
   }
   function failed(epoch: number) {
-    if (epoch === generation) {
+    if (epoch === workerEpoch) {
       stop();
       retryAt = performance.now() + 30_000;
     }
@@ -54,9 +53,9 @@ function createHost() {
       stop();
     }
   });
-  async function send(request: EmbeddingRequest, epoch: number, signal?: AbortSignal) {
+  function send(request: EmbeddingRequest, epoch: number, signal?: AbortSignal) {
     if (
-      epoch !== generation ||
+      epoch !== workerEpoch ||
       signal?.aborted ||
       !localEmbeddingsEnabled() ||
       performance.now() < retryAt
@@ -64,16 +63,12 @@ function createHost() {
       return null;
     }
     if (!worker?.connected) {
-      const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-      if (!root || epoch !== generation || signal?.aborted || !localEmbeddingsEnabled()) {
-        return null;
-      }
       const cache = path.join(resolveStateDir(), "cache", "local-embeddings");
-      const entry = resolvePackageRuntimeProcessEntrypointUrl("localEmbeddings", root);
+      const entry = resolveRuntimeProcessEntrypointUrl("localEmbeddings");
       worker = fork(entry, [cache], {
         execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
         stdio: "ignore",
-        env: { SYSTEMROOT: process.env.SYSTEMROOT },
+        env: resolveRuntimeWorkerEnv(entry, { SYSTEMROOT: process.env.SYSTEMROOT }),
       });
       worker.once("exit", (code) => {
         if (code !== 0) {
@@ -93,7 +88,7 @@ function createHost() {
       function receive(reply: Vector | Ranking | null) {
         cleanup();
         resolve(
-          epoch === generation && localEmbeddingsEnabled() && !signal?.aborted ? reply : null,
+          epoch === workerEpoch && localEmbeddingsEnabled() && !signal?.aborted ? reply : null,
         );
       }
       child.once("error", fail).once("exit", fail).once("message", receive);
@@ -101,7 +96,7 @@ function createHost() {
     });
   }
   function run(request: EmbeddingRequest, signal?: AbortSignal) {
-    const epoch = generation;
+    const epoch = workerEpoch;
     const task = queue.then(() => send(request, epoch, signal)).catch(() => failed(epoch));
     queue = task.then(() => undefined);
     return task;

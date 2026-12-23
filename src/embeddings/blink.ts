@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream, openSync, readSync } from "node:fs
 import { rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { withFileLock } from "../infra/file-lock.js";
 import { loadTokenizer } from "./blink-tokenizer.js";
 
@@ -19,9 +20,7 @@ async function verified(path: string, expected: string) {
     }
     return hash.digest("hex") === expected;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
-    }
+    ignoreMissingPath(error);
     return false;
   }
 }

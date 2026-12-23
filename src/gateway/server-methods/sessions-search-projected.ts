@@ -194,7 +194,7 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       const hits = matchingHits(current, pages);
       const matches = hits.slice(0, limit);
-      const matchedRows = new Set(related?.rows ?? matches.map(({ row }) => row));
+      const matchedRows = new Set(related ?? matches.map(({ row }) => row));
       const untitled: SelectionRow[] = [];
       const rowsWithCurrentHits = new Set(
         matches
@@ -277,9 +277,7 @@ export async function searchProjectedSessionTranscripts(params: {
             localEmbeddingsEnabled(params.context.getRuntimeConfig())
               ? { relatedChatsAvailable: true as const }
               : {}),
-            ...(related?.indexing || pages.some(({ page }) => page.indexing)
-              ? { indexing: true }
-              : {}),
+            ...(pages.some(({ page }) => page.indexing) ? { indexing: true } : {}),
             ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),
             ...(hits.length > limit || pages.some(({ page }) => page.truncated)
               ? { truncated: true }

@@ -708,6 +708,8 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       minScore: 0.3244,
     });
     expect(result.payload?.sessions?.map((row) => row.key)).toEqual([key]);
+    rank.mockResolvedValueOnce(null);
+    expect((await search(enabled, identifiedClient(owner), request)).ok).toBe(false);
     rank.mockImplementationOnce(async () => {
       const scope = resolveSqliteTranscriptScope({
         agentId: "main",

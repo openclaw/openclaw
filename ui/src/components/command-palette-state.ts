@@ -754,27 +754,15 @@ export class CommandPaletteState {
       ) {
         const archived = await reads.archived;
         if (isCurrent() && archived && !archived.sessions.length && !this.sessionItems.length) {
-          let retryMs = 1500;
-          while (isCurrent()) {
-            const related = await searchVisibleSessionTranscripts({
-              client,
-              query: search,
-              listOptions: SESSION_SEARCH_SCOPE,
-              relatedChats: true,
-              isCurrent,
-            }).catch(() => null);
-            if (!isCurrent() || !related) {
-              break;
-            }
-            this.sessionItems = relatedChatItems(related.sessions ?? []);
-            if (!related.indexing) {
-              break;
-            }
-            this.changed();
-            await new Promise<void>((resolve) => {
-              globalThis.setTimeout(resolve, retryMs);
-            });
-            retryMs = Math.min(retryMs * 2, 12000);
+          const related = await searchVisibleSessionTranscripts({
+            client,
+            query: search,
+            listOptions: SESSION_SEARCH_SCOPE,
+            relatedChats: true,
+            isCurrent,
+          });
+          if (isCurrent()) {
+            this.sessionItems = relatedChatItems(related.sessions);
           }
         }
       }
