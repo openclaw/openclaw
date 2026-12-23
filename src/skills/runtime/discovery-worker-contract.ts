@@ -58,7 +58,7 @@ export type SkillsSourcePlanInput = {
     "pluginMetadataSnapshot" | "pluginSkillRoots" | "agentSkillsDirs"
   >;
   pluginContributions?: PluginSkillContribution[];
-  agentSkillsDirs?: string[];
+  agentSkillsDirs?: WorkspaceSkillSourcePlanOptions["agentSkillsDirs"];
   acpRuntimeAvailable: boolean;
 };
 
@@ -113,6 +113,7 @@ export type SkillsDiscoveryInput =
         environment: SkillsDiscoveryEnvironment;
         selection: SkillsDiscoverySourceSelection;
       }>;
+      released: Int32Array<SharedArrayBuffer>;
       path: string | undefined;
     }
   | {
@@ -131,6 +132,8 @@ export type SkillsDiscoveryResult = {
   key: string;
   sources: WorkspaceSkillSources;
   fingerprint: string;
+  syncedContentDigest?: string;
+  syncedContentStamp?: string;
   watchDirectories: string[];
   plan?: WorkspaceSkillSourcePlan;
 };
@@ -140,7 +143,7 @@ export type SkillsDiscoveryOutput =
   | { kind: "sandbox-projection"; preparation: SandboxFsPreparation }
   | { kind: "sandbox-path"; path: ReturnType<typeof resolveSandboxFsPathWithMounts> }
   | { kind: "sandbox-mounts"; plan: SandboxMountPlan }
-  | { kind: "sandbox-mount-sources"; created: boolean }
+  | { kind: "sandbox-mount-sources"; created: string[] }
   | { kind: "library"; result: SkillLibraryFilesystemOutput }
   | { kind: "sync-filesystem"; prepared: SkillsSyncFilesystemPrepared | undefined }
   | {

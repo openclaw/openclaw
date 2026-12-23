@@ -29,13 +29,9 @@ export function prepareSecretInputStdio(
   while (stdio.length <= secretInput.fd) {
     stdio.push("ignore");
   }
-  // Node's POSIX stdio "pipe" is a socketpair, which cannot be reopened through
-  // /proc/self/fd. A real anonymous pipe supports external CLI descriptor readers
-  // while preserving one-shot consumption without credential files or shell relays.
   const pipe = process.platform === "win32" ? undefined : createPipe();
   let writer = pipe?.writer;
   stdio[secretInput.fd] = pipe?.reader.fd ?? "overlapped";
-  // Numeric secret descriptors keep this launch in-process; IPC cannot transfer them.
   return {
     [Symbol.dispose]() {
       pipe?.reader.close();
@@ -53,7 +49,6 @@ export function prepareSecretInputStdio(
               fs: {
                 write,
                 writev,
-                // Native allocations are outside Node's per-worker fd registry.
                 close(_fd, callback) {
                   try {
                     streamWriter.close();
@@ -76,10 +71,6 @@ export function prepareSecretInputStdio(
       let data: Buffer | undefined;
       try {
         data = secretInput.createData();
-        // Delivery completes when the pipe accepts the bytes; the finally block
-        // then closes the writer so later readers see EOF, never a replay. Do not
-        // use end(): on Windows its shutdown flushes the pipe and blocks until
-        // the child reads, which a child that ignores the descriptor never does.
         await new Promise<void>((resolve, reject) => {
           let settled = false;
           const settle = (error?: Error | null) => {
@@ -99,8 +90,6 @@ export function prepareSecretInputStdio(
             settle(new Error("secret delivery aborted"));
           };
           const onError = (error: Error) => settle(error);
-          // A pipe can emit its terminal error after write's callback. Retain the
-          // handler until close while only the first outcome settles delivery.
           abortSignal?.addEventListener("abort", onAbort, { once: true });
           stream.on("error", onError);
           stream.once("close", () => stream.off("error", onError));

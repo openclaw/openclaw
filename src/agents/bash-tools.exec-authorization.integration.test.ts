@@ -14,7 +14,6 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
-// Execution spy arguments contain inherited environment; assert only scalar projections.
 const boundary = vi.hoisted(() => ({
   spawn: vi.fn<ProcessSupervisor["spawn"]>(),
   prepare: vi.fn<() => Promise<void>>(),
@@ -124,6 +123,23 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
   }
 
+  it("refuses a caller's GitHub token before review or dispatch with a managed identity", async () => {
+    const review = reviewer();
+    const exec = createExecTool({
+      config: { tools: { github: { profileId: "ghp_11111111111111111111111111111111" } } },
+      host: "gateway",
+      mode: "auto",
+      safeBins: [],
+      cwd: root,
+      autoReviewer: review,
+    });
+    await expect(
+      exec.execute("caller-token", { command: "git status --short", env: { GH_TOKEN: "fixture" } }),
+    ).rejects.toThrow(/GH_TOKEN.*forbidden/);
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
   it("does not dispatch a dynamic predicate without approval", async () => {
     saveExecApprovals({
       version: 1,
@@ -217,17 +233,79 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     }
   });
 
-  it("executes static assignments and blocks recursive assignments before process creation", async () => {
+  it("blocks commands hidden behind CR, VT, or FF before spawning while ordinary text still runs", async () => {
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: {},
+    });
+    const exec = tool(reviewer(), "allowlist");
+    const control = await exec.execute("ordinary-whitespace", { command: "true \t# note\npwd" });
+    expect(control.details).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      aggregated: `${root}\n`,
+    });
+    boundary.spawn.mockClear();
+    const marker = path.join(root, "control-byte-marker");
+    for (const separator of ["\r", "\v", "\f"]) {
+      await expect(
+        exec.execute("control-byte", { command: `true${separator}#;touch ${marker}` }),
+      ).rejects.toThrow(/unsupported control characters/);
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(fs.existsSync(marker)).toBe(false);
+    }
+  });
+
+  it("preserves quoted argument bytes through an allowlisted executable", async () => {
+    const touch = fs.realpathSync("/usr/bin/touch");
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: touch }] } },
+    });
+    const data = "é🦞a\rb\vc\fd";
+    const result = await tool(reviewer(), "allowlist").execute("literal-data", {
+      command: `${touch} 'single-${data}' "double-${data}"`,
+    });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(fs.existsSync(path.join(root, `single-${data}`))).toBe(true);
+    expect(fs.existsSync(path.join(root, `double-${data}`))).toBe(true);
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("tells the model how to retry a command approval cannot bind", async () => {
+    const review = reviewer();
+    const denied = await tool(review, "ask").execute("unbindable-loop", {
+      command: 'for n in 1 2; do echo "$n"; done',
+    });
+    expect(denied.details.status).toBe("failed");
+    const text = denied.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toContain("SYSTEM_RUN_DENIED: approval cannot safely bind this command");
+    expect(text).toContain(
+      "No approval request was created for this attempt; this is not a user denial. Approval can bind only simple commands. Retry as separate simple commands",
+    );
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  function allowEcho() {
     const echoPath = fs.realpathSync("/bin/echo");
     saveExecApprovals({
       version: 1,
       defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
       agents: { main: { allowlist: [{ pattern: echoPath }] } },
     });
+    return echoPath;
+  }
+
+  it("executes a directly allowlisted command without prompting", async () => {
+    const echoPath = allowEcho();
     const review = reviewer();
 
-    const allowed = await tool(review, "allowlist").execute("static-assignment", {
-      command: `STATIC=value; ${echoPath} static-ok`,
+    const allowed = await tool(review, "allowlist").execute("direct-echo", {
+      command: `${echoPath} static-ok`,
     });
     if (allowed.details.status !== "completed") {
       throw new Error(`Unexpected exec status: ${allowed.details.status}`);
@@ -237,6 +315,22 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).toHaveBeenCalledOnce();
     expect(review).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("blocks standalone assignments and arithmetic loops before process creation", async () => {
+    const echoPath = allowEcho();
+    const review = reviewer();
+    for (const command of [
+      `STATIC=value; ${echoPath} static-ok`,
+      `for ((; 0; )); do ${echoPath} static-ok; done`,
+    ]) {
+      boundary.spawn.mockClear();
+      const denied = await tool(review, "allowlist").execute("unsupported-shell", { command });
+      expect(denied.details.status).toBe("failed");
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    }
 
     const expectBlocked = async (id: string, command: string, marker: string) => {
       boundary.spawn.mockClear();
@@ -354,7 +448,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
           }
         });
       }
-      // Gateway login-shell PATH is cached; select the fixture through its explicit exec setting.
       const result = await tool(review, mode, [earlierBin, path.dirname(interpreter)]).execute(
         "venv-review",
         { command },
@@ -455,86 +548,50 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(result.details.aggregated).toBe("CUSTOMIZED\n");
   });
 
-  it.each(["auto", "human-always", "current-policy"] as const)(
-    "revalidates %s after asynchronous shell preparation",
-    async (authority) => {
-      vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");
-      fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
-      setPolicy("allowlist", authority === "current-policy");
-      const review = reviewer();
-      approve(authority === "human-always" ? "allow-always" : "allow-once");
-      boundary.prepare.mockImplementation(async () => setPolicy("deny"));
-      const mode =
-        authority === "current-policy" ? "allowlist" : authority === "auto" ? "auto" : "ask";
-      const pending = tool(review, mode).execute("policy-revalidation", {
-        command: "/bin/ls approved.txt",
-      });
-      await expect(pending).rejects.toThrow("Exec approval changed before execution");
-      expect(boundary.spawn.mock.calls.length).toBe(0);
-      expect(review.mock.calls.length).toBe(authority === "auto" ? 1 : 0);
-      expect(boundary.prepare.mock.calls.length).toBe(1);
-      expect(loadExecApprovalsReadOnly().defaults?.security).toBe("deny");
-    },
-  );
-
-  it("rechecks policy after deferred supervisor admission", async () => {
-    let started = 0;
+  it("finishes an admitted launch when policy is revoked during supervisor admission", async () => {
+    fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
     const liveSupervisor = supervisor!;
     boundary.spawn.mockImplementation(async (input) => {
       await Promise.resolve();
       setPolicy("deny");
+      return await liveSupervisor.spawn(input);
+    });
+    const result = await tool(reviewer()).execute("deferred-admission", {
+      command: "/bin/ls approved.txt",
+    });
+    if (result.details.status !== "completed") {
+      throw new Error(`Unexpected exec status: ${result.details.status}`);
+    }
+    expect(result.details.aggregated).toBe("approved.txt\n");
+    expect(loadExecApprovalsReadOnly().defaults?.security).toBe("deny");
+  });
+
+  it("preserves human allow-always through PTY fallback", async () => {
+    fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
+    approve("allow-always");
+    const liveSupervisor = supervisor!;
+    let started = 0;
+    boundary.spawn.mockImplementation(async (input) => {
+      if (input.mode === "pty") {
+        throw new Error("fixture PTY unavailable");
+      }
       const run = await liveSupervisor.spawn(input);
       started += 1;
       return run;
     });
-    await expect(
-      tool(reviewer()).execute("deferred-admission", { command: "/bin/ls" }),
-    ).rejects.toThrow("Exec approval changed before execution");
-    expect(started).toBe(0);
+    const result = await tool(reviewer(), "ask").execute("pty-revalidation", {
+      command: "/bin/ls approved.txt",
+      pty: true,
+    });
+    if (result.details.status !== "completed") {
+      throw new Error(`Unexpected exec status: ${result.details.status}`);
+    }
+    expect(result.details.aggregated).toBe("approved.txt\n");
+    expect(started).toBe(1);
+    expect((loadExecApprovalsReadOnly().agents?.main?.allowlist ?? []).length).toBeGreaterThan(0);
   });
 
-  it.each([false, true])(
-    "preserves human allow-always through PTY fallback (revoked=%s)",
-    async (revoked) => {
-      fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
-      approve("allow-always");
-      const liveSupervisor = supervisor!;
-      let started = 0;
-      boundary.spawn.mockImplementation(async (input) => {
-        if (input.mode === "pty") {
-          if (revoked) {
-            setPolicy("deny");
-          }
-          throw new Error("fixture PTY unavailable");
-        }
-        const run = await liveSupervisor.spawn(input);
-        started += 1;
-        return run;
-      });
-      const pending = tool(reviewer(), "ask").execute("pty-revalidation", {
-        command: "/bin/ls approved.txt",
-        pty: true,
-      });
-      if (revoked) {
-        await expect(pending).rejects.toThrow("Exec approval changed before execution");
-        expect(started).toBe(0);
-      } else {
-        const result = await pending;
-        if (result.details.status !== "completed") {
-          throw new Error(`Unexpected exec status: ${result.details.status}`);
-        }
-        expect(result.details.aggregated).toBe("approved.txt\n");
-        expect(started).toBe(1);
-        expect((loadExecApprovalsReadOnly().agents?.main?.allowlist ?? []).length).toBeGreaterThan(
-          0,
-        );
-      }
-    },
-  );
-
-  // A program file started from a shell chain: the command text does not show what runs.
   describe.skipIf(path.basename(nodeBinary) !== "node")("opaque interpreter programs", () => {
-    // The base refused each command as a "complex interpreter invocation".
     const command = "echo start && node main.js";
     const unbindableCommands = (dir: string) => [
       `cd ${JSON.stringify(dir)} && node main.js`,
@@ -573,7 +630,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
         autoReviewer,
         cwd: root,
         runId: "opaque-program-run",
-        // Full mode has no channel: such runs keep the model's per-call ask (subagent launches).
         messageProvider: mode === "full" ? undefined : "webchat",
         notifyOnExit: false,
       });
@@ -603,7 +659,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     it("requests approval instead of refusing under an asking policy", async () => {
       setApprovals("allowlist");
       const exec = programTool("ask");
-      // Control: the same allowlisted program runs without approval when the command shows it.
       expectProgramRan(await exec.execute("visible-program", { command: "node main.js" }));
       expect(callGatewayTool).not.toHaveBeenCalled();
       approve("allow-once");

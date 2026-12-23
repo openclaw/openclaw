@@ -14,7 +14,6 @@ import {
   type WorkshopView,
 } from "./view-shared.tsx";
 
-/** A waiting draft: why it was proposed, what it would change, and Apply or Discard. */
 export function DraftDetail(props: {
   view: WorkshopView;
   reads: WorkshopReads;
@@ -29,9 +28,7 @@ export function DraftDetail(props: {
   const liveSkill = createMemo(() =>
     snapshot().list.skills.find((skill) => skill.name === target().name),
   );
-  // The draft's files come with each read of it.
   const files = () => props.view().viewer?.result?.files ?? [];
-  // The queue reads newest first, like the Drafts list.
   const queue = createMemo(() => (snapshot().list.drafts ?? []).toReversed());
   const position = () => queue().findIndex((entry) => entry.id === target().draftId);
   const step = (offset: number) => {
@@ -101,10 +98,11 @@ export function DraftDetail(props: {
                             "sw-file-chip",
                             { "sw-file-chip--active": file === target().filePath },
                           ]}
+                          title={file}
                           aria-current={file === target().filePath ? "true" : undefined}
                           onClick={() => props.view().onOpen({ ...target(), filePath: file })}
                         >
-                          {file}
+                          <bdi>{file}</bdi>
                         </button>
                       )}
                     </For>
@@ -192,7 +190,11 @@ export function DraftContent(props: { reads: WorkshopReads }) {
                 <div class="sw-well">
                   <MarkdownHtml
                     class="sw-markdown chat-text"
-                    markdown={splitFrontmatter(viewer().result.content).body}
+                    markdown={
+                      viewer().target.filePath === "SKILL.md"
+                        ? splitFrontmatter(viewer().result.content).body
+                        : viewer().result.content
+                    }
                     options={{ mode: "document" }}
                   />
                 </div>

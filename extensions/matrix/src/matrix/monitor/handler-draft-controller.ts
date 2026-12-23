@@ -12,7 +12,6 @@ import type { MatrixClient } from "../sdk.js";
 import { formatMatrixToolProgressMarkdownCode } from "./handler-helpers.js";
 import { loadMatrixDraftStream, type MatrixDraftStreamHandle } from "./handler-runtime.js";
 
-/** Host-owned source coverage projected onto block deliveries, not a public SDK field. */
 export type MatrixReplyDispatchInfo = ReplyDispatchRuntimeInfo & {
   blockSourceRange?: readonly [start: number, end: number];
 };
@@ -86,7 +85,6 @@ export async function createMatrixDraftController(params: {
       if (options?.flush) {
         await draftStream.flush();
       }
-      // A queued update is not visible until Matrix has accepted a draft event.
       return Boolean(draftStream.eventId());
     },
     deleteCurrent: () => draftStream?.deleteCurrentMessage(),
@@ -114,6 +112,7 @@ export async function createMatrixDraftController(params: {
     }
     return {
       suppressDefaultToolProgressMessages: true,
+      allowProgressCallbacksWhenSourceDeliverySuppressed: true,
       progressPreambleEnabled: true,
       commentaryProgressEnabled: progressDraft.commentaryProgressEnabled,
       onToolStart: progressDraft.pushToolEvent,
@@ -145,7 +144,6 @@ export async function createMatrixDraftController(params: {
     messageGeneration: info.assistantMessageIndex ?? currentDraftMessageGeneration,
     previewMessageGeneration: currentDraftMessageGeneration,
     previewEndOffset: latestDraftFullText.length,
-    // Source positions include stripped separators and exclude synthetic Markdown framing.
     endOffset: info.blockSourceRange?.[1] ?? currentDraftBlockOffset + (text?.length ?? 0),
   });
 

@@ -235,7 +235,6 @@ describe("CodexAppServerEventProjector terminal errors", () => {
           expect(terminal.promptError).toMatchObject({
             message: testCase.expected,
             nativeMessage: testCase.message,
-            // Clients key the "Start a new session" action on this host code.
             code: "harness_update_required",
           });
         } else {
@@ -251,7 +250,6 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
       codexErrorInfo: "modelNotFound" as const,
     };
-    // Configured commands and remote app-servers win over PATH Codex after a restart.
     for (const [facts, instruction] of [
       [
         { source: "config", command: "/opt/codex/bin/codex" },
@@ -419,7 +417,6 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       await fixture.notify(projector, "turn/completed", {
         turn: { id: TURN_ID, status: "failed", items: [], error: laterError },
       });
-      // Losing the code would drop Control UI's "Start a new session" action.
       expect(readAttemptTerminal(fixture.result(projector)).promptError).toMatchObject({
         code: "harness_update_required",
       });
@@ -475,7 +472,11 @@ describe("CodexAppServerEventProjector terminal errors", () => {
     expect(onAgentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: "run_status",
-        data: { phase: "retrying", message: "Rate limited. The provider is retrying." },
+        data: {
+          phase: "retrying",
+          reason: "codex_retry",
+          message: "Rate limited. The provider is retrying.",
+        },
       }),
     );
   });
@@ -696,6 +697,30 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       expect(terminal.promptErrorSource).toBe("prompt");
     },
   );
+
+  it("carries Codex's typed credit depletion for provider failover classification (#205277)", async () => {
+    const premium = {
+      limitId: "premium",
+      credits: { hasCredits: false },
+      planType: "team",
+      rateLimitReachedType: "workspace_owner_credits_depleted",
+    };
+    const projector = await createProjector(undefined, {
+      readRecentRateLimits: () => ({ rateLimits: premium }),
+    });
+    await fail(
+      projector,
+      {
+        message: "Your workspace is out of credits. Add credits to continue.",
+        codexErrorInfo: "usageLimitExceeded",
+      },
+      true,
+    );
+    const { promptError } = readAttemptTerminal(fixture.result(projector));
+    expect(expectUsageLimitPromptError(promptError)).toMatchObject({
+      code: "workspace_owner_credits_depleted",
+    });
+  });
 });
 
 describe("CodexAppServerEventProjector usage projection", () => {

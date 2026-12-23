@@ -1,4 +1,3 @@
-// Constructs manifest records without loading plugin runtime modules.
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -26,6 +25,7 @@ import {
 import {
   getOfficialExternalPluginCatalogEntryForPackage,
   getOfficialExternalPluginCatalogManifest,
+  resolveOfficialExternalPluginId,
 } from "./official-external-plugin-catalog.js";
 import { isPathInside } from "./path-safety.js";
 import {
@@ -43,6 +43,7 @@ import {
   PLUGIN_TOOL_ACTIVITY_ICON_DIR,
   PORTABLE_PLUGIN_ICON_PATH,
 } from "./portable-icon-paths.js";
+import { prepareProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 
 function resolvePluginSourcePath(sourcePath: string): string {
   if (pluginCacheExistsSync(sourcePath)) {
@@ -116,7 +117,6 @@ function resolvePortablePluginIcons(params: {
   if (
     !isPluginRootPath({
       rootPath: params.rootDir,
-      // Preserve the original spelling for the directory's JavaScript realpath lookup.
       rootRealPath:
         params.rootDir === root?.path
           ? root.realPath
@@ -133,7 +133,6 @@ function resolvePortablePluginIcons(params: {
   } catch {
     return { iconPath, activityIconPath };
   }
-  // Ignore an overflowing directory as a whole; filesystem order never picks winners.
   if (entries.length > MAX_PLUGIN_ACTIVITY_TOOL_ICONS) {
     return { iconPath, activityIconPath };
   }
@@ -323,6 +322,36 @@ export function buildPluginManifestRecord(params: {
     }
     return resolvedSourcePath;
   };
+  const providerDiscoverySource = resolveCatalogEntry("providerCatalogEntry");
+  const officialEntry =
+    params.candidate.origin !== "bundled"
+      ? getOfficialExternalPluginCatalogEntryForPackage(params.candidate.packageName)
+      : undefined;
+  const officialCatalogManifest = officialEntry
+    ? getOfficialExternalPluginCatalogManifest(officialEntry)
+    : undefined;
+  const officialProviders =
+    params.trust.reason === "trusted-official" &&
+    officialEntry &&
+    pluginId === params.manifest.id &&
+    resolveOfficialExternalPluginId(officialEntry) === pluginId
+      ? params.manifest.providers?.filter((provider) =>
+          officialCatalogManifest?.providers?.some(({ id }) => id === provider),
+        )
+      : undefined;
+  const modelDefaults = prepareProviderManifestModelDefaults({
+    pluginId,
+    officialProviders,
+    origin: params.candidate.origin,
+    providerCatalogEntry: params.manifest.providerCatalogEntry,
+    providerDiscoverySource:
+      !officialProviders?.length ||
+      !providerDiscoverySource ||
+      pluginCacheStatSync(providerDiscoverySource)?.isFile()
+        ? providerDiscoverySource
+        : undefined,
+    modelCatalog: params.manifest.modelCatalog,
+  });
   const manifestChannelConfigs =
     params.candidate.origin === "bundled" && params.bundledChannelConfigCollector
       ? params.bundledChannelConfigCollector({
@@ -331,12 +360,6 @@ export function buildPluginManifestRecord(params: {
           packageManifest: params.candidate.packageManifest,
         })
       : params.manifest.channelConfigs;
-  const officialCatalogManifest =
-    params.candidate.origin !== "bundled"
-      ? getOfficialExternalPluginCatalogManifest(
-          getOfficialExternalPluginCatalogEntryForPackage(params.candidate.packageName) ?? {},
-        )
-      : undefined;
   const channelConfigs = mergePackageChannelMetaIntoChannelConfigs({
     channelConfigs: mergeCatalogChannelConfigs({
       manifestChannelConfigs,
@@ -350,6 +373,9 @@ export function buildPluginManifestRecord(params: {
   return {
     id: pluginId,
     categories: params.manifest.categories,
+    homepage: params.manifest.homepage,
+    privacyPolicyUrl: params.manifest.privacyPolicyUrl,
+    termsOfServiceUrl: params.manifest.termsOfServiceUrl,
     backupResources: params.manifest.backupResources,
     doctorContract: params.manifest.doctorContract,
     doctorHealthChecks: params.manifest.doctorHealthChecks,
@@ -379,19 +405,22 @@ export function buildPluginManifestRecord(params: {
     format: params.candidate.format ?? "openclaw",
     bundleFormat: params.candidate.bundleFormat,
     kind: params.manifest.kind,
+    memoryBackends: params.manifest.memoryBackends,
     contextEngineIds: params.manifest.contextEngineIds,
     reload: params.manifest.reload,
     channels: params.manifest.channels ?? [],
     channelAccountKeyPolicies: params.manifest.channelAccountKeyPolicies,
     providers: params.manifest.providers ?? [],
+    providerNames: params.manifest.providerNames,
     managesOwnAvailability: params.manifest.managesOwnAvailability,
-    providerDiscoverySource: resolveCatalogEntry("providerCatalogEntry"),
+    providerDiscoverySource,
+    ...(modelDefaults.defaults ? { manifestModelDefaults: modelDefaults.defaults } : {}),
     capabilityCatalogSource:
       params.manifest.capabilityCatalogEntry === undefined
         ? undefined
         : (resolveCatalogEntry("capabilityCatalogEntry") ?? null),
     modelSupport: params.manifest.modelSupport,
-    modelCatalog: params.manifest.modelCatalog,
+    modelCatalog: modelDefaults.modelCatalog,
     modelPricing: params.manifest.modelPricing,
     modelIdNormalization: params.manifest.modelIdNormalization,
     providerEndpoints: params.manifest.providerEndpoints,
@@ -446,6 +475,7 @@ export function buildPluginManifestRecord(params: {
       officialCatalogManifest?.contracts,
     ),
     transcriptSources: params.manifest.transcriptSources,
+    recipes: params.manifest.recipes,
     decisionModels: params.manifest.decisionModels,
     mediaUnderstandingProviderMetadata: params.manifest.mediaUnderstandingProviderMetadata,
     imageGenerationProviderMetadata: params.manifest.imageGenerationProviderMetadata,
@@ -488,13 +518,17 @@ export function buildBundleManifestRecord(params: {
     capabilities: string[];
     activation?: PluginManifestRecord["activation"];
   };
+  nativeName?: string;
   candidate: PluginCandidate;
   manifestPath: string;
   rejectHardlinks: boolean;
 }): PluginManifestRecord {
   return {
     id: params.manifest.id,
-    name: normalizeOptionalString(params.manifest.name) ?? params.candidate.idHint,
+    name:
+      normalizeOptionalString(params.nativeName) ??
+      normalizeOptionalString(params.manifest.name) ??
+      params.candidate.idHint,
     description: normalizeOptionalString(params.manifest.description),
     recommendedPrompts: params.manifest.recommendedPrompts,
     ...resolvePortablePluginIcons({

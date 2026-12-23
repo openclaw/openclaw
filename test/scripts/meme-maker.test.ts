@@ -71,7 +71,7 @@ describe("meme-maker local rendering", () => {
     const caption = new Resvg(svg.replace(/<image[^>]*\/>/, ""), { font }).innerBBox()!;
     expect(svg).toContain(">Fish &amp;</tspan>");
     expect(svg).toContain(">chips</tspan>");
-    expect(Math.abs(caption.x + caption.width / 2 - 138)).toBeLessThan(10); // rotated box 0 center
+    expect(Math.abs(caption.x + caption.width / 2 - 138)).toBeLessThan(10);
   });
 
   it("directs SVG output when PNG rendering is unavailable without inviting package installs", async () => {
@@ -98,7 +98,6 @@ describe("meme-maker local rendering", () => {
         ]);
         const pixels = rendered.get_raw_pixels();
         expect([...pixels.subarray(0, 4)]).toEqual([24, 160, 96, 255]);
-        // The cached background is solid green; black and white pixels prove text was painted.
         expect(pixels.some((value, index) => index % 4 === 0 && value === 0)).toBe(true);
         expect(pixels.some((value, index) => index % 4 === 0 && value === 255)).toBe(true);
       } finally {

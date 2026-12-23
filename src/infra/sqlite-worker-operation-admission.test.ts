@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import fs, { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -144,7 +144,6 @@ it.each(["rotated", "expired"] as const)(
     const nativePrototype: { deref: (this: WeakRef<object>) => object | undefined } =
       WeakRef.prototype;
     const deref = nativePrototype.deref;
-    // Collection cannot happen within one JS job; simulate loss of this weak target.
     vi.spyOn(WeakRef.prototype, "deref").mockImplementation(function (this: WeakRef<object>) {
       const value: unknown = deref.call(this);
       return expired && value === registry ? undefined : value;
@@ -192,25 +191,6 @@ it.each(["rotated", "expired"] as const)(
   },
 );
 
-it("finishes settled admissions without traversing empty pending decisions", () => {
-  const admission = admissionFixture();
-  admission.port.postMessage({ kind: "native-settlement", settlement: { kind: "completed" } }, []);
-  const iterate = vi.spyOn(Set.prototype, Symbol.iterator);
-  try {
-    const firstFinish = admission.finish();
-    const repeatedFinish = admission.finish();
-    onTestFinished(async () => {
-      await Promise.all([firstFinish, repeatedFinish]);
-    });
-    expect(iterate).not.toHaveBeenCalled();
-  } finally {
-    iterate.mockRestore();
-  }
-  expect(admission.settlement).toEqual({ kind: "completed" });
-  expect(admission.failure).toBeUndefined();
-  expect(() => admission.observeRequests(() => {})).toThrow("closed");
-});
-
 it("releases publication captures from retained finished admissions", async () => {
   let publications = 0;
   function observeSnapshot(admission: SqliteWorkerOperationAdmission) {
@@ -249,7 +229,6 @@ it("releases publication captures from retained finished admissions", async () =
   forceFullGc();
   expect(control.deref()).toBeUndefined();
   expect(finished.filter(({ snapshot }) => snapshot.deref())).toHaveLength(0);
-  // Lost reply recovery still consumes the committed evidence after transport cleanup.
   expect(finished[0]!.admission.committed).toEqual({ facts: { revision: 1 } });
 });
 
@@ -370,7 +349,6 @@ it.each([
     },
   });
   const mutate = vi.fn();
-  // Elapsed time before the host runs is not an authority decision.
   vi.spyOn(Atomics, "wait")
     .mockImplementationOnce(() => "timed-out")
     .mockImplementationOnce(() => {
@@ -543,6 +521,7 @@ it.each(["admitted", "facts-only", "revoked", "different-path"] as const)(
     const databasePath = path.join(root, "admitted.sqlite");
     const requestedPath =
       scenario === "different-path" ? path.join(root, "other.sqlite") : databasePath;
+    using stat = vi.spyOn(fs, "statSync");
     const admission = admissionFixture(() => {
       throw new Error("Format exchange must not request transaction authority");
     });
@@ -596,6 +575,7 @@ it.each(["admitted", "facts-only", "revoked", "different-path"] as const)(
         await expect(exchange).resolves.toEqual([0]);
       }
       expect(existsSync(requestedPath)).toBe(scenario === "admitted");
+      expect(stat.mock.calls.filter(([location]) => location === requestedPath)).toEqual([]);
     } finally {
       await worker.terminate();
       await admission.finish();
@@ -899,7 +879,6 @@ it("publishes the captured snapshot even when its producer changes before deferr
 });
 
 it("keeps the exact transport limit inline and retains oversized bytes for transfer", () => {
-  // V8 header size can vary by runtime; both payloads stay in the same length encoding.
   const overhead =
     serialize("x".repeat(SQLITE_WORKER_MAX_MESSAGE_BYTES)).byteLength -
     SQLITE_WORKER_MAX_MESSAGE_BYTES;

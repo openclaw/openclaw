@@ -10,8 +10,6 @@ import {
 } from "openclaw/plugin-sdk/file-access-runtime";
 import { readDirectoryEntriesSync } from "openclaw/plugin-sdk/path-existence-runtime";
 
-// The legacy OAuth root is shared; keep its exact WhatsApp namespaces aligned
-// with Baileys without importing the provider into setup discovery.
 const BAILEYS_SIGNAL_AUTH_CATEGORIES = {
   "app-state-sync-key": true,
   "app-state-sync-version": true,

@@ -7,6 +7,7 @@ import {
   CONTROL_UI_TOKEN_SESSION_KEY_PREFIX,
   DEVICE_AUTH_STORAGE_KEY_PREFIX,
 } from "../shared/control-ui-storage.js";
+import { CONTROL_UI_THEME_BOOT } from "../shared/control-ui-theme-boot.js";
 import { escapeHtml } from "../shared/html-escape.js";
 import { openClawMascotStyles, renderOpenClawMascot } from "../shared/openclaw-mascot.js";
 import { openClawWordmarkSvg, openClawWordmarkTextSvg } from "../shared/openclaw-wordmark.js";
@@ -16,7 +17,12 @@ import {
   collectPublicSessionAttachments,
   getPublicSessionEntryId,
 } from "./control-ui-public-session-attachments.js";
+import { publicSessionTitle } from "./control-ui-public-session-card-input.js";
 import { PUBLIC_SESSION_LOCALES } from "./control-ui-public-session-locales.js";
+import {
+  PUBLIC_SESSION_PREVIEW_START_SCRIPT,
+  publicSessionPreviewPath,
+} from "./control-ui-public-session-preview.js";
 import {
   projectPublicSessionItems,
   publicSessionLinkHref,
@@ -40,11 +46,9 @@ function copyMarkup(key: CopyKey, count?: number): string {
 function copyLabel(key: CopyKey): string {
   return 'data-public-label="' + key + '" aria-label="' + escapeHtml(copyText(key)) + '"';
 }
-// Catalog bytes are fixed for the build, never conversation data; escape the HTML script boundary.
 function scriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll("<", "\\u003c");
 }
-/** Public-reader lifecycle only: login probe, live refresh, and copy controls; never the operator app, socket, or roster. */
 const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   const english=${scriptJson(PUBLIC_SESSION_COPY)},locales=${scriptJson(PUBLIC_SESSION_LOCALES)};
   const supported=${scriptJson(SUPPORTED_LOCALES)},rules=${scriptJson(LOCALE_MATCH_RULES)};
@@ -71,6 +75,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     }
   }
   localize(document);syncTitle();
+  ${PUBLIC_SESSION_PREVIEW_START_SCRIPT}
   const link=document.getElementById("session-login");
   function hasClientCredential(){
     if(link?.dataset.gatewayPath===undefined)return false;
@@ -185,11 +190,15 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     if(!previous||!incoming)return false;
     const oldRows=[...previous.children],newRows=[...incoming.children];
     const keyed=rows=>rows.every(row=>row.dataset.publicItem&&row.dataset.publicRevision)&&new Set(rows.map(row=>row.dataset.publicItem)).size===rows.length;
-    if(!keyed(oldRows)||!keyed(newRows))return false;
     const oldByKey=new Map(oldRows.map(row=>[row.dataset.publicItem,row]));
     const kept=new Map(newRows.filter(row=>oldByKey.get(row.dataset.publicItem)?.dataset.publicRevision===row.dataset.publicRevision).map(row=>[row.dataset.publicItem,oldByKey.get(row.dataset.publicItem)]));
     const keptOrder=oldRows.filter(row=>kept.has(row.dataset.publicItem));
-    if([...kept.values()].some((row,index)=>row!==keptOrder[index]))return false;
+    if(!keyed(oldRows)||!keyed(newRows)||[...kept.values()].some((row,index)=>row!==keptOrder[index])){
+      // An empty or ambiguous transcript can be rebuilt without interrupting its unchanged preview.
+      const preview=kept.get("preview");
+      if(!preview)return false;
+      kept.clear();kept.set("preview",preview);
+    }
     // Never detach a retained row: moving an iframe destroys its browsing context.
     for(const node of [...previous.childNodes])if(kept.get(node.dataset?.publicItem)!==node)node.remove();
     let cursor=previous.firstChild;
@@ -257,9 +266,8 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
 })();`;
 
 const ENTRY_SCRIPT_HASH = createHash("sha256").update(PUBLIC_SESSION_ENTRY_SCRIPT).digest("base64");
-/** Both public routes serve this document, so they share one policy. Fonts and the
- * font stylesheet are the Control UI's own root assets, served under the same mount. */
-export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
+const THEME_SCRIPT_HASH = createHash("sha256").update(CONTROL_UI_THEME_BOOT).digest("base64");
+export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}' 'sha256-${THEME_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 
 const MAX_ITEMS = 51;
 const MAX_MESSAGE_CHARS = 32_768;
@@ -267,14 +275,12 @@ const MAX_DOCUMENT_CHARS = 262_144;
 
 const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true });
 markdown.validateLink = (value) => Boolean(publicSessionLinkHref(value));
-// Images must not contact third parties or load authenticated session media.
 markdown.renderer.rules.image = () =>
   '<span class="omitted">' + copyMarkup("imageOmitted") + "</span>";
 markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
   tokens[index]?.attrSet("rel", "noreferrer noopener nofollow");
   return renderer.renderToken(tokens, index, options);
 };
-// The wrapper hosts the copy control so it stays pinned while a wide block scrolls.
 for (const rule of ["fence", "code_block"] as const) {
   const render = markdown.renderer.rules[rule];
   if (render) {
@@ -282,13 +288,11 @@ for (const rule of ["fence", "code_block"] as const) {
   }
 }
 
-// The Control UI lobster mark; its gradient is declared once per document in `svg.defs`.
 const LOBSTER_MARK = `<svg class="mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><path class="shell" d="M60 10C30 10 15 35 15 55C15 75 30 95 45 100L45 110L55 110L55 100C55 100 60 102 65 100L65 110L75 110L75 100C90 95 105 75 105 55C105 35 90 10 60 10ZM20 45C5 40 0 50 5 60C10 70 20 65 25 55C28 48 25 45 20 45ZM100 45C115 40 120 50 115 60C110 70 100 65 95 55C92 48 95 45 100 45Z"/><path class="feeler" d="M45 15Q35 5 30 8M75 15Q85 5 90 8"/><circle class="eye" cx="45" cy="35" r="6"/><circle class="eye" cx="75" cy="35" r="6"/><circle class="pupil" cx="46" cy="34" r="2.5"/><circle class="pupil" cx="76" cy="34" r="2.5"/></svg>`;
 
 function railIcon(paths: string): string {
   return `<svg class="icon" viewBox="0 0 24 24" focusable="false">${paths}</svg>`;
 }
-// The shell's aria-hidden covers the sidebar wordmark's label.
 const SIDEBAR_WORDMARK = openClawWordmarkSvg
   .replace('class="wordmark" role="img" aria-label="OpenClaw"', 'class="list-brand"')
   .replaceAll("openclaw-wordmark-shell", "openclaw-sidebar-shell");
@@ -301,7 +305,6 @@ function ghostRows(widths: number[]): string {
     .join("");
 }
 
-// Access checks and conversations share the same frame; only the first row changes.
 function renderGhostFrame(heading?: string): string {
   const current = heading
     ? `<div class="list-row list-current"><span class="session-indicator" aria-hidden="true"></span><b data-public-title dir="auto">${heading}</b></div>`
@@ -311,49 +314,46 @@ function renderGhostFrame(heading?: string): string {
 
 const PUBLIC_SESSION_PITCH_HTML = `<section class="colophon" aria-labelledby="openclaw-pitch"><span class="made-mark" aria-hidden="true">${LOBSTER_MARK}</span><div class="made-text"><span>${copyMarkup("madeWith")}</span><h2 id="openclaw-pitch">${copyMarkup("pitchTitle")}</h2></div><div class="made-actions"><a class="button primary" href="https://docs.openclaw.ai/start/getting-started" rel="noreferrer noopener">${copyMarkup("getStarted")}</a><a class="reader-link" href="https://docs.openclaw.ai/start/why-openclaw" rel="noreferrer noopener">${copyMarkup("whyOpenClaw")}</a></div></section>`;
 
-// Self-contained styles use the public page's light/dark tokens and Gateway-hosted fonts.
-// The shared frame leaves the access-check content and unavailable anatomy intact.
 const PUBLIC_SESSION_STYLES = `:root{color-scheme:dark;--bg:#0e1015;--bg-muted:#1f2330;--bg-elevated:#191c24;--hover:#1f2330;--panel:#191c24;--text:#bcbcc0;--text-strong:#f4f4f5;--muted:#8b8b94;--border:#1e2028;--border-strong:#2e3040;--accent:#ff5c5c;--bubble:rgba(255,92,92,.1);--bubble-ink:var(--text);--primary:#d13c3c;--primary-hover:#c22e2e;--link:color-mix(in srgb,#ff7070 85%,#bcbcc0);--ok:#69bf8a;--shell-light:#ff6d5a;--shell-dark:#c2372b;--eye:#050810;--mascot-ground:radial-gradient(closest-side,rgb(0 0 0/.42),rgb(0 0 0/.16) 60%,transparent);--app-content:#0e1015;--app-active-ink:#f4f4f5;--entry-ink:#bcbcc0;--entry-muted:#8e8e97;--entry-wordmark:#f4f4f5;--tile:#1c1e23;--tile-edge:#23252a;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-family:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-synthesis:none;-webkit-font-smoothing:antialiased}
 @media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#faf9f7;--bg-muted:#efebe4;--bg-elevated:#fff;--hover:#efebe4;--panel:#f4f1ec;--text:#403c35;--text-strong:#211e1a;--muted:#6e6960;--border:#e8e4dc;--border-strong:#d6d0c5;--accent:#bd4531;--bubble:color-mix(in srgb,#bd4531 15%,#faf9f7);--bubble-ink:var(--text-strong);--primary:#bd4531;--primary-hover:#a83c29;--link:color-mix(in srgb,#a83c29 85%,#403c35);--ok:#2f9b5a;--shell-light:#ff4d4d;--shell-dark:#991b1b;--app-content:#f8f8f8;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);--app-active-ink:#202020;--entry-ink:#353535;--entry-muted:#5e5e5e;--entry-wordmark:#202020;--tile:#fbfbfb;--tile-edge:#eaeaea}}
+:root[data-theme-id]{--app-content:var(--bg-content,var(--bg));--app-active-ink:var(--text-strong);--entry-ink:var(--text);--entry-muted:var(--muted);--entry-wordmark:var(--text-strong);--tile:var(--bg-elevated);--tile-edge:var(--border)}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg)}a{color:var(--link);text-underline-offset:3px}a:hover{color:var(--text-strong)}a:focus-visible,.button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .defs{position:absolute;width:0;height:0;overflow:hidden}.mark .shell{fill:url(#openclaw-shell)}.mark .feeler{fill:none;stroke:var(--shell-light);stroke-width:3;stroke-linecap:round}.mark .eye{fill:var(--eye)}.mark .pupil{fill:#00e5cc}.shell-light{stop-color:var(--shell-light)}.shell-dark{stop-color:var(--shell-dark)}
 `;
 
-const PUBLIC_SESSION_ENTRY_STYLES = `.page{width:min(720px,calc(100% - 48px));margin:0 auto;padding:0 0 72px}.topbar{display:flex;align-items:center;justify-content:space-between;height:64px}.brand{display:inline-flex;align-items:center;color:var(--text-strong);text-decoration:none}.brand:hover{color:var(--text-strong)}.wordmark{display:block;width:auto;height:24px}.brand .wordmark-text{display:none}[data-entry-pending] .brand .wordmark:not(.wordmark-text){display:none}[data-entry-pending] .brand .wordmark-text{display:block}
+const PUBLIC_SESSION_ENTRY_STYLES = `.page{width:min(720px,calc(100% - 48px));margin:0 auto;padding:0 0 72px}.topbar{display:flex;align-items:center;justify-content:space-between;height:64px}.brand{display:inline-flex;align-items:center;color:var(--text-strong);text-decoration:none}.brand:hover{color:var(--text-strong)}.wordmark{display:block;width:auto;height:24px}.brand .wordmark-text{display:none}[data-public-unavailable] .brand .wordmark:not(.wordmark-text){display:none}[data-public-unavailable] .brand .wordmark-text{display:block}
 .button{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);color:var(--text-strong);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap;transition:background-color .12s ease-out,border-color .12s ease-out}.button:hover{background:var(--hover);border-color:var(--border-strong);color:var(--text-strong)}.button.primary{border-color:transparent;background:var(--primary);color:#fff}.button.primary:hover{background:var(--primary-hover);color:#fff}
 .article-head{padding:56px 0 32px;margin-bottom:40px;border-bottom:1px solid var(--border)}.article-head:last-child{border-bottom:0}
 h1{margin:0 0 16px;color:var(--text-strong);font-size:clamp(30px,5vw,40px);font-weight:650;line-height:1.12;letter-spacing:-.035em;overflow-wrap:anywhere;text-wrap:balance}.intro{max-width:600px;margin:0;color:var(--muted);font-size:14px;line-height:1.65}.intro strong{color:var(--text);font-weight:600}
-[data-public-unavailable] .page{display:flex;flex-direction:column;min-height:100svh;padding-bottom:0}[data-public-unavailable] .article-head{margin:auto 0;padding:0 0 calc(64px + 9vh)}[data-public-unavailable] .intro{font-size:16px}
 .entry-status{display:none}[data-entry-pending] .entry-result{display:none}[data-entry-pending] .entry-status{display:block}[data-entry-pending] .login{visibility:hidden}
-@media(max-width:640px){.page{width:calc(100% - 36px)}.topbar{height:56px}.wordmark{height:22px}[data-public-unavailable] .article-head{padding:0 0 calc(56px + 6vh)}[data-public-unavailable] .intro{font-size:15px}.article-head{padding-top:36px;margin-bottom:32px}}
+@media(max-width:640px){.page{width:calc(100% - 36px)}.topbar{height:56px}.wordmark{height:22px}.article-head{padding-top:36px;margin-bottom:32px}}
 `;
 
-const PUBLIC_SESSION_SHELL_STYLES = `[data-public-session]{--frame-radius:var(--openclaw-corner-radius-scale,1.25);--reader-radius:var(--openclaw-corner-radius-scale,1);--reader-ghost:color-mix(in srgb,var(--text) 7%,transparent);--reader-ghost-soft:color-mix(in srgb,var(--text) 2.5%,transparent)}.app-frame{display:none}.reader .app-frame,[data-entry-pending] .app-frame{position:fixed;inset-block:0;inset-inline-start:0;z-index:2;display:flex;width:336px;background:var(--bg);pointer-events:none}
+const PUBLIC_SESSION_SHELL_STYLES = `[data-public-session]{--frame-radius:var(--openclaw-corner-radius-scale,1.25);--reader-radius:var(--openclaw-corner-radius-scale,1);--reader-ghost:color-mix(in srgb,var(--text) 7%,transparent);--reader-ghost-soft:color-mix(in srgb,var(--text) 2.5%,transparent)}.app-frame{display:none}.reader .app-frame,[data-public-unavailable] .app-frame{position:fixed;inset-block:0;inset-inline-start:0;z-index:2;display:flex;width:336px;background:var(--bg);pointer-events:none}
 .app-rail{display:flex;flex:none;flex-direction:column;align-items:center;gap:22px;width:64px;padding:14px 0 16px;background:var(--reader-ghost-soft)}.rail-ghost{display:block;width:22px;height:22px;border-radius:calc(7px * var(--frame-radius));background:var(--reader-ghost)}.rail-ghost-large{width:30px;height:30px;border-radius:calc(10px * var(--frame-radius));margin-bottom:10px}.rail-ghost-avatar{width:28px;height:28px;border-radius:50%}.rail-spacer{flex:1}
 .app-list{flex:none;width:272px;min-width:0;padding:0 16px;background:var(--reader-ghost-soft)}.list-header{display:flex;align-items:center;height:52px;padding-inline-start:6px}.list-brand{display:block;width:auto;height:21px;color:var(--text-strong)}.list-rows{display:flex;flex-direction:column;height:calc(100% - 52px);padding-top:14px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 0,#000 34%,transparent 92%);mask-image:linear-gradient(#000 0,#000 34%,transparent 92%)}.ghost-bar{display:block;flex:none;border-radius:999px;background:var(--reader-ghost)}.ghost-dot{flex:none;width:18px;height:18px;border-radius:50%;background:var(--reader-ghost)}.list-rows>.ghost-bar{margin:18px 0 10px 8px}.list-rows>.ghost-bar:first-child{margin-top:0}.list-row{display:flex;flex:none;align-items:center;gap:10px;height:36px;padding:0 8px;border-radius:calc(10px * var(--frame-radius))}.list-current{background:color-mix(in srgb,var(--text) 6%,transparent)}.list-current b{flex:1;font-size:13.5px;font-weight:500}
-@media(max-width:1080px){.app-list{display:none}.reader .app-frame,[data-entry-pending] .app-frame{width:64px}}
-@media(max-width:760px){.reader .app-frame,[data-entry-pending] .app-frame{display:none}}
-[data-entry-pending]{min-height:100svh;background:var(--app-content)}@media(min-width:1081px){[data-entry-pending]{padding-inline-start:336px}}@media(min-width:761px) and (max-width:1080px){[data-entry-pending]{padding-inline-start:64px}}
-@media(max-width:900px){[data-entry-pending] .topbar{position:relative;height:56px}[data-entry-pending] .brand{position:absolute;top:16.6px;left:calc(50% - 50.4px)}[data-entry-pending] .wordmark{height:25.25px}}
-[data-entry-pending]{position:relative}[data-entry-pending] .page{position:relative;width:auto;min-height:100svh;margin:0;padding:0}[data-entry-pending] .article-head{margin:0;padding:0;border:0}
+@media(max-width:1080px){.app-list{display:none}.reader .app-frame,[data-public-unavailable] .app-frame{width:64px}}
+@media(max-width:760px){.reader .app-frame,[data-public-unavailable] .app-frame{display:none}}
+[data-public-unavailable]{min-height:100svh;background:var(--app-content)}@media(min-width:1081px){[data-public-unavailable]{padding-inline-start:336px}}@media(min-width:761px) and (max-width:1080px){[data-public-unavailable]{padding-inline-start:64px}}
+@media(max-width:1080px){[data-public-unavailable] .topbar{position:relative;height:56px}[data-public-unavailable] .brand{position:absolute;top:16.6px;left:calc(50% - 50.4px)}[data-public-unavailable] .wordmark{height:25.25px}}
+[data-public-unavailable]{position:relative}[data-public-unavailable] .page{position:relative;width:auto;min-height:100svh;margin:0;padding:0}[data-public-unavailable] .article-head{margin:0;padding:0;border:0}
 /* Every status page shares one anatomy: the mascot stands above a centred title, which holds a fixed height a little above centre. */
-[data-entry-pending] .entry-status{position:absolute;top:38%;left:50%;width:min(460px,calc(100% - 48px));transform:translateX(-50%);text-align:center}
-[data-entry-pending] .entry-status h1{position:relative;margin:0;color:var(--entry-wordmark);font-size:22px;font-weight:600;line-height:28px;letter-spacing:-.01em;text-wrap:balance}
-[data-entry-pending] .entry-status .intro{max-width:none;margin:6px 0 0;color:var(--entry-muted);font-size:14px;line-height:21px;text-wrap:pretty}
-.entry-actions{display:none;align-items:center;justify-content:center;gap:8px;min-height:32px;margin-top:20px}[data-entry-pending]:has(.login[style*="visible"]) .entry-actions{display:flex}
-[data-entry-pending] .button{height:32px;padding:0 14px;border:0;border-radius:12px;font:inherit;font-size:13px;font-weight:500}[data-entry-pending] .button span[aria-hidden]{display:none}
-[data-entry-pending] .login{background:color-mix(in srgb,var(--app-active-ink) 11%,var(--app-content));color:var(--app-active-ink)}[data-entry-pending] .login:hover{background:color-mix(in srgb,var(--app-active-ink) 15%,var(--app-content));color:var(--app-active-ink)}
-@media(min-width:901px){[data-entry-pending] .topbar{position:absolute;top:10px;inset-inline-end:16px;z-index:1;height:auto;padding:0}[data-entry-pending] .brand{display:none}}
-@media(max-width:900px){[data-entry-pending] .topbar{height:56px;padding:0 12px}[data-entry-pending] .login{margin-inline-start:auto}[data-entry-pending] .entry-status{top:36%;left:24px;right:24px;width:auto;transform:none}[data-entry-pending] .entry-status h1{font-size:20px;line-height:26px}}
-@media(max-width:900px),(pointer:coarse){[data-entry-pending] .button{height:36px;padding:0 16px;border-radius:13px;font-size:14px}}
+[data-public-unavailable] .entry-state{position:absolute;top:38%;left:50%;width:min(460px,calc(100% - 48px));transform:translateX(-50%);text-align:center}
+[data-public-unavailable] .entry-state h1{position:relative;margin:0;color:var(--entry-wordmark);font-size:22px;font-weight:600;line-height:28px;letter-spacing:-.01em;text-wrap:balance}
+[data-public-unavailable] .entry-state .intro{max-width:none;margin:6px 0 0;color:var(--entry-muted);font-size:14px;line-height:21px;text-wrap:pretty}
+.entry-actions{display:flex;align-items:center;justify-content:center;gap:8px;min-height:32px;margin-top:20px}[data-entry-pending] .entry-actions{display:none}[data-entry-pending]:has(.login[style*="visible"]) .entry-actions{display:flex}.entry-actions [data-public-reload]{display:none}[data-entry-pending] [data-public-reload]{display:inline-flex}
+[data-public-unavailable] .button{height:32px;padding:0 14px;border:0;border-radius:12px;font:inherit;font-size:13px;font-weight:500}[data-public-unavailable] .button span[aria-hidden]{display:none}
+[data-entry-pending]:has(.login[style*="visible"]) .login{background:color-mix(in srgb,var(--app-active-ink) 11%,var(--app-content));color:var(--app-active-ink)}[data-entry-pending]:has(.login[style*="visible"]) .login:hover{background:color-mix(in srgb,var(--app-active-ink) 15%,var(--app-content));color:var(--app-active-ink)}
+@media(min-width:1081px){[data-public-unavailable] .topbar{position:absolute;top:10px;inset-inline-end:16px;z-index:1;height:auto;padding:0}[data-public-unavailable] .brand{display:none}}
+@media(max-width:900px){[data-public-unavailable] .topbar{height:56px;padding:0 12px}[data-public-unavailable] .entry-state{top:36%;left:24px;right:24px;width:auto;transform:none}[data-public-unavailable] .entry-state h1{font-size:20px;line-height:26px}}
+@media(max-width:900px),(pointer:coarse){[data-public-unavailable] .button{height:36px;padding:0 16px;border-radius:13px;font-size:14px}}
 ${openClawMascotStyles({
-  // While access is checked the mascot is the busy indicator; once the check fails it looks down at Reload.
   busy: "[data-entry-pending] .mascot",
-  error: '[data-entry-pending]:has(.login[style*="visible"]) .mascot',
+  error:
+    '[data-public-unavailable]:is(:not([data-entry-pending]),:has(.login[style*="visible"])) .mascot',
   phone: "@media(max-width:900px)",
 })}`;
 
-// Message prose keeps macOS stem darkening; page chrome remains antialiased.
 const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mix(in srgb,var(--accent) 11%,var(--bg));--reader-soft:color-mix(in srgb,var(--text) 4%,transparent);font-family:"Space Grotesk",-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.6;letter-spacing:-.01em}
 .reader .brand{display:inline-flex;color:var(--text-strong)}.reader .wordmark{display:block;width:auto;height:21px}
 .reader .button{gap:0;display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 12px;border:0;border-radius:calc(10px * var(--reader-radius));background:var(--reader-ghost);color:var(--text-strong);font-size:13px;font-weight:500;text-decoration:none;white-space:nowrap;transition:background .1s ease-out}.reader .button:hover{background:color-mix(in srgb,var(--text) 11%,transparent)}.reader .button.primary{background:var(--accent);color:#fff}.reader .button.primary:hover{background:color-mix(in srgb,var(--accent) 90%,#000)}
@@ -367,11 +367,12 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 .reader-main{margin-inline-start:336px}.reader .page{width:min(720px,calc(100% - 40px));margin:0 auto;padding:28px 0 104px}.reader .article-head{display:none;margin-bottom:36px;padding:0;border:0}.reader .article-head h1{margin:0 0 8px;color:var(--text-strong);font-size:26px;font-weight:600;line-height:1.18;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}
 
 .session-indicator{flex:none;width:18px;height:18px;display:grid;place-items:center}.session-indicator::before{box-sizing:border-box;content:"";width:18px;height:18px;border-radius:50%;background:var(--reader-ghost)}.reader[data-public-refresh=true]:not([data-public-delayed]) .session-indicator::before{width:13px;height:13px;background:transparent;border:2px solid color-mix(in srgb,var(--accent) 22%,transparent);border-top-color:var(--accent);animation:reader-spin .9s linear infinite}@keyframes reader-spin{to{rotate:360deg}}@media(prefers-reduced-motion:reduce){.reader .session-indicator::before{animation:none!important}}
-.transcript{display:flex;flex-direction:column;gap:22px}.user{display:flex;justify-content:flex-end}.user .content{max-width:min(80%,560px);padding:10px 15px;border-radius:calc(20px * var(--reader-radius));background:var(--bubble);color:var(--text-strong);font-size:15px}.assistant{position:relative}.avatar{position:absolute;top:0;inset-inline-start:-42px;width:28px;height:28px}.avatar .mark{display:block;width:100%;height:100%}
+.transcript{display:flex;flex-direction:column;gap:22px}.transcript>video{display:block;width:100%;height:auto;max-height:45svh;object-fit:contain;background:#000;border-radius:calc(12px * var(--reader-radius))}.user{display:flex;justify-content:flex-end}.user .content{max-width:min(80%,560px);padding:10px 15px;border-radius:calc(20px * var(--reader-radius));background:var(--bubble);color:var(--text-strong);font-size:15px}.assistant{position:relative}.avatar{position:absolute;top:0;inset-inline-start:-42px;width:28px;height:28px}.avatar .mark{display:block;width:100%;height:100%}
 .content{min-width:0;font-size:15.5px;line-height:1.65;overflow-wrap:anywhere;color:var(--text);-webkit-font-smoothing:auto}.content>:first-child{margin-top:0}.content>:last-child{margin-bottom:0}.content p,.content ul,.content ol,.content .code,.content table,.content blockquote{margin:0 0 .8em}.content strong{color:var(--text-strong);font-weight:600}.content h1,.content h2,.content h3,.content h4{margin:1.4em 0 .5em;color:var(--text-strong);font-size:1.05em;line-height:1.4}.content ul,.content ol{padding-inline-start:1.3em}.content li{margin:.25em 0}.content li::marker{color:var(--muted)}.content blockquote{position:relative;padding:4px 12px;color:var(--muted)}.content blockquote::before{content:"";position:absolute;top:4px;bottom:4px;inset-inline-start:0;width:3px;border-radius:9999px;background:var(--border-strong)}.content hr{margin:1.5em 0;border:0;border-top:1px solid var(--border)}
-.content code{font-family:var(--mono);font-size:.86em}.content :not(pre)>code{padding:.12em .36em;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text-strong)}.code{position:relative;direction:ltr;text-align:left}.content pre{margin:0;overflow:auto;padding:12px 46px 12px 14px;border-radius:calc(14px * var(--reader-radius));background:var(--reader-soft);font-size:13px;line-height:1.65;scrollbar-width:none}.content pre code{font-size:1em}
-.copy{font:inherit;position:absolute;top:7px;right:7px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:calc(8px * var(--reader-radius));background:none;color:var(--muted);cursor:pointer;opacity:0;transition:opacity .12s ease-out}.copy svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.copy .done{display:none}.copy[data-copied] svg{display:none}.copy[data-copied] .done{display:block;color:var(--ok)}.copy:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}.code:hover .copy,.copy:focus-visible,.copy[data-copied]{opacity:1}@media(hover:none){.copy{opacity:1}}
-.content table{display:block;width:max-content;max-width:100%;overflow:auto;border-collapse:collapse;font-size:14px}.content th,.content td{padding:6px 18px 6px 0;text-align:start}.content th{color:var(--muted);font-weight:500;font-size:13px}.image{display:block;margin-top:10px}.image img{display:block;max-width:100%;height:auto;border-radius:calc(12px * var(--reader-radius))}.widget{display:block;width:100%;border:0;background:transparent;margin-top:12px;border-radius:8px}.attachment{display:inline-flex;align-items:center;max-width:100%;min-height:26px;margin:8px 6px 0 0;padding:0 10px;border-radius:calc(8px * var(--reader-radius));background:var(--reader-ghost);font-size:13px;overflow-wrap:anywhere}
+.content code{font-family:var(--mono);font-size:.86em}.content :not(pre)>code{padding:.12em .36em;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text-strong)}.code{display:flex;align-items:flex-start;direction:ltr;text-align:left;border-radius:calc(14px * var(--reader-radius));background:var(--reader-soft)}.content pre{flex:1;margin:0;overflow:auto;padding:12px 4px 12px 14px;font-size:13px;line-height:1.65;scrollbar-width:none}.content pre code{font-size:1em}
+.copy{font:inherit;flex:none;margin:7px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:calc(8px * var(--reader-radius));background:none;color:var(--muted);cursor:pointer;opacity:0;transition:opacity .12s ease-out}.copy svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.copy .done{display:none}.copy[data-copied] svg{display:none}.copy[data-copied] .done{display:block;color:var(--ok)}.copy:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}.code:hover .copy,.copy:focus-visible,.copy[data-copied]{opacity:1}@media(hover:none){.copy{opacity:1}}
+/* Let tables scroll before they split ordinary words; wrap oversized identifiers within their own cell. */
+.content table{display:block;width:max-content;max-width:100%;overflow:auto;overflow-wrap:break-word;border-collapse:collapse;font-size:14px}.content th,.content td{max-width:min(60vw,60ch);padding:6px 18px 6px 0;text-align:start}.content th{color:var(--muted);font-weight:500;font-size:13px}.image{display:block;margin-top:10px}.image img{display:block;max-width:100%;height:auto;border-radius:calc(12px * var(--reader-radius))}.widget{display:block;width:100%;border:0;background:transparent;margin-top:12px;border-radius:8px}.attachment{display:inline-flex;align-items:center;max-width:100%;min-height:26px;margin:8px 6px 0 0;padding:0 10px;border-radius:calc(8px * var(--reader-radius));background:var(--reader-ghost);font-size:13px;overflow-wrap:anywhere}
 .omitted,.reader-fine,.empty,.reader .notice{color:var(--muted);font-size:13px;line-height:1.55}.empty{margin:0;font-size:14px}.reader-fine{margin:0;max-width:560px;text-wrap:pretty}.reader-end{margin-top:44px}.reader .notice{margin:0 0 10px;max-width:560px;text-wrap:pretty}
 .tools{min-width:0;margin:-8px 0;overflow-wrap:anywhere}.tools summary{display:inline-flex;align-items:center;gap:4px;height:28px;margin-inline-start:-8px;padding:0 6px 0 8px;border-radius:calc(8px * var(--reader-radius));color:var(--muted);font-size:13px;font-weight:500;list-style:none;cursor:pointer;user-select:none}.tools summary::-webkit-details-marker{display:none}.tools summary:hover{background:var(--hover);color:var(--text)}.tool-chevron{display:inline-flex}.tool-chevron svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:rotate .12s ease-out}.tools[open] .tool-chevron svg{rotate:90deg}.tools ul{display:grid;gap:4px;margin:6px 0 2px;padding:0;list-style:none}.tools li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:10px;font-size:12.5px;line-height:20px}.tools li code{font-family:var(--mono);color:var(--text)}.tools li span{font-family:var(--mono);color:var(--muted);overflow-wrap:anywhere}.tools .omitted{margin:6px 0 0;max-width:560px;text-wrap:pretty}
 .pagination a{display:inline-flex;align-items:center;gap:6px;height:28px;margin:0 0 20px -8px;padding:0 10px 0 8px;border-radius:calc(8px * var(--reader-radius));color:var(--muted);font-size:13px;font-weight:500;text-decoration:none}.pagination a:hover{background:var(--hover);color:var(--text)}.pagination a>span[aria-hidden]{display:inline-flex}.pagination svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -382,16 +383,13 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 @media(max-width:1080px){.reader-topbar,.reader-main{margin-inline-start:64px}.reader-topbar .brand{display:inline-flex}.reader-title{display:none}.reader .article-head{display:block}.reader .article-head .reader-badge{margin-top:10px}.reader .page{padding-top:36px}}
 @media(max-width:860px){.assistant{display:grid;grid-template-columns:26px minmax(0,1fr);gap:0 10px}.avatar{position:static;width:26px;height:26px}.assistant>.content{grid-column:2}.tools{padding-inline-start:36px}}
 @media(max-width:760px){.reader-topbar,.reader-main{margin-inline-start:0}.reader-topbar{height:56px;padding:0 14px 0 16px;gap:10px}.reader-topbar .brand{display:inline-flex}.reader-topbar .reader-title,.reader-actions .reader-why{display:none}.reader-actions{margin-inline-start:auto;gap:4px}.reader-actions .login{background:none;border:0;box-shadow:none;padding:0 10px}.reader .article-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-bottom:18px}.reader .article-head h1{order:0;flex-basis:100%;margin:0 0 4px;font-size:22px;line-height:1.2;letter-spacing:-.01em}.reader .article-head .reader-badge{order:1;margin-top:0}.reader .article-head .reader-meta[data-live]{order:2}.reader .article-head .reader-meta:not([data-live]),.reader[data-public-delayed] .article-head .reader-meta{order:3;flex-basis:100%}.reader .article-head:has(.reader-meta:not([data-live])),.reader[data-public-delayed] .article-head{margin-bottom:22px}.colophon{grid-template-columns:34px minmax(0,1fr)}.made-actions{grid-column:1 / -1}}
-@media(max-width:760px){[data-entry-pending] .topbar{padding:0 14px 0 16px}[data-entry-pending] .brand{position:static}[data-entry-pending] .brand .wordmark:not(.wordmark-text){display:block;height:21px}[data-entry-pending] .brand .wordmark-text{display:none}}
+@media(max-width:760px){[data-public-unavailable] .topbar{padding:0 14px 0 16px}[data-public-unavailable] .brand{position:static}[data-public-unavailable] .brand .wordmark:not(.wordmark-text){display:block;height:21px}[data-public-unavailable] .brand .wordmark-text{display:none}}
 @media(max-width:560px){.reader .page{width:calc(100% - 32px);padding-top:20px}.user .content{max-width:88%}}
 
 `;
 
-export function publicSessionTitle(title: string): string {
-  return (
-    truncateUtf16Safe(stripInternalMetadataForDisplay(title), 200).trim() ||
-    PUBLIC_SESSION_COPY.sharedConversation
-  );
+function publicItemFingerprint(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 24);
 }
 
 export function renderPublicSessionDocument(params: {
@@ -403,25 +401,32 @@ export function renderPublicSessionDocument(params: {
   latestUrl: string;
   canonicalUrl?: string;
   cardUrl: string;
+  player?: {
+    playerUrl: string;
+    videoUrl: string;
+    posterUrl: string;
+    width: number;
+    height: number;
+    site?: string;
+    title?: string;
+  };
   olderUrl?: string;
   isLatest?: boolean;
   entryUrl?: string;
   clientAuthBasePath?: string;
-  /** Control UI mount that serves the public `fonts/` root assets. */
   assetBasePath: string;
   unavailable?: boolean;
 }): string {
   const isLatest = params.isLatest !== false && !params.unavailable;
   const entryPending = params.unavailable && Boolean(params.entryUrl);
   const entryLink = params.entryUrl
-    ? `<a class="button login" id="session-login"${params.clientAuthBasePath !== undefined ? ` data-gateway-path="${escapeHtml(params.clientAuthBasePath)}"` : ""} href="${escapeHtml(params.entryUrl)}">${copyMarkup("logIn")} <span aria-hidden="true">→</span></a>`
+    ? `<a class="button login${params.unavailable ? " primary" : ""}" id="session-login"${params.clientAuthBasePath !== undefined ? ` data-gateway-path="${escapeHtml(params.clientAuthBasePath)}"` : ""} href="${escapeHtml(params.entryUrl)}">${copyMarkup("logIn")} <span aria-hidden="true">→</span></a>`
     : "";
-  const title = escapeHtml(publicSessionTitle(params.title));
+  const title = escapeHtml(publicSessionTitle(params.player?.title ?? params.title));
   const projected = projectPublicSessionItems(params.messages);
   let truncated = params.truncated || projected.length > MAX_ITEMS;
   let remaining = MAX_DOCUMENT_CHARS;
   const entries: { role: "user" | "assistant" | "tools"; html: string; key?: string }[] = [];
-  // Budget newest visible items first, then restore conversational order.
   for (const item of projected.slice(-MAX_ITEMS).toReversed()) {
     if (remaining <= 0) {
       truncated = true;
@@ -490,11 +495,7 @@ export function renderPublicSessionDocument(params: {
     });
   }
   const rows = entries.toReversed().map((entry, index, ordered) => {
-    // Stable across latest-page rollover; expose an opaque digest, not source metadata.
-    const key = createHash("sha256")
-      .update(entry.key ?? `${entry.role}:${entry.html}`)
-      .digest("hex")
-      .slice(0, 24);
+    const key = publicItemFingerprint(entry.key ?? `${entry.role}:${entry.html}`);
     const continued = ordered[index - 1]?.role === entry.role;
     const html =
       entry.role === "tools"
@@ -503,7 +504,7 @@ export function renderPublicSessionDocument(params: {
             `<details class="tools" data-public-item="${key}"`,
           )
         : `<article class="message ${entry.role}${continued ? " continued" : ""}" data-public-item="${key}" ${copyLabel(entry.role === "user" ? "userMessage" : "assistantMessage")}><h2 class="speaker">${entry.role === "user" ? copyMarkup("user") : "OpenClaw"}</h2>${entry.role === "assistant" && !continued ? `<span class="avatar" aria-hidden="true">${LOBSTER_MARK}</span>` : ""}<div class="content" dir="auto">${entry.html}</div></article>`;
-    const revision = createHash("sha256").update(html).digest("hex").slice(0, 24);
+    const revision = publicItemFingerprint(html);
     return html.replace(
       `data-public-item="${key}"`,
       `data-public-item="${key}" data-public-revision="${revision}"`,
@@ -512,6 +513,22 @@ export function renderPublicSessionDocument(params: {
   const description = params.unavailable
     ? "Log in to open conversations you have access to."
     : "A public, read-only OpenClaw conversation. No login required.";
+  const player = params.player;
+  const cardUrl = escapeHtml(player?.posterUrl ?? params.cardUrl);
+  // A new publication may reuse the same clip. Its pinned asset path includes both the grant and the media revision.
+  const previewPath = player ? publicSessionPreviewPath(player.videoUrl) : "";
+  const preview = player
+    ? `<video controls playsinline muted preload="none" data-public-preview data-public-item="preview" data-public-revision="${publicItemFingerprint(previewPath)}" aria-labelledby="public-session-heading" width="${player.width}" height="${player.height}" poster="${publicSessionPreviewPath(player.posterUrl)}" src="${previewPath}"></video>`
+    : "";
+  const videoMetadata = player
+    ? `<meta property="og:video" content="${escapeHtml(player.videoUrl)}">
+<meta property="og:video:secure_url" content="${escapeHtml(player.videoUrl)}"><meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="${player.width}"><meta property="og:video:height" content="${player.height}">
+<meta name="twitter:player" content="${escapeHtml(player.playerUrl)}">
+<meta name="twitter:player:width" content="${player.width}"><meta name="twitter:player:height" content="${player.height}">
+<meta name="twitter:player:stream" content="${escapeHtml(player.videoUrl)}"><meta name="twitter:player:stream:content_type" content="video/mp4">
+${player.site ? `<meta name="twitter:site" content="${escapeHtml(player.site)}">` : ""}`
+    : "";
   const canonicalMetadata = params.canonicalUrl
     ? `<link rel="canonical" href="${escapeHtml(params.canonicalUrl)}">
 <meta property="og:url" content="${escapeHtml(params.canonicalUrl)}">`
@@ -528,15 +545,17 @@ export function renderPublicSessionDocument(params: {
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex, nofollow">
+${params.entryUrl ? `<script data-cfasync="false" data-base="${escapeHtml(params.assetBasePath)}">${CONTROL_UI_THEME_BOOT}</script>` : ""}
 ${isLatest ? '<noscript><meta http-equiv="refresh" content="15"></noscript>' : ""}
 <title>${entryPending ? "OpenClaw" : `${title} · OpenClaw`}</title>${canonicalMetadata}
 <meta property="og:type" content="website"><meta property="og:site_name" content="OpenClaw">
 <meta property="og:title" content="${title}"><meta property="og:description" content="${description}">
-<meta property="og:image" content="${escapeHtml(params.cardUrl)}">
-<meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image" content="${cardUrl}">
+<meta property="og:image:type" content="image/png"><meta property="og:image:width" content="${player?.width ?? 1200}"><meta property="og:image:height" content="${player?.height ?? 630}">
 <meta property="og:image:alt" content="${title} · OpenClaw public session">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="${escapeHtml(params.cardUrl)}"><meta name="twitter:image:alt" content="${title} · OpenClaw public session">
+<meta name="twitter:card" content="${player ? "player" : "summary_large_image"}"><meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">${videoMetadata}
+<meta name="twitter:image" content="${cardUrl}"><meta name="twitter:image:alt" content="${title} · OpenClaw public session">
 <link rel="stylesheet" href="${escapeHtml(params.assetBasePath)}/fonts/instrument-sans.css">
 ${params.unavailable ? "" : `<link rel="stylesheet" href="${escapeHtml(params.assetBasePath)}/fonts/space-grotesk.css"><link rel="stylesheet" href="${escapeHtml(params.assetBasePath)}/fonts/jetbrains-mono.css">`}
 <style>
@@ -544,19 +563,22 @@ ${PUBLIC_SESSION_STYLES}
 ${PUBLIC_SESSION_ENTRY_STYLES}
 ${PUBLIC_SESSION_SHELL_STYLES}
 ${PUBLIC_SESSION_READER_STYLES}
-</style>${entryPending ? "<noscript><style>[data-entry-pending] .entry-result{display:block}[data-entry-pending] .entry-status{display:none}[data-entry-pending] .login{visibility:visible}[data-entry-pending] .app-frame{display:none}</style></noscript>" : ""}</head><body><main data-public-session${params.unavailable ? "" : ' class="reader"'}${params.unavailable ? " data-public-unavailable" : ""}${entryPending ? " data-entry-pending" : ""} data-public-refresh="${isLatest ? "true" : "false"}">
+</style>${entryPending ? "<noscript><style>[data-entry-pending] .entry-result{display:block}[data-entry-pending] .entry-status{display:none}[data-entry-pending] .login{visibility:visible}[data-entry-pending] .entry-actions{display:flex}[data-entry-pending] [data-public-reload]{display:none}[data-entry-pending] .mascot{--mascot-gy:2.8px}[data-entry-pending] .mascot *{animation:none}</style></noscript>" : ""}</head><body><main data-public-session${params.unavailable ? "" : ' class="reader"'}${params.unavailable ? " data-public-unavailable" : ""}${entryPending ? " data-entry-pending" : ""} data-public-refresh="${isLatest ? "true" : "false"}">
 <svg class="defs" aria-hidden="true" focusable="false"><linearGradient id="openclaw-shell" x1="0" y1="0" x2="1" y2="1"><stop offset="0" class="shell-light"/><stop offset="1" class="shell-dark"/></linearGradient></svg>
 ${
   params.unavailable
-    ? `${entryPending ? renderGhostFrame() : ""}<div class="page">
-<header class="topbar"><a class="brand" href="https://openclaw.ai" rel="noreferrer noopener">${openClawWordmarkSvg}${entryPending ? openClawWordmarkTextSvg : ""}</a>${entryLink}</header>
-<header class="article-head">${entryPending ? '<div class="entry-status" role="status">' + renderOpenClawMascot("openclaw-mascot-shell") + "<h1>" + copyMarkup("loadingConversation") + '</h1><p class="intro">' + copyMarkup("checkingAccess") + '</p><div class="entry-actions"><button class="button primary" type="button" data-public-reload>' + copyMarkup("reload") + '</button></div></div><div class="entry-result">' : ""}<h1 dir="auto">${copyMarkup("unavailableTitle")}</h1><p class="intro">${copyMarkup("unavailable")}</p>${entryPending ? "</div>" : ""}</header>
+    ? `${renderGhostFrame()}<div class="page">
+<header class="topbar"><a class="brand" href="https://openclaw.ai" rel="noreferrer noopener">${openClawWordmarkSvg}${openClawWordmarkTextSvg}</a></header>
+<header class="article-head"><div class="entry-state" role="status">${renderOpenClawMascot("openclaw-mascot-shell")}
+${entryPending ? `<div class="entry-status"><h1>${copyMarkup("loadingConversation")}</h1><p class="intro">${copyMarkup("checkingAccess")}</p></div>` : ""}
+<div class="entry-result"><h1 dir="auto">${copyMarkup("unavailableTitle")}</h1><p class="intro">${copyMarkup("unavailable")}</p></div>
+<div class="entry-actions">${entryPending ? `<button class="button primary" type="button" data-public-reload>${copyMarkup("reload")}</button>` : ""}${entryLink}</div></div></header>
 ${truncated ? '<aside class="notice">' + copyMarkup("omittedHistory") + "</aside>" : ""}${navigation}${navigation}</div>`
     : `${renderGhostFrame(heading)}
 <header class="reader-topbar"><a class="brand" href="https://openclaw.ai" rel="noreferrer noopener">${openClawWordmarkSvg}</a><div class="reader-title"><b data-public-title dir="auto">${heading}</b>${badge}${state}</div><div class="reader-actions"><a class="reader-link reader-why" href="https://docs.openclaw.ai/start/why-openclaw" rel="noreferrer noopener">${copyMarkup("whyOpenClaw")}</a>${entryLink}<a class="button primary" href="https://docs.openclaw.ai/start/getting-started" rel="noreferrer noopener">${copyMarkup("getStarted")}</a></div></header>
-<div class="reader-main"><div class="page"><header class="article-head"><h1 dir="auto">${heading}</h1>${state}${badge}</header>
+<div class="reader-main"><div class="page"><header class="article-head"><h1 id="public-session-heading" dir="auto">${heading}</h1>${state}${badge}</header>
 ${truncated ? '<aside class="notice">' + copyMarkup("omittedHistory") + "</aside>" : ""}${navigation}
-<section class="transcript" ${copyLabel("conversation")}>${rows.length ? rows.join("\n") : `<p class="empty">${copyMarkup(isLatest ? "emptyLive" : "emptyPage")}</p>`}</section>
+<section class="transcript" ${copyLabel("conversation")}>${preview}${rows.length ? rows.join("\n") : `<p class="empty">${copyMarkup(isLatest ? "emptyLive" : "emptyPage")}</p>`}</section>
 <p class="reader-fine reader-end">${copyMarkup(isLatest ? "liveDescription" : "pageDescription")} ${copyMarkup("revocationNotice")}</p>${PUBLIC_SESSION_PITCH_HTML}</div></div>`
 }
 </main>${params.unavailable ? "" : `<button class="reader-jump" type="button" data-public-latest ${copyLabel(isLatest ? "goToLatest" : "goToEnd")} hidden>${railIcon('<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>')}</button>`}<script>${PUBLIC_SESSION_ENTRY_SCRIPT}</script></body></html>`;

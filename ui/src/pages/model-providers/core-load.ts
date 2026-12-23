@@ -17,11 +17,12 @@ export type ModelProviderRefreshReason = "publication" | "replacement" | "forced
 
 export type ModelProviderCatalogReceipt = { promise: Promise<string | null> };
 
-// One credential save publishes several catalog changes within a few hundred
-// milliseconds; a bounded window turns that burst into one reload.
 const PUBLICATION_SETTLE_MS = 150;
 
 type ModelProviderRefreshTarget = { providerId?: string; data: ModelProvidersData };
+export type ModelProviderAuthReconciler = (
+  status: ModelProvidersData["authStatus"],
+) => ModelProvidersData["authStatus"];
 
 function mergeConnectedProviderData(
   refreshed: ModelProvidersData,
@@ -88,7 +89,6 @@ export class ModelProviderCoreLoader {
     const retired = this.catalogRequest;
     this.catalogRequest = null;
     this.catalogError = null;
-    // Release the retired presentation even if its transport ignores abort.
     this.catalogCompletion?.resolve(null);
     this.catalogCompletion = null;
     this.catalogReceipt = null;
@@ -125,7 +125,6 @@ export class ModelProviderCoreLoader {
     if (!client || !agentId) {
       return;
     }
-    // The catalog can change after preload completes but before this page subscribes.
     const scope = { agentId };
     const stale =
       peekModelCatalog(client, scope, { allowStale: true }) !== undefined &&
@@ -186,20 +185,18 @@ export class ModelProviderCoreLoader {
     agentId: string,
     reason: ModelProviderRefreshReason,
     target?: ModelProviderRefreshTarget,
+    reconcileAuth?: ModelProviderAuthReconciler,
   ): Promise<void> {
     if (reason !== "publication") {
-      // An explicit reload reads everything a pending publication would.
       this.cancelScheduledPublication();
-      return this.load(client, agentId, reason, target);
+      return this.load(client, agentId, reason, target, reconcileAuth);
     }
     if (this.active || this.catalogLoading) {
-      // The active read's catch-up already re-reads after this notification.
       this.publicationPending = true;
       return Promise.resolve();
     }
     const run = () => this.load(client, agentId, reason, target);
     if (this.scheduledPublication) {
-      // The latest notification's scope wins; all callers share one reload.
       this.scheduledPublication.run = run;
       return this.scheduledPublication.done.promise;
     }
@@ -227,6 +224,7 @@ export class ModelProviderCoreLoader {
     agentId: string,
     reason: ModelProviderRefreshReason,
     target?: ModelProviderRefreshTarget,
+    reconcileAuth?: ModelProviderAuthReconciler,
   ): Promise<void> {
     if (reason === "publication" && (this.active || this.catalogLoading)) {
       this.publicationPending = true;
@@ -251,7 +249,6 @@ export class ModelProviderCoreLoader {
         signal: request.signal,
       });
       if (reason === "publication") {
-        // Keep known rows and their actionable warning until background reconciliation settles.
         const refreshed = {
           ...EMPTY_MODEL_PROVIDERS_DATA,
           ...(await read.auth),
@@ -268,10 +265,7 @@ export class ModelProviderCoreLoader {
       }
       const refreshed = { ...EMPTY_MODEL_PROVIDERS_DATA, ...(await read.auth) };
       if (this.request === request) {
-        // A page refresh takes over any picker retry started while auth waited.
         this.resetCatalog();
-        // Publish auth with catalog progress already owned, so unknown models
-        // cannot briefly appear as an empty, completed discovery.
         const catalog = this.adoptCatalog(
           () => read.catalog,
           client,
@@ -281,11 +275,13 @@ export class ModelProviderCoreLoader {
         );
         const data = target ? mergeConnectedProviderData(refreshed, target) : refreshed;
         this.retryProvider = target && data.error ? target.providerId : undefined;
-        this.options.onComplete({ client, data });
+        this.options.onComplete({
+          client,
+          data: reconcileAuth ? { ...data, authStatus: reconcileAuth(data.authStatus) } : data,
+        });
         await catalog;
       }
     } catch {
-      // Each source reports its own error; a retired request has no result to publish.
     } finally {
       if (this.request === request) {
         this.request = null;
@@ -298,7 +294,6 @@ export class ModelProviderCoreLoader {
 
   private refreshPendingPublication(client: GatewayBrowserClient, agentId: string): void {
     if (this.publicationPending && !this.active && !this.catalogLoading) {
-      // A completed read may have republished facts captured before the notification.
       invalidateModelCatalogCache(client, { agentId });
       void this.refresh(client, agentId, "publication");
     }

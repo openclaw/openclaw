@@ -8,25 +8,14 @@ read_when:
   - You need the complete synchronous-to-async SDK method mapping
 ---
 
-Migrate synchronous SQLite SDK calls to the awaited or prepared replacements
-below. **The final compatibility day is December 31, 2026 (`2026-12-31`).**
-Removal ships in the **first January 2027 stable release**, without a Plugin SDK
-major version. This deprecation release retains the listed contracts; it does
-not remove them. See the [removal timeline](/plugins/sdk-migration/removal-timeline)
-for the release and shipped-surface gates.
+This page maps every synchronous SQLite SDK method to its async replacement. **The final compatibility day is December 31, 2026 (`2026-12-31`).** Removal ships in the **first January 2027 stable release**, without a Plugin SDK major version. For behavior and examples, follow the links in each section to [How to migrate](/plugins/sdk-migration/how-to-migrate).
 
-Start with the families your plugin uses. For direct `Async` replacements, keep
-the arguments and await the result. Factories that return adapters or prepared
-readers may remain synchronous: await the operations on the returned object as
-described below. A Promise-returning wrapper around a native database callback
-still runs that callback on the caller's thread; migrate the callback contract,
-not just its call site.
-
-These changes preserve stored data, schemas, retention, and update behavior.
-Await a write before reading its result or publishing an external effect. Never
-retry a failed awaited operation through a deprecated synchronous path. Bundled
-plugins target the current host and do not need older-host fallbacks. External
-plugins should declare the host version that supplies the capabilities they use.
+- For direct `Async` replacements, keep the arguments and await the result.
+- Factories that return adapters or prepared readers can stay synchronous; await the operations on the returned object.
+- Do not wrap a synchronous database callback in a Promise. It still blocks. Move to the new callback contract.
+- Await a write before you read its result or publish an external effect. Never retry a failed awaited operation through a deprecated synchronous path.
+- Declare the host version that supplies the APIs you use.
+- Stored data, schemas, and retention do not change.
 
 ## Session reads and inbound envelopes
 
@@ -64,28 +53,11 @@ const entry = await api.runtime.agent.session.getSessionEntryAsync(target);
 | `resolveInboundRouteEnvelopeBuilderWithRuntime` | Runtime `routing.resolveAgentRoute(...)`, then `await createChannelInboundEnvelopeBuilderAsync({ cfg, route })` |
 | `dispatchInboundDirectDmWithRuntime`            | `await dispatchInboundDirectDm(...)`                                                                            |
 
-The historical transcript-key resolver includes retained `session_windows`
-after a session resets. `getSessionEntryByIdAsync(...).sessionKey` is not a
-replacement for historical lookup. See the [exact historical lookup
-contract](/plugins/sdk-migration/async-transcript-and-tts#historical-transcript-keys).
+- The historical transcript-key resolver includes retained `session_windows` after a reset. `getSessionEntryByIdAsync(...).sessionKey` does not replace it. See [historical transcript keys](/plugins/sdk-migration/async-transcript-and-tts#historical-transcript-keys).
+- Prepare the envelope builder once per inbound message. It returns a synchronous formatter that yields the body string (the old builder returned `{ storePath, body }`). For a store path, use `runtime.channel.session.resolveStorePath`. For custom formatting, await `readSessionUpdatedAtAsync` once and pass the timestamp in.
+- `listSessionEntriesAsync` is a read-only metadata projection; see [session metadata listings](/plugins/sdk-migration/how-to-migrate#await-session-metadata-listings).
 
-Prepare the envelope builder once per inbound message. It returns a synchronous
-formatter yielding the body string; the older generic builder returned
-`{ storePath, body }`. If the caller still needs a store path, resolve it from
-the same configured store and route through `runtime.channel.session.resolveStorePath`.
-For custom formatting, await `readSessionUpdatedAtAsync` once and pass that
-timestamp into the formatter instead of retaining a database-reading callback.
-
-`listSessionEntriesAsync` returns a read-only metadata projection, not detached
-snapshots such as saved skill prompts. It does not take the synchronous listing's
-`readOnly`, snapshot-hydration, or source-capture options. Use
-`getSessionEntryAsync` for a full public entry. Keep authorization for transcript
-or metadata disclosure at the existing effect boundary. Memory statistics and
-archive readers remain on their existing documented or local subpaths; this
-migration does not make private host facades public.
-
-For entry writes, replace opaque callbacks with owner preparation or an
-already-prepared patch:
+For entry writes, replace callbacks with one of these:
 
 | Before                                       | After                                                                                                             |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -96,23 +68,11 @@ already-prepared patch:
 | `deleteSessionUpstreamLink`                  | `await deleteSessionUpstreamLinkAsync(...)`                                                                       |
 | Initialization owner's `prepare().link(...)` | Await `prepare()`, then `await prepared.linkAsync(...)`                                                           |
 
-```ts
-// Before: a callback depends on the stored entry.
-await patchSessionEntry({ ...target, update: choosePatch });
-// After: preparation happens outside the transaction; the owner detects conflicts.
-await prepareSessionEntryPatch({ ...target, prepare: choosePatch });
-```
-
-See [entry patch conflicts and authority](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes)
-when translating transaction-local callback behavior.
+See [entry patch conflicts and authority](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
 
 ## Auth profiles and provider readiness
 
-Use the public `provider-auth` surface for profile stores and writes. Bundled
-plugins also use the private `provider-auth-runtime` surface for profile metadata
-and `agent-sessions` for `AuthStorage` and `ModelRegistry`.
-Existing `agent-runtime` and runtime `modelAuth` aliases follow the same mapping;
-prefer the focused public subpath when one exists.
+Use the public `provider-auth` surface for profile stores and writes. Bundled plugins also use the private `provider-auth-runtime` (profile metadata) and `agent-sessions` (`AuthStorage`, `ModelRegistry`). The `agent-runtime` and runtime `modelAuth` aliases follow the same mapping.
 
 ```ts
 // Before
@@ -161,18 +121,7 @@ await auth.setAsync(providerId, credential);
 | Runtime `webSearch.listProviders`                        | `await webSearch.listProvidersAsync(...)`                                                                                      |
 | `api.runtime.agent.resolveCliBackendDispatchEligibility` | `await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync(...)`                                                       |
 
-Harnesses should consume the host-prepared `params.authStorage`. `AuthStorage`
-`get`, `list`, and `has` remain synchronous reads of its prepared view; `login`
-and `getApiKey` already return promises. Do not replace a newer whole auth store
-with a previously loaded snapshot: use `updateAuthProfileStoreWithLock` for
-owner-backed mutation.
-
-Physical database-path displays are retired after 2026-12-31. External plugins
-should display provider/profile identifiers; there is no public async API for
-the selected database path. The private bundled-plugin helper
-`AuthStorage.resolvePathForDisplayAsync` preserves agent-local-versus-shared
-database selection, including locators for profiles that do not exist yet.
-Metadata helpers return profile/account identities and are not path substitutes.
+Harnesses should consume the host-prepared `params.authStorage`. Details: [auth-profile operations](/plugins/sdk-migration/how-to-migrate#await-auth-profile-and-provider-availability-operations).
 
 Provider readiness hooks add an awaited callback:
 
@@ -198,13 +147,7 @@ isConfigured: (context) => isProviderApiKeyConfigured(context),
 isConfiguredAsync: async (context) => await isProviderApiKeyConfiguredAsync(context),
 ```
 
-Use the hook's existing context and provider-specific inputs. The host awaits
-readiness and prefers the async hook; a failed async hook is not retried through
-the legacy one. A readiness result does not authorize later credential use.
-Keep the synchronous hooks required by the provider type through 2026-12-31.
-Bundled providers also retain synchronous hooks to support callers of the public
-synchronous SDK APIs until that date; ordinary runtime callers use async hooks.
-See [auth and availability details](/plugins/sdk-migration/how-to-migrate#await-auth-profile-and-provider-availability-operations).
+The host prefers the async hook and does not fall back to the synchronous one when it fails. Keep the synchronous hooks the provider type requires through 2026-12-31.
 
 ## Approval routing and command authorization
 
@@ -247,10 +190,7 @@ const adapter = createChannelApprovalNativeRuntimeAdapterAsync(options);
 | `doesApprovalRequestMatchChannelAccount`                               | `await doesApprovalRequestMatchChannelAccountAsync(...)`                    |
 | `doesApprovalRequestSelectChannelAccount`                              | `await doesApprovalRequestSelectChannelAccountAsync(...)`                   |
 
-If one operation needs several routing decisions, prepare
-`resolveApprovalRequestSessionDeliveryAsync` once and pass its `sessionDelivery`
-to the helpers. Keep current approval, command execution, and delivery authority
-at their effect boundaries. See [approval routing and import paths](/plugins/sdk-migration/how-to-migrate#await-session-backed-approval-routing).
+For several routing decisions, prepare `resolveApprovalRequestSessionDeliveryAsync` once. See [approval routing](/plugins/sdk-migration/how-to-migrate#await-session-backed-approval-routing).
 
 ## Conversation and native session bindings
 
@@ -291,9 +231,7 @@ const binding = await manager.getByConversationIdAsync(conversationId);
 | `setMatrixThreadBindingIdleTimeoutBySessionKey`                                                                        | `await setMatrixThreadBindingIdleTimeoutBySessionKeyAsync(...)`                     |
 | `setMatrixThreadBindingMaxAgeBySessionKey`                                                                             | `await setMatrixThreadBindingMaxAgeBySessionKeyAsync(...)`                          |
 
-Channel-specific setter names remain on their existing local channel surfaces.
-They do not create new cross-plugin imports. Custom adapters own their storage
-and must implement the V2 asynchronous and current-owner contracts.
+Custom adapters own their storage and must implement the V2 async contracts.
 
 Native harnesses must migrate ownership, not just rename a getter:
 
@@ -311,19 +249,11 @@ Native harnesses must migrate ownership, not just rename a getter:
 | `resolveNativeSessionBindingWithAuthority`    | Await `resolvePreparedNativeSessionBinding` and release its capture              |
 | `AgentHarness.resolveSessionRuntimeOwnership` | `resolveSessionRuntimeOwnershipAsync`                                            |
 
-For new harness code, follow [native session lineage](/plugins/sdk-migration#native-session-lineage):
-await `resolvePreparedNativeSessionBinding` or
-`retainNativeSessionGenerationAuthority`, consume the owned capture, and call
-`release()` in `finally`. Keep the owner alive through effects and terminal
-cleanup. A cold or invalidated cached binding cannot substitute for current
-owner authority.
+Call `release()` on each capture in `finally`, after effects and terminal cleanup. See [native session lineage](/plugins/sdk-migration#native-session-lineage).
 
 ## Keyed state
 
-Use `api.runtime.state.openKeyedStoreV2`, or the lazy
-`createPluginStateKeyedStoreV2` factory from `plugin-state-store-runtime` when
-providing an explicit plugin owner. These factories return immediately; their
-methods perform the worker operations.
+Use `api.runtime.state.openKeyedStoreV2`, or the lazy `createPluginStateKeyedStoreV2` from `plugin-state-store-runtime` for an explicit plugin owner. The factories return immediately; await their methods.
 
 ```ts
 // Before
@@ -346,46 +276,11 @@ const stored = await store.lookup("item");
 | Sync `update`, `deleteIf`                                                         | V2 `observe` plus `compareAndApply`, or an owner-defined worker `createOperation`         |
 | V1 `openKeyedStore` / `createPluginStateKeyedStore` receiver `update`, `deleteIf` | Open V2 and replace the callback with `observe` / `compareAndApply`, or `createOperation` |
 
-V1 callback methods already return promises, but their opaque JavaScript
-callbacks still execute in a native host transaction. Do not replace an atomic
-update with an unconditional lookup and write:
-
-```ts
-// Before
-await legacyStore.update("counter", (value) => (value ?? 0) + 1);
-// After
-const observed = await store.observe("counter");
-const result = await store.compareAndApply("counter", observed.comparison, {
-  operation: "update",
-  action: "set",
-  value: (observed.value ?? 0) + 1,
-});
-if (result.status === "conflict") {
-  // Recompute from a new observation or report the conflict to the caller.
-}
-```
-
-For `deleteIf`, evaluate the predicate from an observation, then conditionally
-apply `{ operation: "delete", action: "delete" }` with that observation's
-comparison. A conflict means no requested mutation committed. Do not replay an
-unknown write or a callback with external side effects. See [keyed-state
-migration](/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings)
-for multi-key conditions and worker operations. Ordinary V1 data-only methods
-are not the callback removal target.
+V1 callbacks still run inside a host transaction. Do not replace an atomic update with an unconditional lookup and write. For `deleteIf`, evaluate the predicate from an observation, then apply `{ operation: "delete", action: "delete" }` with that observation's comparison. A conflict means nothing was written. V1 methods without callbacks are not deprecated. See the [`compareAndApply` example](/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings).
 
 ## SessionManager, extension persistence, and replay
 
-Use `agent-sessions` for manager APIs. Every persistence method below must settle
-before reading the resulting view or publishing a dependent effect.
-
-```ts
-// Before
-const manager = SessionManager.open(target);
-const id = manager.appendCustomEntry("checkpoint", { stage: "ready" });
-// After
-const manager = await SessionManager.openAsync(target);
-const id = await manager.appendCustomEntryAsync("checkpoint", { stage: "ready" });
-```
+Use `agent-sessions` for manager APIs.
 
 | Before                                                               | After                                                                                                            |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -423,13 +318,7 @@ const id = await manager.appendCustomEntryAsync("checkpoint", { stage: "ready" }
 | `SessionPendingInputReceipt.complete`                                | `await receipt.completeAsync(...)`                                                                               |
 | `UserTurnTranscriptRecorder.completeProcessing`                      | `await recorder.completeProcessingAsync(...)`                                                                    |
 
-Use `ExtensionActionsV2`, `ExtensionRuntimeV2`, and `bindCoreAsync` to supply
-awaited extension actions. The original action/runtime types and `bindCore`
-are not removed merely because they can host legacy actions. SQL-free prepared
-view getters, `inMemory()`, and `fromEntries()` remain synchronous. See
-[session persistence](/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence)
-and [provider replay](/plugins/sdk-migration/how-to-migrate#await-provider-replay-metadata)
-for completion semantics and types.
+Use `ExtensionActionsV2`, `ExtensionRuntimeV2`, and `bindCoreAsync` for awaited extension actions; the original types and `bindCore` stay. Prepared view getters, `inMemory()`, and `fromEntries()` stay synchronous. See [session persistence](/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence) and [provider replay](/plugins/sdk-migration/how-to-migrate#await-provider-replay-metadata).
 
 ## Transcript write callbacks, readers, and catalogs
 
@@ -450,30 +339,7 @@ for completion semantics and types.
 | `validateCodexSessionTranscriptContextVersion`                                                                                                            | Use `createCodexSessionContextReader` with a prepared current source                              |
 | `readCodexSessionContext`                                                                                                                                 | Await the reader returned by `createCodexSessionContextReader`                                    |
 
-```ts
-// Before
-await withSessionTranscriptWriteLock(target, async (writer) => {
-  await writer.appendMessage({ message, prepareMessageAfterIdempotencyCheck: prepareSync });
-});
-// After
-await withSessionTranscriptWrite(target, async (writer) => {
-  await writer.appendMessage({
-    message,
-    preparation: { prepareMessage: prepareAsync, source: sourceAuthority },
-  });
-});
-```
-
-Preparation runs after duplicate detection and outside the database transaction.
-Return `undefined` to suppress a fresh append; a duplicate keeps its stored bytes
-and skips preparation. Keep externally visible side effects out of preparation.
-The new write scope does not promise the old callback's native transaction view
-or roll back already committed appends. See [locked transcript
-preparation](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
-
-For Codex context reads, the supplied owner retains the captured admission,
-source validation, and cleanup for the whole read. Do not add separate validator
-calls before invoking its reader:
+See [locked transcript preparation](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation) for the write example. For Codex context reads, do not call the validators separately:
 
 ```ts
 // Before
@@ -483,16 +349,7 @@ const readContext = createCodexSessionContextReader(owner);
 const context = await readContext(target, projectContext);
 ```
 
-Memory manager implementations should provide `statusAsync` for storage-backed
-diagnostics. It remains optional on the legacy manager interface. Consumers that
-accept third-party managers can await `readMemorySearchManagerStatus(manager)`;
-the helper selects `statusAsync` when available and otherwise uses the retained
-`status` contract. An async failure is not retried synchronously.
-The built-in synchronous `status()` warns once per calling plugin and method,
-including the replacement and January 2027 removal window. The retained fallback
-for third-party managers remains available through 2026-12-31; implementing
-`statusAsync` avoids synchronous storage reads and prepares the manager for removal
-of that fallback in the first January 2027 stable release.
+Memory manager implementations should provide `statusAsync` (optional on the legacy interface). `readMemorySearchManagerStatus(manager)` uses `statusAsync` when present, otherwise `status`. The `status` fallback is removed in the first January 2027 stable release.
 
 ## Reply, observer, and harness preparation
 
@@ -516,23 +373,12 @@ of that fallback in the first January 2027 stable release.
 | `ReplyBackendMessageInjectionV2.cancelPendingUserInput`                                         | `cancelPendingUserInputAsync` with the supplied preparation object                                               |
 | Question-dispatcher `authority.assertCurrent` as the database-reading preparation step          | Await `authority.assertCurrentAsync`, retaining the SQL-free `assertCurrent` at the effect                       |
 | `buildWatchedSessionsHarnessContext`                                                            | `await prepareWatchedSessionsHarnessContext(...)`                                                                |
-| `listSkillCommandsForAgents`, `listSkillCommandsForWorkspace`                                   | Await `listSkillCommandsForAgentsAsync`, `listSkillCommandsForWorkspaceAsync`                                    |
+| `listSkillCommandsForAgents`, `listSkillCommandsForWorkspace`                                   | Await `prepareSkillCommandsForAgents`, `prepareSkillCommandsForWorkspace`                                        |
 | `createToolSurface`, `createOpenClawCodingTools`                                                | Await `createToolSurfaceAsync`, `createOpenClawCodingToolsAsync`                                                 |
 | `createAgentHarnessToolSurfaceRuntime`                                                          | `await createAgentHarnessToolSurfaceRuntimeAsync(...)`; returned `compactTools` and `cleanup` remain synchronous |
 | `getOpenRouterModelCapabilities`                                                                | `await loadOpenRouterModelCapabilities(modelId)`, then SQL-free `getLoadedOpenRouterModelCapabilities(modelId)`  |
 
-```ts
-// Before
-sessionObserver.handleEvent(event);
-// After
-await sessionObserver.handleEventAsync(event);
-```
-
-`onPreparedAgentRunStart` must still return completion ownership synchronously;
-prepare transcript facts before invoking it. Awaited policy preparation is not
-permission to execute or disclose later. Preserve the host's current authority
-immediately before the effect. See [reply authority](/plugins/sdk-migration/how-to-migrate#await-reply-tool-authority)
-and [observer visibility](/plugins/sdk-migration/how-to-migrate#await-session-observer-and-progress-visibility).
+`onPreparedAgentRunStart` must still return completion ownership synchronously; prepare transcript facts first. See [reply authority](/plugins/sdk-migration/how-to-migrate#await-reply-tool-authority) and [observer visibility](/plugins/sdk-migration/how-to-migrate#await-session-observer-and-progress-visibility).
 
 ## Account services, runtime config, workspace, and TTS
 
@@ -559,11 +405,7 @@ if (!prepareHint) {
 const hint = await prepareHint(config, agentId);
 ```
 
-Bundled plugins can call private `prepareTtsPreferences` once per turn and pass
-that result to the supported prepared overloads. Those SQL-free synchronous
-overloads are not deprecated. External plugins use the public runtime method
-above. See the [public TTS preparation
-recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
+Bundled plugins can call private `prepareTtsPreferences` once per turn and pass the result to the prepared overloads, which are not deprecated. See the [TTS preparation recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
 
 ## Debug proxy capture and raw SQLite
 
@@ -577,22 +419,7 @@ recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
 | `captureWsEvent`, capture context `captureWsEvent`                                     | `await captureWsEventAsync(...)`                                                                                   |
 | `finalizeDebugProxyCapture`                                                            | `await finalizeDebugProxyCaptureAsync(...)`                                                                        |
 
-```ts
-// Before
-const store = acquireDebugProxyCaptureStore(options);
-// After
-const lease = await acquireDebugProxyCaptureStoreAsync(options);
-try {
-  // Await capture operations on lease.store.
-} finally {
-  await lease.release();
-}
-```
-
-The following `sqlite-runtime` operations have no mechanical async SQL wrapper.
-Use `openOpenClawAgentSqliteWorkerStoreV2` and serializable owner commands for
-ordinary runtime storage. Move the native implementation into the paired worker
-backend using `sqlite-worker-runtime`:
+These `sqlite-runtime` operations have no async SQL wrapper. Use `openOpenClawAgentSqliteWorkerStoreV2` with data-only commands, and move native code into the paired worker backend using `sqlite-worker-runtime`:
 
 | Before                                                                                                                                 | After                                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
@@ -602,37 +429,15 @@ backend using `sqlite-worker-runtime`:
 | `runSqliteImmediateTransaction`, `runSqliteImmediateTransactionSync`                                                                   | Transaction inside the worker backend                                   |
 | `executeSqliteQuerySync`, `executeSqliteQueryTakeFirstSync`, `iterateSqliteQuerySync`, `prepareSqliteQuerySync`, `getNodeSqliteKysely` | Worker-local primitives; expose a data-only operation to the host       |
 
-```ts
-// Before: awaiting admission does not move this callback off the host.
-await withOpenClawAgentDatabaseWrite(options, ({ db }) => updateRows(db, input));
-// After: updateRows and its transaction belong to the paired worker backend.
-await store.execute({ type: "updateRows", input }, owner.assertCurrent);
-```
-
-Preserve explicit read-only inspection, offline Doctor/CLI maintenance custody,
-and supported worker-local primitives. Do not treat them as permission for
-writable native handles in Gateway handlers. See [worker store construction,
-cleanup, and missing-store semantics](/plugins/sdk-migration/how-to-migrate#replace-native-sqlite-runtime-writes).
+Read-only inspection, offline Doctor and CLI maintenance, and code inside the worker backend can still use synchronous SQLite. Gateway handlers cannot hold writable native handles. See [worker store example](/plugins/sdk-migration/how-to-migrate#replace-native-sqlite-runtime-writes).
 
 ## Verify the migration
 
-Exercise one read after an awaited in-process write for each migrated owner.
-For conditional state updates, prove that a competing write produces a conflict
-instead of being lost. Check callback completion and release resources in
-`finally`. Confirm that the migrated flow emits no synchronous SQLite
-deprecation warning and that errors propagate without a legacy retry.
-
-This guide covers the synchronous SQLite removal window. Unrelated aliases,
-active compatibility records, prepared SQL-free overloads, and private/internal
-implementation kernels retain their own contracts. Removing the public adapters
-in January does not authorize removing live security checks or changing stored
-data.
+- Read once after an awaited write.
+- For conditional updates, check that a competing write produces a conflict instead of being lost.
+- Release resources in `finally`.
+- Confirm that the flow emits no synchronous SQLite deprecation warning.
 
 ## Worker statement diagnostics
 
-For a plugin-owned native SQLite connection in a worker, call
-`observeSqliteConnection(db)` from `openclaw/plugin-sdk/sqlite-worker-runtime`
-once when opening it. It returns the same connection and attaches the shared
-statement observer, including native prepared statements and Kysely queries.
-Labeled transaction diagnostics can then separate statement execution from
-other callback work. This does not change database admission or ownership.
+For a plugin-owned native SQLite connection in a worker, call `observeSqliteConnection(db)` from `openclaw/plugin-sdk/sqlite-worker-runtime` once when you open it. It returns the same connection with the shared statement observer attached (native prepared statements and Kysely queries).

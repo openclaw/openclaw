@@ -1,9 +1,15 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
+import { isFailoverError } from "../agents/failover/error.js";
+import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
 import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  isStateDatabaseAdmissionRefusal,
+} from "../infra/gateway-state-owner-errors.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -13,7 +19,24 @@ import {
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 
-/** Preserve typed refusals while allowing each surface's existing error message. */
+function readProviderAuthoredDisplayMessage(candidates: unknown[]): string | undefined {
+  for (const candidate of candidates) {
+    if (!isFailoverError(candidate)) {
+      continue;
+    }
+    // The first FailoverError owns the presentation decision (PR #209947): an unmarked
+    // fallback summary keeps the whole-chain failure instead of a nested leg's copy.
+    if (
+      candidate.providerAuthoredUserMessage === true &&
+      typeof candidate.userMessage === "string"
+    ) {
+      return candidate.userMessage.trim() || undefined;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 export function errorShapeFromError(
   code: Parameters<typeof errorShape>[0],
   error: unknown,
@@ -29,6 +52,7 @@ export function errorShapeFromError(
     (candidate) => candidate instanceof GatewayOperatorAccessUnavailableError,
   );
   const ended = candidates.find((candidate) => candidate instanceof IncognitoSessionEndedError);
+  const held = candidates.find(isStateDatabaseAdmissionRefusal);
   const storageFailure = classifyGatewayStorageFailure(error);
   const storageMessage =
     storageFailure === "unavailable" ||
@@ -63,12 +87,20 @@ export function errorShapeFromError(
                   }),
               details: { code: storageFailure },
             })
-          : errorShape(code, message ?? formatErrorMessageWithCode(error), metadata);
+          : errorShape(
+              code,
+              held?.holderPid !== undefined
+                ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
+                : isSandboxProvisioningError(error)
+                  ? formatErrorMessageWithCode(error)
+                  : (message ??
+                    readProviderAuthoredDisplayMessage(candidates) ??
+                    formatErrorMessageWithCode(error)),
+              metadata,
+            );
   if (outcomeUnknown) {
     shape.retryable = false;
   }
-  // Native in-process callers need the original typed failure; it must never
-  // become part of the wire response or serialized dedupe payload.
   if (error instanceof Error) {
     Object.defineProperty(shape, "cause", { value: error });
   }

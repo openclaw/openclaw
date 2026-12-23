@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -8,13 +8,9 @@ import { withSessionMutationOperations } from "../../lib/sessions/session-mutati
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { mountSettings, settingsAck, settingsRow } from "./chat-pane-settings.test-support.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each([
   { outcome: "rejected", field: "thinking" },
@@ -66,7 +62,6 @@ it.each([
         expectedSessionId: initial.sessionId,
         deferListRefresh: true,
       };
-      // Direct capability callers can overlap; chat pickers serialize their RPCs separately.
       first = sessions.patch(initial.key, firstFields, options);
       const firstOutcome = Promise.allSettled([first]).then((results) => {
         firstSettled = true;

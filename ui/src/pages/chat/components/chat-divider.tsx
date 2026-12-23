@@ -2,9 +2,15 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
+import {
+  formatRawProviderLabel,
+  modelMakerIconHint,
+  providerDisplayLabel,
+} from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
+import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import {
   buildQualifiedChatModelValue,
@@ -12,40 +18,55 @@ import {
 } from "../../../lib/chat/model-ref.ts";
 import { formatTimeMs } from "../../../lib/format.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
-import { formatModelLabel } from "./chat-model-picker-options.ts";
 import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
+registerEnglishCatalog(registerChatMessageMetadataEnglish);
+
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
+  allowTextRecovery?: boolean;
+  onOpenHelper?: (sessionKey: string) => void;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
-  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
+  presented?: boolean;
+  recovery?: Partial<
+    Pick<
+      ChatThreadProps,
+      "sessionKey" | "messages" | "connected" | "selectedSession" | "historyState" | "userId"
+    >
+  > &
     Pick<
       ChatThreadProps,
       | "currentAgentId"
       | "fullMessageAgentId"
       | "failureActionsRunId"
-      | "runActive"
-      | "runWorking"
-      | "onRetryRun"
-      | "onStartNewSession"
-      | "failedMessageEditSource"
+      | "failureRetirement"
       | "onFocusComposer"
+      | "runActive"
+      | "onRetryRun"
+      | "retryTimer"
+      | "onChooseRunFailureModel"
+      | "providerFailureContinue"
+      | "onStartNewSession"
+      | "runFailureModelsAction"
+      | "onRefreshRunFailure"
       | "onDismissPendingInput"
     >;
 };
 
-// Text-only notices paint with their transcript row; only interactive cards load later.
 const ChatSkillLearnedNotice = lazy(() => import("./chat-skill-learned-notice.tsx"), {
   export: "ChatSkillLearnedNotice",
 });
 const ModelProviderIcon = lazy(() => import("../../../lib/reactive/provider-presentation.tsx"), {
   export: "ModelProviderIcon",
+});
+const PluginNoticeDisclosure = lazy(() => import("./chat-plugin-notice-disclosure.tsx"), {
+  export: "PluginNoticeDisclosure",
 });
 
 function SystemLine(props: {
@@ -53,41 +74,25 @@ function SystemLine(props: {
   label: string;
   children?: JSX.Element;
   metric?: string;
-  compaction?: "active" | "complete";
+  title?: string;
 }) {
   return (
     <div
       class="chat-divider__rule"
-      role={props.compaction ? "status" : "separator"}
-      aria-live={props.compaction ? "polite" : undefined}
-      aria-label={props.metric ? `${props.label}, ${props.metric}` : props.label}
+      role="separator"
+      title={props.title}
+      aria-label={[props.label, props.metric, props.title].filter(Boolean).join(", ")}
     >
       <span class="chat-divider__line" />
       <span class="chat-divider__label">
-        <Show
-          when={props.compaction}
-          fallback={
-            <Show when={props.icon}>
-              {(icon) => (
-                <span class="chat-divider__icon" aria-hidden="true">
-                  <Icon name={icon()} />
-                </span>
-              )}
-            </Show>
-          }
-        >
-          <span class="chat-compaction__glyph" aria-hidden="true">
-            <span class="chat-compaction__line" />
-            <span class="chat-compaction__line" />
-            <span class="chat-compaction__line" />
-            <span class="chat-compaction__line" />
-            <span class="chat-compaction__line" />
-            <Icon name="check" />
-          </span>
+        <Show when={props.icon}>
+          {(icon) => (
+            <span class="chat-divider__icon" aria-hidden="true">
+              <Icon name={icon()} />
+            </span>
+          )}
         </Show>
-        <span class={["chat-divider__title", { "text-shimmer": props.compaction === "active" }]}>
-          {props.children ?? props.label}
-        </span>
+        <span class="chat-divider__title">{props.children ?? props.label}</span>
         <Show when={props.metric}>
           <span class="chat-divider__separator" aria-hidden="true">
             ·
@@ -103,19 +108,11 @@ function SystemLine(props: {
 export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }> }) {
   return (
     <div
-      class={[
-        "chat-divider",
-        props.item.compaction ? `chat-compaction chat-compaction--${props.item.compaction}` : "",
-      ]}
+      class="chat-divider"
       data-chat-row-key={props.item.key}
       data-ts={String(props.item.timestamp)}
     >
-      <SystemLine
-        icon={props.item.icon}
-        label={props.item.label}
-        metric={props.item.metric}
-        compaction={props.item.compaction}
-      />
+      <SystemLine icon={props.item.icon} label={props.item.label} metric={props.item.metric} />
       <Show when={props.item.description}>
         <div class="chat-divider__details">
           <span class="chat-divider__description">{props.item.description}</span>
@@ -137,7 +134,6 @@ function NoticeBody(props: { text: string }) {
   );
 }
 
-/** Context injected mid-run reads as part of the agent's turn, not as a session divider. */
 function InlineNotice(props: ChatNoticeProps) {
   return (
     <details
@@ -162,56 +158,80 @@ function InlineNotice(props: ChatNoticeProps) {
   );
 }
 
+function noticeModel(value: string, catalog?: ModelCatalogEntry[]) {
+  const ref = parseProviderModelRef(value);
+  const provider = normalizeChatModelProviderId(ref?.provider ?? "");
+  const entry = catalog?.find((candidate) => {
+    const route = parseProviderModelRef(
+      buildQualifiedChatModelValue(candidate.id, candidate.provider),
+    );
+    return (
+      route?.model === ref?.model &&
+      normalizeChatModelProviderId(route?.provider ?? "") === provider
+    );
+  });
+  return {
+    value,
+    provider,
+    model: ref?.model,
+    entry,
+    family: modelMakerIconHint(entry ?? { id: ref?.model }),
+    name: entry?.name.trim() || entry?.alias?.trim() || ref?.model || value,
+  };
+}
+
+function handoffProvider(provider: string) {
+  const name = providerDisplayLabel(provider);
+  return name === provider ? formatRawProviderLabel(provider) : name;
+}
+
+function noticeChange(item: ChatNoticeProps["item"], catalog?: ModelCatalogEntry[]) {
+  const change = item.modelChange;
+  if (!change) {
+    return undefined;
+  }
+  const from = noticeModel(change.from, catalog);
+  const to = noticeModel(change.to, catalog);
+  const handoff = isHandoff(item);
+  let label = item.label;
+  if (
+    handoff &&
+    from.provider &&
+    to.provider &&
+    from.provider !== to.provider &&
+    (from.model === to.model || from.model === to.value || to.model === from.value)
+  ) {
+    from.name = handoffProvider(from.provider);
+    to.name = handoffProvider(to.provider);
+    label = t("chat.systemNotice.contextHandoff", { from: from.name, to: to.name });
+  }
+  return { from, to, label, handoff };
+}
+
 function NoticeModel(props: {
-  value: string;
+  model: ReturnType<typeof noticeModel>;
   prefix?: string;
   suffix?: string;
-  catalog?: ModelCatalogEntry[];
 }) {
-  const reference = createMemo(() => parseProviderModelRef(props.value));
-  const provider = () => normalizeChatModelProviderId(reference()?.provider ?? "");
-  const catalogEntry = createMemo(() =>
-    props.catalog?.find((candidate) => {
-      const ref = parseProviderModelRef(
-        buildQualifiedChatModelValue(candidate.id, candidate.provider),
-      );
-      return (
-        ref?.model === reference()?.model &&
-        normalizeChatModelProviderId(ref?.provider ?? "") === provider()
-      );
-    }),
-  );
-  const name = createMemo(() => {
-    const entry = catalogEntry();
-    return formatModelLabel({
-      provider: provider(),
-      label: entry?.name.trim() || entry?.alias?.trim() || reference()?.model || props.value,
-    });
-  });
-  const icon = () => (
-    <ProviderBrandIcon
-      provider={provider()}
-      presentation={catalogEntry()}
+  const icon = (Component: typeof ProviderBrandIcon) => (
+    <Component
+      provider={props.model.provider}
+      presentation={props.model.entry}
+      family={props.model.family}
       class="chat-divider__icon"
     />
   );
   return (
-    <span class="chat-divider__model" title={props.value}>
+    <span class="chat-divider__model" title={props.model.value}>
       <Show when={props.prefix}>
         <span class="chat-divider__model-affix">{props.prefix}</span>
       </Show>
-      <Show when={provider()}>
-        <Errored fallback={icon}>
-          <Loading fallback={icon()}>
-            <ModelProviderIcon
-              provider={provider()}
-              presentation={catalogEntry()}
-              class="chat-divider__icon"
-            />
-          </Loading>
+      <Show when={props.model.provider}>
+        <Errored fallback={() => icon(ProviderBrandIcon)}>
+          <Loading fallback={icon(ProviderBrandIcon)}>{icon(ModelProviderIcon)}</Loading>
         </Errored>
       </Show>
-      <bdi>{name()}</bdi>
+      <bdi>{props.model.name}</bdi>
       <Show when={props.suffix}>
         <span class="chat-divider__model-affix">{props.suffix}</span>
       </Show>
@@ -219,11 +239,12 @@ function NoticeModel(props: {
   );
 }
 
-function ModelChangeLabel(props: {
-  change: NonNullable<ChatNoticeProps["item"]["modelChange"]>;
-  catalog?: ModelCatalogEntry[];
-}) {
-  const parts = createMemo(() => t("chat.systemNotice.modelChanged").split(/(\{from\}|\{to\})/u));
+function ModelChangeLabel(props: NonNullable<ReturnType<typeof noticeChange>>) {
+  const parts = createMemo(() =>
+    t(props.handoff ? "chat.systemNotice.contextHandoff" : "chat.systemNotice.modelChanged").split(
+      /(\{from\}|\{to\})/u,
+    ),
+  );
   return (
     <>
       {parts()[0]}
@@ -231,10 +252,9 @@ function ModelChangeLabel(props: {
         {(part, index) =>
           part === "{from}" || part === "{to}" ? (
             <NoticeModel
-              value={part === "{from}" ? props.change.from : props.change.to}
+              model={part === "{from}" ? props.from : props.to}
               prefix={index() > 1 ? parts()[index() - 1] : undefined}
               suffix={index() === parts().length - 2 ? parts()[index() + 1] : undefined}
-              catalog={props.catalog}
             />
           ) : null
         }
@@ -243,12 +263,18 @@ function ModelChangeLabel(props: {
   );
 }
 
+// A recorded handoff carries its inline sizes, or its hover detail when no sizes are known.
+function isHandoff(item: ChatNoticeProps["item"]) {
+  return Boolean(item.handoffMetric || item.handoffDetail);
+}
+
 function OrdinaryNotice(props: ChatNoticeProps) {
+  const change = createMemo(() => noticeChange(props.item, props.modelCatalog));
   return (
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange) },
+        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}
@@ -257,17 +283,43 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     >
       <Show when={props.item.label}>
         <SystemLine
-          icon={props.item.modelChange ? undefined : props.item.icon}
-          label={props.item.label!}
-          metric={props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined}
+          icon={props.item.modelChange && !isHandoff(props.item) ? undefined : props.item.icon}
+          label={change()?.label ?? props.item.label!}
+          metric={
+            [
+              props.item.handoffMetric,
+              props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined,
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
+          title={props.item.handoffDetail}
         >
-          <Show when={props.item.modelChange} fallback={props.item.label}>
-            {(change) => <ModelChangeLabel change={change()} catalog={props.modelCatalog} />}
+          <Show when={change()} fallback={props.item.label}>
+            {(model) => <ModelChangeLabel {...model()} />}
           </Show>
         </SystemLine>
       </Show>
+      <Show when={props.item.description}>
+        <div class="chat-divider__details">
+          <span class="chat-divider__description">{props.item.description}</span>
+        </div>
+      </Show>
       <Show when={props.item.text}>
         <NoticeBody text={props.item.text} />
+      </Show>
+      <Show when={props.onOpenHelper && props.item.helperSessionKey}>
+        {(sessionKey) => (
+          <div class="chat-notice__actions">
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => props.onOpenHelper?.(sessionKey())}
+            >
+              {t("chat.systemNotice.viewTaskUpdate")}
+            </button>
+          </div>
+        )}
       </Show>
       <Show when={props.item.retiredPendingInput}>
         {(retired) => (
@@ -300,10 +352,25 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         <OrdinaryNotice
           item={props.item}
           recovery={props.recovery}
+          onOpenHelper={props.onOpenHelper}
           modelCatalog={props.modelCatalog}
         />
       }
     >
+      <Match when={props.item.pluginNotice}>
+        <ChatLazyBoundary
+          fallback={<OrdinaryNotice item={props.item} />}
+          errorContent={<OrdinaryNotice item={props.item} />}
+        >
+          <PluginNoticeDisclosure
+            item={props.item}
+            agentId={props.recovery?.fullMessageAgentId ?? props.recovery?.currentAgentId}
+            sessionKey={props.recovery?.sessionKey}
+            presented={props.presented}
+            fallback={<OrdinaryNotice item={props.item} />}
+          />
+        </ChatLazyBoundary>
+      </Match>
       <Match when={props.item.permissionMissing}>
         <div data-chat-row-key={props.item.key} data-ts={String(props.item.timestamp)}>
           <ChatPermissionCard

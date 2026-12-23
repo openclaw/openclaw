@@ -10,6 +10,7 @@ import {
   errorIdForField,
   CronInput,
   CronSelect,
+  ToggleRow,
   TrayInput,
 } from "./view-fields.tsx";
 import { ScheduleSentence } from "./view-schedule-sentence.tsx";
@@ -61,13 +62,9 @@ export function DurationRow(
     />
   );
 }
-/** Schedule fields whose validation messages appear below the tray. */
 export const TRAY_SCHEDULE_FIELDS = ["scheduleAt", "everyAmount", "cronExpr"] as const;
-/** The Repeat choice and its per-kind fields, compact enough to share the prompt's tray. */
 export function ScheduleControls(props: CronProps & { phoneLayout: boolean }) {
   const form = () => props.form;
-  // Weekly and single-day Daily have the same expression. Keep the editor's
-  // explicit mode for this draft, without adding a field to the saved schedule.
   const [preference, setPreference] = createSignal<{
     jobId: string | undefined;
     mode: "custom" | "daily";
@@ -164,7 +161,6 @@ export function ScheduleControls(props: CronProps & { phoneLayout: boolean }) {
             {...props}
             field="cronExpr"
             onFormChange={(patch) => {
-              // An inferred Custom mode becomes explicit as soon as the expression is edited.
               preferFrequency("custom");
               props.onFormChange(patch);
             }}
@@ -179,7 +175,6 @@ export function ScheduleControls(props: CronProps & { phoneLayout: boolean }) {
     </>
   );
 }
-/** Validation messages for the tray's own fields, listed under its controls. */
 export function TrayErrors(props: Pick<CronProps, "fieldErrors"> & { fields: CronFieldKey[] }) {
   const errors = createMemo(() =>
     props.fields.flatMap((field) => {
@@ -197,7 +192,6 @@ export function TrayErrors(props: Pick<CronProps, "fieldErrors"> & { fields: Cro
     </For>
   );
 }
-/** A configured time zone changes how the schedule’s times are interpreted. */
 export function ScheduleTimeZone(props: CronProps) {
   const timeZone = () => (props.form.scheduleKind === "cron" ? props.form.cronTz.trim() : "");
   return (
@@ -221,7 +215,6 @@ export function ScheduleTimeZone(props: CronProps) {
     </>
   );
 }
-/** Schedule settings too large for the tray: the event source and process-backed notes. */
 export function ScheduleDetails(props: CronProps) {
   return (
     <>
@@ -233,6 +226,41 @@ export function ScheduleDetails(props: CronProps) {
           <EventSourceFields {...props} />
         </div>
       ) : undefined}
+      <div class="settings-group cron-editor-card">
+        <ToggleRow
+          {...props}
+          field="activeHoursEnabled"
+          label={t("cron.form.activeHours")}
+          help={t("cron.form.activeHoursHelp")}
+        />
+        {props.form.activeHoursEnabled ? (
+          <>
+            <CronInput
+              {...props}
+              field="activeHoursStart"
+              label={t("cron.form.activeHoursStart")}
+              errorKey="activeHoursStart"
+              placeholder="09:00"
+            />
+            <CronInput
+              {...props}
+              field="activeHoursEnd"
+              label={t("cron.form.activeHoursEnd")}
+              errorKey="activeHoursEnd"
+              placeholder="17:00"
+            />
+            <CronInput
+              {...props}
+              field="activeHoursTimezone"
+              label={t("cron.form.timezoneOptional")}
+              help={t("cron.form.activeHoursTimezoneHelp")}
+              errorKey="activeHoursTimezone"
+              list="cron-tz-suggestions"
+              placeholder={t("cron.form.timezonePlaceholder")}
+            />
+          </>
+        ) : undefined}
+      </div>
     </>
   );
 }

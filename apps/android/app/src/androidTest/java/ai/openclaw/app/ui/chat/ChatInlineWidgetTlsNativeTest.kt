@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.GatewayTlsTestObservation
 import ai.openclaw.app.gateway.closeGatewayTlsTestClients
 import ai.openclaw.app.gateway.gatewayTlsTestFixture
@@ -53,15 +54,16 @@ class ChatInlineWidgetTlsNativeTest {
     val fixture = gatewayTlsTestFixture(blocklisted = case.blocklisted, platformTrusted = case.platformTrusted)
     val observation = GatewayTlsTestObservation()
     val productionClient =
-      requireNotNull(
-        buildWidgetClient(
-          if (case.platformTrusted) {
-            null
-          } else if (case == TlsCase.WRONG) {
-            fixture.wrongFingerprint
-          } else {
-            fixture.fingerprint
-          },
+      buildWidgetClient(
+        GatewayTlsParams(
+          expectedFingerprint =
+            if (case.platformTrusted) {
+              null
+            } else if (case == TlsCase.WRONG) {
+              fixture.wrongFingerprint
+            } else {
+              fixture.fingerprint
+            },
         ),
       )
     val client = observation.observe(productionClient)

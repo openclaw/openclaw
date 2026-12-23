@@ -25,7 +25,10 @@ import {
 import { routeIdFromPath, type RouteId } from "./app-routes.ts";
 import { sessionRefFromPath } from "./app-session-route-paths.ts";
 import { sessionNavigationTarget } from "./lib/sessions/route-navigation.ts";
-import { settingsSearchTextMatches } from "./lib/settings-navigation.ts";
+import {
+  createSettingsSearchTextMatcher,
+  settingsSearchTitleRank,
+} from "./lib/settings-navigation.ts";
 
 function expectBase(base: string, ...paths: string[]) {
   for (const path of paths) {
@@ -42,9 +45,19 @@ it.each([
   ["MCP", "cp", false],
   ["外観設定", "設定", true],
   ["Cámara", "Ca\u0301mara", true],
+  ["ΕΛΕΓΧΟΣ", "χοσ", true],
+  ["Σύνοψη", "ς", true],
 ] as const)("matches setting text %s against %s: %s", (text, query, matches) => {
-  expect(settingsSearchTextMatches(text, query)).toBe(matches);
+  expect(createSettingsSearchTextMatcher(query)(text)).toBe(matches);
 });
+
+it.each(["ελεγχοΣ", "ελεγχοσ", "ελεγχος"])(
+  "keeps exact and prefix settings ranks for %s",
+  (query) => {
+    expect(settingsSearchTitleRank(["ΕΛΕΓΧΟΣ"], query)).toBe(0);
+    expect(settingsSearchTitleRank(["ΕΛΕΓΧΟΣ API"], query)).toBe(1);
+  },
+);
 
 it.each([
   [{ context: "About", brandName: "Northstar", attentionCount: 2 }, "(2) About — Northstar"],
@@ -151,7 +164,6 @@ it("handles direct routes, nested mounts, mount roots, and index.html", () => {
 });
 
 it("never infers a route namespace as a mount base", () => {
-  // Route aliases must not rescope stored gateway settings or asset URLs.
   expectBase(
     "",
     "/settings/config",
@@ -169,15 +181,15 @@ it("reads a namespaced tab reference from the generic URL", () => {
   const ref = { pluginId: "logbook", id: "logbook" };
   expect(pluginTabRefFromSearch("?plugin=logbook&id=logbook")).toEqual(ref);
   expect(pluginTabKey(ref)).toBe("logbook/logbook");
-  // Distinct plugins with the same local tab id stay distinct.
   expect(pluginTabKey({ pluginId: "other", id: "logbook" })).not.toBe(pluginTabKey(ref));
 });
 
-it("gives Automations, Customize and Activity a sidebar section of their own", () => {
+it("gives Automations, Portals, Customize and Activity a sidebar section of their own", () => {
   expect(
     (
       [
         "cron",
+        "portals",
         "plugins",
         "skills",
         "skill-workshop",
@@ -189,6 +201,7 @@ it("gives Automations, Customize and Activity a sidebar section of their own", (
     ).map(sidebarSectionForRoute),
   ).toEqual([
     "automations",
+    "portals",
     "customize",
     "customize",
     "customize",
@@ -230,7 +243,7 @@ it("lets each page decide its sidebar: its section, Sessions, or none", () => {
   expect(sidebarViewForPage("sessions")).toBe("sessions");
   expect(sidebarViewForPage("worktrees")).toBe("sessions");
   expect(sidebarViewForPage("usage")).toBeUndefined();
-  expect(sidebarViewForPage("plugin", "knowledge/overview")).toBeUndefined();
-  // Remote access belongs to the Users section.
-  expect(sidebarViewForPage("plugin", "openclaw-id-access/access")).toBe("online");
+  expect(sidebarViewForPage("plugin")).toBeUndefined();
+  expect(sidebarViewForPage("plugin", true)).toBe("plugin");
+  expect(sidebarViewForPage("access")).toBe("online");
 });

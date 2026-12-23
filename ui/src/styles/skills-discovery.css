@@ -15,8 +15,6 @@
   white-space: nowrap;
 }
 
-/* A skill's mark always sits on the same quiet tonal tile, its own emoji or image included, at
-   about 60% of the tile; the default icon is only dimmer so a list of them stays quiet. */
 .skill-tile {
   display: grid;
   flex: none;
@@ -37,7 +35,6 @@
   object-fit: contain;
 }
 
-/* A publisher's profile picture is a photo, so it fills its round tile. */
 .skill-tile--profile > img {
   width: 100%;
   height: 100%;
@@ -53,8 +50,6 @@
   color: color-mix(in srgb, var(--text) 42%, transparent);
 }
 
-/* The list stays mounted behind a skill page. Its wrapper only hides it; the page keeps
-   laying out the list's sections, so their spacing is the page's own. */
 .skills-list-surface {
   display: contents;
 }
@@ -63,12 +58,10 @@
   display: none;
 }
 
-/* One shrinkable track: long names truncate inside their rows instead of widening the page. */
 .skill-discovery .plugin-catalog-results__body {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* Installed skills in one raised line above the registry: marks, name, the first names. */
 .skill-installed-shelf {
   display: flex;
   align-items: center;
@@ -107,7 +100,6 @@
   width: 32px;
   height: 32px;
   margin-inline-start: -8px;
-  /* Opaque, so overlapping tiles never show through each other; the ring separates them. */
   background: color-mix(in srgb, var(--text) 5%, var(--card));
   box-shadow: 0 0 0 2.5px var(--card);
   font-size: 19px;
@@ -162,7 +154,6 @@
   color: var(--text-strong);
 }
 
-/* Installed inventory rows carry the same mark and handle as the catalog rows. */
 .settings-row.skill-inventory-row {
   gap: 14px;
 }
@@ -193,6 +184,10 @@
 }
 
 @media (max-width: 640px) {
+  .skill-discovery .plugin-catalog-chip {
+    flex-shrink: 0;
+  }
+
   .plugin-catalog-results--rows .plugin-catalog-row__main > .skill-tile {
     margin-top: 1px;
   }
@@ -206,6 +201,11 @@
     display: none;
   }
 
+  .skill-installed-shelf__text {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
   .skill-installed-shelf__chevron {
     margin-inline-start: auto;
   }
@@ -215,7 +215,6 @@
     row-gap: 0;
   }
 
-  /* The state is the row's last line, on the text column's edge, not under the tile. */
   .skill-inventory-row > .settings-row__control {
     margin-inline-start: 50px;
   }

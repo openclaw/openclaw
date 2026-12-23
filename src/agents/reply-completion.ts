@@ -4,18 +4,19 @@ import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveSilentReplySettings } from "../config/silent-reply.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
   type InputProvenance,
 } from "../sessions/input-provenance.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
+import { getSubagentDepth } from "../sessions/session-key-utils.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../shared/assistant-error-format.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
   isInternalNonDeliveryChannel,
 } from "../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
-import type { AdmittedRunContext } from "./admitted-run-context.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 import { AGENT_LANE_SUBAGENT } from "./lanes.js";
 import type {
@@ -24,6 +25,7 @@ import type {
   ReplyExpectation,
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
+import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
 
 export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
 
@@ -39,10 +41,11 @@ export type ReplyDeliveryFactsObserver = (minimumAssistantMessageIndex?: number)
   terminal: ReplyDeliveryState;
 }>;
 
+export const CUT_OFF_SUMMARY_NOTICE_TEXT =
+  "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
-export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} Note: some tool actions may have already been executed — please verify before retrying.`;
+export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
 
-/** Only host-authored missing-reply copy may cross the terminal error egress boundary. */
 export function isHostMissingReplyNoticeText(text: string | undefined): boolean {
   return text === MISSING_REPLY_NOTICE_TEXT || text === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
 }
@@ -60,7 +63,6 @@ export function resolveCompletionInputReplyExpectation(
   sourceTool: string,
   params: { expectsCompletionMessage: boolean; requireVisibleReply?: boolean },
 ): ReplyExpectation {
-  // Available child findings do not create a reply obligation for their parent.
   const isSubagentCompletion =
     sourceTool === "subagent_announce" ||
     sourceTool === "subagent_settle" ||
@@ -73,7 +75,7 @@ export function resolveCompletionInputReplyExpectation(
 export function resolveCommandReplyExpectation(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
-  sessionEntry?: Pick<SessionEntry, "chatType">;
+  sessionEntry?: Pick<SessionEntry, "chatType" | "spawnDepth" | "spawnedBy">;
   messageChannel?: string;
   opts: {
     lane?: string;
@@ -87,7 +89,6 @@ export function resolveCommandReplyExpectation(params: {
     provenance?.kind === "inter_session" &&
     (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
   ) {
-    // Completion processing is optional unless the caller assigns a reply obligation.
     return params.opts.replyExpectation ?? "optional";
   }
   const inputExpectation = params.opts.replyExpectation;
@@ -97,8 +98,6 @@ export function resolveCommandReplyExpectation(params: {
   if (params.opts.privateCompletion || params.opts.lane === AGENT_LANE_SUBAGENT) {
     return "result-required";
   }
-  // WebChat also names the internal routing sentinel. Human conversations accept
-  // explicit silence, including direct messages to a kept child.
   if (
     params.messageChannel === INTERNAL_MESSAGE_CHANNEL &&
     (!provenance || provenance.kind === "external_user")
@@ -108,15 +107,19 @@ export function resolveCommandReplyExpectation(params: {
   if (isSubagentSessionKey(params.sessionKey) && provenance?.kind !== "external_user") {
     return "result-required";
   }
-  // The wake prompt offers NO_REPLY, so silence stays valid on internal surfaces too.
   if (isExecCompletionInputProvenance(provenance)) {
     return "optional";
   }
+  const peerSend =
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    !isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry);
   if (
-    !params.messageChannel ||
-    params.messageChannel === INTERNAL_MESSAGE_CHANNEL ||
-    isInternalNonDeliveryChannel(params.messageChannel) ||
-    !isDeliverableMessageChannel(params.messageChannel)
+    !peerSend &&
+    (!params.messageChannel ||
+      params.messageChannel === INTERNAL_MESSAGE_CHANNEL ||
+      isInternalNonDeliveryChannel(params.messageChannel) ||
+      !isDeliverableMessageChannel(params.messageChannel))
   ) {
     return "result-required";
   }
@@ -137,7 +140,6 @@ export function resolveCommandReplyExpectation(params: {
     : "required";
 }
 
-/** Returns true when a lifecycle turn must not redefine session-stable reply policy. */
 export function isSyntheticSourceReplyTurn(params: {
   inputProvenance?: InputProvenance;
   scheduledAutomation?: boolean;
@@ -148,11 +150,8 @@ export function isSyntheticSourceReplyTurn(params: {
     params.inputProvenance?.kind === "internal_system"
   );
 }
-/** Resolve legacy runtime inputs once; explicit host requiredness always wins. */
 export function resolveReplyExpectation(params: {
-  runId?: string;
-  lifecycleGeneration?: string;
-  admittedRunContext?: Pick<AdmittedRunContext, "operationalRunInstance">;
+  replyOperation?: object;
   terminalReplyExpectation?: ReplyExpectation;
   allowEmptyAssistantReplyAsSilent?: boolean;
   scheduledAutomation?: boolean;
@@ -185,7 +184,7 @@ export function resolveReplyExpectation(params: {
       (params.trigger !== undefined && params.trigger !== "user" && params.trigger !== "manual"))
       ? "optional"
       : "required");
-  const accepted = readAcceptedUserReplyExpectation(params);
+  const accepted = readReplyOperationAcceptedUserReply(params.replyOperation);
   return accepted
     ? expectation === "result-required" || accepted === "result-required"
       ? "result-required"
@@ -193,45 +192,36 @@ export function resolveReplyExpectation(params: {
     : expectation;
 }
 
-function readAcceptedUserReplyExpectation(
-  params: Pick<
-    Parameters<typeof resolveReplyExpectation>[0],
-    "runId" | "lifecycleGeneration" | "admittedRunContext"
-  >,
-): Exclude<ReplyExpectation, "optional"> | undefined {
-  const context = params.runId ? getAgentRunContext(params.runId) : undefined;
-  const accepted = context?.acceptedUserReply;
-  if (
-    !accepted ||
-    (context?.isControlUiVisible === false && context.projectSessionMessages === false) ||
-    (params.lifecycleGeneration !== undefined &&
-      params.lifecycleGeneration !== context?.lifecycleGeneration) ||
-    (params.admittedRunContext !== undefined &&
-      params.admittedRunContext.operationalRunInstance !== accepted.operationalRunInstance)
-  ) {
-    return undefined;
-  }
-  return accepted.expectation;
+export function isOptionalTopLevelSettleWake(
+  params: Parameters<typeof resolveReplyExpectation>[0],
+): boolean {
+  return (
+    params.inputProvenance?.kind === "inter_session" &&
+    params.inputProvenance.sourceTool === "subagent_settle" &&
+    getSubagentDepth(params.sessionKey) === 0 &&
+    resolveReplyExpectation(params) === "optional"
+  );
 }
 
-/** Background failures are recorded; only an admitted user's missing answer needs chat text. */
 export function shouldDeliverMissingReplyNotice(
   params: Parameters<typeof resolveReplyExpectation>[0] & {
     currentInboundEventKind?: InboundEventKind;
+    oneShotCliRun?: boolean;
   },
 ): boolean {
-  if (readAcceptedUserReplyExpectation(params)) {
+  if (readReplyOperationAcceptedUserReply(params.replyOperation)) {
     return true;
   }
+  const expectation = resolveReplyExpectation(params);
   return (
-    resolveReplyExpectation(params) === "required" &&
+    (expectation === "required" ||
+      (params.oneShotCliRun === true && expectation === "result-required")) &&
     !isSyntheticSourceReplyTurn(params) &&
     params.currentInboundEventKind !== "room_event" &&
     (params.trigger === undefined || params.trigger === "user" || params.trigger === "manual")
   );
 }
 
-/** Reconcile host policy with authored output and delivery custody. */
 export function resolveReplyCompletion(
   expectation: ReplyExpectation,
   evidence: ReplyCompletionEvidence,
@@ -246,7 +236,6 @@ export function resolveReplyCompletion(
   };
 }
 
-/** A host claim can waive a required result; an empty model response cannot. */
 export function resolveClaimedReplyExpectation(
   expectation: ReplyExpectation,
   meta: { providerStarted?: boolean; terminalReply?: AgentRunTerminalReplySnapshot } | undefined,
@@ -256,7 +245,6 @@ export function resolveClaimedReplyExpectation(
     : expectation;
 }
 
-/** Failure to observe a send is not proof that it is safe to generate or send another reply. */
 export async function observeReplyDelivery(
   observer: ReplyDeliveryObserver | undefined,
   minimumAssistantMessageIndex: number,

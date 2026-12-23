@@ -82,12 +82,8 @@ export const sessionProviderReviewHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        // Accepted input retains its original operator authority independently of UI selection.
         const assertCurrent = () => {
           options.signal?.throwIfAborted();
-          if (options.hasCurrentClientAuthority?.() === false) {
-            throw new Error("Provider review caller authority is no longer current");
-          }
           const assertAuthority =
             authorization.authorization?.assertAdmittedInputCurrent ??
             authorization.authorization?.assertCurrent;
@@ -132,7 +128,6 @@ export const sessionProviderReviewHandlers: GatewayRequestHandlers = {
         if (error instanceof SessionMutationAuthorizationChangedError) {
           respond(false, undefined, error.error);
         } else {
-          // Provider findings and continuation text must not become request diagnostics.
           respondError(
             respond,
             ErrorCodes.INVALID_REQUEST,

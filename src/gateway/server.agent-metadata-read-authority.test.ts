@@ -40,7 +40,6 @@ it.for(["live", "stopped", "replaced"] as const)(
   async (mode, { signal }) => {
     const f = await fixture({ imageCapable: true });
     const execution = await holdExecution(signal);
-    // Incompressible pixels exercise the real parser's offload write before admission.
     const image = encodePngRgb(randomBytes(1024 * 1024 * 3), 1024, 1024);
     expect(image.byteLength).toBeGreaterThan(ATTACHMENT_OFFLOAD_THRESHOLD_BYTES);
     expect(image.byteLength).toBeLessThan(MAX_IMAGE_BYTES);
@@ -72,7 +71,6 @@ it.for(["live", "stopped", "replaced"] as const)(
     let replacement: ReturnType<typeof createAgentDedupeLifecycle> | undefined;
     try {
       request = f.dispatch(params);
-      // Keep observing effects when the broken continuation rejects before an RPC response.
       const outcome = Promise.allSettled([request]);
       const joined = await reach(entered.promise, request);
       expect(joined?.entry?.sessionId).toBe(f.sessionId);
@@ -109,7 +107,6 @@ it.for(["live", "stopped", "replaced"] as const)(
         expect(writeObserver).toHaveBeenCalledOnce();
         expect(await inboundMediaFiles()).not.toEqual(beforeMedia);
       } else {
-        // Both observations matter: cleanup must not conceal an unauthorized write.
         expect.soft(writeObserver).not.toHaveBeenCalled();
         expect.soft(await inboundMediaFiles()).toEqual(beforeMedia);
         expect

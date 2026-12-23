@@ -35,12 +35,10 @@ export function normalizeMountContainerPath(containerPath: string): string {
   return normalizeContainerPathCore(containerPath).replace(/\/+$/, "") || "/";
 }
 
-/** Hidden workspace used to materialize non-workspace skills for rw sandboxes. */
 export function resolveMaterializedSandboxSkillsWorkspaceDir(rootDir: string): string {
   return path.join(rootDir, ...MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS);
 }
 
-/** Returns true when a skill mount source exists inside the canonical mount root. */
 function isExistingWorkspaceSkillMountSource(params: {
   rootDir: string;
   hostPath: string;
@@ -58,14 +56,11 @@ function isExistingWorkspaceSkillMountSource(params: {
   return isPathInside(agentRoot, canonicalSource);
 }
 
-/** Protects managed skills inside writable shared or private sandbox workspaces. */
 function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMountParams) {
   if (params.workspaceAccess === "ro") {
     return [];
   }
 
-  // Private workspaces protect their own synced instructions, never mount the
-  // shared agent workspace merely to obtain its skill sources.
   const rootDir =
     params.workspaceAccess === "none" ? params.workspaceDir : params.agentWorkspaceDir;
   const mounts = [
@@ -97,12 +92,11 @@ function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMoun
   return mounts;
 }
 
-/** Materialize protected sources and report whether preparation created a directory. */
 export async function ensureReadOnlyWorkspaceSkillMountSources(
   params: WorkspaceSkillMountParams,
   assertCurrent?: () => void,
-): Promise<boolean> {
-  let created = false;
+): Promise<string[]> {
+  const created: string[] = [];
   for (const mount of resolveReadOnlyWorkspaceSkillMountCandidates(params)) {
     const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(path.resolve(mount.rootDir));
     const canonicalSource = resolveSandboxHostPathViaExistingAncestor(path.resolve(mount.hostPath));
@@ -124,8 +118,6 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
     if (!ancestor || !fs.lstatSync(ancestor).isDirectory()) {
       continue;
     }
-    // Create through the canonical source, with custody and alias checks at every
-    // mkdir, so a replaced workspace parent cannot redirect host preparation.
     const directory = await createWorkspaceRoot(ancestor, {
       mutationSymlinks: "reject",
       assertBeforeMutation: () => {
@@ -144,9 +136,23 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
     });
     await directory.mkdir(path.relative(ancestor, canonicalSource));
     assertCurrent?.();
-    created = true;
+    for (
+      let createdDirectory = canonicalSource;
+      createdDirectory !== ancestor;
+      createdDirectory = path.dirname(createdDirectory)
+    ) {
+      created.push(createdDirectory);
+    }
   }
   return created;
+}
+
+export function resolveWorkspaceSkillMountTargets(
+  params: WorkspaceSkillMountParams,
+): ReadOnlyWorkspaceSkillMount[] {
+  return resolveReadOnlyWorkspaceSkillMountCandidates(params).map(
+    ({ hostPath, containerPath }) => ({ hostPath, containerPath }),
+  );
 }
 
 export function resolveReadOnlyWorkspaceSkillMounts(
@@ -162,7 +168,6 @@ export type SandboxSelectedMount = ManagedWorkspaceMount & {
   source: "workspace" | "agent" | "bind" | "protectedSkill";
 };
 
-/** Resolves Gateway-local sources before the container lifecycle selects daemon paths. */
 export function resolveWorkspaceMounts(params: {
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -197,13 +202,10 @@ export function resolveWorkspaceMounts(params: {
   return mounts;
 }
 
-/** Select exact-target winners without rewriting the operator's daemon-host bind strings. */
 function selectSandboxBindMounts(binds: readonly string[] | undefined): string[] {
   const selected = new Map<string, string>();
   for (const bind of binds ?? []) {
     const parsed = splitSandboxBindSpec(bind);
-    // Unparsed entries still reach validation/the engine; dropping one would
-    // silently turn an invalid mount request into a different filesystem.
     selected.set(parsed ? normalizeMountContainerPath(parsed.container) : bind, bind);
   }
   return [...selected.values()];
@@ -231,7 +233,6 @@ export function resolveSandboxBindMounts(
   });
 }
 
-/** One selection owns container creation, file projection, and file-tool permissions. */
 export function resolveSandboxMountSelection(
   params: Parameters<typeof resolveWorkspaceMounts>[0] & {
     binds?: readonly string[];
@@ -247,8 +248,6 @@ export function resolveSandboxMountSelection(
       normalizeMountContainerPath(mount.containerPath),
     ),
   );
-  // Keep one authoritative read-only instruction mount at each protected target.
-  // Unparsed binds still reach validation/the engine instead of silently disappearing.
   const allowed = (params.binds ?? []).filter((bind) => {
     const spec = splitSandboxBindSpec(bind);
     return !spec || !protectedTargets.has(normalizeMountContainerPath(spec.container));
@@ -279,20 +278,11 @@ export function resolveSandboxMountSelection(
   };
 }
 
-/** Writable self-bind keeping one directory between a managed root and a protected mount in place. */
 export type ProtectedMountAncestor = SandboxSelectedMount & {
-  /** Local root of the managed mount that owns this directory. */
   ownerHostPath: string;
-  /** Path of the directory relative to ownerHostPath. */
   relativePath: string;
 };
 
-/**
- * Linux refuses to rename a mountpoint but not one of its ancestors. Binding each
- * writable directory between a managed root and a nested protected mount onto
- * itself makes those ancestors mountpoints too, so a sandboxed process cannot
- * move the protected mount aside and recreate its pathname as ordinary files.
- */
 export function resolveProtectedMountAncestors(
   mounts: readonly SandboxSelectedMount[],
 ): ProtectedMountAncestor[] {
@@ -319,8 +309,6 @@ export function resolveProtectedMountAncestors(
       }
       chain.push(current);
     }
-    // Only managed writable roots have Gateway-local sources we can pin; read-only
-    // roots already refuse the rename and custom binds keep their daemon contract.
     if (!owner || owner.readOnly || (owner.source !== "workspace" && owner.source !== "agent")) {
       continue;
     }
@@ -339,13 +327,11 @@ export function resolveProtectedMountAncestors(
       });
     }
   }
-  // Parents first so engine creation order matches the directory hierarchy.
   return [...ancestors.values()].toSorted(
     (a, b) => a.containerPath.length - b.containerPath.length,
   );
 }
 
-/** Docker keeps the final ro/rw flag; Podman rejects conflicting flags before creation. */
 export function sandboxMountOptionsReadOnly(options: string): boolean {
   let readOnly = false;
   for (const option of options.split(",")) {

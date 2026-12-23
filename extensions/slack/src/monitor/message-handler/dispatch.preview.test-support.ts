@@ -9,26 +9,18 @@ export type DeliveryParams = Omit<
   replies: ReplyPayload[];
 };
 
-export function createSlackPlatformError(
-  error: string,
-  details?: { needed?: string; provided?: string },
-) {
-  // Mirrors @slack/web-api 7.18.0 platformErrorFromResult: message plus structured result data.
-  return Object.assign(new Error(`An API error occurred: ${error}`), {
-    code: "slack_webapi_platform_error",
-    data: { ok: false, error, ...details },
-  });
-}
-
 export const requireRecord = createRequireRecord("object", "label-not-object");
 
-function expectRecordFields(record: Record<string, unknown>, fields: Record<string, unknown>) {
+export function expectRecordFields(
+  record: Record<string, unknown>,
+  fields: Record<string, unknown>,
+) {
   for (const [key, value] of Object.entries(fields)) {
     expect(record[key]).toEqual(value);
   }
 }
 
-function requireMockCall(mock: unknown, index: number, label: string): unknown[] {
+export function requireMockCall(mock: unknown, index: number, label: string): unknown[] {
   const call = (mock as { mock?: { calls?: unknown[][] } }).mock?.calls?.[index];
   if (!call) {
     throw new Error(`missing ${label} call ${index + 1}`);

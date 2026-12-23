@@ -9,165 +9,257 @@ sidebarTitle: "Talk, config, and agents"
 doc-schema-version: 1
 ---
 
-RPC method families for Talk and TTS, secrets, config, update, and wizard flows, and agent and workspace helpers.
+RPC methods for Talk and speech, secrets, config, updates, the setup wizard, agents,
+artifacts, and environments.
 
 ## Talk and TTS
 
-- `talk.catalog` returns the read-only Talk provider catalog for speech, streaming transcription, and realtime voice: standard provider ids, registry aliases, labels, configured state, an optional group-level `ready` result, exposed model/voice ids, standard modes, transports, brain strategies, and realtime audio/capability flags, without returning provider secrets or mutating global config. Optional `sessionKey` uses the existing session visibility checks and selects that session's agent for transcription and realtime readiness; unknown or inaccessible sessions are rejected. Without it, the catalog retains the configured Talk agent. Speech readiness uses the shared speech configuration, matching `talk.speak` and `tts.speak`. Chat clients pass their current session key; Talk settings omit it. Current gateways set `ready` after applying runtime provider selection; treat its absence as unverified on older gateways. The `transcription` group also reports `source`, the path Talk transcription uses: `streaming` (a streaming transcription provider named by the Voice Call streaming config), `streaming-auto` (a streaming transcription provider picked automatically from configured keys, because nothing names one), `voice-model` (the `agents.defaults.voiceModel` default), or `media-understanding` (the `tools.media` audio models); older gateways and callers without `operator.read` don't receive it. When `source` is not `media-understanding`, `mediaProviders` lists the `tools.media` audio providers with their readiness, since voice notes still use them. Catalog reads serve the last successful snapshot while one background refresh checks provider readiness. Configuration, plugin, credential, and secret revisions trigger refresh; unchanged catalogs refresh on demand after 30 seconds. Readiness is advisory: session creation validates current credentials and policy. Before the first snapshot is ready, the RPC returns retryable `UNAVAILABLE` with `details.reason: "talk-catalog-warming"` and `retryAfterMs`; clients should retry within a bounded startup window. The Control UI retries for up to ten seconds. On the first snapshot, a provider readiness failure marks only that provider unconfigured, preserving healthy providers. A successful refresh can publish after the five-second diagnostic deadline; cold callers continue receiving the warming response until the first snapshot is ready. Failed refreshes retain the previous snapshot. Provider hooks that cannot be canceled retain their single-flight slot until they settle. Slow refresh logs identify completed and waiting phases without provider payloads.
-- `talk.config` returns the effective Talk config payload from the Gateway's applied runtime and matching source snapshot; pending or rejected file edits appear only after a successful config reload. `includeSecrets` requires `operator.talk.secrets` (or `operator.admin`).
-- `talk.session.create` (`operator.talk`) creates a gateway-owned Talk session for `realtime/gateway-relay`, `transcription/gateway-relay`, or `stt-tts/managed-room`. For `stt-tts/managed-room`, non-admin callers that pass `sessionKey` must also pass `spawnedBy` for scoped session-key visibility; unscoped `sessionKey` creation and `brain: "direct-tools"` require `operator.admin`.
-- `talk.session.appendAudio` appends base64 PCM input audio to gateway-owned realtime relay and transcription sessions.
-- `talk.session.cancelOutput` stops assistant audio output, primarily for VAD-gated barge-in in gateway relay sessions. Send the `turnId` from the current audio event's `talkEvent`; the result is `applied`, `stale`, or `idle`.
-- `talk.session.submitToolResult` completes a provider tool call emitted by a gateway-owned realtime relay session. The request waits for any asynchronous completion signal exposed by the provider bridge; failed submissions keep the linked run active and do not emit a successful tool-result event. Pass `options: { willContinue: true }` for interim tool output or `options: { suppressResponse: true }` when the provider bridge advertises suppression support and the result should not start another response.
-- `talk.session.steer` sends active-run voice control into a gateway-owned agent-backed Talk session: `{ sessionId, text, mode? }`, where `mode` is `status`, `steer`, `cancel`, or `followup`; omitted mode is classified from the spoken text. It selects only work bound to that logical voice call, not another call sharing the connection and agent session.
-- `talk.session.close` closes a gateway-owned relay, transcription, or managed-room session and emits terminal Talk events. For realtime relays, `disposition: "detach"` closes the transport while accepted agent work continues and its answer remains in the conversation; `"abort"` (the default) cancels that work. Control UI, Android phone, iOS, and macOS failure cleanup detaches. The Android phone app also detaches when it leaves the foreground or the user taps End Talk; canceling accepted work remains an explicit voice or chat run control. Other clients' explicit aborting Stop behavior is unchanged. Detach preserves the original agent answer even if speech was already recorded, because speech carries no per-consult delivery receipt. Send `disposition` only when `hello-ok.features.capabilities` advertises `talk-session-close-disposition`; older Gateways reject unknown fields, so clients without that capability retain the legacy aborting close. For transcription, omitted or false `discard` finalizes captured audio; `discard: true` drops buffered audio and cancels pending finalization without publishing its transcript. A discard request can supersede a close that is still finalizing.
-- `talk.mode` sets/broadcasts the current Talk mode state for WebChat/Control UI clients.
-- `talk.client.create` creates or resumes a client-owned realtime provider session using `webrtc` or `provider-websocket` while the gateway owns credentials, instructions, tool policy, and the returned `voiceSessionId`. Clients pass `sessionKey` and reuse `voiceSessionId` when replacing the provider transport during one call. Clients that negotiate `gateway-control-v1` keep WebRTC media direct but move the provider control channel and tool lifecycle to the Gateway.
-- `talk.client.transcript` appends one finalized `{ role, text }` item to the normal agent session. The required `entryId` prevents duplicate transcript messages when a request is retried within the same `voiceSessionId`.
-- `talk.client.close` closes the logical voice session after pending transcript writes. Repeating a close request has no additional effect. Closing may deliver a mutation-only call digest to the session's last non-WebChat channel.
-- `talk.client.toolCall` lets client-owned realtime transports forward provider tool calls to gateway policy. The first supported tool is `openclaw_agent_consult`; clients get `runId`, `agentId`, and resolved `agentSessionKey` and wait for normal chat lifecycle events before submitting the provider-specific tool result. Use the returned target for `chat.abort` and `chat.history`; keep the original key for voice-session requests. Voice-bound actions use ordinary tool policy and host-authenticated approvals, without an additional spoken grant. Transcripts and model-supplied confirmation fields do not authorize actions. Policy and executable checks apply to final arguments, including each nested Code Mode call.
-- `talk.client.say` submits `{ sessionKey, voiceSessionId, text }` for playback through a ready Gateway-controlled call owned by the requesting connection. It requires `operator.talk` and nonblank text of at most 1,024 UTF-8 bytes. `{ accepted: true }` confirms provider submission, not audible playback. It neither starts an agent task nor queues speech for a later connection.
-- `talk.client.steer` sends session-scoped active-run voice control for client-owned realtime transports. The gateway resolves owned active work from `sessionKey`, without a voice call ID, and returns a structured accepted/rejected result instead of silently dropping steering. Provider-attached Gateway controls are call-scoped instead.
-- `talk.event` is the single Talk event channel for realtime, transcription, STT/TTS, managed-room, telephony, and meeting adapters.
-- `talk.speak` synthesizes speech through the active Talk speech provider.
-- `tts.status` returns TTS enabled state, active provider, fallback providers, and provider config state.
-- `tts.providers` returns the visible TTS provider inventory.
-- `tts.enable` and `tts.disable` toggle TTS prefs state.
-- `tts.setProvider` updates the preferred TTS provider.
-- `tts.convert` runs one-shot text-to-speech conversion.
-- `tts.speak` (`operator.write`) renders non-empty `text` with the configured general TTS provider chain and returns one whole clip inline as `audioBase64`, plus `provider` and optional `outputFormat`, `mimeType`, and `fileExtension` metadata. Unlike `tts.convert`, it does not return a Gateway-local path; unlike `talk.speak`, it does not require a Talk provider. Text above `tts.maxTextLength` returns `INVALID_REQUEST`; synthesis failures return `UNAVAILABLE`.
+### Catalog and config
+
+`talk.catalog` lists the speech, transcription, and realtime voice providers with their
+labels, models, voices, modes, transports, and readiness. It never returns secrets. Chat
+clients should send `sessionKey`, so readiness matches that session's agent; an unknown or
+inaccessible session is rejected.
+
+- `ready` is advisory. The real check happens when you create a session. Treat a missing `ready` as unknown.
+- `UNAVAILABLE` with `details.reason: "talk-catalog-warming"` means the catalog is still loading. Retry after `retryAfterMs`.
+- For realtime providers, use the `brains` value: `none` for direct conversation, or `agent-consult` when the provider can ask the agent.
+
+The `transcription` group has a `source`. It is missing without `operator.read` and on older
+Gateways:
+
+| `source`              | Transcription uses                                                                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `talk`                | The provider in `talk.transcription.provider`                                                                                                                                            |
+| `streaming`           | The provider in the Voice Call streaming config                                                                                                                                          |
+| `streaming-auto`      | A streaming provider picked from the configured keys                                                                                                                                     |
+| `voice-model`         | `agents.defaults.voiceModel`                                                                                                                                                             |
+| `media-understanding` | The `tools.media` audio models, chosen automatically or with `talk.transcription.provider: "media-understanding"`. `transcription.streamingProviders` still lists the streaming choices. |
+
+For the other sources, `mediaProviders` lists the audio providers used for voice notes.
+
+`talk.config` returns the Talk config that is in effect. `includeSecrets` requires
+`operator.talk.secrets` or `operator.admin`.
+
+### Gateway-owned sessions
+
+| Method                          | Use                                                                                                                                                                                                         |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `talk.session.create`           | Creates a `realtime/gateway-relay`, `transcription/gateway-relay`, or `stt-tts/managed-room` session (`operator.talk`). See below for the managed-room rules.                                               |
+| `talk.session.appendAudio`      | Sends base64 PCM input audio to a relay session.                                                                                                                                                            |
+| `talk.session.cancelOutput`     | Stops the assistant's audio. Send the `turnId` from the current audio event's `talkEvent`. Returns `applied`, `stale`, or `idle`.                                                                           |
+| `talk.session.submitToolResult` | Answers a tool call from the realtime provider. `options: { willContinue: true }` marks interim output. `options: { suppressResponse: true }` avoids a new spoken response, where the provider supports it. |
+| `talk.session.steer`            | Controls the call's active run: `{ sessionId, text, mode? }`. `mode` is `status`, `steer`, `cancel`, or `followup`; without it, the Gateway infers it from the text.                                        |
+| `talk.session.close`            | Ends the session. See below.                                                                                                                                                                                |
+
+For `stt-tts/managed-room`, callers without `operator.admin` that send `sessionKey` must also
+send `spawnedBy`. `brain: "direct-tools"` always requires `operator.admin`.
+
+`talk.session.close` options:
+
+- **Realtime relays:** `disposition: "detach"` (default) ends the call but lets accepted agent work finish; its answer stays in the conversation. `"abort"` cancels that work. Send `disposition` only when `hello-ok.features.capabilities` lists `talk-session-close-disposition`. Older Gateways reject it and always abort.
+- **Transcription:** closing finalizes the captured audio. `discard: true` drops it without a transcript.
+
+### Client-owned sessions
+
+Here the client connects to the realtime provider directly, and the Gateway keeps the
+credentials, instructions, and tool policy.
+
+| Method                   | Use                                                                                                                                                                                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `talk.client.create`     | Creates or resumes a `webrtc` or `provider-websocket` session. Send `sessionKey`. Reuse the returned `voiceSessionId` when you reconnect within one call. With `gateway-control-v1`, audio stays direct and the Gateway handles the control channel and tools.                     |
+| `talk.client.transcript` | Adds one final `{ role, text }` item to the agent session. The required `entryId` prevents duplicates when you retry.                                                                                                                                                              |
+| `talk.client.toolCall`   | Forwards a provider tool call, such as `openclaw_agent_consult`. Returns `runId`, `agentId`, and `agentSessionKey`. Wait for the chat result before you answer the provider. Use the returned session for `chat.abort` and `chat.history`. Normal tool policy and approvals apply. |
+| `talk.client.say`        | Speaks text in a ready Gateway-controlled call: `{ sessionKey, voiceSessionId, text }` (`operator.talk`, at most 1,024 UTF-8 bytes). `{ accepted: true }` means submitted, not heard.                                                                                              |
+| `talk.client.steer`      | Controls the active run for `sessionKey`. Returns whether the request was accepted.                                                                                                                                                                                                |
+| `talk.client.close`      | Ends the voice session. A summary of changes made in the call can be sent to the session's last non-WebChat channel.                                                                                                                                                               |
+
+`talk.event` carries all Talk events. `talk.mode` tells connected clients your Talk state; it
+does not start or stop Talk on a device.
+
+### Text to speech
+
+| Method                             | Use                                                                                                                                                                                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `talk.speak`                       | Speaks through the Talk provider. Text longer than `tts.maxTextLength` is cut and ends with `...`.                                                                                                                                     |
+| `tts.speak` (`operator.write`)     | Returns one audio clip as `audioBase64`, with `provider` and optional `outputFormat`, `mimeType`, and `fileExtension`. Needs no Talk provider. Text over `tts.maxTextLength` returns `INVALID_REQUEST`; failures return `UNAVAILABLE`. |
+| `tts.convert`                      | Converts text and returns a path on the Gateway host.                                                                                                                                                                                  |
+| `tts.status`                       | Shows whether TTS is on, the active and fallback providers, and their config state.                                                                                                                                                    |
+| `tts.providers`, `tts.setProvider` | List providers and set the preferred one.                                                                                                                                                                                              |
+| `tts.enable`, `tts.disable`        | Turn TTS on or off.                                                                                                                                                                                                                    |
 
 ### Relay output cancellation
 
-For interruptible providers, `applied` confirms that output was cleared locally, not
-that the provider has finished the interrupted response. If confirmation takes more
-than one second, microphone input resumes while the Gateway continues discarding
-that response's audio, assistant transcripts, and tool calls. Only its provider
-boundary or a provider continuity reset releases that output owner. If the response
-remains unfinished for another 30 seconds, the session fails instead of admitting
-stale output.
+`applied` means playback was cleared. The provider can still be finishing the interrupted
+response; the Gateway discards the rest of it. If the response does not end within about
+30 seconds, the session fails.
 
-While an interrupted response still owns output, cancelling a newer input-only turn
-returns `stale`, including when `turnId` is omitted. Once the provider starts the newer
-response, its own turn can be cancelled normally. Intentionally non-interruptible
-providers ignore barge-in and end the session on an explicit output stop.
-`talk.session.close` always ends the session.
+Cancelling returns `stale` while an older interrupted response is still finishing.
+Providers that cannot be interrupted ignore barge-in and end the session on an explicit
+stop. `talk.session.close` always ends the session.
 
 ## Secrets, config, update, and wizard
 
-- `secrets.reload` re-resolves active SecretRefs and atomically publishes owner-aware runtime state. Eligible owner failures can publish as cold or stale degradation with `warningCount`; strict or unmapped failures reject the reload and preserve the active snapshot.
-- `secrets.resolve` resolves command-target secret assignments for a specific command/target set.
-- `secrets.store.list` (`operator.admin`) returns team-scoped metadata and values only for `kind: "env"` entries. `kind: "secret"` entries use a distinct result shape with no value field; there is no reveal method.
-- `secrets.store.set` and `secrets.store.delete` (`operator.admin`) create/update or soft-delete one team-scoped entry. After a successful write, the Gateway refreshes the active secrets runtime only when the name is referenced by a `store` SecretRef in the active source config.
-- `config.get` returns the current on-disk config snapshot, opaque authored `hash` covering root-file bytes and captured include identities and content, resolved `configRevisionHash`, and optional `appliedConfigHash` for the resolved revision accepted by the active Gateway runtime.
-- `config.set` writes a validated config payload.
-- `config.patch` merges a partial config update. Destructive array replacement requires the affected path in `replacePaths`; nested arrays under array entries use `[]` paths such as `agents.entries.*.skills`.
-- `config.apply` validates + replaces the full config payload.
-- `config.set`, `config.patch`, and `config.apply` return `UNAVAILABLE` with `error.details.code` set to `OPENCLAW_CONFIG_READONLY` when `OPENCLAW_CONFIG_READONLY=1` blocks a write outside Nix mode. If `OPENCLAW_NIX_MODE=1` is also set, the Gateway returns Nix-specific guidance without a detail code.
-- `config.schema` returns the live config schema payload used by Control UI and CLI tooling: schema, `uiHints`, version, generation metadata, plugin + channel schema metadata when loadable. It includes `title` / `description` metadata from the same labels/help text as the UI, including nested object, wildcard, array-item, and `anyOf` / `oneOf` / `allOf` composition branches when matching field documentation exists.
-- `config.schema.lookup` returns a path-scoped lookup payload for one config path: normalized path, a shallow schema node, matched hint + `hintPath`, optional `reloadKind`, and immediate child summaries for UI/CLI drill-down. `reloadKind` is one of `restart`, `hot`, or `none` (`src/config/schema.ts`) and mirrors the gateway config reload planner for the requested path. Lookup schema nodes keep the user-facing docs and common validation fields (`title`, `description`, `type`, `enum`, `const`, `format`, `pattern`, numeric/string/array/object bounds, `additionalProperties`, `deprecated`, `readOnly`, `writeOnly`). Child summaries expose `key`, normalized `path`, `type`, `required`, `hasChildren`, optional `reloadKind`, plus the matched `hint` / `hintPath`.
-- `update.run` admits an update and returns its durable `runId`; acknowledgment is not completion, and its outcome report does not launch a model turn. Running root sessions resume through the standard graceful-shutdown marker. Supported package-manager and Git-checkout updates from the control plane use the detached CLI updater. The Gateway keeps serving during validation and closes before its runtime files are replaced. A started handoff returns `ok: true` with `result.reason: "managed-service-handoff-started"` and `handoff.status: "started"`. A second concurrent `update.run` handled by the same Gateway process returns `ok: false` with `result.reason: "managed-service-handoff-already-running"` and `handoff.status: "already-running"`; the caller can retry after the active update completes. Standalone CLI updaters and replacement Gateway processes are outside this process-local guard. Unavailable or failed handoffs return `ok: false` with `managed-service-handoff-unavailable` or `managed-service-handoff-failed`, plus `handoff.command` when a manual shell update is required. Unavailable means OpenClaw lacks a safe supervisor boundary or durable service identity, such as `OPENCLAW_SYSTEMD_UNIT` for systemd. During a started handoff, the restart sentinel may briefly report `stats.reason: "restart-health-pending"`; the passive outcome report waits for verification of the restarted Gateway.
-- `update.run` acknowledgment fields distinguish notification delivery from update completion: `ackDelivered` reports delivery, `ackQueued` reports acceptance by the notification owner, and optional `acknowledgement` contains the notice text. Read the durable run to determine the update outcome.
-- Durable run JSON from `update.runs.get`, `update.runs.list`, and update status can include `admission: { owner: "candidate" | "installed", protocol?, candidateVersion?, checks?, fallbackReason? }`. Each check has `name`, `status` (`ok`, `warn`, or `refuse`), and optional `detail`. This projects `origin.admission` from the existing ledger JSON; `origin.candidateAdmission` retains the bounded candidate verdict, reasons, warnings, and facts. Older records omit these fields. See [candidate-owned admission](/cli/update#candidate-owned-admission) for ownership and fallback behavior.
-- `update.status` refreshes and returns the latest update restart sentinel, including the post-restart running version when available.
-- `wizard.start`, `wizard.next`, `wizard.status`, and `wizard.cancel` expose the onboarding wizard over WS RPC.
-  Each answered step uses the current `wizard.next` caller's authority through inference verification, including after progress replies. Device revocation still rejects the probe.
+### Secrets
+
+| Method                                                         | Use                                                                                                                                                                                                                  |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `secrets.reload`                                               | Resolves all active SecretRefs again. Some failures leave a surface degraded and add to `warningCount`; others reject the reload and keep the current values. See [Secrets operations](/gateway/secrets/operations). |
+| `secrets.resolve`                                              | Resolves the secrets for one command and its targets.                                                                                                                                                                |
+| `secrets.store.list` (`operator.admin`)                        | Lists store entries. Only `kind: "env"` entries include values. No method reveals a `kind: "secret"` value.                                                                                                          |
+| `secrets.store.set`, `secrets.store.delete` (`operator.admin`) | Create, update, or soft-delete one entry. Secrets refresh if the config uses that name.                                                                                                                              |
+
+### Config
+
+| Method                 | Use                                                                                                                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.get`           | Returns the saved config and its revision hashes. `applyFailed: true` means the Gateway could not apply it.                                                                                                |
+| `config.set`           | Writes a validated config.                                                                                                                                                                                 |
+| `config.patch`         | Merges a partial change. To remove array entries, list the exact path in `replacePaths`, such as `agents.entries.main.skills`. The error names the paths you need. A path inside an array entry uses `[]`. |
+| `config.apply`         | Validates and replaces the whole config.                                                                                                                                                                   |
+| `config.schema`        | Returns the full schema with `uiHints`, titles, and descriptions, including plugins and channels.                                                                                                          |
+| `config.schema.lookup` | Returns one path: its schema node, `hint`, `hintPath`, `reloadKind` (`restart`, `hot`, or `none`), and a summary of each child.                                                                            |
+
+Writes fail with `UNAVAILABLE` and `error.details.code: "OPENCLAW_CONFIG_READONLY"` when
+`OPENCLAW_CONFIG_READONLY=1` is set. With `OPENCLAW_NIX_MODE=1`, the error explains how to
+change the Nix config instead and has no detail code.
+
+### Updates and wizard
+
+`update.run` starts an update and returns a `runId`. That does not mean the update finished:
+read the outcome with `update.runs.get` after the Gateway restarts.
+
+| `result.reason`                           | `ok`    | Meaning                                                                                                                                                                   |
+| ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `managed-service-handoff-started`         | `true`  | The updater is running. The Gateway restarts when it is ready.                                                                                                            |
+| `managed-service-handoff-already-running` | `false` | Another update is running. Retry after it ends.                                                                                                                           |
+| `managed-service-handoff-unavailable`     | `false` | OpenClaw is not running under a service it can manage and identify. For systemd, this needs `OPENCLAW_SYSTEMD_UNIT`. Run `handoff.command` in a shell when it is present. |
+| `managed-service-handoff-failed`          | `false` | The updater could not start. Run `handoff.command` in a shell when it is present.                                                                                         |
+
+- `ackDelivered` and `ackQueued` tell you whether the chat notice was sent or queued, not whether the update worked. `acknowledgement` holds its text.
+- `update.runs.get` and `update.runs.list` can include `admission`: which version ran the pre-update checks (`owner` is `candidate` or `installed`), and each check's `name`, `status` (`ok`, `warn`, or `refuse`), and `detail`. See [candidate-owned admission](/cli/update#candidate-owned-admission).
+- `update.status` returns the latest update result, including the running version after a restart. `restart-health-pending` means the new Gateway is still being checked.
+
+`wizard.start`, `wizard.next`, `wizard.status`, and `wizard.cancel` run the setup wizard.
 
 ### Reconcile a config write after a lost response
 
-A timeout or disconnected socket does not prove that `config.set`,
-`config.patch`, or `config.apply` failed before saving. Do not automatically replay
-the mutation. Reconnect to the same intended Gateway and reconcile its current
-saved and applied state through existing read and verification methods.
+If the connection drops during `config.set`, `config.patch`, or `config.apply`, the write may
+have been saved. Do not send it again. Reconnect to the same Gateway and check:
 
-`config.get` requires `operator.read`; config mutations and
-`openclaw.setup.verify` require `operator.admin`. Reconciliation does not bypass
-authentication, grant scopes, or authorize writing to a different Gateway.
+1. Call `config.get` (`operator.read`) and confirm the settings you wanted are there. This shows the current state, not which request wrote it.
+2. Compare `configRevisionHash` with `appliedConfigHash`, using the table below. While they differ, read again for a limited time, and reconnect after a restart.
+3. For a model change, call `openclaw.setup.verify` (`operator.admin`) with the `agentId`. Require `ok: true` in the payload, and check that `modelRef` is the model you selected. The RPC can succeed while the payload says `{ ok: false, status: "unavailable", error }`.
 
-The revision fields have different purposes:
+| State                                      | Meaning                                                                         |
+| ------------------------------------------ | ------------------------------------------------------------------------------- |
+| Both hashes are set and equal              | The saved config is in use.                                                     |
+| Both are set and differ                    | Saved but not applied yet. It may be reloading, need a restart, or have failed. |
+| Either is `null`, or the config is invalid | Unknown. Report it as unconfirmed.                                              |
+| The fields are missing                     | An older Gateway. Do not treat this as success.                                 |
 
-| Field                           | Meaning                                                                                         | Safe comparison                                                   |
-| ------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `config.get.hash`               | Opaque authored revision, including root-file bytes and captured include identities and content | A mutation acknowledgment's `hash`, or a later write's `baseHash` |
-| `config.get.configRevisionHash` | Resolved revision of the current valid saved source config; `null` for invalid config           | `appliedConfigHash` from the same Gateway                         |
-| `config.get.appliedConfigHash`  | Resolved source revision accepted by the active runtime; `null` when unknown                    | `configRevisionHash` from the same Gateway                        |
+If you cannot confirm the change, keep the user's selection and say so. Do not retry or
+restart automatically.
 
-Authored and resolved tokens use separate, installation-keyed HMAC domains. Never
-compare `hash` directly with either resolved token, compute replacement tokens
-from config text, or transfer tokens between Gateway installations. Equality with
-an acknowledged authored hash identifies the currently saved revision; it is not
-a history of intervening writes. A fresh `hash` used as `baseHash` supplies a
-compare-and-swap guard for newly reconciled intent, not permission to replay stale
-intent.
-
-Clients can classify a successful read as follows. These are **client-side
-classifications**, not additional RPC fields or operation statuses:
-
-| Classification  | Condition                                                                    | Meaning                                                                                        |
-| --------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `applied`       | Config exists and is valid, and both resolved tokens are non-null and equal  | The current saved resolved revision is accepted by the runtime                                 |
-| `unapplied`     | Config exists and is valid, and both resolved tokens are non-null but differ | The saved revision is not fully applied; this does not distinguish reload, restart, or failure |
-| `indeterminate` | Config is missing or invalid, or either resolved token is `null`             | Application cannot be confirmed                                                                |
-| `unsupported`   | An older Gateway omits the revision fields or a required verification method | This reconciliation contract cannot be established; do not treat absence as success            |
-
-For example, after losing the response to a patch selecting a primary model:
-
-1. Retain the intended Gateway, agent, and exact selected model identity. Establish
-   a fresh authenticated connection to that same Gateway. Bind the new
-   [hello snapshot](/gateway/protocol/handshake) to this connection and discard
-   the previous connection's readiness observations. Its `appliedConfigHash` is a
-   connection-time observation, not a live application receipt.
-2. Call `config.get` with `{}`. Confirm that the saved settings still express the
-   intended agent/model selection, then classify the resolved tokens above. If an
-   acknowledgment was received before another deadline expired, its authored
-   `hash` can additionally be compared with the read's authored `hash`. Without
-   that acknowledgment, matching settings establish current state, not which
-   request wrote it.
-3. While `unapplied`, repeat reads within a bounded application/reconnect budget;
-   reconnect after a restart. On `indeterminate`, `unsupported`, conflicting
-   saved settings, or budget exhaustion, preserve the selection and report that
-   application is unconfirmed. Do not silently downgrade verification or
-   automatically retry the mutation or initiate a restart.
-4. Once the intended saved state is `applied`, call `openclaw.setup.verify` for
-   the intended `agentId` (omit `modelTarget` for primary-model verification).
-   Require its payload's `ok: true` and compare the returned `modelRef` with the
-   exact selected model identity before reporting model readiness. An RPC success
-   envelope alone is insufficient: the payload can be
-   `{ ok: false, status: "unavailable", error }`.
-
-Gateway setup verification checks that the saved source matches the applied
-revision, reload/restart work is settled, and the same runtime object and applied
-hash remain current **before and after** the live inference check. If these
-conditions change, it returns `unavailable` rather than false readiness. Verification
-is a point-in-time result, not a lease preventing subsequent config changes.
-
-Neither revision equality nor setup verification proves that a particular
-timed-out mutation committed. The internal config-application receipt is
-process-local, not a durable queryable operation record. After a Gateway process
-replacement, these methods inspect the successor's current state; they do not
-recover the old receipt or distinguish a historical failure from supersession.
-`config.get` also returns redacted config content, not just metadata: retain or log
-only the fields needed for reconciliation.
+`config.get.hash` identifies the saved file. Send it as `baseHash` with your next write, so
+the write fails if someone else changed the config. Never compare it with the other two
+hashes, or compare hashes from different Gateways. `config.get` also returns redacted config
+content, so log only the fields you need.
 
 ## Agent and workspace helpers
 
-- `agent` accepts image attachments and offloads them by default when the selected model is text-only, using the same [image-understanding pipeline](/nodes/media-understanding) as `chat.send`. The configured image-understanding model receives the image, and the selected primary receives its description. The primary model, per-request model selection, and prompt/context overrides are preserved. Image-capable primaries continue receiving images inline. The shared attachment limits and per-attachment outcome markers still apply. If no image description can be produced, the request returns a clear error; configure `agents.defaults.imageModel` or an image-capable entry in `tools.media.models`, or repair the configured provider before retrying.
-- `agents.list` returns gateway-visible agent entries, including effective model/runtime metadata and optional semantic `kind` (`agent` or `system`). Entries with recorded creation provenance also include `createdVia` (`operator`, `agent`, or `template`), nullable `creatorAgentId`, and millisecond `createdAt`; entries without provenance omit those fields. Clients advertise the `agent-kind` handshake capability to receive the complete typed roster; clients without it keep the legacy selector-safe roster without system rows. Kind-aware clients exclude `system` rows from ordinary selectors while retaining them in diagnostic views. Older v4 gateways may return rows without `kind`.
-- `agents.create`, `agents.update`, and `agents.delete` manage agent records and workspace wiring.
-- `agents.files.list`, `agents.files.get`, and `agents.files.set` manage the bootstrap workspace files exposed for an agent. `agents.files.get` and `agents.files.set` return the file's content `hash` (SHA-256 hex of the on-disk bytes, the same token `sessions.files.set` uses). `agents.files.set` accepts an optional `expectedHash` for an existing file or `expectedMissing: true` for a file that was absent when read; these preconditions cannot be combined. A changed hash or an already-created file refuses the write with an `INVALID_REQUEST` error whose `details.type` is `agent_file_conflict`. When available, `details.currentHash` carries the current hash; re-read the file to rebase. Conditional creation requires the workspace host's atomic exclusive-create capability and fails without writing if that capability is unavailable. Optional `expectedWorkspace` binds the save to the exact `workspace` returned by the read; a changed workspace refuses the write with the same conflict type before any mutation. Omit it to retain workspace-unbound writes. Once admitted, a write stays on its captured workspace even if the agent is reconfigured while it finishes. Omitting all preconditions keeps the unconditional overwrite.
-- `audit.activity.list` returns the versioned metadata-only activity ledger; `audit.run.inspect` discovers execution ids or inspects one exact execution identity context; `audit.list` remains the compatibility-safe run/tool RPC.
-- `agents.workspace.list` and `agents.workspace.get` (`operator.read`) expose read-only, paginated browsing of an agent's workspace directory for clients in the trusted operator domain described in [Operator scopes](/gateway/operator-scopes). Requests accept workspace-relative paths only; reads stay confined to the realpathed workspace root (symlink and hardlink escapes rejected), size-capped, and limited to UTF-8 text plus common image types (base64). Workspace directory listings and file searches report an error when a filename is not valid UTF-8; rename that entry on the host before retrying. Responses do not expose the host workspace path. There are no write operations in this namespace.
-- `transcripts.list` (`operator.read`) lists durable meeting captures newest first. Optional `limit` accepts 1–200 (default 50); `providerId` filters the source. The `sessions` result includes selectors, provider/source locators, times, active state, utterance counts, participants, summary availability, optional model/heuristic provenance, and an overview preview capped at 280 characters. Source locators expose only `providerId`, `accountId`, `guildId`, `channelId`, and `meetingUrl`, never free-form metadata.
-- `transcripts.get` (`operator.read`) accepts `selector` and optional `includeUtterances`. It returns the session and stored summary, including its saved Markdown; requested utterances are sanitized and bounded by the capture limit of 2,000. Missing summaries omit `summary` rather than generating notes. Both transcript methods read across one trusted Gateway domain, like `agents.workspace.*`; separate domains are required for reader isolation. They do not export files or change capture state. See [Transcripts CLI](/cli/transcripts#gateway-and-control-ui-reads).
-- `artifacts.download` accepts optional `transport: "http"` for clients with a reachable Gateway HTTPS origin. Inline transcript artifacts then return a short-lived, connection-bound URL for raw-byte downloads; omitted `transport` preserves base64 over the existing connection. WebSocket availability alone does not establish HTTP reachability. Inline payloads too large for one WebSocket response are refused with `artifact_download_unsupported`; use `transport: "http"`. See [HTTPS artifact downloads](/gateway/clients#download-inline-artifacts-over-https).
-- `artifacts.list`, `artifacts.get`, and `artifacts.download` expose transcript-derived artifact summaries and downloads for an explicit `sessionKey` or `runId` scope. Run queries retain the stored session selected for that run, even if the current main-session alias points elsewhere; explicit session selectors resolve current aliases. Both enforce current access to the selected session and only return transcript media with matching provenance; unsafe or local URL sources return unsupported downloads instead of fetching server-side. Set `messageRole: "assistant"` on list, get, and download to select assistant-delivered artifacts, including delivery mirrors, and exclude uploaded inputs and raw tool observations. Omit the filter to keep all-role discovery. Combine it with `runId` for a particular run; a run ID alone does not identify generated output. Older Gateways reject the new filter; clients must surface that rejection instead of retrying without it.
-- `artifacts.list` also accepts `type: "image"`, optional `limit` (1–4, default 4), and an opaque `cursor` for recent image discovery. Each page reads up to 32 transcript messages with a 1 MiB budget, newest first, and reads an oversized message whole; `nextCursor` continues into older messages even when a sparse page has no images. Inline images up to 256 KiB return a bounded data-URL preview in `image.url`. Referenced inline images also return a downloadable `artifact_transcript_image_` id; above the preview bound they are reference-only without `image.url`, and their bytes load through `artifacts.download`. Unreferenced inline images above the bound are omitted and the page reports `omittedOversized: true`; open the session to view them. URL-based image summaries keep `image.url` from structured content, stored uploaded media facts, or rendered Markdown references. Nonmanaged URL images use `preview_` ids, `source: "session-transcript-preview"`, and unsupported downloads: these are preview references, not identifiers for `artifacts.get` or `artifacts.download`. The Control UI uses the existing authenticated media routes and session media policy for local sources and the artifact download owner for managed media and inline transcript images. Discovery never restores cold transcripts or rebuilds their projections; open the session to restore unavailable previews. Cursors expire after 15 minutes, belong to the originating connection, agent, session, and query, and reject transcript resets. Requests without `type` preserve the complete artifact listing; `limit` and `cursor` require the image filter.
-- Complete artifact listings reuse bounded summary metadata in the transcript worker while the SQLite transcript revision is unchanged. Session-access discovery uses the metadata reader; admitted sharing and transcript reads retain the history reader and its summaries between authorized requests. Appends (including text-only appends), rewrites, branch changes, and resets invalidate the result on the next read; access checks still run for each request. Listing does not stat artifact files or retain their contents in the summary cache.
-- `environments.list` and `environments.status` (`operator.read`) remain available without cloud-worker profiles and preserve gateway-local and node environment discovery. `environments.list` also accepts an optional `runtimeId` from callers with `operator.write`. That request adds one Gateway-owned `requiredNodeCommand` result to each connected node when the runtime requires a node command. Its closed state is `invocable`, `pending-approval`, `undeclared`, or `unauthorized`; it never exposes the node's full pending declaration. Node environments include the durable `sessionHost` identity used to keep a known offline host visible, while current connected inventory is authoritative over that history. Missing identity means false. Exact bounded `{ total, available }` worker slots are live-only and omitted offline; worker-turn admission consumes a slot, while node-backed remote-exec does not. Configured profile summaries expose their bounded, fixed-order `executionModes` array plus the existing singular `executionMode` primary/default display projection. Current clients select profiles only by membership in `executionModes`. Configured cloud workers and durable records left by earlier profiles add `worker` metadata with the configured `profileId`, `providerId`, optional `leaseId`, `state`, `ageMs`, optional `idleMs`, and `attachedSessionIds`. Worker lifecycle states are `requested`, `provisioning`, `bootstrapping`, `ready`, `attached`, `idle`, `draining`, `destroying`, `destroyed`, `failed`, and `orphaned`. A connected node may also include `workerBundle: { status: "installed", version }` or `workerBundle: { status: "missing" }`. This optional observation is reconnect-scoped and reports validation of one Gateway-retained bundle; it is not launch authority. The public result never exposes the bundle hash, Gateway namespace, node filesystem path, receipt, or protocol-feature details.
-- `environments.list` with `{ projection: "profiles" }` reads only the configured profile catalog, including provider-authored machine and operating-system choices. It returns `environments: []` and omits `profiles` when none are advertised. Worker and paired-device inventory is not read, so inventory failures do not prevent profile discovery. Omitting `projection` keeps the full inventory behavior. Including `runtimeId` still requires `operator.write`, even with the profile projection.
-- `environments.create` (`{ profileId, idempotencyKey }`) provisions an environment from a configured plugin provider profile; retries with the same key reuse the durable operation and its original requesting authority. Preparation and allocation require that authority to remain current, including after restart. A later caller cannot replace the original source by reusing the key. If its source cannot be recovered, an unallocated request fails and an uncertain allocation retains its cleanup identity; submit a new request after cleanup settles. Direct creation without a session does not select an execution mode, so the provider uses its intentional default; Crabbox prepares `worker-turn`. `environments.destroy` (`{ environmentId }`) requests teardown of a durable worker environment; repeating the request has no additional effect. Both require `operator.admin`, are control-plane writes, and return the same environment summary shape used by status responses.
-- `environments.prepare` (`{ profileId, projectPath }`, `operator.admin`) admits a project build without a session and returns `{ environmentId, preparationKey, reused }`. It is a control-plane write gated on provider startup. The project must be a local Git checkout; the configured provider must support project preparation. A matching unconsumed build or reserve is reused. Known errors retain `details.code`: `profile_not_found`, `invalid_profile`, and `invalid_project` map to `INVALID_REQUEST`; `capacity` maps to `UNAVAILABLE`. Other failures return a generic `UNAVAILABLE` without provider details. Prepared summaries expose only `preparation: { purpose: "reserve" | "build", key }`. Use `environments.destroy` to cancel. See [Build on demand](/gateway/cloud-workers/warm-images#ready-workers) for pool policy and setup authorization.
-- `worker.desktop.observe` (`{ environmentId, control? }`, `operator.admin`) starts or reuses the environment's desktop forward and returns `{ transport, wsPath, expiresAtMs, control, vncPassword? }`. `wsPath` carries a single-use 60-second token for the Gateway's desktop observer WebSocket; reconnecting requires a fresh observe call. Environments with an observable desktop advertise `worker.desktop: true` in `environments.list`. The method is advertised only when the `cloudWorkers.desktop` lab is enabled. See [Cloud workers](/gateway/cloud-workers#desktop-interactive).
-- `desktop.release` (`{ wsPath }`, `operator.admin`) abandons an unclaimed result from `desktop.observe` or `worker.desktop.observe` on the original requesting Gateway connection. It returns `{ released }` and releases only that ticket's pending node stream. Unknown, expired, already-claimed, and other-connection tickets return `released: false`; existing viewers and control ownership are unchanged. Clients should retain cleanup responsibility until RFB authentication and release late results when their presenter has closed.
-- `agent.identity.get` returns the effective assistant identity for an agent or session.
-- `agent.wait` waits for a run to finish and returns the terminal snapshot when available. After a Gateway restart, the original run ID can still return `ok` when the Gateway finds exactly one saved session, its last run succeeded, and its complete transcript fits in a bounded read with one initiating user input matching the exact ID. Steering inputs do not start a run. If the history is ambiguous or a new request has reserved the ID, the caller waits for a live result until its timeout.
+### Agents
+
+| Method                                            | Use                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`                                           | Runs an agent. If the model is text-only, attached images are described by the [image-understanding model](/nodes/media-understanding) first. If no description can be made, the request fails: configure `agents.defaults.imageModel` or an image-capable entry in `tools.media.models`.          |
+| `agent.wait`                                      | Waits for a run and returns its final state. After a Gateway restart it can wait until its timeout if the old run cannot be identified.                                                                                                                                                            |
+| `agent.identity.get`                              | Returns the assistant identity for an agent or session.                                                                                                                                                                                                                                            |
+| `agents.list`                                     | Lists agents with model and runtime details, and `createdVia` (`operator`, `agent`, or `template`), `creatorAgentId`, and `createdAt` when known. Advertise the `agent-kind` capability to also receive `kind` (`agent` or `system`) and system agents; leave `system` rows out of normal pickers. |
+| `agents.create`, `agents.update`, `agents.delete` | Manage agents.                                                                                                                                                                                                                                                                                     |
+| `audit.*`                                         | See [Ledger RPCs](/gateway/protocol/ledgers).                                                                                                                                                                                                                                                      |
+
+### Agent files and workspace
+
+`agents.files.list`, `agents.files.get`, and `agents.files.set` manage an agent's bootstrap
+files. `get` and `set` return a SHA-256 `hash`. Without a precondition, `set` overwrites the
+file. To avoid losing someone else's edit, send one of these:
+
+| Precondition            | The write succeeds only if                                             |
+| ----------------------- | ---------------------------------------------------------------------- |
+| `expectedHash`          | The file still has this hash.                                          |
+| `expectedMissing: true` | The file still does not exist. Cannot be combined with `expectedHash`. |
+| `expectedWorkspace`     | The agent still uses this workspace.                                   |
+
+A conflict returns `INVALID_REQUEST` with `details.type: "agent_file_conflict"` and, when
+known, `details.currentHash`. Read the file again before you retry.
+
+`agents.workspace.list` and `agents.workspace.get` (`operator.read`) browse the workspace.
+They are read-only, accept only workspace-relative paths, and return UTF-8 text and common
+images up to a size limit. A file name that is not valid UTF-8 causes an error; rename the
+file on the host.
+
+### Transcripts
+
+| Method                               | Parameters                                | Returns                                                                                                           |
+| ------------------------------------ | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `transcripts.list` (`operator.read`) | `limit` (1–200, default 50), `providerId` | Meeting captures, newest first, with source, times, state, participants, and an overview of up to 280 characters. |
+| `transcripts.get` (`operator.read`)  | `selector`, `includeUtterances`           | The session, its saved summary, and up to 2,000 utterances. A missing `summary` means none was generated.         |
+
+Every reader on the Gateway can see all transcripts. Use separate Gateways to isolate
+readers. See [Transcripts CLI](/cli/transcripts#gateway-and-control-ui-reads).
+
+### Artifacts
+
+`artifacts.list`, `artifacts.get`, and `artifacts.download` read files from one `sessionKey`
+or `runId` that the caller may see. Files with a local or unsafe URL cannot be downloaded.
+
+| Parameter                      | Effect                                                                                                                                                                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messageRole: "assistant"`     | Only files the assistant delivered, not uploads or raw tool results. If an older Gateway rejects it, show the error; do not retry without it.                                                                                               |
+| `type: "image"` (list)         | Recent images, newest first. Add `limit` (1–4, default 4) and `cursor`. Cursors expire after 15 minutes and work only on the same connection and query.                                                                                     |
+| `transport: "http"` (download) | Returns a short-lived URL instead of base64. Needed for files too large for one WebSocket message, which otherwise fail with `artifact_download_unsupported`. See [HTTPS downloads](/gateway/clients#download-inline-artifacts-over-https). |
+
+For image lists:
+
+- An empty page can still have `nextCursor`; continue while it exists.
+- Images up to 256 KiB include a preview in `image.url`. For larger ones, use `artifacts.download`.
+- `omittedOversized: true` means some images can only be seen in the session itself.
+- `preview_` ids are for display only. They do not work with `get` or `download`.
+
+A session-wide `artifacts.list` without filters also returns `attachments`, the messages that
+contain files. `truncated` is true when there are too many to return.
+
+### Environments
+
+| Method                                                       | Use                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `environments.list`, `environments.status` (`operator.read`) | List the Gateway, nodes, and cloud workers that can run work.                                                                                                                                                                                                                      |
+| `environments.create` (`operator.admin`)                     | Creates a cloud environment: `{ profileId, idempotencyKey }`. Retry with the same key.                                                                                                                                                                                             |
+| `environments.prepare` (`operator.admin`)                    | Builds a project in advance: `{ profileId, projectPath }`. The project is a local Git checkout. Returns `{ environmentId, preparationKey, reused }`. See [Build on demand](/gateway/cloud-workers/warm-images#ready-workers).                                                      |
+| `environments.destroy` (`operator.admin`)                    | Removes an environment: `{ environmentId }`. Also cancels a prepared build.                                                                                                                                                                                                        |
+| `worker.desktop.observe` (`operator.admin`)                  | Opens an environment's desktop: `{ environmentId, control? }`. Returns `{ transport, wsPath, expiresAtMs, control, vncPassword? }`. `wsPath` works once, for 60 seconds. Requires the `cloudWorkers.desktop` lab. See [Cloud workers](/gateway/cloud-workers#desktop-interactive). |
+| `desktop.release` (`operator.admin`)                         | Releases an unused `wsPath` from the same connection: `{ wsPath }`. Returns `{ released }`. Open viewers are not affected.                                                                                                                                                         |
+
+`environments.list` parameters:
+
+| Parameter                | Effect                                                                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projection: "profiles"` | Returns only the configured cloud profiles.                                                                                                     |
+| `includeProfiles: false` | Returns only the inventory, without waiting for cloud providers. Omits `profiles`, `dispatchableProfileIds`, and `suggestedProfile`.            |
+| `runtimeId`              | Adds `requiredNodeCommand` to each connected node: `invocable`, `pending-approval`, `undeclared`, or `unauthorized`. Requires `operator.write`. |
+
+Environment fields:
+
+| Field            | Meaning                                                                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionHost`    | Whether a node can host sessions. Missing means no.                                                                                                                                                                                                                 |
+| Worker slots     | `{ total, available }`, for connected nodes only.                                                                                                                                                                                                                   |
+| `workerBundle`   | `{ status: "installed", version }` or `{ status: "missing" }`. Cloud nodes only.                                                                                                                                                                                    |
+| `executionModes` | The modes a profile supports. Use this list; `executionMode` is for display.                                                                                                                                                                                        |
+| `worker`         | `profileId`, `providerId`, optional `leaseId`, `state`, `ageMs`, optional `idleMs`, and `attachedSessionIds`. `state` is `requested`, `provisioning`, `bootstrapping`, `ready`, `attached`, `idle`, `draining`, `destroying`, `destroyed`, `failed`, or `orphaned`. |
+| `worker.desktop` | `true` when the desktop can be opened.                                                                                                                                                                                                                              |
+| `preparation`    | `{ purpose: "reserve" \| "build", key }` for prepared environments.                                                                                                                                                                                                 |
+
+`environments.prepare` errors have a `details.code`: `profile_not_found`, `invalid_profile`,
+or `invalid_project` with `INVALID_REQUEST`, and `capacity` with `UNAVAILABLE`.

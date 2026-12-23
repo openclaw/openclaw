@@ -122,7 +122,6 @@ describe("repository workspace result ownership", () => {
         f.mutate(async (assertCurrent) => {
           assertCurrent();
           sql.expectIdle();
-          // Repository binding is write-once; rollover changes the live session owner.
           await patchSessionEntryCore(sessionTarget, () => ({
             sessionId: `${SESSION_ID}-replacement`,
           }));
@@ -208,8 +207,6 @@ describe("repository workspace result ownership", () => {
             await release.promise;
           });
           await Promise.race([queueHeld.promise, queueOwner, entered.promise]);
-          // Observe admission AFTER the real enqueue. The real ref owner above
-          // still holds its predecessor; neither queue nor operation is replaced.
           const gitRefMutations = resolveGlobalSingleton<KeyedAsyncQueue>(
             Symbol.for("openclaw.gitRefMutations"),
             () => {
@@ -280,7 +277,6 @@ describe("repository workspace result ownership", () => {
         expect(assertMutationCurrent).toThrow(
           "Repository workspace edit lost its exact session placement owner",
         );
-        // Draining closes authority but leaves the worker and recovery claim alive.
         expect(f.ownerSignal.aborted).toBe(false);
         expect(placements.validateWorkspaceResultClaim(claim)).toBe(true);
         release.resolve();
@@ -301,7 +297,7 @@ describe("repository workspace result ownership", () => {
           await expect(fs.stat(importRoot)).rejects.toMatchObject({ code: "ENOENT" });
         }
         for (const call of fastImports()) {
-          expect(call[2]).toMatchObject({ stdinFileDescriptor: expect.any(Number) });
+          expect(call[2]).toMatchObject({ stdinFile: expect.any(Object) });
         }
         expect(importRoots).toHaveLength(1);
         expect(await candidates()).toEqual([]);
@@ -332,7 +328,6 @@ describe("repository workspace result ownership", () => {
     const stageCosts: Array<{ callbacks: number; statements: number }> = [];
     for (const blobCount of [1, 8]) {
       authorize.mockClear();
-      // Fixed raw inventory/byte count; only publication deduplication varies.
       const content = (index: number) => `sample-${blobCount}-blob-${index % blobCount}\n`;
       for (let index = 0; index < 8; index++) {
         await f.write(`edit-${index}.txt`, content(index));

@@ -64,7 +64,6 @@ const x = await loadBundledPluginFacade<{
 const executeAgentTurn = await getRawExecuteAgentTurnForTest();
 let runWithModelFallback: typeof import("../../agents/model-fallback-runner.js").runWithModelFallback;
 beforeAll(async () => {
-  // The shared fixture stubs provider execution. Restore the real candidate loop here.
   vi.doUnmock("../../agents/model-fallback-attempt.js");
   ({ runWithModelFallback } = await vi.importActual<
     typeof import("../../agents/model-fallback-runner.js")

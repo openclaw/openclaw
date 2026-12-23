@@ -8,6 +8,7 @@ import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
 } from "./chat-application-context.test-support.ts";
+import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   connectPaneTestView,
@@ -52,9 +53,9 @@ it("fills an initially short transcript when its first geometry settles without 
   connectPaneTestView(pane);
   document.body.append(pane.element);
   await pane.updateComplete;
-  await vi.dynamicImportSettled();
-  const root = expectDefined(pane.transcript.scrollElement, "mounted transcript scrollport");
-  expect(root.querySelector(".chat-history-sentinel")).not.toBeNull();
+  const root = await vi.waitFor(() =>
+    expectDefined(pane.transcript.scrollElement, "mounted transcript scrollport"),
+  );
   expect(pane.transcript.isPositionSettled).toBe(false);
   expect(historyRequest).not.toHaveBeenCalled();
 
@@ -62,6 +63,7 @@ it("fills an initially short transcript when its first geometry settles without 
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   expect(root.scrollHeight).toBeLessThanOrEqual(root.clientHeight);
   await expect.poll(() => historyRequest.mock.calls.length).toBe(1);
+  await loadOlderHistoryPage();
   expect(state.chatMessages).toEqual(messages.slice(2));
   olderPage.resolve({ messages: messages.slice(0, 2), hasMore: false, totalMessages: 4 });
   await expect.poll(() => state.chatMessages).toEqual(messages);
@@ -126,7 +128,6 @@ it("loads older history when upward input interrupts a pending restoration", asy
   expect(root.scrollHeight).toBeGreaterThan(root.clientHeight);
   expect(historyRequest).not.toHaveBeenCalled();
 
-  // Deliver reader input before the pending restore's next native layout frame.
   pane.transcript.scrollToOffset(0);
   expect(pane.transcript.isPositionSettled).toBe(false);
   root.scrollTop = 0;
@@ -148,11 +149,9 @@ it("loads older history when upward input interrupts a pending restoration", asy
   await expect.poll(() => state.chatMessages.length).toBe(190);
   expect(state.chatFollowLocked).toBe(true);
   expect(state.chatReadingHistory).toBe(true);
-  // This renderer fixture commits the pane's next props explicitly.
   pane.render();
   const nextProps = expectDefined(pane.chatProps, "updated pane callbacks");
   render(renderChatThread(nextProps, nextProps.transcript), host);
-  // Read back the loaded prefix; the interrupted gesture need not jump to its first row.
   pane.transcript.scrollToOffset(0);
   await expect.element(page.getByText("message 1", { exact: true })).toBeVisible();
 });

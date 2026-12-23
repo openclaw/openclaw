@@ -14,14 +14,12 @@ export type CronRunOptions = ManualRunOptions & {
   source?: "scheduled" | "startup" | "manual" | "event";
 };
 
-/** Encode worker requests without owning admission, publication, or launch state. */
 export function createCronRunRequests(
   candidates: readonly CronJob[],
   options: CronRunOptions,
   nowMs: number,
 ): CronRunQueueOperations["cron.requestRuns"]["input"]["requests"] {
   return candidates.map((job) => {
-    // A released claim may be retried with a new token, but keeps its public event run ID.
     const receiptId = (options.event ? undefined : options.runId) ?? `cron-request.${randomUUID()}`;
     return {
       receiptId,
@@ -41,7 +39,6 @@ export function createCronRunRequests(
   });
 }
 
-/** Project only transient fields needed by the worker; launch state stays with the queue owner. */
 export function projectCronRunQueueRequests(
   contexts: Iterable<{
     receipt: CronQueuedRun["runReceipt"];
@@ -51,26 +48,22 @@ export function projectCronRunQueueRequests(
   }>,
   selection: { includePendingEvents?: boolean } = {},
 ): CronRunRequestContext[] {
-  return (
-    [...contexts]
-      // Scheduler commands lack plugin admission; only the guarded drain may transfer events.
-      .filter(
-        (pending) =>
-          !pending.started &&
-          (selection.includePendingEvents || !pending.options.event || pending.eventTransferred),
-      )
-      .map(({ receipt, options, eventTransferred }) => ({
-        receiptId: receipt.receiptId,
-        mode: options.onExit
-          ? "on-exit"
-          : options.source === "manual" || options.source === "event"
-            ? options.mode === "force"
-              ? "force"
-              : "if-enabled"
-            : "scheduled",
-        onExitSchedule: options.onExit?.schedule,
-        event: eventTransferred ? undefined : options.event,
-        evaluateTrigger: !isImmediateCronRunMode(options.mode) || options.evaluateTrigger === true,
-      }))
-  );
+  return [...contexts]
+    .filter(
+      (pending) =>
+        !pending.started &&
+        (selection.includePendingEvents || !pending.options.event || pending.eventTransferred),
+    )
+    .map(({ receipt, options, eventTransferred }) => ({
+      receiptId: receipt.receiptId,
+      mode: options.onExit
+        ? "on-exit"
+        : options.source === "manual" || options.source === "event"
+          ? options.mode === "force"
+            ? "force"
+            : "if-enabled"
+          : "scheduled",
+      onExitSchedule: options.onExit?.schedule,
+      event: eventTransferred ? undefined : options.event,
+    }));
 }

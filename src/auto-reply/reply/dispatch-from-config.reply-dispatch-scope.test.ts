@@ -1,5 +1,3 @@
-// Tests dispatch-from-config reply dispatch integration and final payload routing.
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import {
   acpMocks,
@@ -14,8 +12,9 @@ import {
 } from "./dispatch-from-config.shared.test-harness.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
@@ -106,7 +105,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
     "surfaces a started ACP hook %s without trying another runtime",
     async (failure) => {
       vi.useFakeTimers();
-      const started = createDeferred();
+      const started = createTestCheckpoint();
       const release = createDeferred();
       const effects: string[] = [];
       const { runner } = createHookRunnerWithRegistry([
@@ -147,7 +146,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
         (error: unknown) => error,
       );
       try {
-        await awaitGateBeforeSettlement(started.promise, pending, "ACP runtime did not start");
+        await started.waitBefore(pending, "ACP runtime did not start");
         await vi.advanceTimersByTimeAsync(5);
         expect(await outcome).toBeInstanceOf(Error);
         expect(effects).toEqual(["first-runtime"]);
@@ -245,39 +244,68 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
     );
   });
 
-  it("refuses restricted ACP takeover before invoking reply hooks", async () => {
-    const sessionKey = "agent:test:restricted-acp";
-    const entry = {
-      sessionId: "restricted-acp-session",
-      updatedAt: Date.now(),
-      acp: { backend: "acpx" },
-    };
-    sessionStoreMocks.entriesBySessionKey.set(sessionKey, entry);
-    sessionStoreMocks.loadSessionStoreEntry.mockReturnValue(entry);
-    sessionStoreMocks.loadSessionEntry.mockReturnValue(entry);
-    hookMocks.runner.hasHooks.mockReturnValue(true);
-    hookMocks.runner.runReplyDispatch.mockResolvedValue(handledReply);
-    const dispatcher = createDispatcher();
-    const replyResolver = vi.fn<InternalGetReplyFromConfig>();
-    const guarded = { permissionMode: "guarded" as const, toolOverrides: { webSearch: false } };
+  it.each([false, true])(
+    "refuses restricted ACP takeover before invoking reply hooks (participation=%s)",
+    async (participation) => {
+      const sessionKey = "agent:test:restricted-acp";
+      const entry = {
+        sessionId: "restricted-acp-session",
+        updatedAt: Date.now(),
+        acp: { backend: "acpx" },
+      };
+      sessionStoreMocks.entriesBySessionKey.set(sessionKey, entry);
+      sessionStoreMocks.loadSessionStoreEntry.mockReturnValue(entry);
+      sessionStoreMocks.loadSessionEntry.mockReturnValue(entry);
+      hookMocks.runner.hasHooks.mockReturnValue(true);
+      hookMocks.runner.runReplyDispatch.mockResolvedValue(handledReply);
+      const dispatcher = createDispatcher();
+      const replyResolver = vi.fn<InternalGetReplyFromConfig>();
+      const guarded = { permissionMode: "guarded" as const, toolOverrides: { webSearch: false } };
 
-    const result = await dispatch({
-      ctx: discordCtx(sessionKey),
-      dispatcher,
-      replyResolver,
-      replyOptions: { admittedSessionSettings: guarded },
-    });
+      const result = await dispatch({
+        ctx: discordCtx(sessionKey),
+        dispatcher,
+        replyResolver,
+        replyOptions: participation
+          ? {
+              operatorAuthority: createTestOperatorAuthority({
+                canonicalIdentity: null,
+                profileId: "participant",
+                scopes: [],
+                participationCeiling: {
+                  kind: "send",
+                  profileId: "participant",
+                  sessionKey,
+                  tools: ["read"],
+                  permission: "workspace",
+                  source: {
+                    agentId: "main",
+                    sessionId: "test",
+                    lifecycleRevision: null,
+                    creatorProfileId: "creator",
+                    root: "/synthetic",
+                  },
+                },
+              }),
+            }
+          : { admittedSessionSettings: guarded },
+      });
 
-    expect(hookMocks.runner.runReplyDispatch).not.toHaveBeenCalled();
-    expect(replyResolver).not.toHaveBeenCalled();
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        isError: true,
-        text: expect.stringContaining("cannot enforce its permission or tool policy"),
-      }),
-    );
-    expect(result.queuedFinal).toBe(true);
-  });
+      expect(hookMocks.runner.runReplyDispatch).not.toHaveBeenCalled();
+      expect(replyResolver).not.toHaveBeenCalled();
+      expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isError: true,
+          text: expect.stringContaining(
+            participation
+              ? "Participating inputs require the OpenClaw runtime"
+              : "cannot enforce its permission or tool policy",
+          ),
+        }),
+      );
+      expect(result.queuedFinal).toBe(true);
+    },
+  );
 });
 let resetInboundDedupe: typeof import("./inbound-dedupe.js").resetInboundDedupe;
 let runAfterReplyOperationClear: typeof import("../../sessions/session-controller.js").runAfterReplyOperationClear;
@@ -353,7 +381,85 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
     clearAgentHarnesses();
   });
 
-  it.each(["allow-live", "wait", "database-replaced", "revoked", "cancelled"] as const)(
+  it("admits a fresh visible channel session with its required sandbox", async () => {
+    hookMocks.runner.hasHooks.mockReturnValue(false);
+    const sessionKey = "agent:test:discord:channel:required-fresh";
+    sessionStoreMocks.currentEntry = undefined;
+    sessionStoreMocks.entriesBySessionKey.delete(sessionKey);
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "channel-writer",
+      scopes: ["operator.write"],
+      rolePolicy: { sessionAccessCap: "none", sandboxRequired: true, agents: ["test"] },
+    });
+    const replyResolver = vi.fn<InternalGetReplyFromConfig>(async () => ({ text: "accepted" }));
+    const result = await dispatch({
+      ctx: { ...createHookCtx(), SessionKey: sessionKey },
+      replyOptions: { operatorAuthority },
+      replyResolver,
+    });
+    expect(result.queuedFinal).toBe(true);
+    expect(replyResolver).toHaveBeenCalledOnce();
+  });
+
+  it.each(["agent-not-in-role", "sandbox-required", "send-policy-denied", "allowed"] as const)(
+    "applies the frozen channel role at dispatch admission: %s",
+    async (scenario) => {
+      hookMocks.runner.hasHooks.mockReturnValue(false);
+      const entries = await vi.importActual<
+        typeof import("../../config/sessions/session-accessor.sqlite-entry.js")
+      >("../../config/sessions/session-accessor.sqlite-entry.js");
+      const sessionKey = "agent:test:session";
+      const entry = { sessionId: "session-1", updatedAt: 1 };
+      entries.replaceSessionEntrySync({ storePath: mockSessionStorePath, sessionKey }, entry);
+      sessionStoreMocks.currentEntry = entry;
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "channel-writer",
+        scopes: ["operator.write"],
+        rolePolicy: {
+          sessionAccessCap: "none",
+          sandboxRequired: scenario === "sandbox-required",
+          agents:
+            scenario === "agent-not-in-role" || scenario === "send-policy-denied"
+              ? ["main"]
+              : ["test"],
+        },
+      });
+      const replyResolver = vi.fn<InternalGetReplyFromConfig>(async () => ({ text: "accepted" }));
+      const dispatcher = createDispatcher();
+      const pending = dispatch({
+        dispatcher,
+        replyResolver,
+        replyOptions: { operatorAuthority },
+        ...(scenario === "send-policy-denied"
+          ? { cfg: { ...emptyConfig, session: { sendPolicy: { default: "deny" as const } } } }
+          : {}),
+      });
+      if (scenario === "allowed") {
+        expect((await pending).queuedFinal).toBe(true);
+        expect(replyResolver).toHaveBeenCalledOnce();
+      } else if (scenario === "send-policy-denied") {
+        expect(await pending).toMatchObject({
+          queuedFinal: false,
+          deliberateSilentTerminalReply: true,
+        });
+        expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+        expect(replyResolver).not.toHaveBeenCalled();
+      } else {
+        expect((await pending).queuedFinal).toBe(true);
+        expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
+          text: expect.stringContaining(
+            scenario === "agent-not-in-role"
+              ? "does not include this agent"
+              : "requires a sandboxed session",
+          ),
+          isError: true,
+        });
+        expect(replyResolver).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["allow-live", "wait", "database-replaced", "cancelled"] as const)(
     "retains the accepted input and physical owner across independent %s mutation",
     async (scenario) => {
       hookMocks.runner.hasHooks.mockReturnValue(false);
@@ -364,18 +470,12 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       const entry = { sessionId: "session-1", updatedAt: 1 };
       entries.replaceSessionEntrySync({ storePath: mockSessionStorePath, sessionKey }, entry);
       sessionStoreMocks.currentEntry = entry;
-      const captured = createDeferred();
+      const captured = createTestCheckpoint();
       const release = createDeferred();
       const abort = new AbortController();
-      let authorityCurrent = true;
-      const operatorAuthority = createAdmittedRunOperatorAuthority({
+      const operatorAuthority = createTestOperatorAuthority({
         profileId: "retry-operator",
         scopes: ["operator.write"],
-        assertCurrent: () => {
-          if (!authorityCurrent) {
-            throw new Error("Original source authority revoked");
-          }
-        },
       });
       let paused = false;
       sessionStoreMocks.databaseEntryLoader = async (...args) => {
@@ -398,21 +498,13 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       });
       let mutation: Promise<unknown> | undefined;
       try {
-        await awaitGateBeforeSettlement(
-          captured.promise,
-          pending,
-          "Admission did not reach state read",
-        );
-        // Start outside the admission's async context: an independent UI read ACK.
+        await captured.waitBefore(pending, "Admission did not reach state read");
         mutation = runSessionMutation({
           scope: mockSessionStorePath,
           identities: [sessionKey],
           kind: "read-marker",
-          policy: scenario === "allow-live" || scenario === "revoked" ? "allow-live" : "wait",
+          policy: scenario === "allow-live" ? "allow-live" : "wait",
           run: async () => {
-            if (scenario === "revoked") {
-              authorityCurrent = false;
-            }
             if (scenario === "cancelled") {
               abort.abort();
             }
@@ -431,12 +523,6 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
         release.resolve();
         if (scenario === "database-replaced") {
           await expect(pending).rejects.toThrow(/Session store.*changed/);
-          expect(replyResolver).not.toHaveBeenCalled();
-        } else if (scenario === "revoked") {
-          await pending.catch((error: unknown) => {
-            expect(error).toBeInstanceOf(Error);
-          });
-          expect(authorityCurrent).toBe(false);
           expect(replyResolver).not.toHaveBeenCalled();
         } else if (scenario === "cancelled") {
           await pending.catch((error: unknown) => {
@@ -463,7 +549,6 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
 
   it("retries a deferred restart event without resolving its retired source", async () => {
     hookMocks.runner.hasHooks.mockReturnValue(false);
-    // Recovery can defer a queued event after it has selected its mailbox claim.
     vi.spyOn(turnAdmission, "admitReplyTurn").mockResolvedValueOnce({
       status: "skipped",
       reason: "active-run",

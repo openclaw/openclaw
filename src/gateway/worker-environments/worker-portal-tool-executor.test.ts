@@ -117,11 +117,16 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-portal-"));
   const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
   placements = createWorkerSessionPlacementStore({ database });
-  await advancePlacementFixtureToActive(placements, database, SOURCE, {
-    ...WORKER,
-    workspaceBaseManifestRef: `manifest-${SOURCE.sessionId}`,
-    remoteWorkspaceDir: `/workspace/${SOURCE.sessionId}`,
-  });
+  await advancePlacementFixtureToActive(
+    placements,
+    database,
+    { ...SOURCE, executionMode: "worker-turn" },
+    {
+      ...WORKER,
+      workspaceBaseManifestRef: `manifest-${SOURCE.sessionId}`,
+      remoteWorkspaceDir: `/workspace/${SOURCE.sessionId}`,
+    },
+  );
   sourceClaim = await claimTurn("source-claim", "source-run");
   sourceAuthorities.set(
     sourceClaim.claimId,
@@ -343,7 +348,7 @@ it.each([
   ["epoch", "Worker source environment changed"],
   ["placement", "Worker source session placement changed"],
   ["SSH", "move the session back to the gateway with sessions.move"],
-  ["tool", "Worker session tool authority changed"],
+  ["tool", "Worker turn ended or lacks this tool"],
 ] as const)(
   "rejects invalid %s authority before preparing a carrier",
   async (boundary, message) => {

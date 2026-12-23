@@ -13,6 +13,7 @@ import {
   captureOperatorToolGatewayContinuationContext,
   captureOperatorToolGatewayRequestContinuationContext,
 } from "../../gateway/server-plugin-in-process-dispatch.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   execRequestAbortSignal,
@@ -23,6 +24,7 @@ import {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runOutsidePluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { registerReplyOperationSuccessorBarrier } from "../../sessions/session-controller.barriers.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
@@ -31,12 +33,15 @@ import {
 } from "../../sessions/session-controller.identity.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { isInternalRouteContext } from "../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { createToolTurnHandoff } from "../agent-tools.abort.js";
-import { jsonResult, ToolInputError } from "./common.js";
+import { buildSessionToolHandoffNotice } from "../sessions-yield-context.js";
+import { isToolResultValueDelivery } from "../tool-result-limits.js";
+import { jsonResult, textResult, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
@@ -47,35 +52,38 @@ export function hasPendingSessionToolHandoff(operation: ReplyOperation | undefin
   return operation !== undefined && pending.has(operation);
 }
 
-type HandoffScope = { assertCurrent: () => void; signal: AbortSignal };
+export type HandoffScope = { assertCurrent: () => void; signal: AbortSignal };
 type HandoffWork =
   | { run: (scope: HandoffScope) => Promise<Record<string, unknown>>; request?: never }
   | { request: { method: "plugins.reload"; params: Record<string, unknown> }; run?: never };
 
-/** Retain invocation authority while the reply owner yields to an existing Gateway operation. */
 export async function handoffSessionTool(
   params: HandoffWork & {
     name: string;
+    cronInlineTimeoutMs?: number;
     fenceSuccessors?: true;
-    /** Retained sends may defer without stopping the current response. */
     yield?: "conditional" | "after_turn";
-    /** Accepting this handoff must stop the initiating invocation, including a Code Mode guest. */
     terminal?: true;
     retainRequester?: true;
+    resumeInMovedWorkspace?: true;
+    retainWork?: (scope: HandoffScope) => () => void;
     sessionId?: string;
     runId?: string;
     operation?: ReplyOperation;
     requestOwners?: readonly ExecRequestOwner[];
     onYield?: SessionsYieldCallback;
     signal?: AbortSignal;
-    /** The yielding turn was admitted as an owner; its resume keeps that decision. */
-    senderIsOwner?: boolean;
     formatResult: (payload: Record<string, unknown>) => string;
+    formatUndeliveredNotice?: (
+      result: Record<string, unknown> | undefined,
+      workError: unknown,
+    ) => string;
+    completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
+  const valueDelivery = isToolResultValueDelivery();
   if (
-    !params.yield &&
-    !params.terminal &&
+    (valueDelivery || (!params.yield && !params.terminal)) &&
     getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults
   ) {
     return jsonResult({
@@ -85,11 +93,43 @@ export async function handoffSessionTool(
   }
   const caller = getGatewayToolCallerIdentity();
   const operation = params.operation;
+  const ownsSession = params.sessionId && operation?.hasOwnedSessionId(params.sessionId);
+  if (isCronRunSessionKey(caller?.sessionKey)) {
+    if (
+      params.run &&
+      params.cronInlineTimeoutMs &&
+      caller &&
+      params.sessionId &&
+      (!operation || ownsSession)
+    ) {
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(params.cronInlineTimeoutMs),
+        ...(params.signal ? [params.signal] : []),
+        ...(operation ? [operation.abortSignal] : []),
+        ...(caller.approvalSignals ?? []),
+        ...(params.requestOwners ?? []).map((owner) => owner.signal),
+      ]);
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        caller.receiptAuthority?.();
+        if (operation) {
+          assertSessionControllerOperation(operation);
+        }
+      };
+      assertCurrent();
+      const result = await params.run({ assertCurrent, signal });
+      return textResult(params.formatResult(result), result);
+    }
+    throw new ToolInputError(
+      `${params.name} did not start. This automation run ends when this turn ends, so nothing could continue it with the result. Ask for it in a chat session instead.`,
+    );
+  }
   if (
     !caller ||
     !params.onYield ||
     !params.sessionId ||
-    !operation?.hasOwnedSessionId(params.sessionId) ||
+    !operation ||
+    !ownsSession ||
     !isCurrentSessionControllerOperation(operation) ||
     operation.result
   ) {
@@ -100,11 +140,14 @@ export async function handoffSessionTool(
   if (pending.has(operation)) {
     throw new ToolInputError(`This turn already handed off a ${params.name.toLowerCase()}.`);
   }
+  const runId = caller.operationalRunInstance?.runId ?? params.runId;
+  const handoffLane = runId ? getAgentRunContext(runId)?.replyLane : undefined;
   pending.add(operation);
   const handoffSettled = createDeferredCore();
   let continuation:
     | Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>
     | Awaited<ReturnType<typeof captureOperatorToolGatewayRequestContinuationContext>> = undefined;
+  let releaseWork: (() => void) | undefined;
   let runDeferred: ((scope: HandoffScope) => Promise<Record<string, unknown>>) | undefined;
   let enqueueDeferred:
     | ((
@@ -132,17 +175,33 @@ export async function handoffSessionTool(
       );
       const run = params.run;
       continuation = captured;
-      runDeferred = captured
-        ? (scope) =>
-            params.retainRequester
-              ? captured.runWithRequester(() => run(scope))
-              : captured.run(() => run(scope))
-        : undefined;
+      runDeferred = captured ? (scope) => captured.runWithRequester(() => run(scope)) : undefined;
       enqueueDeferred = captured
         ? (text, options) =>
-            captured.run(() =>
-              runOutsidePluginRuntimeRegistryScope(() => enqueueSessionEventForHost(text, options)),
-            )
+            captured.runWithRequester(async () => {
+              if (!params.resumeInMovedWorkspace) {
+                return runOutsidePluginRuntimeRegistryScope(() =>
+                  enqueueSessionEventForHost(text, options),
+                );
+              }
+              const original = options.expectedTarget;
+              if (!original) {
+                throw new Error("The moved conversation has no resume target.");
+              }
+              const expectedTarget = await captureSessionEventTargetForHost(
+                caller.agentId,
+                caller.sessionKey,
+                {
+                  operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+                  producerPolicy: { toolsAllow: original.toolsAllow, settings: original.settings },
+                },
+              );
+              expectedTarget.deliver = original.deliver;
+              expectedTarget.deliveryContext = original.deliveryContext;
+              return runOutsidePluginRuntimeRegistryScope(() =>
+                enqueueSessionEventForHost(text, { ...options, expectedTarget }),
+              );
+            })
         : undefined;
     }
     if (!continuation || !runDeferred || !enqueueDeferred) {
@@ -150,15 +209,11 @@ export async function handoffSessionTool(
     }
     const target = await captureSessionEventTargetForHost(caller.agentId, caller.sessionKey, {
       operatorAuthority: continuation.operatorAuthority,
-      ...(params.senderIsOwner === true ? { ownerContinuation: true as const } : {}),
     });
     const storePath = target.storePath;
     if (target.sessionId !== params.sessionId || !storePath) {
       throw new ToolInputError("The requesting session changed before handoff.");
     }
-    // An internal turn without an external recipient of its own (Control UI, internal source
-    // hints) has no external conversation to resume in; keep its resume from falling back to
-    // the session's recorded external route.
     const resumeRoute =
       isInternalRouteContext({ channel: caller.turnSourceChannel }) &&
       (!caller.turnSourceTo || caller.turnSourceTo === caller.sessionKey) &&
@@ -168,6 +223,14 @@ export async function handoffSessionTool(
     continuation.assertCurrent();
     assertSessionControllerOperation(operation);
     params.signal?.throwIfAborted();
+    releaseWork = params.retainWork?.({
+      assertCurrent: continuation.assertCurrent,
+      signal: AbortSignal.any([
+        continuation.signal,
+        execRequestAbortSignal(params.requestOwners, operation.abortSignal) ??
+          operation.abortSignal,
+      ]),
+    });
     if (params.fenceSuccessors) {
       registerReplyOperationSuccessorBarrier({
         operation,
@@ -183,8 +246,8 @@ export async function handoffSessionTool(
       message: `${params.name} will run after turn cleanup. Started is not success: its result, which may be a refusal, resumes this session as the next turn.`,
     } as const;
     const handoffResult = jsonResult(handoffReceipt);
-    const message = params.name + " handed off; resume with its result in this same conversation.";
-    if (params.terminal) {
+    const message = buildSessionToolHandoffNotice(params.name);
+    if (params.terminal || valueDelivery) {
       await params.onYield(message, undefined, undefined, {
         terminal: createToolTurnHandoff(
           getAgentToolExecutionContext()?.toolCall.id,
@@ -201,10 +264,7 @@ export async function handoffSessionTool(
     const enqueue = enqueueDeferred;
     const contextKey = "tool-handoff:" + randomUUID();
     let result: Record<string, unknown> | undefined;
-    // Start from the context-free root: the yielded turn's caller identity, retired receipts and
-    // aborted run signal must reach neither this work nor the resumed turn's tools. Every input is
-    // captured above; no CLI child or prepared-generation borrow belongs to this work.
-    // A process crash before delivery may lose this in-memory handoff; retry explicitly.
+    let workError: unknown;
     void runInDetachedAsyncContext(() =>
       runWithGatewayDetachedWorkContinuation(
         () =>
@@ -215,6 +275,7 @@ export async function handoffSessionTool(
                 sessionId: params.sessionId,
                 sessionKey: caller.sessionKey,
                 agentId: caller.agentId,
+                storePath,
               },
               owners: params.requestOwners,
             },
@@ -246,6 +307,7 @@ export async function handoffSessionTool(
                   destination.release();
                 }
               } catch (error) {
+                workError = error;
                 result = {
                   ok: false,
                   error: formatErrorMessage(error),
@@ -254,7 +316,6 @@ export async function handoffSessionTool(
                     : {}),
                 };
               }
-              // A resumed turn must never wait behind its own source transition.
               handoffSettled.resolve(undefined);
               if (params.fenceSuccessors) {
                 const released = await waitForReplyRunSuccessorAdmission(caller.sessionKey, null, {
@@ -280,8 +341,9 @@ export async function handoffSessionTool(
                 params.name +
                 " result: " +
                 params.formatResult(result) +
-                "\nContinue the original task in this conversation. Do not repeat a completed operation.";
-              // Retain the admitted Gateway, but let resume select the replacement plugin registry.
+                "\nContinue the original task in this conversation. Do not repeat a completed operation." +
+                "\nIf your earlier message in this conversation already told the person this outcome, reply NO_REPLY. If not, tell them the result. Always report a refusal or failure.";
+              const completedToolCall = params.completedToolCall?.(result);
               const receipt = await enqueue(
                 eventText,
                 withExecRequestOwners(
@@ -289,10 +351,14 @@ export async function handoffSessionTool(
                     agentId: caller.agentId,
                     sessionKey: caller.sessionKey,
                     source: "tool_handoff",
+                    sourceRunId: runId,
+                    handoffLane,
                     contextKey,
+                    ...(completedToolCall ? { completedToolCall } : {}),
                     expectedTarget: target,
                     ...(resumeRoute ? { deliveryContext: resumeRoute } : {}),
                     assertCurrent: retained.assertCurrent,
+                    replyExpectation: "optional",
                     abortSignal: signal,
                   },
                   params.requestOwners,
@@ -303,8 +369,6 @@ export async function handoffSessionTool(
                 throw new Error(accepted.error);
               }
               const outcome = await receipt.settled;
-              // Once execution starts, the ordinary turn owns its failure.
-              // It is no longer an undelivered tool result.
               if (outcome.status === "failed" && !outcome.executionStarted) {
                 throw new Error(outcome.error ?? "Tool result resume failed");
               }
@@ -315,22 +379,21 @@ export async function handoffSessionTool(
         .catch(async (error: unknown) => {
           const reason = formatErrorMessage(error);
           log.error(params.name + " handoff failed: " + reason);
-          // An undelivered result must not leave the conversation silent.
           const { appendAssistantMessageToSessionTranscript } =
             await import("../../config/sessions/transcript.js");
           const notice = await appendAssistantMessageToSessionTranscript({
             agentId: caller.agentId,
             sessionKey: caller.sessionKey,
             storePath,
-            // The captured conversation only: a same-ID reset rotates the lifecycle revision.
             expectedSessionId: params.sessionId,
             expectedLifecycleRevision: target.lifecycleRevision ?? null,
             idempotencyKey: contextKey + ":undelivered",
             text:
+              params.formatUndeliveredNotice?.(result, workError) ??
               `${params.name} could not continue this conversation automatically: ${reason}. ` +
-              (result
-                ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
-                : "Send a message to retry."),
+                (result
+                  ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
+                  : "Send a message to retry."),
           }).catch((noticeError: unknown) => ({
             ok: false,
             reason: formatErrorMessage(noticeError),
@@ -342,14 +405,15 @@ export async function handoffSessionTool(
         .finally(() => {
           handoffSettled.resolve(undefined);
           pending.delete(operation);
+          releaseWork?.();
           retained.release();
         }),
     );
-    // The shared async-result receipt is also the yield owner's continuation evidence.
     return handoffResult;
   } catch (error) {
     handoffSettled.resolve(undefined);
     pending.delete(operation);
+    releaseWork?.();
     continuation?.release();
     throw error;
   }

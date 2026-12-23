@@ -121,13 +121,25 @@ describe("agent roster activity", () => {
   });
 
   it("honors terminal run state and uses the main flag when its canonical key is absent", () => {
-    const cards = agentRosterCards(roster(["alpha", "beta"], { defaultId: "beta" }), [
-      row("agent:alpha:old", { updatedAt: 2, hasActiveRun: true, status: "done" }),
-      row("agent:beta:main-alias", { isMain: true, lastMessagePreview: "Flagged main" }),
-      previewRow("agent:beta:recent", 2, "Other"),
+    const cards = agentRosterCards(
+      roster(["alpha", "beta", "awaited", "detached", "descendant"], { defaultId: "beta" }),
+      [
+        row("agent:alpha:old", { updatedAt: 2, hasActiveRun: true, status: "done" }),
+        row("agent:beta:main-alias", { isMain: true, lastMessagePreview: "Flagged main" }),
+        previewRow("agent:beta:recent", 2, "Other"),
+        row("agent:awaited:main", { hasActiveRun: false, waitingForBackgroundProcess: true }),
+        row("agent:detached:main", { hasActiveRun: false, backgroundProcessCount: 1 }),
+        row("agent:descendant:main", { hasActiveRun: false, hasActiveSubagentRun: true }),
+      ],
+    );
+    expect(cards.map((card) => card.id)).toEqual([
+      "alpha",
+      "beta",
+      "awaited",
+      "detached",
+      "descendant",
     ]);
-    expect(cards.map((card) => card.id)).toEqual(["alpha", "beta"]);
-    expect(cards.every((card) => !card.activeNow)).toBe(true);
+    expect(cards.map((card) => card.activeNow)).toEqual([false, false, true, false, false]);
     expect(cards[1]?.preview).toBe("Flagged main");
   });
 });

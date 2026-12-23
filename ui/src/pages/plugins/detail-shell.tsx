@@ -33,16 +33,10 @@ export function renderPluginDetailBreadcrumb(props: {
   );
 }
 
-/**
- * Plugin and skill pages clamp a long README inside its surface, with the chat message's Show
- * more toggle. `expanded` sets how it first shows; the toggle then owns it.
- */
 export function PluginReadmeWell(props: {
   children: JSX.Element;
   expanded?: boolean;
-  /** The toggle stays available when opening loads a separate full document. */
   alwaysExpandable?: boolean;
-  /** Called after the reader opens or closes the whole text. */
   onToggle?: (expanded: boolean) => void;
 }): JSX.Element {
   let body!: HTMLDivElement;
@@ -92,9 +86,10 @@ export function PluginReadmeWell(props: {
 }
 
 export function renderPluginDetailShell(props: {
-  registerRemovalHeading?: (heading: HTMLHeadingElement) => () => void;
+  registerHeading?: (heading: HTMLHeadingElement) => void | (() => void);
   id: string;
   name: string;
+  headingContent?: JSX.Element;
   summary?: string;
   backHref: string;
   backLabel: string;
@@ -106,26 +101,17 @@ export function renderPluginDetailShell(props: {
   sidebar?: JSX.Element;
   recommendations?: JSX.Element;
   panel: JSX.Element;
-  /** Status about the whole plugin (errors, pending reads); opens the reading column. */
   notices?: JSX.Element;
-  /** Plugin pages: actions beside the name, the summary opens the reading column, facts in a rail. */
-  rail?: boolean;
 }): JSX.Element {
   let heading!: HTMLHeadingElement;
-  onSettled(() => props.registerRemovalHeading?.(heading));
+  onSettled(() => props.registerHeading?.(heading));
   const titleId = () => `${props.id}-title`;
-  const summary = () =>
-    props.summary ? <p class="plugin-catalog-detail__summary">{props.summary}</p> : undefined;
-  const actions = () => (
-    <div class="plugin-catalog-detail__actions">{props.titleAction ?? undefined}</div>
-  );
   return (
     <section
       class={[
-        "plugin-catalog-detail",
+        "plugin-catalog-detail plugin-catalog-detail--rail",
         {
           "plugin-catalog-detail--no-sidebar": !props.sidebar,
-          "plugin-catalog-detail--rail": props.rail,
         },
       ]}
       aria-labelledby={titleId()}
@@ -140,23 +126,27 @@ export function renderPluginDetailShell(props: {
         <div class="plugin-catalog-detail__heading">
           <div class="plugin-catalog-detail__name">
             <div class="plugin-catalog-detail__title-row">
-              <h1 id={titleId()} ref={(element) => (heading = element)}>
-                {props.name}
+              <h1
+                id={titleId()}
+                ref={(element) => (heading = element)}
+                aria-label={props.headingContent ? props.name : undefined}
+              >
+                {props.headingContent ?? props.name}
               </h1>
             </div>
             {props.identity}
           </div>
-          {props.rail ? undefined : summary()}
-          {props.rail ? undefined : actions()}
         </div>
-        {props.rail ? actions() : undefined}
+        <div class="plugin-catalog-detail__actions">{props.titleAction ?? undefined}</div>
       </div>
       <div class="plugin-catalog-detail__content">
         <div class="plugin-catalog-detail__main">
           {props.notices ? (
             <div class="plugin-catalog-detail__notices">{props.notices}</div>
           ) : undefined}
-          {props.rail ? summary() : undefined}
+          {props.summary ? (
+            <p class="plugin-catalog-detail__summary">{props.summary}</p>
+          ) : undefined}
           {props.recommendations}
           <section class="plugin-catalog-detail__panel">{props.panel}</section>
           {props.readme ? (
@@ -164,7 +154,7 @@ export function renderPluginDetailShell(props: {
               <h2 class="settings-section__heading oc-settings-section-title">
                 {t("pluginsPage.detailTabs.readme")}
               </h2>
-              {props.rail ? <PluginReadmeWell>{props.readme}</PluginReadmeWell> : props.readme}
+              <PluginReadmeWell>{props.readme}</PluginReadmeWell>
             </section>
           ) : undefined}
         </div>

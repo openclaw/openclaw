@@ -7,7 +7,6 @@ import {
   resolveLocalModelLeanPreserveToolNames,
 } from "./local-model-lean.js";
 
-// Tool Search overlays are covered by tool-search-runtime-config.test.ts.
 function tools(names: string[]): AnyAgentTool[] {
   return names.map((name) => ({ name })) as AnyAgentTool[];
 }
@@ -21,7 +20,7 @@ function defaultLeanConfig(
 
 function filteredNames(
   config: OpenClawConfig,
-  options: Omit<Parameters<typeof filterLocalModelLeanTools>[0], "config" | "tools"> = {},
+  options: Omit<Parameters<typeof filterLocalModelLeanTools>[0], "config" | "tools">,
   names = ["read", "browser", "cron", "message", "exec"],
 ) {
   return filterLocalModelLeanTools({ config, tools: tools(names), ...options }).map(

@@ -11,6 +11,7 @@ import type {
   ChatComposerPlusMenuProps,
   ChatComposerCapabilityMenuSource,
 } from "../chat/components/chat-composer-plus-menu.types.ts";
+import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { NewSessionComposerTextareaContext } from "./composer-textarea-context.ts";
 
 registerNewSessionSetupEnglish();
@@ -64,8 +65,9 @@ export function StartControl(props: {
     onBackgroundSubmit?: () => void;
     canSubmit: boolean;
     submitDisabledReason?: string;
+    hideStartTooltip?: boolean;
     onBlockedSubmit?: () => void;
-    attachmentDraft: { reads: { pendingReads: number } };
+    attachmentDraft: NewSessionComposerOptions["attachmentDraft"];
   };
   onSubmit: () => void;
 }) {
@@ -74,7 +76,9 @@ export function StartControl(props: {
       ? t("newSession.starting")
       : t(props.options.nativeTerminal ? "newSession.startInTerminal" : "newSession.start");
   const busy = () =>
-    props.options.submitting || props.options.attachmentDraft.reads.pendingReads > 0;
+    props.options.submitting ||
+    (props.options.attachmentDraft.reads.videoPreparationStatus?.busy ??
+      props.options.attachmentDraft.reads.pendingReads > 0);
   const showShortcuts = () =>
     !isMobileBrowserPlatform() &&
     !props.options.nativeTerminal &&
@@ -82,7 +86,12 @@ export function StartControl(props: {
     props.options.submitDisabledReason == null;
   return (
     <openclaw-tooltip
-      prop:content={showShortcuts() ? "" : (props.options.submitDisabledReason ?? label())}
+      prop:content={
+        props.options.hideStartTooltip || showShortcuts()
+          ? ""
+          : (props.options.submitDisabledReason ?? label())
+      }
+      prop:describe={!props.options.hideStartTooltip}
       onPointerDown={(event) => {
         if (event.button === 0 && !props.options.canSubmit) {
           props.options.onBlockedSubmit?.();
@@ -128,9 +137,13 @@ export function StartControl(props: {
         aria-label={label()}
         onClick={() => props.onSubmit()}
       >
-        <Icon
-          name={busy() ? "loader" : props.options.nativeTerminal ? "squareTerminal" : "arrowUp"}
-        />
+        {}
+        <Show
+          when={busy()}
+          fallback={<Icon name={props.options.nativeTerminal ? "squareTerminal" : "arrowUp"} />}
+        >
+          <Icon name="loader" />
+        </Show>
       </button>
     </openclaw-tooltip>
   );

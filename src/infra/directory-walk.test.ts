@@ -72,7 +72,6 @@ describe.each([
 
   it("bounds a wide directory before accumulating the entire inventory", async () => {
     const root = tree(...Array.from({ length: 128 }, (_, index) => String(index)));
-    // Prove streaming admission: bulk enumeration must not precede the budget check.
     const syncRead = vi.spyOn(fs, "readdirSync").mockImplementation(() => {
       throw new Error("bulk enumeration");
     });

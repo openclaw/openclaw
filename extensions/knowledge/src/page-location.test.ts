@@ -1,12 +1,14 @@
 import { expect, it } from "vitest";
 import { locationParams, readLocation } from "./page-location.js";
 
-it("restores Browse continuation and previous pages beyond offset 500", () => {
+it("restores Browse continuation beyond offset 500 and an explicit Pages choice", () => {
   const params = { view: "browse", offset: "600", back: "0,500,550", filter: "Fictional" };
   const location = readLocation(params);
   expect(location).toMatchObject({ offset: 600, back: [0, 500, 550], filter: "Fictional" });
   expect(locationParams(location)).toEqual(params);
   expect(readLocation(locationParams(location))).toEqual(location);
+  const pages = { view: "browse", kind: "page" };
+  expect(locationParams(readLocation(pages))).toEqual(pages);
 });
 
 it("keeps invalid offsets, invalid back trails, and bounded Search out of URL state", () => {

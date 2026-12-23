@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { Container, Loader, matchesKey, Text, TuiMainScreen } from "@earendil-works/pi-tui";
+import {
+  Container,
+  Loader,
+  matchesKey,
+  Text,
+  TuiMainScreen,
+  type Component,
+} from "@earendil-works/pi-tui";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -12,14 +19,19 @@ import {
   resolveSessionAgentId,
   tryResolveDefaultAgentId,
 } from "../agents/agent-scope.js";
-import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
-import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
+import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
+import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
@@ -34,41 +46,68 @@ import {
   parseAgentSessionKey,
   toAgentStoreSessionKey,
 } from "../routing/session-key.js";
-import { getSlashCommands, shouldSubmitExactArgumentCompletion } from "./commands.js";
 import { ChatLog } from "./components/chat-log.js";
+import { ComposerLayout } from "./components/composer-layout.js";
 import { CustomEditor } from "./components/custom-editor.js";
+import { QueuedMessages } from "./components/queued-messages.js";
 import { editorTheme, tuiTheme as theme } from "./theme/theme.js";
 import {
   createTuiProgramStatusReporter,
+  formatTuiActivityStatusLabel,
   isTuiBusyActivityStatus,
   type TuiRunOutcome,
 } from "./tui-activity-status.js";
 import { createTuiAuthChildOwner } from "./tui-auth-child.js";
-import { resolveCodexCliBin, resolveLocalAuthSpawnInvocation } from "./tui-auth-invocation.js";
 import { createTuiAutocompleteProvider } from "./tui-autocomplete.js";
 import type { TuiBackend } from "./tui-backend.js";
-import { createCommandHandlers } from "./tui-command-handlers.js";
+import { createTuiBusyQueue } from "./tui-busy-queue.js";
+import { hasLocalClipboardDisplay, readLocalClipboardImage } from "./tui-clipboard-local.js";
+import {
+  createOsc5522ClipboardController,
+  sanitizeBracketedPasteText,
+} from "./tui-clipboard-osc5522.js";
+import { createCommandHandlers, loadTuiCommandsModule } from "./tui-command-handlers.js";
+import {
+  getBootstrapSlashCommands,
+  shouldSubmitExactArgumentCompletion,
+} from "./tui-command-rows.js";
 import { createEventHandlers } from "./tui-event-handlers.js";
 import {
   formatTuiErrorMessage,
   formatTuiFooter,
   sanitizeRenderableLine,
+  sanitizeRenderableText,
 } from "./tui-formatters.js";
+import {
+  createPendingImageAttachmentFromBytes,
+  formatByteSize,
+  formatPendingImagesBar,
+  loadPendingImageFromFile,
+  parsePastedImageFilePaths,
+  resolveExistingPastedImagePaths,
+  TUI_MAX_PENDING_IMAGES,
+  type SupportedTuiImageMimeType,
+  type TuiPendingImageAttachment,
+} from "./tui-image-attachments.js";
 import { createTuiLastSessionRestore } from "./tui-last-session-restore.js";
 import {
   buildTuiLastSessionScopeKey,
   createRememberSessionKeyWriter,
   writeTuiLastSessionKey,
 } from "./tui-last-session.js";
-import { createTuiLocalCliRunner } from "./tui-local-cli.js";
-import { createLocalShellRunner } from "./tui-local-shell.js";
+import type { TuiQueuedEntry, TuiQueuedSessionScope } from "./tui-message-queue.js";
 import { createOverlayHandlers } from "./tui-overlays.js";
 import { createTuiPluginApprovalController } from "./tui-plugin-approvals.js";
 import { TuiProcessTerminal } from "./tui-process-terminal.js";
 import { createTuiQuestionController } from "./tui-questions.js";
 import { createSessionActions } from "./tui-session-actions.js";
+import { matchesTuiSessionSelection } from "./tui-session-events.js";
+import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
+import { createDeferredTuiBackend } from "./tui-startup-backend.js";
+import { createTuiStartupSubmitQueue, type QueuedStartupSubmit } from "./tui-startup-queue.js";
+import { clearPendingSubmit, type TuiChatSubmitSnapshot } from "./tui-submit-state.js";
 import {
   createEditorSubmitHandler,
   createSubmitBurstCoalescer,
@@ -79,7 +118,6 @@ import { createTuiTaskSuggestionController } from "./tui-task-suggestions.js";
 import type {
   SessionScope,
   TuiBoundGateway,
-  TuiHistoryRunOutcome,
   TuiOptions,
   TuiResult,
   TuiStateAccess,
@@ -93,26 +131,14 @@ const SESSION_SUBSCRIPTION_RETRY_DELAY_MS = 25;
 const tuiAuthLog = createSubsystemLogger("tui/auth");
 
 type RunTuiOptions = TuiOptions & {
-  /** Explicit owner for a global session key, which cannot carry an agent prefix itself. */
   agentId?: string;
   backend?: TuiBackend;
   submitBurstWindowMs?: number;
   onSubmitBurstCaptured?: (value: string) => void;
-  /** Exact pre-probed remote target for an in-process setup handoff. */
   boundGateway?: TuiBoundGateway;
   config?: OpenClawConfig;
   title?: string;
 };
-
-export function resolveTuiLocalAuthCliInvocation(params: { provider?: string }) {
-  const provider = params.provider?.trim();
-  return resolveCurrentOpenClawCliInvocation([
-    "models",
-    "auth",
-    "login",
-    ...(provider ? ["--provider", provider] : []),
-  ]);
-}
 
 export function formatTuiAuthCommandArgv(command: string, args: readonly string[]): string {
   const value = sanitizeRenderableLine(redactToolPayloadText(JSON.stringify([command, ...args])));
@@ -282,7 +308,6 @@ export function createBackspaceDeduper() {
       return data;
     }
     const at = Date.now();
-    // SSH can emit both legacy encodings for one press; matching bytes are real repeats.
     const isDuplicate =
       previousBackspace !== undefined &&
       previousBackspace.data !== data &&
@@ -389,13 +414,27 @@ type DrainableTui = {
 const TUI_SHUTDOWN_DRAIN_MAX_MS = 500;
 const TUI_SHUTDOWN_DRAIN_IDLE_MS = 100;
 
+function writeUnsentQueue(entries: readonly TuiQueuedEntry[]): void {
+  if (entries.length === 0) {
+    return;
+  }
+  const lines = entries.map(({ sessionKey, raw, attachments }) =>
+    [
+      `[${sessionKey}]`,
+      sanitizeRenderableText(raw),
+      ...attachments.map((item) => `[image: ${sanitizeRenderableLine(item.fileName)}]`),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+  process.stdout.write(`Queued but not sent (${entries.length}):\n${lines.join("\n")}\n`);
+}
+
 export async function drainAndStopTuiSafely(tui: DrainableTui): Promise<void> {
   if (typeof tui.terminal?.drainInput === "function") {
     try {
       await tui.terminal.drainInput(TUI_SHUTDOWN_DRAIN_MAX_MS, TUI_SHUTDOWN_DRAIN_IDLE_MS);
-    } catch {
-      // Best-effort only. A failed drain should not skip terminal shutdown.
-    }
+    } catch {}
   }
   stopTuiSafely(() => tui.stop());
 }
@@ -468,7 +507,6 @@ export async function runTui(opts: RunTuiOptions): Promise<TuiResult> {
   const previousConsoleSubsystemFilter = loggingState.consoleSubsystemFilter;
   return await withConsoleSubsystemsSuppressed(async () => {
     if (opts.local === true && opts.backend === undefined) {
-      // A local TUI holds canonical state ownership for its complete lifetime.
       const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
       return await runWithLocalStateOwner({
         method: "tui --local",
@@ -488,9 +526,24 @@ async function runTuiUnlocked(
   previousConsoleSubsystemFilter: string[] | null,
 ): Promise<TuiResult> {
   const isLocalMode = opts.local === true || opts.backend !== undefined;
-  const config =
-    opts.config ??
-    (await captureRuntimeConfigAsyncReader({ skipPluginValidation: !isLocalMode })());
+  const loadFallbackConfig = async (): Promise<OpenClawConfig> => {
+    const { captureRuntimeConfigAsyncReader } = await import("../config/config.js");
+    const readOptions = { skipPluginValidation: !isLocalMode, observe: isLocalMode };
+    let currentPath = resolveConfigPath(process.env);
+    const seenPaths = new Set([currentPath]);
+    let loaded = await captureRuntimeConfigAsyncReader(readOptions)();
+    for (;;) {
+      const redirectedPath = resolveConfigPath(process.env);
+      if (redirectedPath === currentPath || seenPaths.has(redirectedPath)) {
+        return loaded;
+      }
+      seenPaths.add(redirectedPath);
+      currentPath = redirectedPath;
+      clearRuntimeConfigSnapshot();
+      loaded = await captureRuntimeConfigAsyncReader(readOptions)();
+    }
+  };
+  const config = opts.config ?? getRuntimeConfigSnapshot() ?? (await loadFallbackConfig());
   const cliInvocation = resolveCurrentOpenClawCliInvocation([]);
   const resolveUsableCwd = () => tryProcessCwd() ?? cliInvocation.cwd;
   const initialSessionInput = (opts.session ?? "").trim();
@@ -505,31 +558,34 @@ async function runTuiUnlocked(
   });
   const agentDefaultId = configuredDefaultAgentId ?? initialAgentId;
   const agentNames = new Map<string, string>();
+  const initialConnectionStatus = isLocalMode ? "starting local runtime" : "connecting";
+  const readyStatus = isLocalMode ? "local ready" : "connected";
+  const stoppedStatus = isLocalMode ? "local stopped" : "disconnected";
   let connectionGeneration = 0;
+  let hasEverConnected = false;
+  let startupFailed = false;
   const connectionLineage = createTuiConnectionLineage();
+  const startupSubmitQueue = createTuiStartupSubmitQueue();
   let remediationShown = false;
   const localRunIds = createTuiRunIdTracker();
   const localBtwRunIds = createTuiRunIdTracker();
 
   const deliverDefault = opts.deliver ?? false;
-  const autoMessage = opts.message?.trim();
   const thinkingLevelOverride = normalizeThinkLevel(opts.thinking);
   let dynamicSlashCommands: CommandEntry[] = [];
   let dynamicSlashCommandsKey: string | null = null;
   let dynamicSlashCommandsInFlightKey: string | null = null;
   let dynamicSlashCommandsRequestId = 0;
-  let dynamicSlashCommandsReady = false;
   let dynamicSlashCommandsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let backgroundStartupTimer: ReturnType<typeof setTimeout> | null = null;
+  let backgroundHydrationTimer: ReturnType<typeof setTimeout> | null = null;
   let exitRequested = false;
+  const isCurrentConnection = (generation: number) =>
+    generation === connectionGeneration && !exitRequested;
   let exitResult: TuiResult = { exitReason: "exit" };
   const authChild = createTuiAuthChildOwner();
-  let statusTimer: NodeJS.Timeout | null = null;
-  let statusIntervalMs = 0;
-  let statusStartedAt: number | null = null;
-  let lastActivityStatus = "idle";
-  let invalidateSessionRunOwnership: () => void = () => undefined;
-  let notifySessionChanged: () => void = () => undefined;
-  let reconcileReconnectRun: (_outcome: TuiHistoryRunOutcome) => void = () => undefined;
+  const authAbort = new AbortController();
+  let authCompletion: Promise<void> | undefined;
 
   let currentAgentId = initialAgentId;
   let currentSessionKey = "";
@@ -549,6 +605,7 @@ async function runTuiUnlocked(
       if (currentAgentId === value) {
         return;
       }
+      chatLog.dismissBtw();
       currentAgentId = value;
       invalidateSessionRunOwnership();
       notifySessionChanged();
@@ -557,6 +614,9 @@ async function runTuiUnlocked(
       return currentSessionKey;
     },
     set currentSessionKey(value: string) {
+      if (!matchesTuiSessionSelection(this, { agentId: currentAgentId, sessionKey: value })) {
+        chatLog.dismissBtw();
+      }
       currentSessionKey = value;
       notifySessionChanged();
     },
@@ -567,8 +627,8 @@ async function runTuiUnlocked(
       if (value) {
         const key = generationKey();
         const previousSessionId = sessionIds.get(key);
-        // The first ID binds an unresolved selection; reset/replacement owners bump explicitly.
         if (previousSessionId && previousSessionId !== value) {
+          clearPendingSubmit(this);
           this.sessionGeneration += 1;
         }
         sessionIds.set(key, value);
@@ -580,8 +640,10 @@ async function runTuiUnlocked(
       return sessionGenerations.get(key) ?? 0;
     },
     set sessionGeneration(value: number) {
-      const key = generationKey();
-      sessionGenerations.set(key, Math.max(this.sessionGeneration, value));
+      if (value > this.sessionGeneration) {
+        sessionGenerations.set(generationKey(), value);
+        chatLog.dismissBtw();
+      }
     },
     activeChatRunId: null,
     pendingSubmit: null,
@@ -592,29 +654,59 @@ async function runTuiUnlocked(
     autoMessageSent: false,
     toolsExpanded: false,
     showThinking: false,
-    connectionStatus: isLocalMode ? "starting local runtime" : "connecting",
+    emojiShortcodesEnabled: true,
+    busyEnterMode: "auto",
+    connectionStatus: initialConnectionStatus,
     activityStatus: "idle",
     statusTimeout: null,
     lastCtrlCAt: 0,
   };
 
-  let client: TuiBackend;
-  if (opts.backend) {
-    client = opts.backend;
-  } else if (opts.local) {
-    const { EmbeddedTuiBackend } = await import("./embedded-backend.js");
-    client = new EmbeddedTuiBackend();
-  } else {
-    const { GatewayChatClient } = await import("./gateway-chat.js");
-    client = opts.boundGateway
-      ? await GatewayChatClient.connectBound({ config, ...opts.boundGateway })
-      : await GatewayChatClient.connect({
-          url: opts.url,
-          token: opts.token,
-          password: opts.password,
-          tlsFingerprint: opts.tlsFingerprint,
-        });
-  }
+  const hasInjectedBackend = opts.backend !== undefined;
+  const deferredBackendHooks: {
+    onLoaded?: () => void | Promise<void>;
+    onLoadError?: (error: unknown) => void;
+  } = {};
+  const boundUrl = opts.boundGateway?.url?.trim();
+  const explicitUrl = opts.url?.trim();
+  const envUrl = !boundUrl ? process.env.OPENCLAW_GATEWAY_URL?.trim() : undefined;
+  const remoteUrl =
+    config.gateway?.mode === "remote" ? config.gateway?.remote?.url?.trim() : undefined;
+  const scheme = config.gateway?.tls?.enabled === true ? "wss" : "ws";
+  const initialGatewayUrl =
+    boundUrl ||
+    explicitUrl ||
+    envUrl ||
+    remoteUrl ||
+    `${scheme}://127.0.0.1:${resolveGatewayPort(config, process.env)}`;
+  const client: TuiBackend =
+    opts.backend ??
+    createDeferredTuiBackend({
+      mode: opts.local ? "local" : "gateway",
+      initialUrl: opts.local ? "local embedded" : initialGatewayUrl,
+      load: async () => {
+        if (opts.local) {
+          const { EmbeddedTuiBackend } = await import("./embedded-backend.js");
+          return new EmbeddedTuiBackend();
+        }
+        const { GatewayChatClient } = await import("./gateway-chat.js");
+        return opts.boundGateway
+          ? await GatewayChatClient.connectBound({ config, ...opts.boundGateway })
+          : await GatewayChatClient.connect({
+              config,
+              url: opts.url,
+              token: opts.token,
+              password: opts.password,
+              tlsFingerprint: opts.tlsFingerprint,
+            });
+      },
+      onLoaded: async () => {
+        await deferredBackendHooks.onLoaded?.();
+      },
+      onLoadError: (error) => {
+        deferredBackendHooks.onLoadError?.(error);
+      },
+    });
   const tui = new TuiMainScreen(new TuiProcessTerminal());
   const programStatus = createTuiProgramStatusReporter(tui.terminal);
   const dedupeBackspace = createBackspaceDeduper();
@@ -629,6 +721,7 @@ async function runTuiUnlocked(
   const statusContainer = new Container();
   const footer = new Text("", 1, 0);
   const questionStatus = new Text("", 1, 0);
+  const queuedMessages = new QueuedMessages();
   const loadImage = client.loadImage?.bind(client);
   const chatLog = new ChatLog(
     180,
@@ -653,40 +746,185 @@ async function runTuiUnlocked(
       chatLog.addSystem(notice, { coalesceConsecutive: true });
     }
   };
-  const editor = new CustomEditor(tui, editorTheme);
-  const root = new Container();
-  for (const component of [header, chatLog, statusContainer, footer, questionStatus, editor]) {
+  let editor = new CustomEditor(tui, editorTheme);
+  const sessionEditors = new Map<string, CustomEditor>();
+  const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
+  const failedImageDrafts = new WeakMap<
+    CustomEditor,
+    { text: string; images: readonly TuiPendingImageAttachment[] }[]
+  >();
+  type EditorDraft = { submittedText?: string };
+  const editorDrafts = new WeakMap<CustomEditor, EditorDraft>();
+  const getEditorDraft = (target: CustomEditor): EditorDraft => {
+    let draft = editorDrafts.get(target);
+    if (!draft) {
+      draft = {};
+      editorDrafts.set(target, draft);
+    }
+    return draft;
+  };
+  type PendingDraftWork = { tail: Promise<void>; submissions: EditorDraft[] };
+  const pendingDraftWork = new WeakMap<CustomEditor, PendingDraftWork>();
+  const editorClearGeneration = new WeakMap<CustomEditor, number>();
+  const getEditorClearGeneration = (target: CustomEditor): number =>
+    editorClearGeneration.get(target) ?? 0;
+  const bumpEditorClearGeneration = (target: CustomEditor): void => {
+    editorClearGeneration.set(target, getEditorClearGeneration(target) + 1);
+    pendingDraftWork.delete(target);
+    editorDrafts.delete(target);
+  };
+  const enqueueDraftWork = (
+    target: CustomEditor,
+    work: (clearGeneration: number) => void | Promise<void>,
+  ) => {
+    const clearGeneration = getEditorClearGeneration(target);
+    const pending = pendingDraftWork.get(target) ?? { tail: Promise.resolve(), submissions: [] };
+    const run = () => {
+      if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
+        return;
+      }
+      return work(clearGeneration);
+    };
+    const task = pending.tail.then(run, run).finally(() => {
+      if (pendingDraftWork.get(target)?.tail === task) {
+        pendingDraftWork.delete(target);
+      }
+    });
+    pending.tail = task;
+    pendingDraftWork.set(target, pending);
+    return task;
+  };
+  const attachmentsBar = new Container();
+  const attachmentsText = new Text("", 1, 0);
+  const getPendingImages = (target: CustomEditor): TuiPendingImageAttachment[] =>
+    pendingImagesByEditor.get(target) ?? [];
+  const hasEditorDraft = () =>
+    editor.getText().length > 0 ||
+    getPendingImages(editor).length > 0 ||
+    pendingDraftWork.has(editor);
+  const setPendingImages = (target: CustomEditor, items: readonly TuiPendingImageAttachment[]) => {
+    if (items.length === 0) {
+      pendingImagesByEditor.delete(target);
+    } else {
+      pendingImagesByEditor.set(target, [...items]);
+    }
+  };
+  const renderPendingAttachments = () => {
+    const items = getPendingImages(editor);
+    attachmentsBar.clear();
+    if (failedImageDrafts.get(editor)?.length) {
+      attachmentsBar.addChild(
+        new Text(
+          theme.dim("Delivery unconfirmed. Press ↑ in an empty draft to restore text and images."),
+          1,
+          0,
+        ),
+      );
+    }
+    if (items.length > 0) {
+      attachmentsText.setText(theme.accentSoft(formatPendingImagesBar(items)));
+      attachmentsBar.addChild(attachmentsText);
+    }
+  };
+  const takePendingImages = (): TuiPendingImageAttachment[] => {
+    const items = getPendingImages(editor);
+    if (items.length > 0) {
+      setPendingImages(editor, []);
+      renderPendingAttachments();
+    }
+    return items;
+  };
+  const appendPendingImages = (
+    target: CustomEditor,
+    items: readonly TuiPendingImageAttachment[],
+    prepend = false,
+  ) => {
+    if (items.length === 0) {
+      return;
+    }
+    const existing = getPendingImages(target);
+    const merged = prepend ? [...items, ...existing] : [...existing, ...items];
+    setPendingImages(target, merged.slice(0, TUI_MAX_PENDING_IMAGES));
+    if (target === editor) {
+      renderPendingAttachments();
+    }
+  };
+  const editorKey = (agentId: string, key: string) =>
+    JSON.stringify([
+      agentId,
+      key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
+    ]);
+  const root = new ComposerLayout({
+    composerStart: queuedMessages,
+    suggestionRowsAbove: () => editor.renderedEmojiSuggestionRows(),
+    terminalRows: () => tui.terminal.rows,
+  });
+  for (const component of [
+    header,
+    chatLog,
+    statusContainer,
+    footer,
+    questionStatus,
+    queuedMessages,
+    attachmentsBar,
+    editor,
+  ]) {
     root.addChild(component);
   }
 
   let autocompleteFdPath: string | undefined;
+  let loadedCommandsModule: Awaited<ReturnType<typeof loadTuiCommandsModule>> | undefined;
   const applyAutocompleteProvider = () => {
-    const dynamicKey = state.currentAgentId;
-    const slashCommands = getSlashCommands({
+    const commandOptions = {
       cfg: config,
       local: isLocalMode,
       provider: state.sessionInfo.modelProvider,
       model: state.sessionInfo.model,
       agentRuntime: state.sessionInfo.agentRuntime?.id,
       thinkingLevels: state.sessionInfo.thinkingLevels,
-      dynamicCommands: dynamicSlashCommandsKey === dynamicKey ? dynamicSlashCommands : [],
-    });
+      dynamicCommands: dynamicSlashCommandsKey === state.currentAgentId ? dynamicSlashCommands : [],
+    };
+    const slashCommands = loadedCommandsModule
+      ? loadedCommandsModule.getSlashCommands(commandOptions)
+      : getBootstrapSlashCommands(commandOptions);
+    const emojiShortcodesEnabled = state.emojiShortcodesEnabled !== false;
+    editor.emojiShortcodesEnabled = emojiShortcodesEnabled;
+    for (const cachedEditor of sessionEditors.values()) {
+      cachedEditor.emojiShortcodesEnabled = emojiShortcodesEnabled;
+    }
     editor.shouldSubmitAutocomplete = (text) =>
       shouldSubmitExactArgumentCompletion(text, slashCommands);
     editor.setAutocompleteProvider(
-      createTuiAutocompleteProvider(slashCommands, resolveUsableCwd(), autocompleteFdPath),
+      createTuiAutocompleteProvider(slashCommands, resolveUsableCwd(), autocompleteFdPath, {
+        emojiShortcodesEnabled,
+      }),
     );
   };
 
-  const autocompleteReady = import("../agents/utils/tools-manager.js")
-    .then(({ ensureTool }) => ensureTool("fd"))
-    .then((fdPath) => {
-      if (fdPath && !exitRequested) {
-        autocompleteFdPath = fdPath;
-        applyAutocompleteProvider();
-      }
-    })
-    .catch(() => undefined);
+  let autocompleteReady: Promise<void> = Promise.resolve();
+  let commandsReady: Promise<void> = Promise.resolve();
+  const startBackgroundAutocompleteHydration = () => {
+    void import("../infra/path-env.js")
+      .then(({ ensureOpenClawCliOnPath }) => ensureOpenClawCliOnPath())
+      .catch(() => undefined);
+    commandsReady = loadTuiCommandsModule()
+      .then((mod) => {
+        loadedCommandsModule = mod;
+        if (!exitRequested) {
+          applyAutocompleteProvider();
+        }
+      })
+      .catch(() => undefined);
+    autocompleteReady = import("../agents/utils/tools-manager.js")
+      .then(({ ensureTool }) => ensureTool("fd"))
+      .then((fdPath) => {
+        if (fdPath && !exitRequested) {
+          autocompleteFdPath = fdPath;
+          applyAutocompleteProvider();
+        }
+      })
+      .catch(() => undefined);
+  };
 
   const clearDynamicSlashCommandsRefreshTimer = () => {
     clearTimeout(dynamicSlashCommandsRefreshTimer ?? undefined);
@@ -698,7 +936,6 @@ async function runTuiUnlocked(
     const key = state.currentAgentId;
     if (
       exitRequested ||
-      !dynamicSlashCommandsReady ||
       !state.isConnected ||
       !client.listCommands ||
       dynamicSlashCommandsKey === key ||
@@ -708,10 +945,9 @@ async function runTuiUnlocked(
     }
     dynamicSlashCommandsInFlightKey = key;
     const requestId = ++dynamicSlashCommandsRequestId;
-    const agentId = state.currentAgentId;
     void client
       .listCommands({
-        agentId,
+        agentId: key,
         scope: "text",
         includeArgs: false,
       })
@@ -733,7 +969,7 @@ async function runTuiUnlocked(
 
   const scheduleDynamicSlashCommandsRefresh = () => {
     if (
-      !dynamicSlashCommandsReady ||
+      !state.isConnected ||
       dynamicSlashCommandsRefreshTimer ||
       dynamicSlashCommandsKey === state.currentAgentId
     ) {
@@ -770,7 +1006,6 @@ async function runTuiUnlocked(
     });
   };
 
-  // Initial selection predates controller construction, so it intentionally does not notify.
   currentSessionKey = resolveSessionSelection(initialSessionInput).key;
 
   const buildLastSessionScopeKeyFor = (sessionKey = state.currentSessionKey) => {
@@ -780,6 +1015,34 @@ async function runTuiUnlocked(
       agentId: parsed?.agentId ?? state.currentAgentId,
       sessionScope: state.sessionScope,
     });
+  };
+
+  let databaseEngineSelectionReady: Promise<void> | undefined;
+  const ensureTuiDatabaseEngineSelection = (): Promise<void> => {
+    if (!Object.values(resolveDatabaseFamilyEngines(config)).includes("postgres")) {
+      return Promise.resolve();
+    }
+    databaseEngineSelectionReady ??= Promise.all([
+      import("../infra/database-engine/config.js"),
+      import("../infra/database-engine/context.js"),
+    ])
+      .then(
+        async ([
+          { resolveDatabaseEngineSelection },
+          { getDatabaseEngineSelection, installDatabaseEngineSelection },
+        ]) => {
+          if (!getDatabaseEngineSelection()) {
+            installDatabaseEngineSelection(
+              await resolveDatabaseEngineSelection(config, process.env),
+            );
+          }
+        },
+      )
+      .catch((error: unknown) => {
+        databaseEngineSelectionReady = undefined;
+        throw error;
+      });
+    return databaseEngineSelectionReady;
   };
 
   const sessionMemory = createRememberSessionKeyWriter({
@@ -792,7 +1055,10 @@ async function runTuiUnlocked(
         tui.requestRender();
       }
     },
-    write: writeTuiLastSessionKey,
+    write: async (params) => {
+      await ensureTuiDatabaseEngineSelection();
+      await writeTuiLastSessionKey(params);
+    },
   });
 
   const sessionRestore = createTuiLastSessionRestore({
@@ -801,21 +1067,103 @@ async function runTuiUnlocked(
     buildScopeKey: buildLastSessionScopeKeyFor,
     resolveSelection: resolveSessionSelection,
     describeSession: (params) => client.describeSession(params),
-    ownsConnection: (generation) => generation === connectionGeneration && !exitRequested,
+    ownsConnection: isCurrentConnection,
   });
 
-  const updateHeader = () => {
-    const sessionLabel = formatSessionKey(
-      sessionRestore.provisionalSessionKey ?? state.currentSessionKey,
-    );
+  const busyQueue = createTuiBusyQueue({
+    state,
+    canDispatch: () =>
+      !exitRequested &&
+      state.isConnected &&
+      state.historyLoaded &&
+      captureMessageAdmission().sessionTransition === null,
+    awaitsAnswer: () => questions.awaitsAnswer(),
+    shouldQueueCommand: (command) => {
+      const name = /^\/([^\s:]+)/u.exec(command)?.[1]?.toLowerCase();
+      return (
+        loadedCommandsModule?.isTuiCommandImmediateWhileBusy(command, isLocalMode) === false &&
+        !dynamicSlashCommands.some(
+          (entry) =>
+            entry.source === "plugin" &&
+            (entry.textAliases ?? [`/${entry.name}`]).some(
+              (alias) => alias.replace(/^\//u, "").toLowerCase() === name,
+            ),
+        )
+      );
+    },
+    allowLocalShell: async () => (await localShell.load())?.ensureLocalExecAllowed() ?? false,
+    takeAttachments: (command) =>
+      command !== undefined &&
+      loadedCommandsModule?.resolveTuiCommandDescriptor(
+        loadedCommandsModule.parseCommand(command).name,
+      )
+        ? []
+        : takePendingImages(),
+    sendMessage: (text, input) => sendMessage(text, opts.timeoutMs, input),
+    runCommand: (text, input) => handleCommand(text, input),
+    runLocalShell: (line) => localShell.runLocalShellLine(line),
+    abortTurn: () => abortActive(),
+    onChange: (entries, paused) => {
+      if (queuedMessages.setEntries(entries, paused)) {
+        tui.requestRender();
+      }
+    },
+    onError: (action, error) => notifySubmitError(action, error),
+  });
+
+  let visibleEditorKey: string | undefined;
+  let visibleQueueScope: TuiQueuedSessionScope | undefined;
+  const updateHeaderAndEditor = (resolvedAlias = false) => {
+    const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
+    const nextKey = editorKey(state.currentAgentId, displayedSession);
+    const nextQueueScope = { agentId: state.currentAgentId, sessionKey: displayedSession };
+    if (visibleEditorKey && visibleEditorKey !== nextKey) {
+      const nextEditor = sessionEditors.get(nextKey);
+      if (!resolvedAlias || nextEditor) {
+        submitBurst.flush();
+      }
+      if (resolvedAlias) {
+        if (visibleQueueScope) {
+          busyQueue.migrateSession(visibleQueueScope, nextQueueScope);
+        }
+        if (nextEditor) {
+          const draft = editor.getExpandedText();
+          if (draft) {
+            nextEditor.insertTextAtCursor(`${nextEditor.getExpandedText() ? "\n" : ""}${draft}`);
+          }
+          const draftImages = getPendingImages(editor);
+          if (draftImages.length > 0) {
+            appendPendingImages(nextEditor, draftImages, true);
+            setPendingImages(editor, []);
+          }
+          showEditor(nextEditor);
+          applyAutocompleteProvider();
+        }
+      } else {
+        if (!sessionEditors.has(visibleEditorKey)) {
+          sessionEditors.set(visibleEditorKey, editor);
+        }
+        showEditor(nextEditor ?? new CustomEditor(tui, editorTheme));
+        applyAutocompleteProvider();
+      }
+      sessionEditors.delete(nextKey);
+    }
+    visibleEditorKey = nextKey;
+    visibleQueueScope = nextQueueScope;
+    busyQueue.refresh();
+    const sessionLabel = formatSessionKey(displayedSession);
     const agentLabel = formatAgentLabel(state.currentAgentId);
     const title = opts.title ?? "openclaw tui";
     const text = `${title} - ${client.connection.url} - agent ${agentLabel} - session ${sessionLabel}`;
     header.setText(theme.header(sanitizeRenderableLine(text)));
   };
 
-  let statusText: Text | null = null;
-  let statusLoader: Loader | null = null;
+  const statusText = new Text("", 1, 0);
+  statusContainer.addChild(statusText);
+  let statusLoader: Loader | undefined;
+  let statusTimer: NodeJS.Timeout | undefined;
+  let statusStartedAt = 0;
+  let lastActivityStatus = state.activityStatus;
 
   const formatElapsed = (startMs: number) => {
     const totalSeconds = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
@@ -827,82 +1175,29 @@ async function runTuiUnlocked(
     return `${minutes}m ${seconds}s`;
   };
 
-  const ensureStatusText = () => {
-    if (statusText) {
-      return;
-    }
-    statusContainer.clear();
-    statusText = new Text("", 1, 0);
-    statusContainer.addChild(statusText);
-  };
-
-  const ensureStatusLoader = () => {
-    if (statusLoader) {
-      return;
-    }
-    statusContainer.clear();
-    statusText = null;
-    statusLoader = new Loader(
-      tui,
-      (spinner) => theme.accent(spinner),
-      (text) => theme.bold(theme.accentSoft(text)),
-      "",
-    );
-    statusContainer.addChild(statusLoader);
-  };
-
   let waitingTick = 0;
-  let waitingPhrase: string | null = null;
+  let waitingPhrases: string[] | undefined;
 
   const updateBusyStatusMessage = () => {
-    if (!statusLoader || !statusStartedAt) {
-      return;
-    }
     const elapsed = formatElapsed(statusStartedAt);
-
-    if (state.activityStatus === "waiting") {
-      waitingTick++;
-      statusLoader.setMessage(
-        buildWaitingStatusMessage({
-          theme,
-          tick: waitingTick,
-          elapsed,
-          connectionStatus: state.connectionStatus,
-          phrases: waitingPhrase ? [waitingPhrase] : undefined,
-        }),
-      );
-      return;
-    }
-
-    statusLoader.setMessage(`${state.activityStatus} • ${elapsed} | ${state.connectionStatus}`);
+    statusLoader?.setMessage(
+      waitingPhrases
+        ? buildWaitingStatusMessage({
+            theme,
+            tick: ++waitingTick,
+            elapsed,
+            connectionStatus: state.connectionStatus,
+            phrases: waitingPhrases,
+          })
+        : `${formatTuiActivityStatusLabel(state.activityStatus)} • ${elapsed} | ${state.connectionStatus}`,
+    );
   };
 
-  const stopStatusTimer = () => {
-    clearInterval(statusTimer ?? undefined);
-    statusTimer = null;
-    statusIntervalMs = 0;
-    waitingPhrase = null;
-  };
-
-  const startStatusTimer = (waiting: boolean) => {
-    const intervalMs = waiting ? 120 : 1000;
-    if (statusIntervalMs === intervalMs) {
-      return;
-    }
-    stopStatusTimer();
-    if (waiting) {
-      const idx = Math.floor(Math.random() * defaultWaitingPhrases.length);
-      waitingPhrase = defaultWaitingPhrases[idx] ?? defaultWaitingPhrases[0] ?? "waiting";
-      waitingTick = 0;
-    }
-    statusIntervalMs = intervalMs;
-    statusTimer = setInterval(() => {
-      if (
-        waiting ? state.activityStatus === "waiting" : isTuiBusyActivityStatus(state.activityStatus)
-      ) {
-        updateBusyStatusMessage();
-      }
-    }, intervalMs);
+  const stopStatusLoader = () => {
+    clearInterval(statusTimer);
+    statusTimer = undefined;
+    statusLoader?.stop();
+    statusLoader = undefined;
   };
 
   const stopStatusTimeout = () => {
@@ -911,41 +1206,62 @@ async function runTuiUnlocked(
   };
 
   const disposeStatus = () => {
-    stopStatusTimer();
+    stopStatusLoader();
     stopStatusTimeout();
     clearDynamicSlashCommandsRefreshTimer();
+    clearTimeout(backgroundStartupTimer ?? undefined);
+    backgroundStartupTimer = null;
+    clearTimeout(backgroundHydrationTimer ?? undefined);
+    backgroundHydrationTimer = null;
     dynamicSlashCommandsRequestId += 1;
-    statusLoader?.stop();
-    statusLoader = null;
   };
 
   const renderStatus = (runOutcome?: TuiRunOutcome) => {
     if (exitRequested) {
       return;
     }
-    const isBusy = isTuiBusyActivityStatus(state.activityStatus);
     programStatus.update({
       activityStatus: state.activityStatus,
       isConnected: state.isConnected,
       runOutcome,
     });
-    if (isBusy) {
-      if (!statusStartedAt || lastActivityStatus !== state.activityStatus) {
+    if (isTuiBusyActivityStatus(state.activityStatus)) {
+      if (lastActivityStatus !== state.activityStatus) {
         statusStartedAt = Date.now();
       }
-      ensureStatusLoader();
-      startStatusTimer(state.activityStatus === "waiting");
+      if (!statusLoader) {
+        statusContainer.clear();
+        statusLoader = new Loader(
+          tui,
+          (spinner) => theme.accent(spinner),
+          (text) => theme.bold(theme.accentSoft(text)),
+          "",
+        );
+        statusContainer.addChild(statusLoader);
+      }
+      const waiting = state.activityStatus === "waiting";
+      if (!statusTimer || waiting !== Boolean(waitingPhrases)) {
+        clearInterval(statusTimer);
+        waitingPhrases = undefined;
+        if (waiting) {
+          const index = Math.floor(Math.random() * defaultWaitingPhrases.length);
+          waitingPhrases = defaultWaitingPhrases.slice(index, index + 1);
+          waitingTick = 0;
+        }
+        statusTimer = setInterval(updateBusyStatusMessage, waiting ? 120 : 1000);
+      }
       updateBusyStatusMessage();
     } else {
-      statusStartedAt = null;
-      stopStatusTimer();
-      statusLoader?.stop();
-      statusLoader = null;
-      ensureStatusText();
-      const text = state.activityStatus
-        ? `${state.connectionStatus} | ${state.activityStatus}`
+      if (statusLoader) {
+        stopStatusLoader();
+        statusContainer.clear();
+        statusContainer.addChild(statusText);
+      }
+      const activityLabel = formatTuiActivityStatusLabel(state.activityStatus);
+      const text = activityLabel
+        ? `${state.connectionStatus} | ${activityLabel}`
         : state.connectionStatus;
-      statusText?.setText(theme.dim(text));
+      statusText.setText(theme.dim(text));
     }
     lastActivityStatus = state.activityStatus;
   };
@@ -954,15 +1270,9 @@ async function runTuiUnlocked(
     state.connectionStatus = sanitizeRenderableLine(text);
     renderStatus();
     stopStatusTimeout();
-    if (!exitRequested && ttlMs && ttlMs > 0) {
+    if (!exitRequested && ttlMs) {
       state.statusTimeout = setTimeout(() => {
-        state.connectionStatus = state.isConnected
-          ? isLocalMode
-            ? "local ready"
-            : "connected"
-          : isLocalMode
-            ? "local stopped"
-            : "disconnected";
+        state.connectionStatus = state.isConnected ? readyStatus : stoppedStatus;
         renderStatus();
       }, ttlMs);
     }
@@ -971,6 +1281,7 @@ async function runTuiUnlocked(
   const setActivityStatus = (text: string, runOutcome?: TuiRunOutcome) => {
     state.activityStatus = text;
     renderStatus(runOutcome);
+    busyQueue.schedule();
   };
 
   const withTuiSuspended = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -983,7 +1294,7 @@ async function runTuiUnlocked(
         setConsoleSubsystemFilter(["__openclaw_tui_quiet__"]);
         tui.start();
         tui.setFocus(editor);
-        updateHeader();
+        updateHeaderAndEditor();
         updateFooter();
         tui.requestRender(true);
       }
@@ -991,32 +1302,31 @@ async function runTuiUnlocked(
   };
 
   const runAuthFlow = isLocalMode
-    ? async (params: { provider?: string }) =>
-        await withTuiSuspended(async () => {
+    ? (params: { provider?: string }) => {
+        authAbort.signal.throwIfAborted();
+        if (authCompletion) {
+          throw new Error("TUI auth flow is already running");
+        }
+        const run = withTuiSuspended(async () => {
           const provider = params.provider?.trim() || undefined;
+          const { resolveCodexCliBin, resolveLocalAuthSpawnInvocation, runLocalProviderLogin } =
+            await import("./tui-auth-invocation.js");
 
-          // Codex owns its auth store; the command handler already resolves the session provider.
           const codexBin = provider === OPENAI_CODEX_PROVIDER ? await resolveCodexCliBin() : null;
 
-          let command: string;
-          let args: string[];
-          let cwd: string;
-          if (codexBin) {
-            command = codexBin;
-            args = ["login"];
-            cwd = resolveUsableCwd();
-          } else {
-            const invocation = resolveTuiLocalAuthCliInvocation({ provider });
-            ({ command, args, cwd } = invocation);
+          if (!codexBin) {
+            return await runLocalProviderLogin(provider, authAbort.signal);
           }
 
+          const command = codexBin;
+          const args = ["login"];
           const invocation = resolveLocalAuthSpawnInvocation({ command, args });
           const commandArgv = formatTuiAuthCommandArgv(command, args);
           tuiAuthLog.info(`auth child spawn: argv=${commandArgv}`);
           try {
             const result = await authChild.spawnAndWait(() =>
               spawn(invocation.command, invocation.args, {
-                cwd,
+                cwd: resolveUsableCwd(),
                 env: process.env,
                 stdio: "inherit",
                 ...invocation.options,
@@ -1025,12 +1335,6 @@ async function runTuiUnlocked(
             const outcome = `argv=${commandArgv} exitCode=${String(result.exitCode)} signal=${String(result.signal)}`;
             if (result.exitCode === 0 && !result.signal) {
               tuiAuthLog.info(`auth child finished: ${outcome}`);
-              if (!codexBin) {
-                await reloadSharedAuthStoreOwnership();
-                // The auth child persisted outside this process. Invalidate the
-                // published generation so retained local runtimes rebuild from it.
-                clearRuntimeAuthProfileStoreSnapshots();
-              }
             } else {
               tuiAuthLog.error(`auth child failed: ${outcome}`);
             }
@@ -1041,7 +1345,15 @@ async function runTuiUnlocked(
             );
             throw error;
           }
-        })
+        });
+        authCompletion = run.then(
+          () => undefined,
+          () => undefined,
+        );
+        return run.finally(() => {
+          authCompletion = undefined;
+        });
+      }
     : undefined;
 
   const updateFooter = () => {
@@ -1059,14 +1371,13 @@ async function runTuiUnlocked(
           sessionLabel,
           sessionInfo: state.sessionInfo,
           thinkingLevel: thinkingLevelOverride ?? state.sessionInfo.thinkingLevel,
-          // Delivery is fixed at launch; session switches and patches cannot change it.
           deliver: deliverDefault,
         }),
       ),
     );
   };
 
-  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, editor);
+  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor);
   const promptContext = {
     client,
     chatLog,
@@ -1081,19 +1392,37 @@ async function runTuiUnlocked(
     onPendingChange: (text) => questionStatus.setText(theme.accent(text)),
   });
   const reportQuestionRefreshError = () => {
+    if (exitRequested) {
+      return;
+    }
     chatLog.addSystem("question refresh failed; reconnect or use /question to retry");
     tui.requestRender();
   };
-  const refreshQuestions = () => questions.refresh().catch(reportQuestionRefreshError);
+  const refreshQuestions = (ownsConnection: () => boolean = () => !exitRequested) =>
+    questions.refresh().catch(() => {
+      if (ownsConnection()) {
+        reportQuestionRefreshError();
+      }
+    });
   const pluginApprovals = createTuiPluginApprovalController(promptContext);
   const btw = {
-    showResult: (params: { question: string; text: string; isError?: boolean }) => {
-      chatLog.showBtw(params);
-    },
-    clear: () => {
-      chatLog.dismissBtw();
-    },
+    showResult: chatLog.showBtw.bind(chatLog),
+    clear: chatLog.dismissBtw.bind(chatLog),
   };
+
+  function showEditor(next: CustomEditor) {
+    if (editor === next) {
+      return;
+    }
+    root.removeChild(editor);
+    editor = next;
+    bindEditor();
+    renderPendingAttachments();
+    root.addChild(editor);
+    if (!tui.hasOverlay()) {
+      tui.setFocus(editor);
+    }
+  }
 
   const initialSessionAgentId = initialSessionInput ? state.currentAgentId : null;
   const sessionActions = createSessionActions({
@@ -1107,18 +1436,23 @@ async function runTuiUnlocked(
     initialSessionInput,
     initialSessionAgentId,
     resolveSessionSelection,
-    updateHeader,
+    updateHeader: updateHeaderAndEditor,
     updateFooter,
     updateAutocompleteProvider,
     setActivityStatus,
-    invalidateRunOwnership: () => invalidateSessionRunOwnership(),
+    invalidateRunOwnership: invalidateSessionRunOwnership,
     clearLocalRunIds: localRunIds.clear,
-    rememberSessionKey: sessionMemory.remember,
-    onSessionSelection: () => {
+    rememberSessionKey: (sessionKey) =>
+      sessionRestore.pending ? undefined : sessionMemory.remember(sessionKey),
+    flushEditorSubmit: () => submitBurst.flush(),
+    onSessionSelection: (history) => {
       sessionRestore.supersede();
-      updateHeader();
+      restoreQueuedStartupSubmit("session changed — queued message restored to editor");
+      updateHeaderAndEditor();
       updateFooter();
       tui.requestRender();
+      void history?.then(busyQueue.schedule);
+      return sendInitialMessage({ history });
     },
   });
   const {
@@ -1131,18 +1465,18 @@ async function runTuiUnlocked(
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reconcileReconnect = false) => {
+  const loadHistory = async (reason?: "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
-    const result = await loadHistorySnapshot();
+    const result = await loadHistorySnapshot({
+      preserveBtw: reason !== undefined,
+    });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
-      // History can adopt a newer run before returning; terminal outcomes
-      // still belong only to the unchanged run captured before the request.
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
-      if (reconcileReconnect && recoveredRunId && recoveredRunId === state.activeChatRunId) {
-        reconcileReconnectRun(result.runOutcome);
+      if (reason === "reconnect" && recoveredRunId && recoveredRunId === state.activeChatRunId) {
+        reconnectStreamingWatchdog(result.runOutcome);
       }
       restoreConnectionNotices();
       tui.requestRender();
@@ -1155,28 +1489,29 @@ async function runTuiUnlocked(
   });
   const promptControllers = [pluginApprovals, questions, taskSuggestions];
   const refreshPendingPrompts = async (ownsConnection: () => boolean = () => true) => {
-    for (const [label, controller] of [
+    const tasks = [
       ["plugin approval", pluginApprovals],
       ["task suggestion", taskSuggestions],
-    ] as const) {
-      try {
-        await controller.refresh();
-      } catch (err) {
-        if (!ownsConnection()) {
-          return;
+    ] as const;
+    await Promise.all(
+      tasks.map(async ([label, controller]) => {
+        try {
+          await controller.refresh();
+        } catch (err) {
+          if (!ownsConnection()) {
+            return;
+          }
+          chatLog.addSystem(`${label} refresh failed: ${formatTuiErrorMessage(err)}`);
+          tui.requestRender();
         }
-        chatLog.addSystem(`${label} refresh failed: ${formatTuiErrorMessage(err)}`);
-      }
-      if (!ownsConnection()) {
-        return;
-      }
-    }
+      }),
+    );
   };
-  notifySessionChanged = () => {
+  function notifySessionChanged() {
     pluginApprovals.sessionChanged();
     void questions.sessionChanged().catch(reportQuestionRefreshError);
     taskSuggestions.sessionChanged();
-  };
+  }
 
   const {
     handleChatEvent,
@@ -1210,34 +1545,450 @@ async function runTuiUnlocked(
     isLocalBtwRunId: localBtwRunIds.has,
     forgetLocalBtwRunId: localBtwRunIds.forget,
     clearLocalBtwRunIds: localBtwRunIds.clear,
+    pauseMessageQueue: (scope) => busyQueue.pause(scope),
   });
-  reconcileReconnectRun = reconnectStreamingWatchdog;
-  const localCli = createTuiLocalCliRunner();
-  const localShell = createLocalShellRunner({
-    chatLog,
-    tui,
-    openOverlay,
-    closeOverlay,
-  });
-  invalidateSessionRunOwnership = () => {
+  let localCliInstance:
+    | ReturnType<typeof import("./tui-local-cli.js").createTuiLocalCliRunner>
+    | undefined;
+  let localCliLoading:
+    | Promise<ReturnType<typeof import("./tui-local-cli.js").createTuiLocalCliRunner>>
+    | undefined;
+  let localCliClosed = false;
+  let localCliCancelGeneration = 0;
+  const localCli = {
+    runJson: async (args: readonly string[]) => {
+      if (localCliClosed) {
+        return { ok: false as const, reason: "closed" as const };
+      }
+      const runCancelGeneration = localCliCancelGeneration;
+      localCliLoading ??= import("./tui-local-cli.js")
+        .then(({ createTuiLocalCliRunner }) => {
+          const runner = createTuiLocalCliRunner();
+          localCliInstance = runner;
+          return runner;
+        })
+        .catch((error: unknown) => {
+          localCliLoading = undefined;
+          throw error;
+        });
+      const runner = await localCliLoading;
+      if (localCliClosed) {
+        return { ok: false as const, reason: "closed" as const };
+      }
+      if (runCancelGeneration !== localCliCancelGeneration) {
+        return { ok: false as const, reason: "cancelled" as const };
+      }
+      return await runner.runJson(args);
+    },
+    cancel: () => {
+      localCliCancelGeneration += 1;
+      return localCliInstance?.cancel() ?? Boolean(localCliLoading);
+    },
+    shutdown: async () => {
+      localCliClosed = true;
+      const runner =
+        localCliInstance ??
+        (localCliLoading ? await localCliLoading.catch(() => undefined) : undefined);
+      await runner?.shutdown();
+    },
+  };
+  let localShellInstance:
+    | ReturnType<typeof import("./tui-local-shell.js").createLocalShellRunner>
+    | undefined;
+  let localShellLoading:
+    | Promise<ReturnType<typeof import("./tui-local-shell.js").createLocalShellRunner>>
+    | undefined;
+  let localShellClosed = false;
+  const localShell = {
+    load: async () => {
+      if (localShellClosed) {
+        return undefined;
+      }
+      localShellLoading ??= import("./tui-local-shell.js")
+        .then(({ createLocalShellRunner }) => {
+          const runner = createLocalShellRunner({
+            chatLog,
+            tui,
+            openOverlay,
+            closeOverlay,
+          });
+          localShellInstance = runner;
+          return runner;
+        })
+        .catch((error: unknown) => {
+          localShellLoading = undefined;
+          throw error;
+        });
+      const runner = await localShellLoading;
+      return localShellClosed ? undefined : runner;
+    },
+    runLocalShellLine: async (line: string) => {
+      await (await localShell.load())?.runLocalShellLine(line);
+    },
+    shutdown: async () => {
+      localShellClosed = true;
+      const runner =
+        localShellInstance ??
+        (localShellLoading ? await localShellLoading.catch(() => undefined) : undefined);
+      await runner?.shutdown();
+    },
+  };
+  function invalidateSessionRunOwnership() {
     disposeEventHandlers();
     state.activeChatRunId = null;
     setActivityStatus("idle");
+  }
+
+  const draftEditorFor = (entry: { agentId: string; sessionKey: string }) => {
+    const targetKey = editorKey(entry.agentId, entry.sessionKey);
+    const activeKey = visibleEditorKey ?? editorKey(state.currentAgentId, state.currentSessionKey);
+    if (targetKey === activeKey) {
+      return editor;
+    }
+    let target = sessionEditors.get(targetKey);
+    if (!target) {
+      target = new CustomEditor(tui, editorTheme);
+      sessionEditors.set(targetKey, target);
+    }
+    return target;
+  };
+
+  const restoreQueuedEntryToEditor = (entry: QueuedStartupSubmit, notice?: string) => {
+    const targetEditor = draftEditorFor(entry);
+    const newerDraft = targetEditor.getExpandedText();
+    if (entry.text) {
+      targetEditor.setText(newerDraft ? `${entry.text}\n${newerDraft}` : entry.text);
+    }
+    if (entry.attachments?.length) {
+      appendPendingImages(targetEditor, entry.attachments, true);
+    }
+    if (notice) {
+      chatLog.addSystem(notice);
+    }
+  };
+
+  const restoreQueuedStartupSubmit = (notice?: string): boolean => {
+    const cancelled = startupSubmitQueue.cancel();
+    if (!cancelled) {
+      return false;
+    }
+    restoreQueuedEntryToEditor(cancelled, notice);
+    return true;
+  };
+
+  const canQueueStartupSubmit = (): boolean => {
+    if (
+      exitRequested ||
+      hasEverConnected ||
+      startupFailed ||
+      connectionLineage.wasDisconnected() ||
+      (Boolean(opts.message?.trim()) && !state.autoMessageSent) ||
+      sessionRestore.hasRememberedCandidate ||
+      sessionRestore.restoredDifferentSession ||
+      state.sessionScope === "global" ||
+      state.currentSessionKey === "global"
+    ) {
+      return false;
+    }
+    const parsedSession = parseAgentSessionKey(state.currentSessionKey);
+    if (parsedSession?.rest === "global") {
+      return false;
+    }
+    return true;
+  };
+
+  let clipboardPasteInFlight = false;
+  const attachImageBytes = (
+    target: CustomEditor,
+    bytes: Buffer,
+    mimeType: SupportedTuiImageMimeType | undefined,
+    origin: "paste" | "file",
+    fileName?: string,
+  ) => {
+    const isVisibleTarget = target === editor;
+    const existing = getPendingImages(target);
+    if (existing.length >= TUI_MAX_PENDING_IMAGES) {
+      if (isVisibleTarget) {
+        chatLog.addSystem(`image limit reached (${TUI_MAX_PENDING_IMAGES} max per message)`);
+        tui.requestRender();
+      }
+      return;
+    }
+    const created = createPendingImageAttachmentFromBytes({
+      bytes,
+      mimeType,
+      fileName,
+      origin,
+      index: existing.length + 1,
+    });
+    if (!created.ok) {
+      if (isVisibleTarget) {
+        chatLog.addSystem(`image not attached: ${created.error}`);
+        tui.requestRender();
+      }
+      return;
+    }
+    appendPendingImages(target, [created.attachment]);
+    if (isVisibleTarget) {
+      chatLog.addSystem(
+        `attached ${created.attachment.fileName} (${created.attachment.width}x${created.attachment.height}, ${formatByteSize(created.attachment.sizeBytes)})`,
+      );
+      tui.requestRender();
+    }
+  };
+
+  const attachImagePaths = async (
+    target: CustomEditor,
+    filePaths: readonly string[],
+    clearGeneration = getEditorClearGeneration(target),
+  ) => {
+    const added: TuiPendingImageAttachment[] = [];
+    const errors: string[] = [];
+    let count = getPendingImages(target).length;
+    for (const filePath of filePaths) {
+      if (count >= TUI_MAX_PENDING_IMAGES) {
+        errors.push(`image limit reached (${TUI_MAX_PENDING_IMAGES} max per message)`);
+        break;
+      }
+      const loaded = await loadPendingImageFromFile(filePath, { index: count + 1 });
+      if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
+        return;
+      }
+      if (!loaded.ok) {
+        errors.push(loaded.error);
+        continue;
+      }
+      added.push(loaded.attachment);
+      count += 1;
+    }
+    if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
+      return;
+    }
+    const isVisibleTarget = target === editor;
+    if (added.length > 0) {
+      appendPendingImages(target, added);
+      if (isVisibleTarget) {
+        const summary =
+          added.length === 1 && added[0]
+            ? `attached ${added[0].fileName} (${added[0].width}x${added[0].height}, ${formatByteSize(added[0].sizeBytes)})`
+            : `attached ${added.length} images`;
+        chatLog.addSystem(summary);
+      }
+    }
+    if (isVisibleTarget) {
+      for (const error of errors) {
+        chatLog.addSystem(`image not attached: ${error}`);
+      }
+      if (added.length > 0 || errors.length > 0) {
+        tui.requestRender();
+      }
+    }
+  };
+
+  const attachImageFromPath = async (rawPath: string) => {
+    const parsed = parsePastedImageFilePaths(rawPath);
+    if (!parsed || parsed.length === 0) {
+      chatLog.addSystem("usage: /attach <path-to-png|jpg|webp|gif>");
+      tui.requestRender();
+      return;
+    }
+    const target = editor;
+    await enqueueDraftWork(target, (clearGeneration) =>
+      attachImagePaths(target, parsed, clearGeneration),
+    );
+  };
+
+  type Osc5522PasteTarget = {
+    editor: CustomEditor;
+    focused: Component | null;
+    clearGeneration: number;
+    draft: EditorDraft;
+    attach?: () => void | Promise<void>;
+  };
+
+  const osc5522Clipboard = createOsc5522ClipboardController<Osc5522PasteTarget>({
+    write: (data) => tui.terminal.write(data),
+    capturePasteTarget: () => ({
+      editor,
+      focused: tui.getFocusedComponent(),
+      clearGeneration: getEditorClearGeneration(editor),
+      draft: getEditorDraft(editor),
+    }),
+    onPasteTransfer: (done, target) => {
+      if (!target || getEditorClearGeneration(target.editor) !== target.clearGeneration) {
+        return;
+      }
+      void enqueueDraftWork(target.editor, async () => {
+        await done;
+        if (!exitRequested && getEditorClearGeneration(target.editor) === target.clearGeneration) {
+          await target.attach?.();
+        }
+      });
+    },
+    onPasteImage: ({ bytes, mimeType, target }) => {
+      if (target) {
+        target.attach = () => attachImageBytes(target.editor, bytes, mimeType, "paste");
+      }
+    },
+    onPasteText: (text, target) => {
+      if (exitRequested || !text) {
+        return;
+      }
+      const safeText = sanitizeBracketedPasteText(text);
+      if (!safeText) {
+        return;
+      }
+      const focused = tui.getFocusedComponent();
+      if (target && focused !== target.focused) {
+        return;
+      }
+      const recipient = focused ?? (!tui.hasOverlay() ? editor : null);
+      if (
+        target &&
+        ((focused === null && recipient !== target.editor) ||
+          (recipient === target.editor &&
+            getEditorClearGeneration(target.editor) !== target.clearGeneration))
+      ) {
+        return;
+      }
+      if (target && recipient === target.editor && target.draft.submittedText !== undefined) {
+        const paths = resolveExistingPastedImagePaths(safeText);
+        if (paths) {
+          target.attach = () => attachImagePaths(target.editor, paths, target.clearGeneration);
+        } else {
+          target.draft.submittedText += safeText.replace(/\r\n?/gu, "\n");
+        }
+        return;
+      }
+      if (recipient?.handleInput) {
+        recipient.handleInput(`\u001b[200~${safeText}\u001b[201~`);
+        tui.requestRender();
+      }
+    },
+    onPasteError: (message, target) => {
+      if (
+        exitRequested ||
+        (target &&
+          (target.editor !== editor ||
+            getEditorClearGeneration(target.editor) !== target.clearGeneration))
+      ) {
+        return;
+      }
+      chatLog.addSystem(message);
+      tui.requestRender();
+    },
+  });
+
+  const pasteClipboardImage = async () => {
+    if (clipboardPasteInFlight || exitRequested) {
+      return;
+    }
+    clipboardPasteInFlight = true;
+    const target = editor;
+    try {
+      await enqueueDraftWork(target, async (clearGeneration) => {
+        const isCancelled = () =>
+          exitRequested || getEditorClearGeneration(target) !== clearGeneration;
+        const reportClipboardNotice = (message: string) => {
+          if (target === editor && !isCancelled()) {
+            chatLog.addSystem(message);
+            tui.requestRender();
+          }
+        };
+        const preferOsc5522 = osc5522Clipboard.isSupported() || !hasLocalClipboardDisplay();
+        if (preferOsc5522) {
+          const oscResult = await osc5522Clipboard.readClipboardImage();
+          if (isCancelled()) {
+            return;
+          }
+          if (oscResult.ok) {
+            attachImageBytes(target, oscResult.bytes, oscResult.mimeType, "paste");
+            return;
+          }
+          if (oscResult.reason === "too-large") {
+            reportClipboardNotice("clipboard image exceeds size limit");
+            return;
+          }
+          if (oscResult.reason === "denied") {
+            reportClipboardNotice("clipboard read denied by terminal");
+            return;
+          }
+          if (oscResult.reason === "no-image") {
+            reportClipboardNotice("no image found in clipboard");
+            return;
+          }
+          if (hasLocalClipboardDisplay()) {
+            const localResult = await readLocalClipboardImage();
+            if (isCancelled()) {
+              return;
+            }
+            if (localResult.ok) {
+              attachImageBytes(target, localResult.bytes, localResult.mimeType, "paste");
+              return;
+            }
+            if (localResult.reason === "too-large") {
+              reportClipboardNotice("clipboard image exceeds size limit");
+              return;
+            }
+          }
+          reportClipboardNotice(
+            "no clipboard image available (paste an image file path or use /attach <path>)",
+          );
+          return;
+        }
+
+        const localResult = await readLocalClipboardImage();
+        if (isCancelled()) {
+          return;
+        }
+        if (localResult.ok) {
+          attachImageBytes(target, localResult.bytes, localResult.mimeType, "paste");
+          return;
+        }
+        if (localResult.reason === "too-large") {
+          reportClipboardNotice("clipboard image exceeds size limit");
+          return;
+        }
+        const oscFallback = await osc5522Clipboard.readClipboardImage({ okTimeoutMs: 400 });
+        if (isCancelled()) {
+          return;
+        }
+        if (oscFallback.ok) {
+          attachImageBytes(target, oscFallback.bytes, oscFallback.mimeType, "paste");
+          return;
+        }
+        if (oscFallback.reason === "too-large") {
+          reportClipboardNotice("clipboard image exceeds size limit");
+          return;
+        }
+        if (oscFallback.reason === "denied") {
+          reportClipboardNotice("clipboard read denied by terminal");
+          return;
+        }
+        reportClipboardNotice(
+          localResult.reason === "unavailable"
+            ? "no clipboard image tool available (paste an image file path or use /attach <path>)"
+            : "no image found in clipboard",
+        );
+      });
+    } finally {
+      clipboardPasteInFlight = false;
+    }
   };
 
   const deferredFinish = createDeferredTuiFinish();
-  // The backend can own requestExit before the editor/coalescer exists.
-  let disposeSubmitBurst = () => {};
   let shutdownError: Error | undefined;
   const requestExit = (result?: Partial<TuiResult>) => {
     if (exitRequested) {
       return;
     }
     exitRequested = true;
+    osc5522Clipboard.dispose();
+    startupSubmitQueue.cancel();
+    authAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
-    // Exit owns the input boundary before transport teardown can race a buffered submit.
-    disposeSubmitBurst();
+    submitBurst.dispose();
     connectionGeneration += 1;
     exitResult = {
       exitReason: result?.exitReason ?? "exit",
@@ -1253,12 +2004,17 @@ async function runTuiUnlocked(
           localCli.shutdown(),
           sessionMemoryClosed,
           authChildClosed,
+          authCompletion,
           autocompleteReady,
+          commandsReady,
         ]);
         throwSettledAggregate(results, "TUI command cleanup failed");
       },
       stopClient: () => client.stop(),
-      stopTui: () => drainAndStopTuiSafely(tui),
+      stopTui: async () => {
+        await drainAndStopTuiSafely(tui);
+        writeUnsentQueue(busyQueue.takeAll());
+      },
       disposeStatus,
       requestFinish: deferredFinish.requestFinish,
       onError: (err) => {
@@ -1266,21 +2022,16 @@ async function runTuiUnlocked(
           shutdownError = toErrorObject(err, "TUI shutdown failed");
           try {
             process.stderr.write(`openclaw tui shutdown failed: ${formatTuiErrorMessage(err)}\n`);
-          } catch {
-            // Best effort only; exit must still complete.
-          }
+          } catch {}
         }
       },
     });
   };
-  const exitAwareClient = client as TuiBackend & {
-    setRequestExitHandler?: (handler: () => void) => void;
-  };
-  exitAwareClient.setRequestExitHandler?.(() => requestExit());
 
   const {
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
@@ -1301,9 +2052,45 @@ async function runTuiUnlocked(
     applySessionMutationResult,
     loadHistory,
     setSession,
+    beginNewSessionDraft: () => {
+      const agent = currentAgentId;
+      const source = editorKey(agent, currentSessionKey);
+      const previous = editor;
+      const draft = new CustomEditor(tui, editorTheme);
+      sessionEditors.set(source, previous);
+      showEditor(draft);
+      applyAutocompleteProvider();
+      return (createdKey) => {
+        if (createdKey) {
+          sessionEditors.set(editorKey(agent, createdKey), draft);
+          return;
+        }
+        if (editor === draft) {
+          submitBurst.flush();
+          sessionEditors.delete(source);
+          showEditor(previous);
+        }
+        const draftImages = getPendingImages(draft);
+        if (draftImages.length > 0) {
+          appendPendingImages(previous, draftImages);
+          setPendingImages(draft, []);
+        }
+        previous.insertTextAtCursor(draft.getExpandedText());
+      };
+    },
     refreshAgents,
-    abortActive,
+    abortActive: async (params) => {
+      if (restoreQueuedStartupSubmit("canceled queued message")) {
+        tui.requestRender();
+        return;
+      }
+      await abortActive(params);
+    },
+    cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
+    clearMessageQueue: () => busyQueue.clear(),
+    pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
+    onEmojiShortcodesChanged: applyAutocompleteProvider,
     noteLocalRunId: localRunIds.note,
     noteLocalBtwRunId: localBtwRunIds.note,
     forgetLocalRunId: localRunIds.forget,
@@ -1313,6 +2100,17 @@ async function runTuiUnlocked(
     flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
     localCli,
+    attachImageFromPath,
+    takePendingAttachments: takePendingImages,
+    restorePendingAttachments: (images, text, selection) => {
+      const target = draftEditorFor(selection);
+      const drafts = failedImageDrafts.get(target) ?? [];
+      drafts.push({ text, images });
+      failedImageDrafts.set(target, drafts);
+      if (target === editor) {
+        renderPendingAttachments();
+      }
+    },
     reopenQuestion: () => questions.reopen().catch(reportQuestionRefreshError),
     requestExit,
   });
@@ -1324,37 +2122,123 @@ async function runTuiUnlocked(
     tui.requestRender();
   };
   const submitHandler = createEditorSubmitHandler({
-    editor,
-    handleCommand,
-    sendMessage,
+    get editor() {
+      return editor;
+    },
+    handleCommand: (value, input) => handleCommand(value, input).finally(busyQueue.schedule),
+    sendMessage: (value) =>
+      sendMessage(value, opts.timeoutMs, { queueMode: busyQueue.directQueueMode() }),
+    onBusyQueueSubmit: (entry) => busyQueue.submit(entry),
     handleBangLine: localShell.runLocalShellLine,
     onSubmitError: notifySubmitError,
+    hasPendingAttachments: () => getPendingImages(editor).length > 0,
     admitMessage: resolveMessageAdmission,
     onBlockedMessageSubmit: reportBlockedMessageSubmit,
+    onStartupQueueSubmit: (value) => {
+      if (isAbortRequestText(value)) {
+        if (restoreQueuedStartupSubmit("canceled queued message")) {
+          tui.requestRender();
+          return "handled";
+        }
+        return "decline";
+      }
+      if (!canQueueStartupSubmit()) {
+        return "decline";
+      }
+      const queuedAttachments = getPendingImages(editor);
+      const queued = startupSubmitQueue.enqueue({
+        text: value,
+        sessionKey: state.currentSessionKey,
+        agentId: state.currentAgentId,
+        attachments: queuedAttachments,
+      });
+      if (!queued) {
+        chatLog.addSystem("message already queued — wait or press Esc to cancel", {
+          coalesceConsecutive: true,
+        });
+        tui.requestRender();
+        return "already-queued";
+      }
+      if (queuedAttachments.length > 0) {
+        setPendingImages(editor, []);
+        renderPendingAttachments();
+      }
+      chatLog.addSystem("queued — will send once connected (Esc to cancel)");
+      tui.requestRender();
+      return "queued";
+    },
   });
+  const shouldAwaitPendingDraftIngestion = (value: string): boolean => {
+    const trimmed = value.trimStart();
+    if (!trimmed || value.includes("\n")) {
+      return true;
+    }
+    if (value.startsWith("!") && value.trimEnd() !== "!") {
+      return false;
+    }
+    return !trimmed.startsWith("/") || /^\/followup(?:\s|$)/iu.test(trimmed);
+  };
+  const restoreDraftText = (target: CustomEditor, text: string) => {
+    if (text) {
+      const newerDraft = target.getExpandedText();
+      target.setText(newerDraft ? `${text}\n${newerDraft}` : text);
+    }
+  };
+  const submitAfterPendingIngestions = (
+    value: string,
+    snapshot?: TuiChatSubmitSnapshot,
+    submit: typeof submitHandler = submitHandler,
+  ) => {
+    const target = editor;
+    const pending = pendingDraftWork.get(target);
+    const draft = editorDrafts.get(target);
+    editorDrafts.delete(target);
+    if (!pending || !shouldAwaitPendingDraftIngestion(value)) {
+      submit(value, snapshot);
+      return;
+    }
+    const submitted: EditorDraft = draft ?? {};
+    submitted.submittedText = value;
+    pending.submissions.push(submitted);
+    void enqueueDraftWork(target, () => {
+      const text = pending.submissions.shift()?.submittedText ?? value;
+      if (editor !== target) {
+        restoreDraftText(target, text);
+        return;
+      }
+      submit(text, snapshot);
+    });
+  };
   const submitBurst = createSubmitBurstCoalescer({
-    submit: submitHandler,
+    submit: submitAfterPendingIngestions,
     captureSnapshot: captureMessageAdmission,
     enabled: opts.submitBurstWindowMs !== undefined || shouldEnableWindowsGitBashPasteFallback(),
     burstWindowMs: opts.submitBurstWindowMs,
     onCapture: opts.onSubmitBurstCaptured,
   });
-  disposeSubmitBurst = submitBurst.dispose;
-  editor.onSubmit = submitBurst;
-
-  editor.onEscape = () => {
-    if (chatLog.hasVisibleBtw()) {
-      chatLog.dismissBtw();
-      tui.requestRender();
-      return;
+  const sendNow = (): boolean => {
+    submitBurst.flush();
+    const draft = editor.getExpandedText();
+    if (!draft.trim() && getPendingImages(editor).length === 0 && !pendingDraftWork.has(editor)) {
+      return busyQueue.sendNow();
     }
-    localCli.cancel();
-    void abortActive();
+    editor.setText("");
+    submitAfterPendingIngestions(draft, captureMessageAdmission(), (text, snapshot) => {
+      if (busyQueue.submitForSendNow(() => submitHandler(text, snapshot))) {
+        busyQueue.sendNow();
+      }
+    });
+    return true;
   };
+  const exitAwareClient = client as TuiBackend & {
+    setRequestExitHandler?: (handler: () => void) => void;
+  };
+  exitAwareClient.setRequestExitHandler?.(() => requestExit());
+
   const handleCtrlC = () => {
     const now = Date.now();
     const decision = resolveTuiCtrlCAction({
-      hasInput: editor.getText().length > 0,
+      hasInput: hasEditorDraft() || clipboardPasteInFlight,
       now,
       lastCtrlCAt: state.lastCtrlCAt,
       exitRequested,
@@ -1364,55 +2248,140 @@ async function runTuiUnlocked(
       return;
     }
     state.lastCtrlCAt = decision.nextLastCtrlCAt;
-    if (decision.action === "clear") {
-      editor.setText("");
-      chatLog.addSystem("cleared input; press ctrl+c again to exit");
-      tui.requestRender();
-      return;
-    }
     if (decision.action === "exit") {
       requestExit();
       return;
     }
-    chatLog.addSystem("press ctrl+c again to exit");
+    if (decision.action === "clear") {
+      bumpEditorClearGeneration(editor);
+      editor.setText("");
+      if (getPendingImages(editor).length > 0) {
+        setPendingImages(editor, []);
+        renderPendingAttachments();
+      }
+      chatLog.addSystem("cleared input; press ctrl+c again to exit");
+    } else {
+      const unsent = busyQueue.count();
+      chatLog.addSystem(
+        unsent > 0
+          ? `press ctrl+c again to exit; ${unsent} queued item${unsent === 1 ? "" : "s"} will not be sent`
+          : "press ctrl+c again to exit",
+      );
+    }
     tui.requestRender();
-  };
-  editor.onCtrlC = handleCtrlC;
-  editor.onCtrlD = requestExit;
-  editor.onCtrlO = () => {
-    state.toolsExpanded = !state.toolsExpanded;
-    chatLog.setToolsExpanded(state.toolsExpanded);
-    // Ctrl+O is presentation-only; preserve busy activity so the status loader
-    // does not disappear before the run lifecycle ends.
-    setActivityStatus(
-      resolveTuiToolsToggleActivityStatus({
-        currentStatus: state.activityStatus,
-        toolsExpanded: state.toolsExpanded,
-      }),
-    );
-    tui.requestRender();
-  };
-  editor.onCtrlL = openModelSelector;
-  editor.onCtrlG = () => {
-    void openAgentSelector();
-  };
-  editor.onCtrlP = () => {
-    void openSessionSelector();
-  };
-  editor.onCtrlT = () => {
-    state.showThinking = !state.showThinking;
-    void loadHistory();
   };
 
+  function bindEditor() {
+    const boundEditor = editor;
+    boundEditor.onSubmit = submitBurst;
+    boundEditor.onPasteImage = () => {
+      void pasteClipboardImage();
+    };
+    boundEditor.onBracketedPaste = (content) => {
+      const paths = resolveExistingPastedImagePaths(content);
+      if (!paths) {
+        return false;
+      }
+      void enqueueDraftWork(boundEditor, (clearGeneration) =>
+        attachImagePaths(boundEditor, paths, clearGeneration),
+      );
+      return true;
+    };
+    boundEditor.onBackspaceEmpty = () => {
+      const items = getPendingImages(boundEditor);
+      if (items.length === 0) {
+        return false;
+      }
+      setPendingImages(boundEditor, items.slice(0, -1));
+      renderPendingAttachments();
+      tui.requestRender();
+      return true;
+    };
+
+    boundEditor.onSendNow = sendNow;
+    boundEditor.onRecallQueued = () => {
+      const recalled = busyQueue.recall(
+        boundEditor.getExpandedText(),
+        TUI_MAX_PENDING_IMAGES - getPendingImages(boundEditor).length,
+      );
+      if (!recalled) {
+        return false;
+      }
+      boundEditor.setText(recalled.raw);
+      appendPendingImages(boundEditor, recalled.attachments, true);
+      tui.requestRender();
+      return true;
+    };
+
+    boundEditor.onEscape = () => {
+      if (chatLog.hasVisibleBtw()) {
+        chatLog.dismissBtw();
+        tui.requestRender();
+        return;
+      }
+      const pending = pendingDraftWork.get(boundEditor);
+      if (pending) {
+        bumpEditorClearGeneration(boundEditor);
+        const text = pending.submissions
+          .map((draft) => draft.submittedText)
+          .filter(Boolean)
+          .join("\n");
+        restoreDraftText(boundEditor, text);
+        chatLog.addSystem("canceled pending image attachment");
+        tui.requestRender();
+        return;
+      }
+      if (restoreQueuedStartupSubmit("canceled queued message")) {
+        tui.requestRender();
+        return;
+      }
+      localCli.cancel();
+      void abortActive();
+    };
+    editor.onCtrlC = handleCtrlC;
+    editor.onCtrlD = requestExit;
+    editor.onCtrlO = () => {
+      state.toolsExpanded = !state.toolsExpanded;
+      chatLog.setToolsExpanded(state.toolsExpanded);
+      setActivityStatus(
+        resolveTuiToolsToggleActivityStatus({
+          currentStatus: state.activityStatus,
+          toolsExpanded: state.toolsExpanded,
+        }),
+      );
+      tui.requestRender();
+    };
+    editor.onCtrlL = openModelSelector;
+    editor.onCtrlG = () => {
+      void openAgentSelector();
+    };
+    editor.onCtrlP = () => {
+      void openSessionSelector();
+    };
+    editor.onCtrlT = () => {
+      state.showThinking = !state.showThinking;
+      void loadHistory("toggle-thinking");
+    };
+  }
+  bindEditor();
+
+  tui.addInputListener((data) => osc5522Clipboard.handleInput(data));
+
   tui.addInputListener((data) => {
-    // A visible overlay owns Enter even while an inline BTW card remains visible.
-    if (tui.hasOverlay() || !chatLog.hasVisibleBtw()) {
+    if (tui.hasOverlay()) {
       return undefined;
     }
-    if (editor.getText().length > 0) {
-      return undefined;
+    const drafts = failedImageDrafts.get(editor);
+    if (drafts?.length && matchesKey(data, "up") && !hasEditorDraft()) {
+      const failed = drafts.shift();
+      if (failed) {
+        editor.setText(failed.text);
+        appendPendingImages(editor, failed.images);
+        tui.requestRender();
+        return { consume: true };
+      }
     }
-    if (matchesKey(data, "enter")) {
+    if (chatLog.hasVisibleBtw() && editor.getText().length === 0 && matchesKey(data, "enter")) {
       chatLog.dismissBtw();
       tui.requestRender();
       return { consume: true };
@@ -1440,69 +2409,86 @@ async function runTuiUnlocked(
       return;
     }
     const connectedGeneration = ++connectionGeneration;
-    const ownsConnection = () => connectedGeneration === connectionGeneration && !exitRequested;
+    const isCurrent = () => isCurrentConnection(connectedGeneration);
+    const clearStartupActivity = () => {
+      if (state.activityStatus === "starting up") {
+        setActivityStatus("idle");
+      }
+    };
     state.isConnected = false;
     remediationShown = false;
     setConnectionStatus("subscribing to session events");
-    // A reconnect may already have restored a live run's busy status. Only
-    // claim the status line when startup owns it, then release that exact state.
     if (!isTuiBusyActivityStatus(state.activityStatus)) {
       setActivityStatus("starting up");
     }
     void (async () => {
-      for (let attempt = 0; attempt < SESSION_SUBSCRIPTION_MAX_ATTEMPTS; attempt += 1) {
-        try {
-          await client.subscribeSessionEvents?.();
-          break;
-        } catch (err) {
-          if (!ownsConnection()) {
-            return;
-          }
-          if (attempt + 1 === SESSION_SUBSCRIPTION_MAX_ATTEMPTS) {
-            chatLog.addSystem(`session event subscribe failed: ${formatTuiErrorMessage(err)}`);
-            if (state.activityStatus === "starting up") {
-              setActivityStatus("idle");
+      const prefetchedAgents = client.listAgents();
+      void prefetchedAgents.catch(() => undefined);
+
+      const subscribeTask = (async (): Promise<boolean> => {
+        for (let attempt = 0; attempt < SESSION_SUBSCRIPTION_MAX_ATTEMPTS; attempt += 1) {
+          try {
+            await client.subscribeSessionEvents?.();
+            return true;
+          } catch (err) {
+            if (!isCurrent()) {
+              return false;
             }
-            setConnectionStatus("session event subscription failed");
-            tui.requestRender();
-            return;
-          }
-          // A connected but unsubscribed TUI misses every peer's message. Wait
-          // between idempotent retries and abandon this generation on reconnect.
-          await delay(SESSION_SUBSCRIPTION_RETRY_DELAY_MS * (attempt + 1));
-          if (!ownsConnection()) {
-            return;
+            if (attempt + 1 === SESSION_SUBSCRIPTION_MAX_ATTEMPTS) {
+              startupFailed = true;
+              chatLog.addSystem(`session event subscribe failed: ${formatTuiErrorMessage(err)}`);
+              clearStartupActivity();
+              setConnectionStatus("session event subscription failed");
+              restoreQueuedStartupSubmit();
+              tui.requestRender();
+              return false;
+            }
+            await delay(SESSION_SUBSCRIPTION_RETRY_DELAY_MS * (attempt + 1));
+            if (!isCurrent()) {
+              return false;
+            }
           }
         }
-      }
-      if (!ownsConnection()) {
+        return isCurrent();
+      })();
+
+      const subscribed = await subscribeTask;
+      if (!subscribed || !isCurrent()) {
         return;
       }
+
       const reconnected = connectionLineage.connect();
       if (reconnected) {
         reconnectStreamingWatchdog();
       }
-      for (const initialize of [
-        refreshAgents,
-        () => sessionRestore.restore(connectedGeneration),
-        () => {
-          updateHeader();
-          updateFooter();
-          updateAutocompleteProvider();
-          return refreshQuestions();
-        },
-        () => refreshPendingPrompts(ownsConnection),
-        () => loadHistory(reconnected),
-      ]) {
-        await initialize();
-        if (!ownsConnection()) {
-          return;
-        }
+
+      await refreshAgents(isCurrent, prefetchedAgents);
+      if (!isCurrent()) {
+        return;
       }
+      await ensureTuiDatabaseEngineSelection();
+      if (!isCurrent()) {
+        return;
+      }
+      await sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection);
+      if (!isCurrent()) {
+        return;
+      }
+
+      updateHeaderAndEditor();
+      updateFooter();
+      updateAutocompleteProvider();
+
+      void refreshQuestions(isCurrent);
+      void refreshPendingPrompts(isCurrent);
+
+      const historyResult = await loadHistory(reconnected ? "reconnect" : undefined);
+      if (!isCurrent()) {
+        return;
+      }
+      hasEverConnected = true;
       state.isConnected = true;
-      if (state.activityStatus === "starting up") {
-        setActivityStatus("idle");
-      }
+      clearStartupActivity();
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
@@ -1511,31 +2497,57 @@ async function runTuiUnlocked(
         4000,
       );
       tui.requestRender();
-      dynamicSlashCommandsReady = true;
+      busyQueue.schedule();
       scheduleDynamicSlashCommandsRefresh();
-      if (!state.autoMessageSent && autoMessage) {
-        state.autoMessageSent = true;
-        if (resolveMessageAdmission(autoMessage).status === "blocked") {
-          chatLog.addSystem("initial message not sent — retry it after the session is ready");
+      if (!sessionRestore.pending) {
+        await sendInitialMessage({ missingAfterRetry: sessionRestore.missingAfterRetry });
+        if (!isCurrent()) {
+          return;
+        }
+      }
+      if (startupSubmitQueue.hasPending()) {
+        if (!historyResult.loaded || sessionRestore.pending || sessionRestore.missingAfterRetry) {
+          restoreQueuedStartupSubmit(
+            sessionRestore.pending || sessionRestore.missingAfterRetry
+              ? "session changed during startup — queued message restored to editor"
+              : "session history not ready — queued message restored to editor",
+          );
         } else {
-          await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
-          if (!ownsConnection()) {
-            return;
+          const pending = startupSubmitQueue.takeForDispatch({
+            sessionKey: state.currentSessionKey,
+            agentId: state.currentAgentId,
+          });
+          if (pending.kind === "dispatch") {
+            await sendMessage(
+              pending.entry.text,
+              opts.timeoutMs,
+              {
+                restoreDraft: () => restoreQueuedEntryToEditor(pending.entry),
+              },
+              pending.entry.attachments ?? [],
+            );
+            if (!isCurrent()) {
+              return;
+            }
+          } else if (pending.kind === "mismatch") {
+            restoreQueuedEntryToEditor(
+              pending.entry,
+              "session changed during startup — queued message restored to editor",
+            );
           }
         }
       }
       updateFooter();
       tui.requestRender();
     })().catch((err: unknown) => {
-      if (!ownsConnection()) {
-        return;
+      if (isCurrent()) {
+        startupFailed = true;
+        chatLog.addSystem(`startup failed: ${formatTuiErrorMessage(err)}`);
+        restoreQueuedStartupSubmit();
+        clearStartupActivity();
+        setConnectionStatus("startup failed", 5000);
+        tui.requestRender();
       }
-      chatLog.addSystem(`startup failed: ${formatTuiErrorMessage(err)}`);
-      if (state.activityStatus === "starting up") {
-        setActivityStatus("idle");
-      }
-      setConnectionStatus("startup failed", 5000);
-      tui.requestRender();
     });
   };
 
@@ -1545,26 +2557,30 @@ async function runTuiUnlocked(
     }
     connectionGeneration += 1;
     state.isConnected = false;
+    if (reason !== "gateway starting") {
+      startupFailed = true;
+    }
     connectionLineage.disconnect();
+    restoreQueuedStartupSubmit("connection interrupted — queued message restored to editor");
+    for (const [runId, text] of retireTuiPrivateCommandDisplay(state)) {
+      chatLog.retireAssistantDisplay(runId, text);
+    }
     state.historyLoaded = false;
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
     dynamicSlashCommandsInFlightKey = null;
-    dynamicSlashCommandsReady = false;
     clearDynamicSlashCommandsRefreshTimer();
     dynamicSlashCommandsRequestId += 1;
     updateAutocompleteProvider();
     pauseStreamingWatchdog();
     const disconnectState =
-      reason === "gateway starting"
-        ? resolveGatewayDisconnectState({ reason, details })
-        : isLocalMode
-          ? {
-              connectionStatus: `local runtime stopped${reason ? `: ${reason}` : ""}`,
-              activityStatus: "idle",
-              remediation: undefined,
-            }
-          : resolveGatewayDisconnectState({ reason, details });
+      isLocalMode && reason !== "gateway starting"
+        ? {
+            connectionStatus: `local runtime stopped${reason ? `: ${reason}` : ""}`,
+            activityStatus: "idle",
+            remediation: undefined,
+          }
+        : resolveGatewayDisconnectState({ reason, details });
     setConnectionStatus(disconnectState.connectionStatus, 5000);
     setActivityStatus(disconnectState.activityStatus);
     if (disconnectState.remediation && !remediationShown) {
@@ -1595,16 +2611,11 @@ async function runTuiUnlocked(
   process.on("SIGINT", handleCtrlC);
   process.on("SIGTERM", requestExit);
   process.on("SIGHUP", requestExit);
-  let cleanupTerminalLossHandler: (() => void) | undefined = installTuiTerminalLossExitHandler(() =>
-    requestExit(),
-  );
+  const cleanupTerminalLossHandler = installTuiTerminalLossExitHandler(() => requestExit());
   const finished = new Promise<void>((resolve) => {
     deferredFinish.setFinish(() => {
-      disposeStatus();
       disposeEventHandlers();
-      promptControllers.forEach((controller) => controller.dispose());
-      cleanupTerminalLossHandler?.();
-      cleanupTerminalLossHandler = undefined;
+      cleanupTerminalLossHandler();
       process.off("SIGINT", handleCtrlC);
       process.off("SIGTERM", requestExit);
       process.off("SIGHUP", requestExit);
@@ -1612,16 +2623,91 @@ async function runTuiUnlocked(
       resolve();
     });
   });
+  const runSessionRestorePreview = async () => {
+    if (exitRequested || !sessionRestore.pending) {
+      return;
+    }
+    try {
+      await ensureTuiDatabaseEngineSelection();
+    } catch {
+      return;
+    }
+    if (exitRequested || !sessionRestore.pending) {
+      return;
+    }
+    await sessionRestore.preview();
+    if (exitRequested || !sessionRestore.pending) {
+      return;
+    }
+    if (sessionRestore.hasRememberedCandidate) {
+      restoreQueuedStartupSubmit("restoring previous session — queued message restored to editor");
+    }
+    if (sessionRestore.provisionalSessionKey !== null || sessionRestore.hasRememberedCandidate) {
+      updateHeaderAndEditor(sessionRestore.provisionalSessionKey === null);
+      updateFooter();
+      tui.requestRender();
+    }
+  };
+  deferredBackendHooks.onLoaded = () => {
+    if (exitRequested) {
+      return;
+    }
+    updateHeaderAndEditor(true);
+    updateFooter();
+    tui.requestRender();
+    void runSessionRestorePreview();
+  };
+  deferredBackendHooks.onLoadError = (error) => {
+    if (exitRequested) {
+      return;
+    }
+    shutdownError = toErrorObject(error, "TUI startup failed");
+    requestExit();
+  };
+
   try {
-    if (!exitRequested) {
+    if (hasInjectedBackend && !exitRequested) {
+      try {
+        await ensureTuiDatabaseEngineSelection();
+      } catch {}
       await sessionRestore.preview();
     }
     if (!exitRequested) {
-      updateHeader();
-      setConnectionStatus(isLocalMode ? "starting local runtime" : "connecting");
+      updateHeaderAndEditor();
+      setConnectionStatus(initialConnectionStatus);
       updateFooter();
       tui.start();
-      client.start();
+      osc5522Clipboard.probeSupport();
+      if (hasInjectedBackend) {
+        startBackgroundAutocompleteHydration();
+        client.start();
+      } else {
+        tui.renderNow(true);
+        backgroundStartupTimer = setTimeout(() => {
+          backgroundStartupTimer = null;
+          if (exitRequested) {
+            return;
+          }
+          client.start();
+          if (sessionRestore.pending) {
+            void ensureTuiDatabaseEngineSelection()
+              .then(() => {
+                if (!exitRequested) {
+                  sessionRestore.warm();
+                }
+              })
+              .catch(() => undefined);
+          }
+          backgroundHydrationTimer = setTimeout(() => {
+            backgroundHydrationTimer = null;
+            if (!exitRequested) {
+              startBackgroundAutocompleteHydration();
+            }
+          }, 0);
+          backgroundHydrationTimer.unref?.();
+        }, 0);
+        backgroundStartupTimer.unref?.();
+      }
     }
   } catch (error) {
     shutdownError = toErrorObject(error, "TUI startup failed");
@@ -1633,4 +2719,3 @@ async function runTuiUnlocked(
   }
   return exitResult;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

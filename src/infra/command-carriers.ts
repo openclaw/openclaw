@@ -2,8 +2,6 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 
-// Command carriers are executables that can hide the real command behind
-// wrapper-specific options, environment assignments, or shell-style splitting.
 export const SOURCE_EXECUTABLES = new Set([".", "source"]);
 
 const MAX_ENV_SPLIT_PAYLOAD_DEPTH = 32;
@@ -16,15 +14,20 @@ const ENV_OPTIONS_WITH_VALUE = new Set([
   "-s",
   "-u",
   "--argv0",
-  "--block-signal",
   "--chdir",
-  "--default-signal",
-  "--ignore-signal",
   "--split-string",
   "--unset",
 ]);
 const ENV_SPLIT_STRING_OPTIONS = new Set(["-S", "-s", "--split-string"]);
-const ENV_STANDALONE_OPTIONS = new Set(["-0", "-i", "--ignore-environment", "--null"]);
+const ENV_STANDALONE_OPTIONS = new Set([
+  "-0",
+  "-i",
+  "--block-signal",
+  "--default-signal",
+  "--ignore-environment",
+  "--ignore-signal",
+  "--null",
+]);
 const SUDO_OPTIONS_WITH_VALUE = new Set([
   "-C",
   "-D",
@@ -151,15 +154,19 @@ function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
-): string[] | null {
+): { argv: string[]; assignmentKeys: string[]; uncertainCwd: boolean } | null {
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
   const carriedArgv = [...innerArgv, ...trailingArgv];
-  // env -S can recursively introduce another env wrapper; keep a bounded depth
-  // so malicious argv cannot create unbounded parser work.
-  return resolveEnvCarriedArgv(["env", ...carriedArgv], depth + 1) ?? carriedArgv;
+  const innerEnvArgv = ["env", ...carriedArgv];
+  const { prelude, uncertainCwd } = inspectEnvInvocation(innerEnvArgv, depth + 1);
+  return {
+    argv: prelude ? (prelude.splitArgv ?? innerEnvArgv.slice(prelude.commandIndex)) : carriedArgv,
+    assignmentKeys: prelude?.assignmentKeys ?? [],
+    uncertainCwd,
+  };
 }
 
 type ParsedEnvInvocationPrelude = {
@@ -169,63 +176,84 @@ type ParsedEnvInvocationPrelude = {
   usesModifiers: boolean;
 };
 
-/** Parse the option and assignment prelude of an `env` invocation. */
 export function parseEnvInvocationPrelude(
   argv: string[],
   depth = 0,
 ): ParsedEnvInvocationPrelude | null {
-  if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH || normalizeExecutableToken(argv[0] ?? "") !== "env") {
-    return null;
+  return inspectEnvInvocation(argv, depth).prelude;
+}
+
+export function inspectEnvInvocation(
+  argv: string[],
+  depth = 0,
+): { prelude: ParsedEnvInvocationPrelude | null; uncertainCwd: boolean } {
+  if (
+    normalizeExecutableToken(argv[0] ?? "") !== "env" ||
+    (argv.length === 2 && (argv[1] === "--help" || argv[1] === "--version"))
+  ) {
+    return { prelude: null, uncertainCwd: false };
+  }
+  if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH) {
+    return { prelude: null, uncertainCwd: true };
   }
   let usesModifiers = false;
+  let uncertainCwd = false;
+  let optionsAllowed = true;
   const assignmentKeys: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (!token) {
-      return null;
+      return { prelude: null, uncertainCwd: true };
     }
     if (isEnvAssignmentToken(token)) {
       usesModifiers = true;
       assignmentKeys.push(token.slice(0, token.indexOf("=")));
       continue;
     }
-    if (token === "--" || token === "-") {
-      return index + 1 < argv.length
-        ? { assignmentKeys, commandIndex: index + 1, usesModifiers }
-        : null;
+    if (optionsAllowed && (token === "-" || token === "--")) {
+      optionsAllowed = false;
+      if (token === "-") {
+        usesModifiers = true;
+      }
+      continue;
     }
-    if (token.startsWith("-")) {
+    if (optionsAllowed && token.startsWith("-")) {
       const option = parseCarrierOptionToken(token, ENV_STANDALONE_OPTIONS, ENV_OPTIONS_WITH_VALUE);
       if (!option) {
-        return null;
+        return { prelude: null, uncertainCwd: true };
       }
       usesModifiers = true;
+      uncertainCwd ||= option.some(({ name }) => name === "-C" || name === "--chdir");
       const splitStringOption = option.find((entry) => ENV_SPLIT_STRING_OPTIONS.has(entry.name));
       if (splitStringOption) {
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
         const payload = splitStringOption.inlineValue ?? argv[payloadIndex];
         const trailingIndex = payloadIndex + 1;
-        const splitArgv =
+        const split =
           typeof payload === "string"
             ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
             : null;
-        return splitArgv
-          ? {
-              assignmentKeys,
-              commandIndex: trailingIndex,
-              splitArgv,
-              usesModifiers,
-            }
-          : null;
+        if (!split) {
+          return { prelude: null, uncertainCwd: true };
+        }
+        return {
+          uncertainCwd: uncertainCwd || split.uncertainCwd,
+          prelude: {
+            assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
+            commandIndex: trailingIndex,
+            splitArgv: split.argv,
+            usesModifiers,
+          },
+        };
       }
       if (option.some((entry) => ENV_OPTIONS_WITH_VALUE.has(entry.name) && !entry.hasInlineValue)) {
         index += 1;
       }
       continue;
     }
-    return { assignmentKeys, commandIndex: index, usesModifiers };
+    return { prelude: { assignmentKeys, commandIndex: index, usesModifiers }, uncertainCwd };
   }
-  return null;
+  return { prelude: null, uncertainCwd };
 }
 
 export function envInvocationUsesModifiers(argv: string[]): boolean {
@@ -233,12 +261,10 @@ export function envInvocationUsesModifiers(argv: string[]): boolean {
   return parsed?.usesModifiers ?? normalizeExecutableToken(argv[0] ?? "") === "env";
 }
 
-/** Return the argv carried by `env`, including argv reconstructed from `env -S`. */
 export function unwrapEnvInvocation(argv: string[]): string[] | null {
   return resolveEnvCarriedArgv(argv);
 }
 
-/** Resolve the command argv behind an `env` carrier, honoring bounded `env -S` recursion. */
 function resolveEnvCarriedArgv(argv: string[], depth = 0): string[] | null {
   const parsed = parseEnvInvocationPrelude(argv, depth);
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;

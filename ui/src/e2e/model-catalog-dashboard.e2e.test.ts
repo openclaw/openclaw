@@ -1,8 +1,3 @@
-/**
- * Dashboard request attribution. The default is a compact CI replay; for a real
- * ten-minute browser dwell use OPENCLAW_CATALOG_DASHBOARD_MS=600000 with the
- * focused ui-e2e runner. Each row records actual wire requests after its trigger.
- */
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,8 +47,6 @@ declare global {
   }
 }
 
-// Observe the mock wire through delivery, including host-backed response bindings.
-// Idle callbacks must also finish; UI readiness alone can precede background work.
 function trackDashboardWork() {
   const work = { requests: new Set<string>(), idleCallbacks: new Set<number>() };
   window.catalogDashboardWork = work;
@@ -61,7 +54,6 @@ function trackDashboardWork() {
   window.WebSocket = class extends MockSocket {
     constructor(...args: ConstructorParameters<typeof WebSocket>) {
       super(...args);
-      // The routed mock constructor returns its transport, without this subclass's prototype.
       const send = this.send.bind(this);
       this.addEventListener("message", (event: MessageEvent) => {
         const frame: { type: string; id: string } = JSON.parse(event.data);
@@ -266,7 +258,6 @@ suite.define(() => {
               });
               if (compact) {
                 const request = await gateway.waitForRequest("models.list", { after, match });
-                // A held wire reply proves the observer is active before settlement relies on it.
                 expect(
                   await page.evaluate(
                     (id) => window.catalogDashboardWork.requests.has(id),
@@ -329,9 +320,6 @@ suite.define(() => {
         for (const [index, [trigger, action]] of steps.entries()) {
           if (compact) {
             if (index === 0 || trigger === "reconnect") {
-              // Boot and reconnect wait for transport transitions in real time. Polling
-              // virtual time against them races the reconnect backoff and opening deadline,
-              // so they run with the clock ticking; other actions run under the paused clock.
               if (index > 0) {
                 await page.clock.resume();
               }
@@ -367,8 +355,6 @@ suite.define(() => {
                 { ready: true, requests: 0, idleCallbacks: 0, catalogReady: true },
               );
             await settle();
-            // Cross the 2.5s metadata debounce, 750ms chat idle deadline (50ms
-            // fallback), and 500ms shell idle delay, even for zero-read rows.
             await page.clock.runFor(4_000);
             await settle();
           } else {

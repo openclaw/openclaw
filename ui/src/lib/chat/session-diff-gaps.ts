@@ -7,7 +7,6 @@ export type SessionDiffGapDirection = "down" | "up" | "all";
 const GAP_CHUNK_SIZE = 20;
 const EXPAND_WHOLE_GAP_MAX = 25;
 
-/** Replaces part or all of one unchanged-lines marker with working-tree context. */
 export function expandSessionDiffGap(
   lines: readonly DiffLine[],
   target: DiffLineGap,

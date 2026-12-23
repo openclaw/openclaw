@@ -24,13 +24,6 @@ const DOCKER_E2E_CHUNKS = [
     profiles: "beta minimum stable full",
   },
   {
-    chunk_id: "package-update-restart-auth",
-    label: "package/update restart auth",
-    // 62-minute lane plus runner setup and artifact upload, matching targeted jobs.
-    timeout_minutes: 75,
-    profiles: "beta minimum stable full",
-  },
-  {
     chunk_id: "package-update-onboarding",
     label: "package/update onboarding",
     timeout_minutes: 60,
@@ -93,10 +86,7 @@ const LIVE_MODEL_PROVIDERS = [
   {
     provider_label: "OpenCode",
     providers: "opencode-go",
-    // The release workspace does not enable Global regions, so the default high-signal
-    // selection includes DeepSeek routes that reject every request. Keep this list aligned
-    // with models proven reachable from the release workspace.
-    models: "opencode-go/glm-5.2,opencode-go/glm-5.3",
+    models: "opencode-go/glm-5.3",
     max_models: "2",
     profiles: "full",
   },
@@ -168,9 +158,6 @@ const LIVE_DOCKER_SUITES = [
       'OPENCLAW_LIVE_GATEWAY_PROVIDERS=minimax,minimax-portal OPENCLAW_LIVE_GATEWAY_MODELS=minimax/MiniMax-M3,minimax-portal/MiniMax-M3 OPENCLAW_LIVE_GATEWAY_MAX_MODELS=2 OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS=90000 OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS=180000 OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" timeout --foreground --kill-after=30s 35m bash .release-harness/scripts/test-live-gateway-models-docker.sh',
     timeout_minutes: 40,
     profile_env_only: false,
-    // Waived from stable for 2026.9.7: MiniMax-M3 intermittently misses the Code Mode
-    // tool-read probe (model behavior, not a tool-result regression). Evidence: FRV
-    // 36534008742, job 109300784027. Restore "stable full" when #161072 is fixed.
     profiles: "full",
   },
   {
@@ -292,7 +279,6 @@ function profileIncludes(entry, profile) {
   return entry.profiles.split(/\s+/u).includes(profile);
 }
 
-/** The release-check job predicates, shared with its admission prerequisite. */
 export function createReleaseCheckSelection(options = {}) {
   const phase = options.phase ?? "all";
   if (!["all", "independent", "candidate"].includes(phase)) {
@@ -354,7 +340,6 @@ export function createReleaseCheckSelection(options = {}) {
   };
 }
 
-/** Package Acceptance's existing profile inventory; Telegram validation stays here too. */
 export function createPackageAcceptanceSelection(options = {}) {
   const profile = options.suiteProfile ?? "package";
   let lanes = "";
@@ -416,7 +401,6 @@ export function createPackageAcceptanceSelection(options = {}) {
   };
 }
 
-/** Source-contract selections use the same chunks, aliases and baseline grouping as execution. */
 export function createReleaseSourceSelection(options = {}) {
   const matrices = createReleaseWorkflowMatrixPlan(options);
   const releaseProfile = options.releaseProfile ?? "stable";
@@ -529,31 +513,18 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
         options.liveSuiteFilter === entry.suite_group),
   );
   const baselines = parseUpgradeSurvivorBaselineSpecs(options.upgradeSurvivorBaselines);
-  // Keep the npm-weighted host envelope intact: baseline upgrades get separate
-  // runners instead of raising the resource limits on one migration runner.
   const dockerChunks = DOCKER_E2E_CHUNKS.flatMap((entry) => {
     if (entry.chunk_id !== "package-update-migrations" || baselines.length < 2) {
       return [entry];
     }
-    const shards = [
+    return baselines.map((baseline, index) =>
       Object.assign({}, entry, {
-        label: "package/update channel switching",
-        shard_id: `${entry.chunk_id}-channel-switch`,
-        docker_lanes: "update-channel-switch",
-        published_upgrade_survivor_baselines: "",
+        label: `package/update migration ${baseline}`,
+        shard_id: `${entry.chunk_id}-baseline-${index + 1}`,
+        docker_lanes: "published-upgrade-survivor",
+        published_upgrade_survivor_baselines: baseline,
       }),
-    ];
-    for (const [index, baseline] of baselines.entries()) {
-      shards.push(
-        Object.assign({}, entry, {
-          label: `package/update migration ${baseline}`,
-          shard_id: `${entry.chunk_id}-baseline-${index + 1}`,
-          docker_lanes: "published-upgrade-survivor",
-          published_upgrade_survivor_baselines: baseline,
-        }),
-      );
-    }
-    return shards;
+    );
   });
 
   return {

@@ -1,8 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  captureModelCostPricing,
-  estimateAggregateUsageCostAsync,
-} from "../../utils/usage-format.js";
+import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta } from "./types.js";
 import {
@@ -12,7 +10,6 @@ import {
   type UsageAccumulator,
 } from "./usage-accumulator.js";
 
-/** Resolve prices before combining work that may belong to different models. */
 export async function mergeCompletedAgentUsage(params: {
   usage: UsageAccumulator;
   diagnosticUsage: UsageAccumulator;
@@ -49,7 +46,6 @@ export async function mergeCompletedAgentUsage(params: {
   }
 }
 
-/** Billing totals span requests; only the selected result owns live context. */
 export function buildCompletedAgentUsageMeta(
   usage: UsageAccumulator,
   diagnosticUsage: UsageAccumulator,
