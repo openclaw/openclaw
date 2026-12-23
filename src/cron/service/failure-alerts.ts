@@ -243,6 +243,9 @@ export function resolveFailureAlert(
   const to =
     normalizeOptionalString(route?.to) ??
     (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
+  if (mode === "webhook" && primaryRoute?.mode === "webhook" && to === primaryRoute.to) {
+    return null;
+  }
   const primaryRecipientMatches =
     primaryAnnounceRoute !== undefined &&
     mode === "announce" &&

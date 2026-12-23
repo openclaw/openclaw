@@ -274,7 +274,8 @@ function isSameDeliveryTarget(
   const primaryThreadId = normalizeOptionalStringifiedId(delivery.threadId);
 
   if (failurePlan.mode === "webhook") {
-    return primaryMode === "webhook" && primaryTo === failurePlan.to;
+    // Suppress matching webhooks only after resolving failure alert overrides.
+    return false;
   }
 
   const primaryChannelNormalized = resolveAnnounceChannel({
