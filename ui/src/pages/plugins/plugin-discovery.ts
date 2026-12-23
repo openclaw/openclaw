@@ -1,3 +1,4 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import { onCleanup } from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -73,6 +74,10 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     previews?.cancel();
     previews = null;
     overview = null;
+  }
+  let retryNotBefore = 0;
+  function recordRetryFloor(page: PluginDiscoveryResult) {
+    retryNotBefore = page.retryAfterMs ? performance.now() + page.retryAfterMs : 0;
   }
   let resultSelection: CatalogPageLoad["selection"] | null = null;
   let categoriesReady = false;
@@ -150,6 +155,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       if (!state.result || state.result.nextCursor !== page.requestedCursor) {
         return;
       }
+      recordRetryFloor(page);
       const entries = new Map(state.result.items.map((item) => [item.id, item]));
       for (const item of page.items) {
         entries.set(item.id, item);
@@ -210,7 +216,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
     resultSelection = page.selection;
-    state.remoteError = page.remoteError ?? null;
+    recordRetryFloor(page);
+    state.remoteError = page.nextCursor ? null : (page.remoteError ?? null);
+    state.loadMoreError = page.nextCursor ? (page.remoteError ?? null) : null;
     if (page.overview) {
       overview = page.remoteError ? null : page;
       if (page.categories) {
@@ -234,6 +242,13 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       signal: AbortSignal;
     },
   ): Promise<CatalogPageLoad & { requestedCursor?: string }> {
+    if (state.hasCurrentResult && params.cursor === state.result?.nextCursor) {
+      const deadline = retryNotBefore;
+      for (let ms = deadline - performance.now(); ms > 0; ms = deadline - performance.now()) {
+        await sleepWithAbort(Math.ceil(ms), params.signal);
+      }
+      params.signal.throwIfAborted();
+    }
     const groupedOverview = !params.cursor && isGroupedOverview(params, params.query);
     const { nextCursor, ...page } = await params.client.request<PluginDiscoveryResult>(
       "plugins.catalog.browse",

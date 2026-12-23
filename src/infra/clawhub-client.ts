@@ -20,6 +20,7 @@ import {
 } from "./http-body.js";
 import { fetchWithSsrFGuard, withTrustedEnvProxyGuardedFetchMode } from "./net/fetch-guard.js";
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "./net/ssrf.js";
+import { parseRetryAfterHeaderSeconds } from "./retry-after.js";
 
 const DEFAULT_CLAWHUB_URL = "https://clawhub.ai";
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
@@ -67,12 +68,15 @@ export class ClawHubRequestError extends Error {
   readonly requestPath: string;
   readonly responseBody: string;
 
-  constructor(params: { path: string; status: number; body: string }) {
+  readonly retryAfterMs?: number;
+
+  constructor(params: { path: string; status: number; body: string; retryAfterMs?: number }) {
     super(`ClawHub ${params.path} failed (${params.status}): ${params.body}`);
     this.name = "ClawHubRequestError";
     this.status = params.status;
     this.requestPath = params.path;
     this.responseBody = params.body;
+    this.retryAfterMs = params.retryAfterMs;
   }
 }
 
@@ -323,14 +327,16 @@ export async function createClawHubError(
   timeoutMs?: number,
 ): Promise<ClawHubRequestError> {
   let body = await readErrorBody(response, timeoutMs);
+  let retryAfterMs: number | undefined;
   if (response.status === 429) {
     const headers = response.headers;
     const resetSeconds =
-      parseRateLimitDeltaSeconds(headers.get("RateLimit-Reset")) ??
-      parseRateLimitDeltaSeconds(headers.get("Retry-After"));
+      parseRetryAfterHeaderSeconds(headers.get("Retry-After")) ??
+      parseRateLimitDeltaSeconds(headers.get("RateLimit-Reset"));
     const segments: string[] = [];
     if (resetSeconds !== undefined) {
-      segments.push(`(resets in ${resetSeconds}s)`);
+      retryAfterMs = Math.ceil(resetSeconds * 1000);
+      segments.push(`(resets in ${Math.ceil(resetSeconds)}s)`);
     }
     if (!hasToken) {
       segments.push("Sign in for higher rate limits.");
@@ -344,6 +350,7 @@ export async function createClawHubError(
     path: url.pathname,
     status: response.status,
     body,
+    retryAfterMs,
   });
 }
 

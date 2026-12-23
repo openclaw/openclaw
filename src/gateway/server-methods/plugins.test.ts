@@ -710,6 +710,8 @@ describe("plugin management Gateway handlers", () => {
       items: [],
       nextCursor: "sparse",
       manualContinuation: true,
+      remoteError: "Registry rate limited (resets in 9s)",
+      retryAfterMs: 9000,
       capabilityFilterIncomplete: "unavailable",
     });
     await expectBrowse(
@@ -718,6 +720,8 @@ describe("plugin management Gateway handlers", () => {
         items: [{ catalog: { name: "Memory Bundle" } }],
         nextCursor: "sparse",
         manualContinuation: true,
+        remoteError: expect.stringContaining("Registry rate limited (resets in 9s)"),
+        retryAfterMs: 9000,
         capabilityFilterIncomplete: "unavailable",
       },
     );

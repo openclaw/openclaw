@@ -48,6 +48,7 @@ import {
   readClawHubPluginReleaseFacts,
   type ClawHubPluginSecurity,
 } from "./clawhub-plugin-release.js";
+import { formatErrorMessage } from "./errors.js";
 import { createStaleWhileRevalidateCache } from "./stale-while-revalidate-cache.js";
 
 type ClawHubAppConnection = {
@@ -480,7 +481,10 @@ type CatalogReadParams = ClawHubReadOptions & {
   limit?: number;
 };
 type CatalogReadResult = ClawHubConnectionEvidence &
-  Pick<PluginsCatalogBrowseResult, "capabilityFilterIncomplete" | "manualContinuation"> & {
+  Pick<
+    PluginsCatalogBrowseResult,
+    "capabilityFilterIncomplete" | "manualContinuation" | "remoteError" | "retryAfterMs"
+  > & {
     items: ClawHubPluginCatalogEntry[];
     categories?: ClawHubPluginCategory[];
     nextCursor?: string;
@@ -569,6 +573,15 @@ export async function fetchClawHubPluginCatalog(
     };
   }
 
+  function checkpoint(): CatalogReadResult | undefined {
+    if (completed) {
+      return project(completed, true);
+    }
+    return params.cursor
+      ? { items: [], nextCursor: params.cursor, manualContinuation: true }
+      : undefined;
+  }
+
   return await raceWithTimeout(
     async () => {
       const visited = new Set<string>();
@@ -605,16 +618,26 @@ export async function fetchClawHubPluginCatalog(
       caller?.throwIfAborted();
       const error = new Error("ClawHub capability scan exceeded its 25-second reply budget.");
       budget.abort(error);
-      if (completed) {
-        return project(completed, true);
+      const saved = checkpoint();
+      if (!saved) {
+        throw error;
       }
-      if (params.cursor) {
-        return { items: [], nextCursor: params.cursor, manualContinuation: true };
-      }
-      throw error;
+      return saved;
     },
     { ref: false, signal: caller },
-  );
+  ).catch((error: unknown) => {
+    caller?.throwIfAborted();
+    const saved = checkpoint();
+    const retryAfterMs = error instanceof ClawHubRequestError ? error.retryAfterMs : undefined;
+    if (!saved && retryAfterMs === undefined) {
+      throw error;
+    }
+    return {
+      ...(saved ?? { items: [] }),
+      remoteError: formatErrorMessage(error),
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
+  });
 }
 
 async function fetchClawHubPluginCatalogPage(

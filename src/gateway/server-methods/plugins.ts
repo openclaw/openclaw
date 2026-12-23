@@ -391,6 +391,14 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         query: params.query,
         cursor: params.cursor,
       };
+      const unavailableMessage = (message: string) =>
+        `ClawHub is unavailable: ${message}.${
+          intent === "all"
+            ? " Installed plugins remain available."
+            : includeBundledOnly
+              ? " Bundled plugins remain available."
+              : ""
+        }`;
       try {
         if (remoteResult.status === "rejected") {
           throw remoteResult.reason;
@@ -409,6 +417,8 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             ...(overviewRequest ? { categories: remote.categories } : {}),
             ...(remote.nextCursor ? { nextCursor: remote.nextCursor } : {}),
             ...(remote.manualContinuation ? { manualContinuation: true } : {}),
+            ...(remote.remoteError ? { remoteError: unavailableMessage(remote.remoteError) } : {}),
+            ...(remote.retryAfterMs !== undefined ? { retryAfterMs: remote.retryAfterMs } : {}),
             ...(remote.capabilityFilterIncomplete
               ? { capabilityFilterIncomplete: remote.capabilityFilterIncomplete }
               : {}),
@@ -421,13 +431,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           {
             items: joinClawHubPluginCatalog({ ...catalogOptions, remote: [] }),
             ...(params.cursor ? { nextCursor: params.cursor } : {}),
-            remoteError: `ClawHub is unavailable: ${formatErrorMessage(error)}.${
-              intent === "all"
-                ? " Installed plugins remain available."
-                : includeBundledOnly
-                  ? " Bundled plugins remain available."
-                  : ""
-            }`,
+            remoteError: unavailableMessage(formatErrorMessage(error)),
           },
           undefined,
         );

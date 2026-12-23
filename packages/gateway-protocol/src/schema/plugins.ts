@@ -451,6 +451,7 @@ export const PluginsCatalogBrowseResultSchema = closedObject({
   categories: Type.Optional(Type.Array(PluginDiscoveryCategorySchema)),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
   remoteError: Type.Optional(Type.String()),
+  retryAfterMs: Type.Optional(Type.Integer({ minimum: 0 })),
   capabilityFilterIncomplete: Type.Optional(stringLiteralUnion(["unsupported", "unavailable"])),
   manualContinuation: Type.Optional(Type.Literal(true)),
 });

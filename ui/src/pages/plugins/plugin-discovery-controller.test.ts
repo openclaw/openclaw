@@ -517,6 +517,40 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
   );
 });
 
+it.each([false, true])(
+  "honors the registry retry delay on continuation (cancel: %s)",
+  async (cancel) => {
+    vi.useFakeTimers();
+    const { discovery, request } = setup([
+      {
+        items: [],
+        nextCursor: "unfinished",
+        manualContinuation: true,
+        remoteError: "Limited",
+        retryAfterMs: 9000,
+      },
+      { items: [entry(1)] },
+    ]);
+    await discovery.select({ intent: "all", category: "web", capabilities: "web-fetch" });
+    await vi.advanceTimersByTimeAsync(4000);
+    const retry = discovery.loadMore();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(request).toHaveBeenCalledTimes(1);
+    if (cancel) {
+      discovery.disconnect();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    await retry;
+    expect(request).toHaveBeenCalledTimes(cancel ? 1 : 2);
+    if (!cancel) {
+      expect(request.mock.lastCall?.[1]).toMatchObject({
+        cursor: "unfinished",
+        capabilities: "web-fetch",
+      });
+    }
+  },
+);
+
 it("can continue an empty filtered window before and after results arrive", async () => {
   const { discovery, read } = setup([
     {

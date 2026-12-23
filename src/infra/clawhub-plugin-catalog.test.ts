@@ -351,6 +351,48 @@ it.each([false, true])(
   },
 );
 
+it.each(["rate limit", "not found", "network error"])(
+  "resumes the first unfinished page after a later %s",
+  async (failure) => {
+    const cursors: Array<string | null> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      if (!cursor) {
+        return jsonResponse({ items: [], nextCursor: "page-two" });
+      }
+      if (cursors.length === 2) {
+        if (failure === "network error") {
+          throw new Error("registry disconnected");
+        }
+        return failure === "rate limit"
+          ? new Response("Limited", { status: 429, headers: { "Retry-After": "9" } })
+          : new Response("Missing", { status: 404 });
+      }
+      return jsonResponse({ items: [{ ...remotePlugin, capabilities: ["web-fetch"] }] });
+    });
+    const options = { ...registry, category: "web", capabilities: "web-fetch" };
+    const first = await fetchClawHubPluginCatalog(options);
+    expect(first).toMatchObject({
+      items: [],
+      nextCursor: "page-two",
+      manualContinuation: true,
+      ...(failure === "rate limit" ? { retryAfterMs: 9000 } : {}),
+      remoteError: expect.stringContaining(
+        failure === "rate limit"
+          ? "resets in 9s"
+          : failure === "not found"
+            ? "404"
+            : "disconnected",
+      ),
+    });
+    const next = await fetchClawHubPluginCatalog({ ...options, cursor: first.nextCursor });
+    expect(next.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
+    expect(cursors).toEqual([null, "page-two", "page-two"]);
+  },
+);
+
 it("stops scanning when an empty page repeats its input cursor", async () => {
   const fetch = mockResponse({ items: [], nextCursor: "repeat" });
   const result = await fetchClawHubPluginCatalog({

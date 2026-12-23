@@ -20,7 +20,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
 
-  it.each(["unsupported", "unavailable", "bounded"] as const)(
+  it.each(["unsupported", "unavailable", "bounded", "rate-limited"] as const)(
     "explains a %s capability window",
     async (scenario) => {
       const local = {
@@ -36,10 +36,15 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         id: "ch_published",
         catalog: { ...local.catalog, name: "Published Reader" },
       };
-      const response =
-        scenario === "bounded"
-          ? { items: [local], manualContinuation: true, nextCursor: "later" }
-          : { items: [], capabilityFilterIncomplete: scenario };
+      const resumable = scenario === "bounded" || scenario === "rate-limited";
+      const response = resumable
+        ? {
+            items: [local],
+            manualContinuation: true,
+            nextCursor: "later",
+            ...(scenario === "rate-limited" ? { remoteError: "Rate limited (resets in 9s)" } : {}),
+          }
+        : { items: [], capabilityFilterIncomplete: scenario };
       const { page, gateway } = await setupPluginPage({
         "plugins.list": inventory([]),
         "plugins.catalog.browse": {
@@ -53,19 +58,26 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
       await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
       const remove = page.getByRole("button", { name: "Remove web-fetch" });
       await remove.waitFor();
-      if (scenario === "bounded") {
+      const resume = page.getByRole("button", {
+        name: scenario === "rate-limited" ? "Try again" : "Show more",
+        exact: true,
+      });
+      if (resumable) {
         await page.getByRole("link", { name: "Local Page Reader", exact: true }).waitFor();
-        await page.getByRole("button", { name: "Show more", exact: true }).waitFor();
+        if (scenario === "rate-limited") {
+          await page.getByText(/resets in 9s/).waitFor();
+        }
+        await resume.waitFor();
       } else {
         await page.getByText(/Results may be incomplete/).waitFor();
         expect(await page.getByText("No plugins found.", { exact: true }).count()).toBe(0);
       }
       await captureScreenshot(page, "review-after-" + scenario + ".png", "content");
-      if (scenario === "bounded") {
+      if (resumable) {
         expect(await gateway.getRequests("plugins.catalog.browse")).not.toContainEqual(
           expect.objectContaining({ params: expect.objectContaining({ cursor: "later" }) }),
         );
-        await page.getByRole("button", { name: "Show more", exact: true }).click();
+        await resume.click();
       } else if (scenario === "unsupported") {
         await remove.click();
       } else {
