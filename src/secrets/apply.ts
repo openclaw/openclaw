@@ -45,6 +45,7 @@ import {
   hasPluginConfigId,
   normalizePluginConfigId,
 } from "../plugins/plugin-config-trust.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { resolveUserPath } from "../utils.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
@@ -522,16 +523,16 @@ function resolveAuthStoreForTarget(params: {
   env: NodeJS.ProcessEnv;
   authStores: Map<string, ProjectedAuthStore>;
 }): { path: string; store: MutableAuthProfileStore } {
-  const agentId = (params.target.agentId ?? "").trim();
-  if (!agentId) {
-    throw new Error(`Missing required agentId for auth-profiles target ${params.target.path}.`);
+  const agentId = normalizeAgentIdSelectorStrict(params.target.agentId);
+  if (!agentId.ok) {
+    throw new Error(`Invalid agentId for auth-profiles target ${params.target.path}.`);
   }
   const scopedEnv = {
     ...params.env,
     OPENCLAW_STATE_DIR: params.stateDir,
     OPENCLAW_AGENT_DIR: undefined,
   };
-  const agentDir = resolveAgentDir(params.nextConfig, agentId, scopedEnv);
+  const agentDir = resolveAgentDir(params.nextConfig, agentId.value, scopedEnv);
   const authStoreTarget: Extract<AuthProfileStoreTarget, { kind: "agent" }> = {
     kind: "agent",
     agentDir,

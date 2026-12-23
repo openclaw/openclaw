@@ -3,6 +3,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import type { SecretProviderConfig, SecretRef } from "../config/types.secrets.js";
 import { SecretProviderSchema } from "../config/zod-schema.core.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import {
   parseConcreteConfigPathTokens,
   type ConcreteConfigPathSegment,
@@ -114,7 +115,10 @@ export function isSecretsApplyPlan(value: unknown): value is SecretsApplyPlan {
       return false;
     }
     if (resolved.entry.configFile === "auth-profile-store") {
-      if (typeof candidate.agentId !== "string" || candidate.agentId.trim().length === 0) {
+      if (
+        typeof candidate.agentId !== "string" ||
+        !normalizeAgentIdSelectorStrict(candidate.agentId).ok
+      ) {
         return false;
       }
       if (
