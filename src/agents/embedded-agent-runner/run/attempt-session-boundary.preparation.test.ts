@@ -1,7 +1,9 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import * as pendingInputs from "../../../config/sessions/session-accessor.pending-inputs.js";
+import { attachSessionTranscriptRunId } from "../../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { prepareForeignPendingUserTurns } from "./pre-persisted-user-turn.js";
 
 it("freezes foreign input exclusion across reload and provider conversion", async () => {
@@ -24,8 +26,15 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
   };
   const moved = { ...foreign, idempotencyKey: "background:user" };
   const next = { ...foreign, idempotencyKey: "next:user" };
+  const command = attachSessionTranscriptRunId(
+    makeAssistantMessageFixture({
+      content: [{ type: "toolCall", id: "tests", name: "exec", arguments: {} }],
+      stopReason: "toolUse",
+    }),
+    "background",
+  );
   const activeSession = {
-    agent: { state: { messages: [foreign, moved, next] } },
+    agent: { state: { messages: [foreign, moved, command, next] } },
     subscribe: () => () => {},
   };
   const reconcile = await prepareForeignPendingUserTurns(
@@ -44,6 +53,6 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
   expect(activeSession.agent.state.messages).toEqual([]);
   expect(frozen?.ownsEntry("foreign-entry")).toBe(true);
   const calls = reads.mock.calls.length;
-  expect(frozen?.omitInput([foreign, moved, next])).toEqual([next]);
+  expect(frozen?.omitInput([foreign, moved, command, next])).toEqual([next]);
   expect(reads).toHaveBeenCalledTimes(calls);
 });

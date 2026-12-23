@@ -34,7 +34,11 @@ export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
   const ids = new Set<string>();
   for (const candidate of entry?.lifecycle?.operations ?? []) {
     const moved = background.get(candidate);
-    if (moved?.live && selectBySessionId(candidate, operation?.sessionId)) {
+    if (
+      candidate !== operation &&
+      moved?.live &&
+      selectBySessionId(candidate, operation?.sessionId)
+    ) {
       ids.add(moved.run.runId);
       const backend = moved.live.backendRunId;
       if (backend) {

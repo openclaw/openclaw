@@ -36,6 +36,7 @@ import {
 } from "../../../config/sessions/work-start-error.js";
 import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-environments/workspace-conflicts.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
+import { readSessionTranscriptRunId } from "../../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { buildRunUserTurnIdempotencyKey } from "../../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
@@ -662,6 +663,13 @@ export async function prepareForeignPendingUserTurns(
     }
     const omitInput = (messages: AgentMessage[]) =>
       messages.filter((message) => {
+        if (
+          backgroundRunIds.length &&
+          (message.role === "assistant" || message.role === "toolResult")
+        ) {
+          const runId = readSessionTranscriptRunId(message);
+          return !runId || !backgroundRunIds.includes(runId);
+        }
         const key = readUserIdempotencyKey(message);
         return !key || !keys.has(key) || adopted.has(key);
       });
