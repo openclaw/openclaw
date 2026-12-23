@@ -292,7 +292,6 @@ export function rememberFollowupDrainCallback(
   }
   mailbox.dispatch = async (claim) => {
     if (isGatewayRestartDraining() && deferSessionControllerClaimBeforeExecution(claim)) {
-      mailbox.dispatchEnabled = false;
       releaseSessionControllerClaim(claim);
       return;
     }

@@ -2,6 +2,7 @@ import { isAgentRunDirectAbortReason } from "../agents/run-termination.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { hasGatewayContextOwner } from "../plugins/runtime/gateway-request-scope.js";
+import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { notifyListeners } from "../shared/listeners.js";
 import type {
   ReplyOperation,
@@ -304,7 +305,8 @@ export function listSessionControllerWorkHolders(): string[] {
         entry.active ||
         entry.mailbox?.claim ||
         entry.mailbox?.preparing ||
-        (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
+        // No timer can start a turn while a restart is pending.
+        (entry.mailbox?.dispatchEnabled && entry.mailbox.timer && !isGatewayRestartDraining()) ||
         entry.lifecycle?.operations.size ||
         [...(entry.lifecycle?.effects ?? [])].some(
           (effect) => effect.phase === "acquired" || effect.phase === "writer",
