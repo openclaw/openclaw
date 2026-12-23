@@ -124,39 +124,55 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       runtimeSetupEntry: _runtimeSetup,
       ...openclaw
     } = packageManifest.openclaw;
-    const entryPoints: Record<string, string> = {};
-    const operationRoot = (file: string) => resolveOperationDirectory({ rootDir, source: file });
+    const operationFamily = async (file: string) => {
+      const directory = resolveOperationDirectory({ rootDir, source: file });
+      const entries = await fs.readdir(directory, { withFileTypes: true });
+      return {
+        directory,
+        typescript: isTypeScriptPackageEntry(file),
+        files: pluginStateOperationFiles(file, entries),
+      };
+    };
+    const backend = await operationFamily(entry);
+    const setup = setupEntry && (await operationFamily(setupEntry));
+    const hasOperations = backend.files.length || (setup && setup.files.length);
     const separateSetup =
-      setupEntry &&
-      (operationRoot(setupEntry) !== operationRoot(entry) ||
-        isTypeScriptPackageEntry(setupEntry) !== isTypeScriptPackageEntry(entry));
+      hasOperations &&
+      setup &&
+      (setup.directory !== backend.directory || setup.typescript !== backend.typescript);
+    let outdir = "dist";
+    if (
+      hasOperations &&
+      (separateSetup ||
+        loaded.manifest.skills?.some(
+          (dir) => path.relative(rootDir, path.resolve(rootDir, dir)).split(path.sep)[0] === "dist",
+        ))
+    ) {
+      outdir = "dist/operations";
+      for (let n = 1; await source.exists(outdir); n++) {
+        outdir = `dist/operations-${n}`;
+      }
+    }
     const entryKey = (key: string, file: string) =>
-      isTypeScriptPackageEntry(file) || isPackedTypeScriptEntry(file)
+      hasOperations && (isTypeScriptPackageEntry(file) || isPackedTypeScriptEntry(file))
         ? `${key}${PACKED_TYPESCRIPT_ENTRY_SUFFIX}`
         : key;
     const indexKey = entryKey("index", entry);
-    entryPoints[indexKey] = entry;
     const setupKey = setupEntry && entryKey(separateSetup ? "setup/setup" : "setup", setupEntry);
+    const entryPoints: Record<string, string> = { [indexKey]: entry };
     if (setupKey && setupEntry) {
       entryPoints[setupKey] = setupEntry;
     }
     const groups = new Map<string, Record<string, string>>();
     const commonJsScopes = new Set<string>();
-    for (const [key, file] of Object.entries(entryPoints)) {
-      if (key === setupKey && !separateSetup) {
-        continue;
-      }
-      const directory = operationRoot(file);
-      const entries = await fs.readdir(directory, { withFileTypes: true });
-      const operations = pluginStateOperationFiles(file, entries);
-      const outputDirectory = path.posix.dirname(key);
+    const addOperations = async ({ directory, files }: typeof backend, outputDirectory: string) => {
       if (
-        operations.some(({ name }) => /\.[jt]s$/u.test(name)) &&
+        files.some(({ name }) => /\.[jt]s$/u.test(name)) &&
         (await readPackageScope(source, path.relative(rootDir, directory) || ".")).type !== "module"
       ) {
         commonJsScopes.add(outputDirectory);
       }
-      for (const { name } of operations) {
+      for (const { name } of files) {
         const stem = pluginStateOperationStem(name);
         if (!stem) {
           continue;
@@ -171,6 +187,10 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         groupEntries[path.posix.join(outputDirectory, stem)] = filename;
         groups.set(format, groupEntries);
       }
+    };
+    await addOperations(backend, ".");
+    if (separateSetup && setup) {
+      await addOperations(setup, "setup");
     }
     const backendExtension = commonJsScopes.size ? ".mjs" : ".js";
     groups.set(backendExtension, { ...entryPoints, ...groups.get(backendExtension) });
@@ -188,8 +208,8 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         : {}),
       openclaw: {
         ...openclaw,
-        extensions: [`./dist/${indexKey}${backendExtension}`],
-        ...(setupKey ? { setupEntry: `./dist/${setupKey}${backendExtension}` } : {}),
+        extensions: [`./${outdir}/${indexKey}${backendExtension}`],
+        ...(setupKey ? { setupEntry: `./${outdir}/${setupKey}${backendExtension}` } : {}),
       },
     };
     await destination.create("package.json", `${JSON.stringify(packedPackage, null, 2)}\n`);
@@ -204,7 +224,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       const bundled = await buildPluginBundle({
         absWorkingDir: rootDir,
         entryPoints: group,
-        outdir: "dist",
+        outdir,
         outExtension: { ".js": extension },
         ...(format === ".js" && commonJsScopes.has(".")
           ? { chunkNames: "setup/[name]-[hash]" }
@@ -301,12 +321,15 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       }
     }
     const scopes = new Set(commonJsScopes);
+    if (outdir !== "dist" && groups.has(".js")) {
+      scopes.add(".");
+    }
     if (commonJsScopes.has(".") && groups.has(".js")) {
       scopes.add("setup");
     }
     for (const directory of scopes) {
       const type = commonJsScopes.has(directory) ? "commonjs" : "module";
-      const scope = path.join("dist", directory);
+      const scope = path.join(outdir, directory);
       const manifestPath = path.join(scope, "package.json");
       if (!(await destination.exists(manifestPath))) {
         await destination.create(manifestPath, JSON.stringify({ type }));
@@ -338,10 +361,10 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
           continue;
         }
         const directory = path.dirname(path.relative(rootDir, file.path));
-        const expected = commonJsScopes.has(path.relative("dist", directory) || ".")
+        const expected = commonJsScopes.has(path.relative(outdir, directory) || ".")
           ? "commonjs"
           : "module";
-        if ((await readPackageScope(destination, directory)).type !== expected) {
+        if (((await readPackageScope(destination, directory)).type ?? "commonjs") !== expected) {
           throwExpectedCliError(
             "Skill package metadata conflicts with the bundled backend module format. Move the skills to a separate directory or use the regular package-install flow.",
           );

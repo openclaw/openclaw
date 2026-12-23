@@ -154,7 +154,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     if (
       file.path.endsWith(extension) &&
       hasUnbundledDynamicImport(
-        parse(file.text, { ecmaVersion: "latest", sourceType: "module" }),
+        parse(file.text, { ecmaVersion: "latest", sourceType: commonJs ? "commonjs" : "module" }),
         (specifier) =>
           (backend && isPluginBundleHostImport(specifier)) ||
           ((specifier.startsWith("./") || specifier.startsWith("../")) &&
