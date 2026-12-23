@@ -13,7 +13,11 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
-import { resolveAgentModelConfigForRuntime, resolveAgentConfig } from "./agent-scope-config.js";
+import {
+  resolveAgentModelConfigForRuntime,
+  resolveAgentConfig,
+  resolveNativeModelPrimary,
+} from "./agent-scope-config.js";
 import {
   hasLegacyAutoFallbackWithoutOrigin,
   resolveAgentModelFallbacksOverride,
@@ -50,6 +54,17 @@ export function resolveDefaultModelForAgent(
   } & ModelManifestNormalizationContext,
 ): ModelRef | undefined {
   return resolveConfiguredModelRef({ ...params, defaultProvider: DEFAULT_PROVIDER });
+}
+
+export function createConfiguredAuthProfileResolver(
+  cfg: OpenClawConfig,
+  agentId: string,
+  getPrimary: () => ModelRef | undefined = () => resolveDefaultModelForAgent({ cfg, agentId }),
+) {
+  const profile = splitTrailingAuthProfile(resolveNativeModelPrimary(cfg, agentId) ?? "").profile;
+  const primary = profile ? getPrimary() : undefined;
+  return (provider: string, model: string) =>
+    primary?.provider === provider && primary.model === model ? profile : undefined;
 }
 
 export function requireDefaultModelForAgent(

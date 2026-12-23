@@ -15,6 +15,7 @@ import type { PreparedCandidateModelProfile } from "../../agents/model-profile.t
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import {
   findNormalizedProviderKey,
+  isAgentHarnessProvider,
   normalizeModelRef,
   normalizeProviderId,
 } from "../../agents/model-selection.js";
@@ -118,6 +119,7 @@ export function isKnownModelSelectionProvider(params: {
   cfg: OpenClawConfig;
   provider: string;
   catalog: readonly ModelCatalogEntry[];
+  includeAgentHarnesses?: boolean;
 }): boolean {
   const provider = normalizeProviderId(params.provider);
   if (
@@ -127,10 +129,14 @@ export function isKnownModelSelectionProvider(params: {
     return true;
   }
   const snapshot = loadManifestMetadataSnapshot({ config: params.cfg });
-  return snapshot.plugins.some(
-    (plugin) =>
-      plugin.providers.some((id) => normalizeProviderId(id) === provider) &&
-      isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
+  return (
+    snapshot.plugins.some(
+      (plugin) =>
+        plugin.providers.some((id) => normalizeProviderId(id) === provider) &&
+        isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
+    ) ||
+    (params.includeAgentHarnesses === true &&
+      isAgentHarnessProvider(provider, params.cfg, snapshot))
   );
 }
 

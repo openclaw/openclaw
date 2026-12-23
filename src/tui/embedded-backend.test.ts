@@ -827,6 +827,14 @@ describe("EmbeddedTuiBackend", () => {
 
   it.each([
     { provider: "nosuch", source: "nowhere", accepted: false },
+    { provider: "native", source: "an enabled harness before catalog publication", accepted: true },
+    { provider: "native", source: "a disabled harness", accepted: false, disabled: true },
+    {
+      provider: "native",
+      source: "an untrusted workspace harness",
+      accepted: false,
+      workspace: true,
+    },
     { provider: "fixture-alias", source: "a manifest alias", accepted: true },
     { provider: "conflict", source: "conflicting manifest aliases", accepted: false },
     {
@@ -885,6 +893,7 @@ describe("EmbeddedTuiBackend", () => {
           ? { model: { primary: "acme/x@work" } }
           : { models: { "acme/x": { agentRuntime: { id: "acme-cli" } } } },
       },
+      plugins: testCase.disabled ? { entries: { "native-owner": { enabled: false } } } : undefined,
       auth: testCase.account
         ? {
             profiles: {
@@ -967,6 +976,15 @@ describe("EmbeddedTuiBackend", () => {
     const metadataSnapshot = createPluginMetadataSnapshotFixture({
       plugins: [
         {
+          id: "native-owner",
+          origin: testCase.workspace ? "workspace" : "bundled",
+          enabledByDefault: true,
+          activation: {
+            onAgentHarnesses: ["native", "conflict"],
+            agentHarnessesUseProviderId: true,
+          },
+        },
+        {
           id: "fixture",
           enabledByDefault: true,
           providers: ["configured"],
@@ -1029,6 +1047,7 @@ describe("EmbeddedTuiBackend", () => {
       expect(commit).toHaveBeenCalledTimes(2);
       expect(store[key]).toEqual(resetEntry);
     }
+    expect(loadPreparedModelCatalogMock).toHaveBeenCalledTimes(1);
   });
 
   it("allows local patches to an existing harness-owned session", async () => {

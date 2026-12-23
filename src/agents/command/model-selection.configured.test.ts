@@ -548,6 +548,15 @@ describe("command selection with configured model facts", () => {
     );
   });
 
+  it("limits the configured account to the exact primary candidate", async () => {
+    const fixture = createFixture();
+    fixture.defaults.model = { primary: "custom/base@work" };
+    const { resolveConfiguredAuthProfileId } = await fixture.unchanged();
+    expect(resolveConfiguredAuthProfileId("custom", "base")).toBe("work");
+    expect(resolveConfiguredAuthProfileId("custom", "child")).toBeUndefined();
+    expect(resolveConfiguredAuthProfileId("other", "base")).toBeUndefined();
+  });
+
   it("preserves CLI routing on resume and allows a later API selection", async () => {
     const fixture = createFixture();
     fixture.defaults.modelPolicy = { allow: ["custom-cli/child", "custom/child"] };

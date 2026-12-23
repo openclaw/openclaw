@@ -645,7 +645,7 @@ describe("CLI attempt execution", () => {
             requestedRouteResolution: "resolved",
             defaultProvider: "claude-cli",
             defaultModel: "sonnet",
-            configuredDefaultAuthProfileId: undefined,
+            resolveConfiguredAuthProfileId: () => undefined,
             providerForAuthProfileValidation: "claude-cli",
             hasExplicitRunOverride: false,
             storedProviderOverride: undefined,

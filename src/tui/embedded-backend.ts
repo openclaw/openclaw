@@ -21,7 +21,6 @@ import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/age
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
-  resolveNativeModelPrimary,
   resolveSessionAgentId,
 } from "../agents/agent-scope.js";
 import { resolveCommandAuthProfileSelection } from "../agents/command/attempt-auth-selection.js";
@@ -30,12 +29,8 @@ import { resolveManifestModelCatalogProviderAliasMetadata } from "../agents/embe
 import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
-import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import {
-  NO_MODEL_CONFIGURED_MESSAGE,
-  resolveDefaultModelForAgent,
-  resolveThinkingDefault,
-} from "../agents/model-selection.js";
+import { createConfiguredAuthProfileResolver } from "../agents/model-selection-config.js";
+import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
   readPreparedModelCatalog,
@@ -627,22 +622,25 @@ export class EmbeddedTuiBackend implements TuiBackend {
           !alias.ambiguous &&
           (alias.transport !== undefined ||
             alias.provider !== selected.provider ||
-            isKnownModelSelectionProvider({ cfg, provider: selected.provider, catalog }));
+            isKnownModelSelectionProvider({
+              cfg,
+              provider: selected.provider,
+              catalog,
+              includeAgentHarnesses: true,
+            }));
         if (knownProvider) {
           return projected;
         }
-        const profile = splitTrailingAuthProfile(
-          resolveNativeModelPrimary(cfg, target.agentId) ?? "",
-        ).profile;
-        const primary = profile
-          ? resolveDefaultModelForAgent({ cfg, agentId: target.agentId })
-          : undefined;
+        const resolveConfiguredAuthProfileId = createConfiguredAuthProfileResolver(
+          cfg,
+          target.agentId,
+        );
         const authProfile = resolveCommandAuthProfileSelection({
           sessionEntry: projected.entry,
-          configuredAuthProfileId:
-            primary?.provider === selected.provider && primary.model === selected.model
-              ? profile
-              : undefined,
+          configuredAuthProfileId: resolveConfiguredAuthProfileId(
+            selected.provider,
+            selected.model,
+          ),
         });
         if (
           !resolveRunEntryCliRuntime({

@@ -102,17 +102,13 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   const {
     defaultProvider,
     defaultModel,
-    configuredDefaultAuthProfileId,
+    resolveConfiguredAuthProfileId,
     hasExplicitRunOverride,
     storedProviderOverride,
     autoFallbackPrimaryProbe,
     immutableThinkLevel,
     sessionFile,
   } = params.modelSelection;
-  const resolveConfiguredAuthProfileId = (provider: string, model: string) =>
-    provider === defaultProvider && model === defaultModel
-      ? configuredDefaultAuthProfileId
-      : undefined;
   let {
     provider,
     model,
