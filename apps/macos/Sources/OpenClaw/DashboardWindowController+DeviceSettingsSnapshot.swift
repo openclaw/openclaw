@@ -95,7 +95,7 @@ extension DashboardWindowController {
                     guard entry.id == .eventPosting, entry.status != .granted, provider.supportsPerAppControl,
                           permissions.contains(where: { $0.id == .accessibility && $0.status == .granted })
                     else { return entry }
-                    return .init(id: entry.id, status: .limited, state: entry.state)
+                    return .init(id: entry.id, status: entry.status, state: entry.state, limitedToApps: true)
                 }),
             voice: .init(
                 supported: SpeechRecognitionRequestPolicy.supportsPassiveVoiceWake(
