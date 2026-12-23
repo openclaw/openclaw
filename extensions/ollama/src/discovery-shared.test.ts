@@ -1,6 +1,7 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../../test-support/model-provider-config.test-support.js";
+import { normalizeConfig } from "../provider-policy-api.js";
 import {
   isLocalOllamaBaseUrl,
   resolveOllamaDiscoveryResult,
@@ -453,6 +454,14 @@ describe("shouldUseSyntheticOllamaAuth", () => {
       }),
     ).toBe(synthetic);
   });
+
+  it.each(["OLLAMA_API_KEY", "ollama-local"])(
+    "accepts %s when config normalization adds the default endpoint",
+    (apiKey) => {
+      const providerConfig = normalizeConfig({ provider: "ollama", providerConfig: { apiKey } });
+      expect(shouldUseSyntheticOllamaAuth(providerConfig)).toBe(true);
+    },
+  );
 });
 
 describe("configured Ollama context metadata", () => {
