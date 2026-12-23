@@ -35,6 +35,17 @@ export function isAmazonErgoModel(model: Pick<ProviderRuntimeModel, "id" | "para
   return id === AMAZON_ERGO_ID || model.params?.canonicalModelId === AMAZON_ERGO_ID;
 }
 
+// First-generation Nova rejects reasoning in message history, AWS's DeepSeek-R1 multi-turn
+// example removes it, and gpt-oss writes replayed reasoning into its visible answer:
+// https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-deepseek.html
+export function rejectsReasoningReplay(modelId: string): boolean {
+  return /\bnova-(?:micro|lite|pro|premier)\b|deepseek[.-]r1|gpt-oss/iu.test(modelId);
+}
+
+export function isOpaqueBedrockId(modelId: string): boolean {
+  return !modelId.split("/").at(-1)?.includes(".");
+}
+
 export function isClaude5BedrockModel(model: Pick<ProviderRuntimeModel, "id" | "params">): boolean {
   return usesClaude5RequestContract(model);
 }

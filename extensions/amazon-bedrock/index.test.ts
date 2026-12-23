@@ -8,6 +8,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bedrockModel,
   checkpoint,
+  replayAssistant,
   runtimeUser,
   wireText,
   wireUser,
@@ -588,6 +589,59 @@ describe("amazon-bedrock provider plugin", () => {
     } as never)?.(descriptor(modelId, { name: "US Claude Fable 5.1" }), {} as Context, {});
     expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
   });
+
+  const denied = { error: new Error("AccessDeniedException") };
+  const unsigned = { reasoningContent: { reasoningText: { text: "private notes" } } };
+  const signed = {
+    reasoningContent: { reasoningText: { text: "private notes", signature: "sig" } },
+  };
+  it.each<[string, InferenceProfileResult, string, unknown[]]>([
+    ["gpt-oss", profileTargets("openai.gpt-oss-120b-1:0"), "", []],
+    ["first-generation Nova", profileTargets("amazon.nova-pro-v1:0"), "", []],
+    ["DeepSeek-R1", profileTargets("deepseek.r1-v1:0"), "", []],
+    ["mixed", profileTargets("moonshotai.kimi-k3.1", "openai.gpt-oss-120b-1:0"), "", []],
+    ["denied", denied, "", []],
+    ["denied signed", denied, "sig", [signed]],
+    ["Kimi", profileTargets("moonshotai.kimi-k3.1"), "", [unsigned]],
+    ["Claude", profileTargets("anthropic.claude-sonnet-4-6"), "sig", [signed]],
+  ])(
+    "replays reasoning through a %s profile",
+    async (name, result, thinkingSignature, expected) => {
+      inferenceProfileGetResults.push(result);
+      const provider = await registerWithConfig();
+      const modelId = profileArn(`replay-${name.replaceAll(" ", "-")}`);
+      const model = bedrockModel({ id: modelId, name: "Production deployment" });
+      let messages: { content?: unknown }[] | undefined;
+      const stream = await provider.wrapStreamFn?.({
+        provider: "amazon-bedrock",
+        modelId,
+        model,
+        streamFn: provider.createStreamFn?.({ model } as never),
+      } as never)?.(
+        model,
+        {
+          messages: [
+            {
+              ...replayAssistant(modelId, [
+                { type: "thinking", thinking: "private notes", thinkingSignature },
+                { type: "text", text: "visible" },
+              ]),
+              stopReason: "stop",
+              timestamp: 0,
+            },
+          ],
+        } as never,
+        {
+          onPayload: (payload) => {
+            messages = (payload as { messages: typeof messages }).messages;
+            throw new Error("captured");
+          },
+        },
+      );
+      await stream?.result();
+      expect(messages?.[0]?.content).toEqual([...expected, wireText("visible")]);
+    },
+  );
 
   it("keeps an unparsed profile name out of the fallback identity", async () => {
     inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });

@@ -85,6 +85,8 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  isOpaqueBedrockId,
+  rejectsReasoningReplay,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -372,7 +374,13 @@ function streamBedrock(
       );
       let commandInput = {
         modelId: model.id,
-        messages: convertMessages(context, model, cachePoint, toolConfig !== undefined),
+        messages: convertMessages(
+          context,
+          model,
+          cachePoint,
+          toolConfig !== undefined,
+          options.profileReplaysReasoning,
+        ),
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
         inferenceConfig: {
           ...(options.maxTokens !== undefined && { maxTokens: options.maxTokens }),
@@ -701,13 +709,21 @@ function isAnthropicClaudeModel(model: Model<"bedrock-converse-stream">): boolea
   );
 }
 
-// First-generation Nova rejects reasoning in message history, AWS's DeepSeek-R1 multi-turn
-// example removes it, and gpt-oss writes replayed reasoning into its visible answer:
-// https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-deepseek.html
-function omitsReasoningReplay(model: Model<"bedrock-converse-stream">): boolean {
+function omitsReasoningReplay(
+  model: Model<"bedrock-converse-stream">,
+  isSigned: boolean,
+  profileReplaysReasoning: boolean | undefined,
+): boolean {
   const canonicalId = model.params?.canonicalModelId;
-  return /amazon\.nova-(?:micro|lite|pro|premier)|deepseek\.r1|openai\.gpt-oss/iu.test(
-    typeof canonicalId === "string" ? canonicalId : model.id,
+  if (typeof canonicalId === "string") {
+    return rejectsReasoningReplay(canonicalId);
+  }
+  return (
+    rejectsReasoningReplay(model.id) ||
+    (isOpaqueBedrockId(model.id) &&
+      !isSigned &&
+      !profileReplaysReasoning &&
+      !isAnthropicClaudeModel(model))
   );
 }
 
@@ -769,6 +785,7 @@ function convertMessages(
   model: Model<"bedrock-converse-stream">,
   cachePoint: CachePointBlock | undefined,
   includeToolBlocks: boolean,
+  profileReplaysReasoning: boolean | undefined,
 ): Message[] {
   const result: Message[] = [];
   let firstVolatileMessageIndex: number | undefined;
@@ -847,7 +864,10 @@ function convertMessages(
               const signature = c.thinkingSignature?.trim();
               const isCompatibilityMarker = signature === "reasoning_content";
               const isSigned = Boolean(signature) && !isCompatibilityMarker;
-              if (omitsReasoningReplay(model) || (isClaude && isCompatibilityMarker)) {
+              if (
+                omitsReasoningReplay(model, isSigned, profileReplaysReasoning) ||
+                (isClaude && isCompatibilityMarker)
+              ) {
                 continue;
               }
               if (c.thinking.trim().length === 0 && !isSigned) {

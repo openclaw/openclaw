@@ -534,6 +534,8 @@ describe("Bedrock reasoning replay", () => {
     ["amazon.nova-micro-v1:0", "private reasoning", "", undefined],
     ["us.deepseek.r1-v1:0", "private reasoning", "", undefined],
     ["openai.gpt-oss-120b-1:0", "private reasoning", "", undefined],
+    [opaqueProfile, "private reasoning", "", undefined],
+    [opaqueProfile, "signed reasoning", "sig-grok", [reasoning("signed reasoning", "sig-grok")]],
     [fable, "unsigned after an abort", "", [{ text: "unsigned after an abort" }]],
     [fable, "", " sig-fable ", [signatureOnly]],
     [fable, "hidden compatibility reasoning", "reasoning_content", undefined],

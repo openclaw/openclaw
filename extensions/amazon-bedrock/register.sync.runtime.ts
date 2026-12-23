@@ -34,6 +34,8 @@ import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapte
 import { resolveBedrockOptions, streamSimpleBedrock } from "./stream.runtime.js";
 import {
   isAmazonErgoModel,
+  isOpaqueBedrockId,
+  rejectsReasoningReplay,
   resolveBedrockNativeThinkingLevelMap,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
@@ -95,6 +97,7 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
+  replaysReasoning?: boolean;
   canonicalModelId?: string;
 };
 
@@ -136,6 +139,9 @@ async function resolveAppProfileTraits(
             : "claude"
           : undefined,
       omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
+      replaysReasoning:
+        modelArns.length > 0 &&
+        modelArns.every((id) => !isOpaqueBedrockId(id) && !rejectsReasoningReplay(id)),
     };
     const canonicalModelIds = new Set(
       modelArns.map((arn) => resolveClaudeModelIdentity({ id: arn.split("/").pop() ?? arn })),
@@ -468,6 +474,10 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
               } else if (shouldPatchPayload) {
                 merged.onPayload = patchPayload;
               }
+              const profileOptions = {
+                ...merged,
+                profileReplaysReasoning: traits.replaysReasoning,
+              };
               return underlying(
                 traits.canonicalModelId
                   ? {
@@ -476,7 +486,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
                     }
                   : streamModel,
                 context,
-                merged,
+                profileOptions,
               );
             },
           );
