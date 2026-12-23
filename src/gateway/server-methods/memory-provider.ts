@@ -10,6 +10,7 @@ import { getActiveMemoryProviderCore } from "../../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { refuseAgentOutsideRole } from "./agent-id-shared.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
@@ -234,6 +235,149 @@ export async function prepareMemoryProviderRead(
   } catch (error) {
     close();
     return { error: errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)) };
+  }
+}
+
+type HistoryImportAdmission = {
+  agents: string[];
+  snapshot: OperatorRunRecoverySnapshot;
+};
+
+const historyImportAdmissions = async (assertCurrent: () => void) => {
+  const { createCorePluginStateKeyedStoreV2 } =
+    await import("../../plugin-state/plugin-state-store.js");
+  return createCorePluginStateKeyedStoreV2<HistoryImportAdmission>(
+    {
+      ownerId: "core:memory-history-import",
+      namespace: "sources",
+      maxEntries: 4096,
+      overflowPolicy: "reject-new",
+    },
+    { assertCurrent },
+  );
+};
+
+export async function admitMemoryHistoryImport(params: { requestId: string; agentIds: string[] }) {
+  if (params.agentIds.length === 0) {
+    return;
+  }
+  const [{ captureAmbientGatewayOperatorAuthority }, { resolveInProcessGatewayDispatch }] =
+    await Promise.all([
+      import("../operator-invocation-authority.js"),
+      import("../server-plugin-in-process-authority.js"),
+    ]);
+  const captured = await captureAmbientGatewayOperatorAuthority({
+    missingBindingError: () => new Error("Start the memory import from Memory settings."),
+    retainInherited: true,
+  });
+  try {
+    const authority = captured.authority;
+    const snapshot = authority?.recoverySnapshot;
+    if (!authority || !snapshot) {
+      throw new Error(
+        "This connection cannot authorize a background history import. Reconnect and retry from Memory settings.",
+      );
+    }
+    const agents = [...new Set(params.agentIds)];
+    for (const agentId of agents) {
+      const dispatch = resolveInProcessGatewayDispatch(
+        "memory.get",
+        { agentId },
+        {
+          syntheticScopes: ["operator.read"],
+          syntheticScopeMode: "minimum",
+        },
+      );
+      const admitted = await prepareMemoryProviderRead({
+        client: dispatch.operatorSourceClient,
+        context: dispatch.context,
+        hasCurrentClientAuthority: dispatch.hasCurrentClientAuthority,
+        agentId,
+        operation: "get",
+        assertInvocationCurrent: () => {
+          dispatch.assertContextCurrent();
+          dispatch.assertInvocationCurrent();
+        },
+      });
+      if (admitted.error) {
+        throw new Error(admitted.error.message);
+      }
+      admitted.close();
+    }
+    const assertCurrent = () => {
+      captured.assertInvocationCurrent?.();
+      assertAdmittedRunOperatorAuthority(authority);
+      authority.signal?.throwIfAborted();
+    };
+    await (
+      await historyImportAdmissions(assertCurrent)
+    ).register(params.requestId, { agents, snapshot }, { ttlMs: 7 * 24 * 60 * 60_000 });
+  } finally {
+    captured.release?.();
+  }
+}
+
+export async function runWithMemoryHistoryImportAdmission<T>(
+  params: {
+    requestId: string;
+    agentId: string;
+    signal?: AbortSignal;
+  },
+  run: () => Promise<T>,
+): Promise<T> {
+  const [
+    { getPluginRuntimeGatewayRequestScope },
+    { restoreGatewayOperatorSource },
+    { runWithOperatorToolGatewayAuthority },
+  ] = await Promise.all([
+    import("../../plugins/runtime/gateway-request-scope.js"),
+    import("../operator-run-recovery.js"),
+    import("../operator-tool-gateway-authority.js"),
+  ]);
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const context = scope?.resolveGatewayContext?.() ?? scope?.context;
+  if (!context) {
+    throw new Error("History import requires its current Gateway.");
+  }
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    scope?.signal?.throwIfAborted();
+    if (scope?.resolveGatewayContext && scope.resolveGatewayContext() !== context) {
+      throw new Error("The Gateway changed. Retry the memory import.");
+    }
+  };
+  const accepted = await (await historyImportAdmissions(assertCurrent)).lookup(params.requestId);
+  if (!accepted || !accepted.agents.includes(params.agentId)) {
+    throw new Error("The history import needs permission again. Retry it from Memory settings.");
+  }
+  const restored = await restoreGatewayOperatorSource({
+    snapshot: accepted.snapshot,
+    agentId: params.agentId,
+    context,
+    assertCurrent,
+  });
+  try {
+    const signal = AbortSignal.any([
+      ...(params.signal ? [params.signal] : []),
+      ...(restored.authority.signal ? [restored.authority.signal] : []),
+    ]);
+    return await runWithOperatorToolGatewayAuthority(
+      {
+        authenticatedUserProfile: restored.authenticatedUserProfile,
+        operatorRoleActor: { kind: "operator", profileId: restored.authority.profileId },
+        operatorRunAuthority: restored.authority,
+        scopes: restored.authority.scopes,
+        signal,
+        assertCurrent: () => {
+          assertCurrent();
+          assertAdmittedRunOperatorAuthority(restored.authority);
+          signal.throwIfAborted();
+        },
+      },
+      run,
+    );
+  } finally {
+    restored.release();
   }
 }
 

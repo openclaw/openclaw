@@ -90,7 +90,7 @@ export async function admitMemoryHistoryImport(params: {
   requestId: string;
   agentIds: string[];
 }): Promise<void> {
-  const runtime = await import("./memory-host-history.runtime.js");
+  const runtime = await import("../gateway/server-methods/memory-provider.js");
   return runtime.admitMemoryHistoryImport(params);
 }
 

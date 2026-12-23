@@ -420,7 +420,7 @@ export function createRuntimeAgent(
                     throw new Error("Retry the history import from Memory settings.");
                   }
                   const { runWithMemoryHistoryImportAdmission } =
-                    await import("../../plugin-sdk/memory-host-history.runtime.js");
+                    await import("../../gateway/server-methods/memory-provider.js");
                   result = await runWithMemoryHistoryImportAdmission(
                     {
                       requestId: memoryImport.requestId,
