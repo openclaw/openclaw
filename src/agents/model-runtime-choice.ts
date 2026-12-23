@@ -401,10 +401,20 @@ export async function preparePublishedModelRuntimeChoice(params: {
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
   };
-  const acquireOwner = async () => {
+  const acquireOwner = async (superseded?: { agentDir: string }) => {
     const published = params.prepareNativeCatalog
       ? await params.prepareNativeCatalog(() =>
-          catalog.loadPublishedPreparedModelCatalogOwnerSnapshot(catalogParams),
+          catalog
+            .loadPublishedPreparedModelCatalogOwnerSnapshot(catalogParams)
+            .catch((error: unknown) => {
+              if (!superseded || isAbortError(error)) {
+                throw error;
+              }
+              throw new PreparedModelRuntimePublicationSupersededError(
+                `prepared model runtime publication was superseded for ${superseded.agentDir}`,
+                { cause: error },
+              );
+            }),
         )
       : getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams);
     if (!published) {
@@ -474,7 +484,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
   let acquired = await acquireOwner();
   if (acquired?.nativeLoadAttempted && !acquired.published.isCurrent()) {
-    acquired = await acquireOwner();
+    acquired = await acquireOwner(acquired.published);
   }
   if (!acquired) {
     return { kind: "unavailable", message: unavailable };
