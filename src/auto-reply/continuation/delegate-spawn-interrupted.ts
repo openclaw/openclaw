@@ -4,7 +4,10 @@
 // notice, whose queue insert and obligation clear commit together (§5.4.2).
 import { prepareSessionDeliveryEnqueue } from "../../infra/session-delivery-queue-storage.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { surfaceDurableContinuationNotice } from "./continuation-notice-surface.js";
+import {
+  scheduleCommittedContinuationNotice,
+  surfaceDurableContinuationNotice,
+} from "./continuation-notice-surface.js";
 import { settleContinuationNotice } from "./custody/custody-store.js";
 import {
   buildContinuationSpawnInterruptedNotice,
@@ -146,7 +149,6 @@ export async function deliverOwedDelegateNotice(
     `[continuation:delegate-spawn-interrupted-notice] flowId=${record.recordId} session=${record.ownerSessionKey} deliveryId=${settled.entryId}`,
   );
   if (notice.expectedRequesterOccurrence) {
-    // An unreadable session leaves the committed row to durable delivery.
     const ownerlessAuthority =
       ownerless && settled.entryStatus === "pending"
         ? await captureOwnerlessNoticeAuthority(
@@ -165,6 +167,8 @@ export async function deliverOwedDelegateNotice(
         reason: "continuation-delegate-spawn-interrupted",
         ownerlessAuthority,
       });
+    } else if (settled.entryStatus === "pending") {
+      await scheduleCommittedContinuationNotice(settled.entryId, { queueContext });
     }
     return { entryId: settled.entryId, entryStatus: settled.entryStatus };
   }

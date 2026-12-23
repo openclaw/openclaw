@@ -63,6 +63,14 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
 });
 
 const mainThreadOwnerRead = vi.hoisted(() => ({ refuse: false }));
+const authorityCapture = vi.hoisted(() => ({ refuse: false }));
+const scheduleSessionDeliveryMock = vi.hoisted(() => vi.fn());
+
+// mock-isolation: Delivery timers are recorded without arming the process-wide scheduler.
+vi.mock("../../infra/session-delivery-queue-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/session-delivery-queue-runtime.js")>()),
+  scheduleSessionDelivery: scheduleSessionDeliveryMock,
+}));
 
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config/sessions/session-accessor.js")>();
@@ -73,6 +81,14 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
         throw new Error("PostgreSQL connections must run in a worker");
       }
       return actual.loadSessionEntry(...args);
+    },
+    captureSessionRecipientAuthority: async (
+      ...args: Parameters<typeof actual.captureSessionRecipientAuthority>
+    ) => {
+      if (authorityCapture.refuse) {
+        throw new Error("session authority read failed");
+      }
+      return await actual.captureSessionRecipientAuthority(...args);
     },
   };
 });
@@ -161,6 +177,8 @@ beforeEach(() => {
   enqueueSystemEventMock.mockClear();
   loggerRecords.length = 0;
   mainThreadOwnerRead.refuse = false;
+  authorityCapture.refuse = false;
+  scheduleSessionDeliveryMock.mockReset();
   workerOwnerRead.failures = 0;
   spawnSubagentDirectMock.mockReset().mockResolvedValue({ status: "accepted" });
 });
@@ -574,6 +592,28 @@ describe("interrupted-spawn notice for the admitted requester", () => {
     await expectOneNotice(recordId, {
       expectedRequesterOccurrence: { ...occurrence, ownerAbsent: true },
     });
+  });
+
+  it("schedules the committed notice when its ownerless binding can't be read", async () => {
+    await seedRequester("life-1");
+    await interruptSpawn({
+      beforeThrow: () => {
+        authorityCapture.refuse = true;
+      },
+    });
+    const rows = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      expectedRequesterOccurrence: {
+        sessionId: "admitted-session",
+        lifecycleRevision: "life-1",
+        ownerAbsent: true,
+      },
+    });
+    expect(interruptedNoticeEvents()).toEqual([]);
+    expect(scheduleSessionDeliveryMock.mock.calls.map(([entryId]) => entryId)).toEqual([
+      rows[0]?.id,
+    ]);
   });
 
   it("still delivers once to an owned requester, bound to that owner", async () => {

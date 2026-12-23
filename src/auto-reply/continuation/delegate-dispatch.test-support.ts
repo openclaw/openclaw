@@ -1,5 +1,25 @@
 // Shared continuation config and role-marked task fixtures for delegate-dispatch tests.
+import type { SessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-types.js";
 import type { ContinuationRuntimeConfig } from "./types.js";
+
+/** The real capture reads a store the mocked sessions aren't in, so their ownerless proof is added here. */
+export function withMockedOwnerlessOccurrence(
+  authority: SessionRecipientAuthority,
+  entry: Record<string, unknown> | undefined,
+): SessionRecipientAuthority {
+  if (!entry || entry.owner || typeof entry.sessionId !== "string") {
+    return authority;
+  }
+  return {
+    ...authority,
+    ownerlessOccurrence: {
+      sessionId: entry.sessionId,
+      ...(typeof entry.lifecycleRevision === "string"
+        ? { lifecycleRevision: entry.lifecycleRevision }
+        : {}),
+    },
+  };
+}
 
 export const ROLE_MARKED_DELEGATE_TASK = [
   "do important continuation work",

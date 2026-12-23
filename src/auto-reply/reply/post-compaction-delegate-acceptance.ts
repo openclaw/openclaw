@@ -17,7 +17,10 @@ import {
   parseContinuationChildRunId,
 } from "../../shared/continuation-run-key.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
-import { surfaceDurableContinuationNotice } from "../continuation/continuation-notice-surface.js";
+import {
+  scheduleCommittedContinuationNotice,
+  surfaceDurableContinuationNotice,
+} from "../continuation/continuation-notice-surface.js";
 import { buildContinuationSpawnInterruptedNotice } from "../continuation/custody/spawn-interrupted-notice.js";
 import type { DelegateAdmissionEvidence } from "../continuation/delegate-dispatch-accepted-children.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
@@ -96,9 +99,11 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
       log.warn(
         `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} requester occurrence is unreadable; leaving the notice to durable delivery: ${String(error)}`,
       );
-      return;
     }
     if (!ownerlessAuthority) {
+      if (enqueued.status === "pending") {
+        await scheduleCommittedContinuationNotice(enqueued.id, { queueContext });
+      }
       return;
     }
     await surfaceDurableContinuationNotice({
