@@ -128,8 +128,12 @@ describe("worker deploy build plugin", () => {
     );
     let preparedDist: string;
     let preparedArchive: string;
+    const relocatedLifetime = createFixtureLifetime();
+    let relocatedBundle: string;
+    let relocatedDistWorker: string;
 
     afterEach(() => fixtureLifetime.cleanup());
+    afterAll(() => relocatedLifetime.cleanup());
 
     beforeAll(async () => {
       const { default: configs } = await import("../../tsdown.config.ts");
@@ -275,6 +279,22 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
       }
     });
 
+    const relocateArchive = (layout: string) =>
+      relocatedLifetime.run(async () => {
+        const root = relocatedLifetime.createTempDir("openclaw-worker-relocated-");
+        const relocated = path.join(root, layout);
+        fs.mkdirSync(relocated, { recursive: true });
+        await tar.extract({ file: preparedArchive, cwd: relocated });
+        return relocated;
+      });
+
+    beforeAll(async () => {
+      relocatedBundle = await relocateArchive("bundle");
+    });
+    beforeAll(async () => {
+      relocatedDistWorker = await relocateArchive("dist/worker");
+    });
+
     it("ships each WebAssembly file once instead of inside the code", () => {
       const worker = path.join(preparedDist, "worker");
       const files = fs.readdirSync(worker);
@@ -323,29 +343,14 @@ console.log("first-turn module loads: " + loads);
       console.log(result.stdout.trim());
     });
 
-    describe("shared relocated runtime", () => {
-      const relocatedLifetime = createFixtureLifetime();
-      let preparedRelocated: string;
-
-      afterAll(() => relocatedLifetime.cleanup());
-
-      beforeAll(() =>
-        relocatedLifetime.run(async () => {
-          const root = relocatedLifetime.createTempDir("openclaw-worker-relocated-");
-          preparedRelocated = path.join(root, "bundle");
-          fs.mkdirSync(preparedRelocated, { recursive: true });
-          await tar.extract({ file: preparedArchive, cwd: preparedRelocated });
-        }),
-      );
-
-      it("persists logs through the file worker in a relocated archive", async () => {
-        const root = tempDirs.make("openclaw-worker-file-log-");
-        const result = await relocatedLifetime.track(
-          runNodeScript(
-            [
-              "--input-type=module",
-              "--eval",
-              `
+    it("persists logs through the file worker in a relocated archive", async () => {
+      const root = tempDirs.make("openclaw-worker-file-log-");
+      const result = await relocatedLifetime.track(
+        runNodeScript(
+          [
+            "--input-type=module",
+            "--eval",
+            `
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -364,29 +369,27 @@ try {
 }
 console.log("relocated file log persisted");
 `,
-              path.join(preparedRelocated, "worker.mjs"),
-            ],
-            workerEnv(root),
-            30_000,
-            { cwd: root },
-          ),
-        );
-        expect(result.error, result.stderr).toBeUndefined();
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout.trim()).toBe("relocated file log persisted");
-      });
+            path.join(relocatedBundle, "worker.mjs"),
+          ],
+          workerEnv(root),
+          30_000,
+          { cwd: root },
+        ),
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("relocated file log persisted");
+    });
 
-      it("denies workspace exec without the Gateway approval transport", async () => {
-        const root = tempDirs.make("openclaw-worker-exec-permission-");
-        expect(fs.existsSync(path.join(preparedRelocated, "session-transcript.worker.mjs"))).toBe(
-          true,
-        );
-        const result = await relocatedLifetime.track(
-          runNodeScript(
-            [
-              "--input-type=module",
-              "--eval",
-              `
+    it("denies workspace exec without the Gateway approval transport", async () => {
+      const root = tempDirs.make("openclaw-worker-exec-permission-");
+      expect(fs.existsSync(path.join(relocatedBundle, "session-transcript.worker.mjs"))).toBe(true);
+      const result = await relocatedLifetime.track(
+        runNodeScript(
+          [
+            "--input-type=module",
+            "--eval",
+            `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
@@ -414,22 +417,21 @@ try {
   await closeOpenClawStateDatabaseAsync();
 }
 `,
-              path.join(preparedRelocated, "worker.mjs"),
-            ],
-            {
-              ...workerEnv(root),
-              OPENCLAW_STATE_DIR: path.join(root, "state"),
-            },
-            30_000,
-            { cwd: root },
-          ),
-        );
-        expect(result.error, result.stderr).toBeUndefined();
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout.trim()).toBe(
-          "relocated worker exec permission denied without Gateway approval transport",
-        );
-      });
+            path.join(relocatedBundle, "worker.mjs"),
+          ],
+          {
+            ...workerEnv(root),
+            OPENCLAW_STATE_DIR: path.join(root, "state"),
+          },
+          30_000,
+          { cwd: root },
+        ),
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe(
+        "relocated worker exec permission denied without Gateway approval transport",
+      );
     });
 
     it(
@@ -437,11 +439,10 @@ try {
       ({ signal }) =>
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-exec-authorization-");
-          const relocated = path.join(root, "dist", "worker");
-          fs.mkdirSync(relocated, { recursive: true });
-          await tar.extract({ file: preparedArchive, cwd: relocated });
           expect(
-            fs.readFileSync(path.join(relocated, WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH)),
+            fs.readFileSync(
+              path.join(relocatedDistWorker, WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH),
+            ),
           ).toEqual(
             fs.readFileSync(
               path.resolve(
@@ -522,7 +523,7 @@ try {
 }
 console.log("relocated exec authorization persisted");
 `,
-                path.join(relocated, "worker.mjs"),
+                path.join(relocatedDistWorker, "worker.mjs"),
               ],
               {
                 ...workerEnv(root),
@@ -613,17 +614,14 @@ console.log("archive-owned native credentials refused " + fault);
       ({ signal }) =>
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-facade-");
-          const packageRoot = path.join(root, "pkg");
-          const relocated = path.join(packageRoot, "dist/worker");
+          const packageRoot = path.resolve(relocatedDistWorker, "../..");
           const bundledRoot = path.join(packageRoot, "dist/extensions");
           const pluginRoot = path.join(bundledRoot, "fixture");
-          fs.mkdirSync(relocated, { recursive: true });
           fs.mkdirSync(pluginRoot, { recursive: true });
           fs.writeFileSync(
             path.join(packageRoot, "package.json"),
             JSON.stringify({ name: "openclaw", version: "0.0.0", type: "module" }),
           );
-          await tar.extract({ file: preparedArchive, cwd: relocated });
           fs.writeFileSync(
             path.join(pluginRoot, "package.json"),
             JSON.stringify({
@@ -721,7 +719,7 @@ assert.equal(initializations(), 1);
 assert.equal(evaluations(), 1);
 console.log("relocated worker facade activation follows the shared config snapshot");
 `,
-                path.join(relocated, "worker.mjs"),
+                path.join(relocatedDistWorker, "worker.mjs"),
               ],
               {
                 ...workerEnv(root),
@@ -772,20 +770,18 @@ console.log("relocated worker facade activation follows the shared config snapsh
 
     it("delivers image operations and file reads and edits from a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-images-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
       fs.writeFileSync(
         path.join(root, "window.png"),
         encodePngRgba(new Uint8Array(1500 * 934 * 4).fill(255), 1500, 934, 1),
       );
-      const result = await promisify(execFile)(
-        process.execPath,
-        [
-          ...(process.versions.bun ? ["--no-install"] : []),
-          "--input-type=module",
-          "--eval",
-          `
+      const result = await relocatedLifetime.track(
+        promisify(execFile)(
+          process.execPath,
+          [
+            ...(process.versions.bun ? ["--no-install"] : []),
+            "--input-type=module",
+            "--eval",
+            `
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -868,14 +864,15 @@ console.log("relocated computer observations, image operations, and file reads a
   process.exitCode = 1;
 }
 `,
-          path.join(relocated, "worker.mjs"),
-          path.join(root, "window.png"),
-        ],
-        {
-          cwd: relocated,
-          timeout: 30_000,
-          env: workerEnv(root),
-        },
+            path.join(relocatedBundle, "worker.mjs"),
+            path.join(root, "window.png"),
+          ],
+          {
+            cwd: relocatedBundle,
+            timeout: 30_000,
+            env: workerEnv(root),
+          },
+        ),
       );
       expect(result.stdout).toContain(
         "relocated computer observations, image operations, and file reads and edits passed",
@@ -1049,9 +1046,6 @@ console.log("relocated worker WebSocket and transcription passed");
     });
     it("executes QuickJS cells and tool calls with plugin policy in a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-quickjs-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
       const probe = `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
@@ -1107,11 +1101,13 @@ try {
   await drainGlobalSingletonLifecycleState();
 }
 `;
-      const result = await runNodeScript(
-        ["--input-type=module", "--eval", probe, path.join(relocated, "worker.mjs")],
-        { ...workerEnv(root), NODE_DEBUG: "worker" },
-        30_000,
-        { cwd: relocated },
+      const result = await relocatedLifetime.track(
+        runNodeScript(
+          ["--input-type=module", "--eval", probe, path.join(relocatedBundle, "worker.mjs")],
+          { ...workerEnv(root), NODE_DEBUG: "worker" },
+          30_000,
+          { cwd: relocatedBundle },
+        ),
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe("relocated QuickJS execution passed");
