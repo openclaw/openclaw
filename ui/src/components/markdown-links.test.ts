@@ -194,6 +194,12 @@ describe("toSanitizedMarkdownHtml links", () => {
           "https://example.test/path?q=%E4%BD%A0%E5%A5%BD",
           "https://example.test/path?q=你好",
         ],
+        [
+          repoUrl + "/blob/main/README.md#第1章",
+          repoUrl + "/blob/main/README.md#%E7%AC%AC1%E7%AB%A0",
+          "README.md",
+        ],
+        [repoUrl + "?q=第1章", repoUrl + "?q=%E7%AC%AC1%E7%AB%A0", "openclaw/openclaw"],
         ["https://例子.测试", "https://xn--fsqu00a.xn--0zwm56d", "https://例子.测试"],
       ] as const;
       for (const renderer of [render, renderStreaming]) {
@@ -203,8 +209,8 @@ describe("toSanitizedMarkdownHtml links", () => {
           expect(links.map((link) => link.getAttribute("href"))).toEqual(
             cases.map(([, href]) => href),
           );
-          expect(links.map((link) => link.textContent)).toEqual(cases.map(([, , label]) => label));
-          expect(fragment.textContent?.trim()).toBe(cases.map(([, , label]) => label).join(" "));
+          expect(links.map((link) => link.textContent)).toEqual(cases.map((entry) => entry[2]));
+          expect(fragment.textContent?.trim()).toBe(cases.map((entry) => entry[2]).join(" "));
         }
       }
     });

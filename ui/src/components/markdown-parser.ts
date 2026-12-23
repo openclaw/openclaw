@@ -238,15 +238,34 @@ export function createMarkdownParser(
 
   const normalizeLink = markdownParser.linkify.normalize.bind(markdownParser.linkify);
   markdownParser.linkify.normalize = (match) => {
-    let end = match.raw.length;
-    while (end > 0 && CJK_CHARACTER_RE.test(match.raw[end - 1]!)) {
+    const raw = match.raw;
+    let end = raw.length;
+    while (end > 0 && CJK_CHARACTER_RE.test(raw[end - 1]!)) {
       end--;
     }
-    if (end > 0 && end < match.raw.length && !/[/.?#=&]/.test(match.raw[end - 1]!)) {
-      match.lastIndex -= match.raw.length - end;
-      match.raw = match.raw.slice(0, end);
-      match.text = match.raw;
-      match.url = match.raw;
+    if (end > 0 && end < raw.length) {
+      const fragment = raw.indexOf("#");
+      const query = raw.indexOf("?");
+      let start = raw.lastIndexOf("/") + 1;
+      if (match.schema === "mailto:") {
+        start = Math.max(raw.lastIndexOf("@"), raw.lastIndexOf(".")) + 1;
+      } else if (fragment >= 0) {
+        start = fragment + 1;
+      } else if (query >= 0) {
+        start = Math.max(query, raw.lastIndexOf("&")) + 1;
+        const value = raw.indexOf("=", start);
+        if (value >= 0) {
+          start = value + 1;
+        }
+      } else if (start === raw.indexOf("//") + 2) {
+        start = Math.max(start, raw.lastIndexOf(".") + 1);
+      }
+      if (end > start && raw[end - 1] !== "." && !CJK_CHARACTER_RE.test(raw.slice(start, end))) {
+        match.lastIndex -= raw.length - end;
+        match.raw = raw.slice(0, end);
+        match.text = match.raw;
+        match.url = match.raw;
+      }
     }
     normalizeLink(match);
   };
