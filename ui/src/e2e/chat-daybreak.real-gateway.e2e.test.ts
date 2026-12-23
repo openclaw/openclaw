@@ -424,7 +424,7 @@ suite.define(() => {
     };
   }, 90_000);
 
-  it("rejects foreign grants and credential replacement before final Responses dispatch", async () => {
+  it("keeps another account’s Daybreak access out of requests after credential replacement", async () => {
     programs = ["standard", "daybreak_blue"];
     const configureKey = async (apiKey: string) => {
       const config = await call<{ hash: string }>("config.get", {});
@@ -496,6 +496,7 @@ suite.define(() => {
         await create(key);
         expect(await catalog(key)).toEqual(["standard", "daybreak_blue"]);
         const before = receipts.length;
+        const requests = inferenceRequests;
         let runId: string;
         if (phase === "during-preparation") {
           preparationGate = undefined;
@@ -512,26 +513,31 @@ suite.define(() => {
           preparationGate!.end("released");
           preparationGate = undefined;
         } else {
-          runId = (await send(key, "Reject the unentitled configured credential.")).runId;
+          runId = (await send(key, "Continue with the replacement credential.")).runId;
         }
         const terminal = await wait(runId!);
-        expect(["ok", "error"]).toContain(terminal.status);
-        const history = await call("chat.history", { sessionKey: key, limit: 20 });
-        // Replacement retires the prepared runtime before transport; a fresh run reaches Access.
-        const rejection =
-          phase === "during-preparation"
-            ? "prepared model runtime publication was superseded"
-            : "not advertised for the current account";
-        expect(JSON.stringify({ terminal, history })).toContain(rejection);
-        expect(receipts).toHaveLength(before);
+        const outboundResponses = receipts.slice(before);
+        if (phase === "before-admission") {
+          expect(terminal.status).toBe("ok");
+          expect(inferenceRequests).toBe(requests + 1);
+          expect(outboundResponses).toEqual([
+            expect.objectContaining({ credential: "unentitled", access: { cyber: "standard" } }),
+          ]);
+        } else {
+          const history = await call("chat.history", { sessionKey: key, limit: 20 });
+          expect(["ok", "error"]).toContain(terminal.status);
+          expect(JSON.stringify({ terminal, history })).toContain(
+            "prepared model runtime publication was superseded",
+          );
+          expect(inferenceRequests).toBe(requests);
+          expect(outboundResponses).toEqual([]);
+        }
         trace.push({
           phase,
           selectedPrograms,
           foreignPrograms,
           terminal: terminal.status,
-          rejection,
-          preparationBarrierObserved: phase === "during-preparation",
-          outboundResponsesRequests: receipts.length - before,
+          outboundResponses,
         });
       }
       proof.directCredentialAuthority = { complete: true, positiveRequests: 1, cases: trace };
