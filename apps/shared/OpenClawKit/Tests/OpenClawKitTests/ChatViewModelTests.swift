@@ -5336,15 +5336,17 @@ struct ChatViewModelTests {
         #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
     }
 
-    @Test @MainActor func `side exchange does not split a main answer from its saved copy`() async throws {
+    @Test(arguments: [true, false])
+    @MainActor func `side exchange does not split a main answer from its saved copy`(repliesFirst: Bool) async throws {
         let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(messages: [userText("main question", at: 1000)])],
             sendMessageStatus: "pending"))
         let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
         let runId = try await waitForLastSentRunId(transport)
         await send.value
-        vm.handleTransportEvent(.sideResult(OpenClawChatSideResultEvent(
-            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer.")))
+        let sideReply = OpenClawChatTransportEvent.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer."))
+        if repliesFirst { vm.handleTransportEvent(sideReply) }
 
         // The live answer and its saved copy carry different timestamps and only the first names its run.
         let live = finalChatEvent(runId: "main-run", message: assistantText("Main answer.", at: 2000))
@@ -5352,6 +5354,7 @@ struct ChatViewModelTests {
             role: "assistant", text: "Main answer.", timestamp: 3000, messageId: "saved-answer", messageSeq: 2)
         vm.handleTransportEvent(live)
         vm.handleTransportEvent(saved)
+        if !repliesFirst { vm.handleTransportEvent(sideReply) }
         #expect(vm.messages.filter { $0.content.first?.text == "Main answer." }.count == 1)
         #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
     }

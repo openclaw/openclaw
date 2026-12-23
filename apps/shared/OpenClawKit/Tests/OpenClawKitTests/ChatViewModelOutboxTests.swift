@@ -2221,7 +2221,8 @@ struct ChatViewModelOutboxTests {
         })
     }
 
-    @Test func `side reply settles a queued side question`() async throws {
+    @Test(arguments: [true, false])
+    func `side reply settles a queued side question`(chatIsOpen: Bool) async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: false)
@@ -2239,10 +2240,15 @@ struct ChatViewModelOutboxTests {
         #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation])
 
         let runID = try #require(await transport.state.sentIdempotencyKeys.last)
+        if !chatIsOpen { await MainActor.run { vm.switchSession(to: "agent:main:second") } }
         transport.emit(.sideResult(OpenClawChatSideResultEvent(
             runId: runID, sessionKey: "main", agentId: nil, text: "Side answer.")))
-        try await waitForOutboxState { vm.messages.count == 2 && vm.outboxStatesByMessageID.isEmpty }
+        for _ in 0..<500 where await !store.loadCommands().isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         #expect(await store.loadCommands().isEmpty)
+        guard chatIsOpen else { return }
+        try await waitForOutboxState { vm.messages.count == 2 && vm.outboxStatesByMessageID.isEmpty }
         #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
             "/btw what is left?", "Side answer.",
         ])

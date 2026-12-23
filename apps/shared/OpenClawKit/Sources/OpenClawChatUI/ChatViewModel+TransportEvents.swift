@@ -55,6 +55,7 @@ extension OpenClawChatViewModel {
             return self.handleChatEvent(chat)
         case let .sideResult(result):
             self.showSideReply(result.text, runID: result.runId)
+            self.confirmOutboxSideQuestion(runID: result.runId)
         case let .sessionMessage(message):
             self.clearTypist(sentBy: message.message)
             self.handleSessionMessageEvent(message)
@@ -932,24 +933,22 @@ extension OpenClawChatViewModel {
         var updated = self.messages
         updated.insert(reply, at: questionIndex + 1)
         self.replaceMessages(updated)
-        self.confirmOutboxSideQuestion(runID: runID)
     }
 
     var sideExchangeMessageIDs: Set<UUID> {
         Set(self.sideQuestionIDsByReplyID.keys).union(self.sideQuestionIDsByReplyID.values)
     }
 
-    /// The main conversation's rows. A side exchange must not answer or complete its turns.
+    /// The main conversation's rows. A side question, answered or not, must not start, answer or complete its turns.
     var conversationMessages: [OpenClawChatMessage] {
-        guard !self.sideQuestionIDsByReplyID.isEmpty else { return self.messages }
-        let sideIDs = self.sideExchangeMessageIDs
-        return self.messages.filter { !sideIDs.contains($0.id) }
+        self.messages.filter { self.sideQuestionIDsByReplyID[$0.id] == nil && Self.sideQuestionRunID($0) == nil }
     }
 
     private static func sideQuestionRunID(_ message: OpenClawChatMessage) -> String? {
         guard message.role.lowercased() == "user",
               let key = ChatPayloadDecoding.trimmedNonEmptyString(message.idempotencyKey),
               let text = message.content.lazy.compactMap(\.text).first,
+              text.first(where: { !$0.isWhitespace }) == "/",
               text.range(
                   of: #"^\s*/(btw|side)(:|\s|$)"#,
                   options: [.regularExpression, .caseInsensitive]) != nil

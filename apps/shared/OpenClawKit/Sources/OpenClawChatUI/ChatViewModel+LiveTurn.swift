@@ -125,9 +125,9 @@ extension OpenClawChatViewModel {
             ChatPayloadDecoding.trimmedNonEmptyString(card.record.questions.first?.question) ??
                 ChatPayloadDecoding.trimmedNonEmptyString(card.record.message)
         }
-        let messages = self.conversationMessages
+        _ = self.messages // A cached reply still observes the transcript.
         if self.cachedLiveReply == nil {
-            let reply = messages.last { $0.role == "assistant" }
+            let reply = self.conversationMessages.last { $0.role == "assistant" }
             self.cachedLiveReply = (reply?.id, reply.flatMap(Self.liveTurnReplyText))
         }
         return OpenClawChatLiveTurn(
