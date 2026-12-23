@@ -30,10 +30,14 @@ import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { cronJobDefinitionFromReadView, cronJobReadView } from "../../cron/job-read-view.js";
 import { buildCronCommandBody } from "../../cron/run-prompt.js";
+import { normalizeCronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import {
+  resolveCronExecutionChanges,
+  resolveCronOperatorExecutionRevision,
+} from "../../cron/service/jobs-tool-policy.js";
 import type { CronAddOptions } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -81,6 +85,7 @@ import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchSharedRead } from "../shared-read-responses.js";
+import { assertValidCronUpdatePatch } from "./cron-input-validation.js";
 import { cronHandlers } from "./cron.js";
 import { createCronJob } from "./cron.validation.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
@@ -1434,7 +1439,20 @@ it("keeps persisted app authority when another administrator pauses a job", asyn
       (await readJobs()).jobs.find((job) => job.id === id),
       "stored job",
     );
-    expect(Object.getPrototypeOf(before.runtimeAuthority?.payload)).toBeNull();
+    const decoded = {
+      ...before,
+      runtimeAuthority: expectDefined(
+        normalizeCronRuntimeAuthority(before.runtimeAuthority),
+        "decoded app authority",
+      ),
+    };
+    const preview = await assertValidCronUpdatePatch({
+      cfg: {},
+      defaultAgentId: "main",
+      currentJob: decoded,
+      patch: { enabled: false },
+    });
+    expect(resolveCronExecutionChanges(decoded, preview).executionChanged).toBe(false);
     await rpc(tokenAdmin, { id, patch: { enabled: false } });
     const saved = expectDefined(
       (await readJobs()).jobs.find((job) => job.id === id),
