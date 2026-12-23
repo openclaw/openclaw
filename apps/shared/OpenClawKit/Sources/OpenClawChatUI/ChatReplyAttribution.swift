@@ -76,6 +76,7 @@ enum ChatReplyAttribution {
 /// The reply line itself, when the row has one. With its original loaded, tapping it shows that message.
 struct ChatReplyAttributionLine: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     let line: ChatReplyLine?
     let showsAssistantAvatar: Bool
@@ -103,13 +104,13 @@ struct ChatReplyAttributionLine: View {
 
     private func label(_ line: ChatReplyLine, isLink: Bool = false) -> some View {
         #if os(iOS)
-        let accent = isLink ? OpenClawChatTheme.messageLink(in: self.colorScheme) : nil
+        let accent = isLink ? OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent) : nil
         #else
         let accent: Color? = nil
         #endif
         return HStack(spacing: 5) {
             Image(systemName: "arrow.turn.up.left")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11, weight: accent == nil ? .semibold : .regular))
                 .foregroundStyle(accent ?? OpenClawChatTheme.muted)
             Text(verbatim: String(line.name.prefix(1)).uppercased())
                 .font(OpenClawChatTypography.avatar(size: 9))
@@ -117,7 +118,7 @@ struct ChatReplyAttributionLine: View {
                 .frame(width: 16, height: 16)
                 .background(Circle().fill(OpenClawChatTheme.muted))
             Text(verbatim: line.name)
-                .font(OpenClawChatTypography.footnoteSemiBold)
+                .font(accent == nil ? OpenClawChatTypography.footnoteSemiBold : OpenClawChatTypography.footnote)
                 .foregroundStyle(accent ?? .primary)
                 .lineLimit(1)
                 .truncationMode(.tail)

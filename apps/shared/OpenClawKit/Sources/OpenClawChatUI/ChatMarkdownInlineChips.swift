@@ -565,12 +565,14 @@ enum ChatMarkdownInlineChips {
             .scaledValue(for: size * ChatInlineCodeSwatch.scale)
         var output = source
         for run in source.runs {
-            if let ink, run.link != nil, run[ChatInlineChipAttribute.self] == nil {
-                output[run.range].underlineStyle = Text.LineStyle(
-                    pattern: .solid,
-                    color: ink.opacity(reading.linkUnderlineOpacity))
+            if run.link != nil, run[ChatInlineChipAttribute.self] == nil {
+                output[run.range].underlineStyle = .single
             }
-            guard let intent = run.inlinePresentationIntent else { continue }
+            guard var intent = run.inlinePresentationIntent else { continue }
+            if run.link != nil, intent.contains(.stronglyEmphasized) {
+                intent.remove(.stronglyEmphasized)
+                output[run.range].inlinePresentationIntent = intent
+            }
             if let ink, intent.contains(.strikethrough) {
                 output[run.range].foregroundColor = ink.opacity(reading.quietInkOpacity)
             }
@@ -715,7 +717,10 @@ enum ChatMarkdownInlineChips {
             if let link {
                 let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
-                if case let .person(profileID) = kind {
+                let profileID: String? = if case let .person(id) = kind {
+                    id
+                } else { nil }
+                if let profileID {
                     hasChip = true
                     let name = String(attributed[range].characters)
                         .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
@@ -725,10 +730,6 @@ enum ChatMarkdownInlineChips {
                         font: font,
                         environment: environment)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
-                    var mention = AttributedString(attributed[range])
-                    mention.link = nil
-                    text = text + prefix + Text(mention).fontWeight(.semibold)
-                    continue
                 }
                 let session = fileLabels != nil && kind == nil
                     ? environment.openClawChatSessionLinkAvailable?(link) : nil
@@ -767,9 +768,10 @@ enum ChatMarkdownInlineChips {
                         favicon: asset == "link" ? favicon(link) : nil)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
-                if fileLabels != nil, kind != nil || session == true {
-                    let label = self.resourceLabel(in: attributed, range: range, kind: kind)
-                    slice = (Text(verbatim: "\u{202F}") + prefix + Text(label).fontWeight(.medium))
+                if profileID != nil || (fileLabels != nil && (kind != nil || session == true)) {
+                    var label = self.resourceLabel(in: attributed, range: range, kind: kind)
+                    if profileID != nil { label.link = nil }
+                    slice = (Text(verbatim: "\u{202F}") + prefix + Text(label).foregroundStyle(.tint))
                         .customAttribute(ChatInlineResourceMark(link: link))
                     prefix = Text(verbatim: "")
                 }

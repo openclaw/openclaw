@@ -62,6 +62,7 @@ extension OpenClawChatViewModel {
 
 struct ChatForwardedAttributionLine: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawForwardedSession) private var open
     @Environment(\.openClawForwardedSessionAccess) private var access
@@ -89,13 +90,15 @@ struct ChatForwardedAttributionLine: View {
             let format = canOpen || pending ? String(localized: "From %@") : String(localized: "Forwarded from %@")
             let title = self.source.name.map { String(format: format, $0) }
                 ?? String(localized: "Forwarded message")
-            let ink = canOpen ? OpenClawChatTheme.messageLink(in: self.colorScheme) : OpenClawChatTheme.placeholder
+            let ink = canOpen
+                ? OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent)
+                : OpenClawChatTheme.placeholder
             let label = HStack(spacing: 5) {
                 Image(systemName: self.source.isAutomation ? "clock" : "arrowshape.turn.up.right")
-                    .font(OpenClawChatTypography.footnoteSemiBold)
+                    .font(canOpen ? OpenClawChatTypography.footnote : OpenClawChatTypography.footnoteSemiBold)
                     .imageScale(.small)
                     .accessibilityHidden(true)
-                self.sourceTitle(title, canOpen: canOpen)
+                Text(verbatim: title)
                     .font(OpenClawChatTypography.footnote)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -137,15 +140,6 @@ struct ChatForwardedAttributionLine: View {
             guard !Task.isCancelled else { return }
             self.checked = (target, readable)
         }
-    }
-
-    private func sourceTitle(_ title: String, canOpen: Bool) -> Text {
-        guard canOpen, let name = self.source.name else { return Text(verbatim: title) }
-        var text = AttributedString(title)
-        if let range = text.range(of: name, options: .backwards) {
-            text[range].font = OpenClawChatTypography.footnoteSemiBold
-        }
-        return Text(text)
     }
 }
 #endif

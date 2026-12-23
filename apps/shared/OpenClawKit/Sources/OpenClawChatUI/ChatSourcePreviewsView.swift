@@ -5,6 +5,7 @@ struct ChatSourcePreviewsView: View {
     let sources: [ChatSourcePreview]
     #if os(iOS)
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openClawChatUserAccent) private var userAccent
     @State private var showsSources = false
     @ScaledMetric(relativeTo: .footnote) private var labelSize: CGFloat = 13
 
@@ -20,7 +21,7 @@ struct ChatSourcePreviewsView: View {
                     .accessibilityHidden(true)
             }
             .font(OpenClawChatTypography.footnote)
-            .foregroundStyle(OpenClawChatTheme.messageLink(in: self.colorScheme))
+            .foregroundStyle(OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent))
             .frame(minHeight: 32)
             .contentShape(Rectangle())
         }

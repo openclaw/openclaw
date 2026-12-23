@@ -222,13 +222,28 @@ public enum OpenClawChatTheme {
     }
 
     #if os(iOS)
-    static func messageLink(in scheme: ColorScheme, onTint: Bool = false) -> Color {
-        let accent = scheme == .dark ? self.desktopAccent(in: scheme) : self.accent
-        return onTint ? accent.mix(with: self.assistantText, by: 0.2, in: .device) : accent
+    static func messageLink(in scheme: ColorScheme, accent: Color?) -> Color {
+        let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+        let ink = Color(uiColor: OpenClawIOSBrand.text.resolvedColor(with: traits))
+        let isBrand = accent.map { UIColor($0) == OpenClawIOSBrand.accent } ?? true
+        let base = isBrand && scheme == .dark ? self.desktopAccent(in: scheme) : accent ?? self.accent
+        let bubble = self.userBubbleSurface(in: scheme, accent: accent)
+        var link = base
+        for share in stride(from: 0.2, through: 0.95, by: 0.05) {
+            link = base.mix(with: ink, by: share, in: .device)
+            let surfaces = [bubble, self.resourceSurface(in: scheme, link: link)]
+            if surfaces.allSatisfy({ self.contrast(link, $0) >= 4.5 }) { break }
+        }
+        return link
     }
 
-    static var resourceAccentSurface: Color {
-        self.adaptiveColor(light: .white, dark: IOSPalette.darkRaisedSurface)
+    static func resourceSurface(in scheme: ColorScheme, link: Color) -> Color {
+        (scheme == .dark ? Color(uiColor: IOSPalette.darkRaisedSurface) : .white).mix(with: link, by: 0.1, in: .device)
+    }
+
+    private static func contrast(_ first: Color, _ second: Color) -> Double {
+        let luminances = [self.relativeLuminance(of: first), self.relativeLuminance(of: second)].sorted()
+        return (luminances[1] + 0.05) / (luminances[0] + 0.05)
     }
 
     static var placeholder: Color {

@@ -59,7 +59,6 @@ public enum OpenClawChatTypography {
         static let cardPadding: CGFloat = 12
         /// Bullets, numbers and struck text step back so the rest of the line leads.
         static let quietInkOpacity = 0.62
-        static let linkUnderlineOpacity = 0.35
         /// Inline code sits on a fill that reaches this far past its glyphs, in prose ems.
         static let inlineCodeInset: CGFloat = 0.27
         static let inlineCodeRadius: CGFloat = 5

@@ -122,35 +122,86 @@ struct ChatTranscriptTypographyTests {
         #expect(String(styled.characters) == String(source.characters))
     }
 
-    @Test func `transcript links use accent ink`() throws {
+    @Test func `everything tappable in a message shares one link color`() throws {
         let context = CIContext()
-        for target in [
-            "/chat?session=agent%3Amain%3Amain",
-            "docs/guide.md",
-            "https://github.com/openclaw/openclaw/pull/42",
-            "https://example.org",
-        ] {
-            let view = ChatMarkdownRenderer(
-                text: "[Review](\(target))", context: .assistant, variant: .standard,
-                typography: .response, textColor: OpenClawChatTheme.assistantText)
-                .chatMarkdownFileLinks()
-                .environment(\.openClawChatSessionLinkAvailable) { url in
-                    OpenClawChatSessionLink.parse(url, context: nil).map { _ in true }
-                }
-            for scheme in [ColorScheme.light, .dark] {
-                let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
+        let samples = [
+            "[Review](/chat?session=agent%3Amain%3Amain)",
+            "[Review](docs/guide.md)",
+            "[#42](https://github.com/openclaw/openclaw/pull/42)",
+            "[Review](https://example.org)",
+            "**[Review](https://example.org)**",
+            "[@Alex](openclaw-mention:alex)",
+            "| [Review](https://example.org) |\n| --- |",
+        ]
+        for (scheme, accent) in [(ColorScheme.light, nil), (.dark, nil), (.light, blue), (.dark, blue)] {
+            let link = OpenClawChatTheme.messageLink(in: scheme, accent: accent)
+            var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            #expect(UIColor(link).getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+            let expected = [red, green, blue].map { Int(($0 * 255).rounded()) }
+            for (sample, role) in samples.flatMap({ [($0, ChatMarkdownRenderer.Context.user), ($0, .assistant)] }) {
+                let view = ChatMarkdownRenderer(
+                    text: sample,
+                    context: role,
+                    variant: .standard,
+                    typography: .response,
+                    textColor: OpenClawChatTheme.assistantText)
+                let renderer = ImageRenderer(content: view
+                    .frame(width: 320)
+                    .chatMarkdownFileLinks()
+                    .environment(\.openClawChatSessionLinkAvailable) { url in
+                        OpenClawChatSessionLink.parse(url, context: nil).map { _ in true }
+                    }
+                    .environment(\.openClawChatUserAccent, accent)
+                    .environment(\.colorScheme, scheme))
+                renderer.scale = 3
                 let image = try #require(renderer.cgImage)
-                let input = CIImage(cgImage: image)
-                let label = input.extent.divided(atDistance: input.extent.midX, from: .maxXEdge).slice.integral
-                let rowBytes = Int(label.width) * 4
-                var pixels = [UInt8](repeating: 0, count: rowBytes * image.height)
+                let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+                var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
                 context.render(
-                    input, toBitmap: &pixels, rowBytes: rowBytes, bounds: label,
-                    format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-                let accented = stride(from: 0, to: pixels.count, by: 4).contains { offset in
-                    Int(pixels[offset]) - Int(pixels[offset + 1]) > 100
+                    CIImage(cgImage: image),
+                    toBitmap: &pixels,
+                    rowBytes: image.width * 4,
+                    bounds: bounds,
+                    format: .RGBA8,
+                    colorSpace: space)
+                let matches = stride(from: 0, to: pixels.count, by: 4).count { offset in
+                    (0..<3).allSatisfy { abs(Int(pixels[offset + $0]) - expected[$0]) <= 3 }
                 }
-                #expect(accented, "\(target) in \(scheme)")
+                #expect(matches > 60, "\(sample) for \(role) in \(scheme)")
+            }
+        }
+    }
+
+    @Test func `link color stays readable for every accent`() {
+        for hex in [
+            0xFF5C5C,
+            0xFF8066,
+            0xF5B942,
+            0x52C99A,
+            0x35B9B0,
+            0x5B9CF6,
+            0xA78BFA,
+            0xF472B6,
+            0x8795A8,
+            0xFFFFFF,
+            0,
+        ] {
+            let accent = Color(
+                .sRGB,
+                red: Double(hex >> 16) / 255,
+                green: Double(hex >> 8 & 255) / 255,
+                blue: Double(hex & 255) / 255)
+            for scheme in [ColorScheme.light, .dark] {
+                let link = OpenClawChatTheme.messageLink(in: scheme, accent: accent)
+                for surface in [
+                    OpenClawChatTheme.userBubbleSurface(in: scheme, accent: accent),
+                    OpenClawChatTheme.resourceSurface(in: scheme, link: link),
+                ] {
+                    let light = [link, surface].map(OpenClawChatTheme.relativeLuminance).sorted()
+                    #expect((light[1] + 0.05) / (light[0] + 0.05) >= 4.5)
+                }
             }
         }
     }
@@ -163,7 +214,7 @@ struct ChatTranscriptTypographyTests {
 
         let marked = styled.runs[ChatInlineCodeInsetAttribute.self].filter { $0.0 != nil }
         try #require(marked.count == 1)
-        let (inset, range) = (try #require(marked[0].0), marked[0].1)
+        let (inset, range) = try (#require(marked[0].0), marked[0].1)
         #expect(String(styled[range].characters) == "v12")
         #expect(inset > 0)
         let before = styled.characters.index(before: range.lowerBound)
@@ -172,11 +223,11 @@ struct ChatTranscriptTypographyTests {
         #expect(styled[last..<range.upperBound].runs.first?.kern == inset)
         let struck = try #require(styled.runs.first { String(styled[$0.range].characters) == "not this" })
         #expect(struck.foregroundColor != nil)
-        #expect(try #require(styled.runs.first { $0.link != nil }).underlineStyle != nil)
+        #expect(try #require(styled.runs.first { $0.link != nil }).underlineStyle == .single)
         #expect(String(styled.characters) == String(source.characters))
 
         var plainFonts = typography.inlineFonts(base: typography.proseFont)
         let plain = ChatMarkdownInlineChips.restyled(source, fonts: &plainFonts)
-        #expect(plain.runs.allSatisfy { $0[ChatInlineCodeInsetAttribute.self] == nil && $0.underlineStyle == nil })
+        #expect(plain.runs.allSatisfy { $0[ChatInlineCodeInsetAttribute.self] == nil })
     }
 }

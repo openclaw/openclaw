@@ -351,11 +351,7 @@ struct ChatMarkdownRenderer: View {
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
             #if os(iOS)
-            if self.fileLinksEnabled {
-                self.tableView(table).tint(OpenClawChatTheme.messageLink(in: self.colorScheme, onTint: true))
-            } else {
-                self.tableView(table)
-            }
+            self.tableView(table).tint(self.linkColor)
             #else
             self.tableView(table)
             #endif
@@ -492,8 +488,8 @@ struct ChatMarkdownRenderer: View {
 
     private var linkColor: Color {
         #if os(iOS)
-        if self.fileLinksEnabled {
-            return OpenClawChatTheme.messageLink(in: self.colorScheme, onTint: self.context == .user)
+        if self.fileLinksEnabled || self.context == .assistant {
+            return OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.environment.openClawChatUserAccent)
         }
         #endif
         return self.context == .user ? self.textColor : OpenClawChatTheme.accent
@@ -1310,19 +1306,24 @@ struct ChatInlineResourceMark: TextAttribute, Equatable {
 struct ChatInlineCodeRenderer: TextRenderer {
     func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
         Self.fillCode(in: layout, context: &context)
+        let environment = context.environment
+        lazy var surface = OpenClawChatTheme.resourceSurface(
+            in: environment.colorScheme,
+            link: OpenClawChatTheme.messageLink(
+                in: environment.colorScheme, accent: environment.openClawChatUserAccent))
         for line in layout {
             var mark: ChatInlineResourceMark?
             var bounds = CGRect.null
             for run in line {
                 let next = run[ChatInlineResourceMark.self]
                 if let mark, mark != next {
-                    Self.fillResource(bounds, in: &context)
+                    Self.fillResource(bounds, color: surface, in: &context)
                     bounds = .null
                 }
                 mark = next
                 if next != nil { bounds = bounds.union(run.typographicBounds.rect) }
             }
-            if mark != nil { Self.fillResource(bounds, in: &context) }
+            if mark != nil { Self.fillResource(bounds, color: surface, in: &context) }
             Self.drawText(line, in: &context)
         }
     }
@@ -1351,6 +1352,7 @@ struct ChatInlineCodeRenderer: TextRenderer {
 
     private static func fillResource(
         _ bounds: CGRect,
+        color: Color,
         in context: inout GraphicsContext)
     {
         context.fill(
@@ -1358,7 +1360,7 @@ struct ChatInlineCodeRenderer: TextRenderer {
                 roundedRect: bounds.union(bounds.offsetBy(dx: -2, dy: 0)),
                 cornerRadius: OpenClawChatTypography.Reading.inlineCodeRadius,
                 style: .continuous),
-            with: .color(OpenClawChatTheme.resourceAccentSurface))
+            with: .color(color))
     }
 
     static func fillCode(
