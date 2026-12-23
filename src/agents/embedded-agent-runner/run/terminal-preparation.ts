@@ -250,7 +250,6 @@ export function prepareEmbeddedRunTerminal(input: {
   const payloads = buildEmbeddedRunPayloads({
     rateLimitRetriesExhausted: input.rateLimitRetriesExhausted,
     ...attempt,
-    toolMetas: attempt.toolMetas,
     cleanYield,
     agentTerminal: isEmbeddedRunTerminalInterrupted(input.terminalState.outcome)
       ? undefined

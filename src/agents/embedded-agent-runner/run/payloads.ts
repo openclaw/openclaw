@@ -339,12 +339,7 @@ export function buildEmbeddedRunPayloads(params: {
       replyItems.push({ text: reasoningText, isReasoning: true });
     }
     hasUserFacingReply ||= Boolean(errorText);
-    if (
-      !suppressAssistantArtifacts &&
-      !runAborted &&
-      !lastAssistantNeedsErrorSurface &&
-      !suppressAssistantText
-    ) {
+    if (!suppressAssistantArtifacts && !runAborted && !lastAssistantNeedsErrorSurface) {
       const fallbackAnswerText = assistantForPayload
         ? extractAssistantVisibleText(assistantForPayload)
         : "";
@@ -428,6 +423,7 @@ export function buildEmbeddedRunPayloads(params: {
         const cleanedText = parseReplyDirectives(
           ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
         ).text;
+        const deliveredText = suppressAssistantText ? "" : cleanedText;
         hasIntentionalSilentFinal = prepared.terminalReply.disposition === "silent";
         const delivery = shouldUseCanonicalFinalAnswer
           ? {
@@ -438,7 +434,7 @@ export function buildEmbeddedRunPayloads(params: {
             }
           : directives;
         if (
-          !cleanedText &&
+          !deliveredText &&
           (!mediaUrls || mediaUrls.length === 0) &&
           !delivery.audioAsVoice &&
           !ttsFacts
@@ -453,7 +449,7 @@ export function buildEmbeddedRunPayloads(params: {
           !delivery.audioAsVoice;
         const replyPayload = withAssistantReplySource(
           {
-            text: cleanedText,
+            text: deliveredText,
             ...(waitingCommentary ? { isCommentary: true } : {}),
             ...(mediaUrls?.[0] ? { mediaUrl: mediaUrls[0] } : {}),
             ...(mediaUrls?.length ? { mediaUrls } : {}),

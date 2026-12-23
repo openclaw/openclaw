@@ -239,6 +239,35 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
     expect(payloads.map((payload) => payload.text)).toEqual(["Both files are fine."]);
   });
 
+  it("keeps sealed narration attachments while suppressing its text", () => {
+    const narration = makeAgentAssistantMessage({
+      stopReason: "toolUse",
+      content: [
+        { type: "text", text: "Checking the first file.\nMEDIA:/tmp/report.pdf" },
+        { type: "toolCall", id: "tc-1", name: "read", arguments: {} },
+      ],
+    });
+    const final = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Both files are fine." }],
+    });
+    const payloads = buildPayloads({
+      assistantTexts: ["Checking the first file.\nMEDIA:/tmp/report.pdf", "Both files are fine."],
+      answerSegments: [
+        { textEnd: 1, messageEnd: 1, finalMessageStart: 0, lastAssistant: narration },
+      ],
+      toolMetas: [{ toolCallId: "tc-1", isError: false }],
+      lastAssistant: final,
+      currentAssistant: final,
+      assistantMessageIndex: 2,
+    });
+    expect(payloads).toMatchObject([
+      { mediaUrl: "/tmp/report.pdf", mediaUrls: ["/tmp/report.pdf"] },
+      { text: "Both files are fine." },
+    ]);
+    expect(payloads[0]?.text).toBeUndefined();
+    expect(getReplyPayloadMetadata(payloads[0] as object)?.precedingInputAnswer).toBe(true);
+  });
+
   it.each([
     ["the tool never started", []],
     ["the tool was skipped", [{ toolCallId: "tc-1", isError: true }]],
