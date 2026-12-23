@@ -8,7 +8,10 @@ import {
   observeOpenClawDatabaseMaintenanceResource,
   type OpenClawDatabaseMaintenanceScope,
 } from "./openclaw-state-db-async-lifecycle.js";
-import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
+import type {
+  OpenClawStateDatabase,
+  OpenClawStateDatabaseCloseOptions,
+} from "./openclaw-state-db-contract.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 
 type RetirementIntent = {
@@ -41,7 +44,11 @@ export function createStateDatabaseRetainer(
       access?: PreparedStateDatabaseReadAccess,
     ): void;
     capture(pathname: string): { assertCurrent(): void };
-    retire(database: OpenClawStateDatabase, retireAdmission: boolean): void;
+    retire(
+      database: OpenClawStateDatabase,
+      retireAdmission: boolean,
+      options?: OpenClawStateDatabaseCloseOptions,
+    ): void;
     retainFailed(database: OpenClawStateDatabase): void;
     ownRetirement(database: OpenClawStateDatabase, close: () => Promise<void>): () => void;
     touch(database: OpenClawStateDatabase): void;
@@ -65,6 +72,7 @@ export function createStateDatabaseRetainer(
     database: OpenClawStateDatabase,
     scope: OpenClawDatabaseMaintenanceScope | undefined,
     readOnly = false,
+    closeOptions?: OpenClawStateDatabaseCloseOptions,
   ) => {
     operations.capture(database.path).assertCurrent();
     if (state.cachedDatabases.get(database.path) !== database || !database.db.isOpen) {
@@ -94,7 +102,7 @@ export function createStateDatabaseRetainer(
               owner.retiring = false;
               return;
             }
-            operations.retire(database, scope === undefined);
+            operations.retire(database, scope === undefined, closeOptions);
           },
         };
     function createAsyncStateDatabaseRetirement() {
@@ -264,7 +272,8 @@ export function createStateDatabaseRetainer(
     };
   };
   return {
-    retain: (database: OpenClawStateDatabase) => retain(database, admit(database.path)),
+    retain: (database: OpenClawStateDatabase, closeOptions?: OpenClawStateDatabaseCloseOptions) =>
+      retain(database, admit(database.path), false, closeOptions),
     retainForIndependentRead(
       this: void,
       pathname: string,

@@ -189,7 +189,7 @@ function openAgentDatabaseBackend(
         env: input.environment,
         initializationAgentPaths: [input.databasePath],
       });
-      sharedBorrow = retainOpenClawStateDatabase(shared);
+      sharedBorrow = retainOpenClawStateDatabase(shared, { checkpointMode: "PASSIVE" });
     }
     return shared;
   };

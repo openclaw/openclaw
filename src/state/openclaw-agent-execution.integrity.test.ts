@@ -165,6 +165,7 @@ it.each(["confirmed close", "native exit"] as const)(
       expect(cleanup).toHaveBeenCalledTimes(outcome === "confirmed close" ? 0 : 1);
       if (outcome === "confirmed close") {
         expect(Atomics.load(new Int32Array(validation.valid), 0)).toBe(1);
+        expect(fs.statSync(`${shared.path}-wal`).size).toBeGreaterThan(0);
       }
     } finally {
       process.off("worker", observeWorker);
