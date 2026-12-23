@@ -317,7 +317,7 @@ export class ReefMessageFlow {
               expectedRecipient,
             },
           },
-          { writeStores: [2, 4], watchStores: [0, 5] },
+          { writeStores: [2, 4], watchStores: approval ? [0] : [0, 5] },
         );
       let preparation = await prepare();
       while (preparation.value.kind === "continue") {
