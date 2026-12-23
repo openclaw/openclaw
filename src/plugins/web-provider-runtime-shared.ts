@@ -126,6 +126,29 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
   if (params.mode === "setup" || params.mode === "inspection") {
+    const setupCandidatePluginIds =
+      params.mode === "setup"
+        ? (deps.resolveCandidatePluginIds({
+            config: params.config,
+            workspaceDir,
+            env,
+            onlyPluginIds: params.onlyPluginIds,
+            origin: params.origin,
+            ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+          }) ?? [])
+        : undefined;
+    if (params.mode === "setup") {
+      const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
+        config: params.config,
+        workspaceDir,
+        env,
+        onlyPluginIds: setupCandidatePluginIds,
+        ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+      });
+      if (bundledArtifactProviders && bundledArtifactProviders.length > 0) {
+        return bundledArtifactProviders;
+      }
+    }
     const activation = deps.resolveBundledResolutionConfig({
       config: params.config,
       workspaceDir,
@@ -140,6 +163,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         ? params.manifestRecords
         : (activation.manifestRecords ?? params.manifestRecords);
     const discoveredPluginIds =
+      setupCandidatePluginIds ??
       deps.resolveCandidatePluginIds({
         config: candidateConfig,
         workspaceDir,
@@ -147,7 +171,8 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         onlyPluginIds: params.onlyPluginIds,
         origin: params.origin,
         ...(candidateManifestRecords ? { manifestRecords: candidateManifestRecords } : {}),
-      }) ?? [];
+      }) ??
+      [];
     const manifestRecords =
       activation.manifestRecords ??
       params.manifestRecords ??
@@ -180,18 +205,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
               enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
             }).enabled;
           });
-    if (params.mode === "setup") {
-      const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
-        config: params.config,
-        workspaceDir,
-        env,
-        onlyPluginIds: pluginIds,
-        ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
-      });
-      if (bundledArtifactProviders && bundledArtifactProviders.length > 0) {
-        return bundledArtifactProviders;
-      }
-    }
     const loaded = loadRegistry(
       buildPluginRuntimeLoadOptions(
         {

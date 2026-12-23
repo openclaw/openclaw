@@ -316,6 +316,21 @@ describe("runtime web tools resolution", () => {
     expect(fallbackFetch).toHaveBeenCalledWith(expect.objectContaining({ mode: "inspection" }));
   });
 
+  it("uses readable bundled web-provider contracts during inspection", async () => {
+    explicitFetch.mockReturnValueOnce(buildTestWebFetchProviders());
+
+    const result = await runRuntimeWebTools({
+      config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
+      env: {
+        FIRECRAWL_API_KEY: "firecrawl-key", // pragma: allowlist secret
+      },
+      inspectPluginContracts: true,
+    });
+
+    expect(result.metadata.fetch.selectedProvider).toBe("firecrawl");
+    expect(fallbackFetch).not.toHaveBeenCalled();
+  });
+
   it("does not auto-select a keyless provider when no credentials are configured", async () => {
     const { metadata } = await runRuntimeWebTools({
       config: asConfig({ ...webTool("search", { enabled: true }) }),

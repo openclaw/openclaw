@@ -1082,15 +1082,15 @@ describe("web-provider-runtime-shared", () => {
   it("serves ordinary setup reads from bundled public artifacts", () => {
     const resolveBundledPublicArtifactProviders = vi.fn(() => ["artifact"]);
     const mapRegistryProviders = vi.fn(() => []);
-    const providers = resolvePluginWebProviders(
-      { config: {}, mode: "setup" },
-      resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders }),
-    );
+    const deps = resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders });
+    const resolveActivation = vi.spyOn(deps, "resolveBundledResolutionConfig");
+    const providers = resolvePluginWebProviders({ config: {}, mode: "setup" }, deps);
 
     expect(providers).toEqual(["artifact"]);
     expect(resolveBundledPublicArtifactProviders).toHaveBeenCalledWith(
       expect.objectContaining({ onlyPluginIds: ["brave"] }),
     );
+    expect(resolveActivation).not.toHaveBeenCalled();
     expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
   });
 
