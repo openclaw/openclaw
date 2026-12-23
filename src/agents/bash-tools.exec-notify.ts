@@ -448,15 +448,13 @@ function retryWhenWakeQueueHasRoom(queueKey: string, retry: ParkedResume): () =>
 
 // Chats with a saved result that nothing delivers before the next start.
 const keptForNextStart = new Set<string>();
-const currentStartKey = ({ sessionKey, agentId }: { sessionKey: string; agentId: string }) =>
+type WaitingChat = { sessionKey: string; agentId: string };
+const currentStartKey = ({ sessionKey, agentId }: WaitingChat) =>
   `${getAgentEventLifecycleGeneration()}:${resolveSystemEventQueueKey(sessionKey, agentId)}`;
-export const hasResultKeptForNextStart = (chat: Parameters<typeof currentStartKey>[0]) =>
+export const hasResultKeptForNextStart = (chat: WaitingChat) =>
   keptForNextStart.has(currentStartKey(chat));
 
-export function keepForNextStart(
-  owed: { id: string; to: Parameters<typeof currentStartKey>[0] },
-  cause: unknown,
-) {
+export function keepForNextStart(owed: { id: string; to: WaitingChat }, cause: unknown) {
   keptForNextStart.add(currentStartKey(owed.to));
   logWarn(
     `exec: completion ${owed.id} is saved and arrives at the next start (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,

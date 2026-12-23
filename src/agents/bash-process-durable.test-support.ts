@@ -1012,18 +1012,30 @@ for (const attempt of ["succeeds", "fails", "is not made"] as const) {
           t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
           await waitUntil(async () => {
             hours += 1;
-            return (await store.list()).length === 0;
+            await flushLogger();
+            return (await fs.readFile(file, "utf8").catch(() => "")).includes(
+              "stayed full too long",
+            );
           });
+          await reads?.release();
+          await delay(3_000);
+          assert.equal((await store.list())[0]?.notificationSettled, false);
+          await fs.access(logPath);
+          assert.deepEqual(await readRetiredOutputs(), []);
+          await stop();
+          t.mock.restoreAll();
+          await initializeDurableProcesses();
         }
         await waitUntil(async () => (await store.list()).length === 0);
         t.mock.restoreAll();
         assert.deepEqual(await store.list(), []);
         await assert.rejects(fs.access(logPath), { code: "ENOENT" });
-        await flushLogger();
-        const log = await fs.readFile(file, "utf8").catch(() => "");
-        assert.equal(log.includes("was not delivered"), attempt === "fails");
-        await reads?.release();
-        assert.equal((await readRetiredOutputs()).length, attempt === "succeeds" ? 1 : 0);
+        const outputs = await readRetiredOutputs();
+        assert.equal(outputs.length, 1, "the finished result must reach its chat once");
+        await stop();
+        await initializeDurableProcesses();
+        await delay(1_000);
+        assert.deepEqual(await readRetiredOutputs(), outputs);
       } finally {
         t.mock.restoreAll();
         setLoggerOverride(null);
@@ -1091,6 +1103,8 @@ for (const full of ["reads", "writer"] as const) {
         hours = 3.1;
         await waitUntil(gaveUp);
         assert.equal(await gaveUp(), true, "every step must share one limit");
+        // The queues refuse for longer than the limit, which must not report the result again.
+        await delay(3_000);
         await reads.release();
         writer?.release();
         await started;
@@ -1101,9 +1115,13 @@ for (const full of ["reads", "writer"] as const) {
         assert.ok(kept, "the next start needs the record");
         assert.equal(kept.notificationSettled, false);
         await fs.access(logPath);
+        // This is what tells a waiting chat, and the log line shows it happened once.
         assert.ok(
           hasResultKeptForNextStart({ agentId: kept.agentId, sessionKey: kept.sessionKey }),
         );
+        await flushLogger();
+        const reports = (await fs.readFile(file, "utf8")).split("arrives at the next start");
+        assert.equal(reports.length - 1, 1, "the kept result must be reported once");
         assert.deepEqual(await readRetiredOutputs(), []);
         await stop();
         await initializeDurableProcesses();
