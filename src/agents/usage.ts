@@ -82,6 +82,32 @@ export function makeZeroUsageSnapshot(): AssistantUsageSnapshot {
   return createZeroUsage();
 }
 
+export function makeAssistantUsageSnapshot(pending: NormalizedUsage): AssistantUsageSnapshot {
+  const input = pending.input ?? 0;
+  const output = pending.output ?? 0;
+  const cacheRead = pending.cacheRead ?? 0;
+  const cacheWrite = pending.cacheWrite ?? 0;
+  const usage = {
+    ...makeZeroUsageSnapshot(),
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    ...(pending.cacheTelemetry ? { cacheTelemetry: { ...pending.cacheTelemetry } } : {}),
+    ...(pending.cacheUnmeasuredInput !== undefined
+      ? { cacheUnmeasuredInput: pending.cacheUnmeasuredInput }
+      : {}),
+    ...(pending.cacheWrite1h !== undefined ? { cacheWrite1h: pending.cacheWrite1h } : {}),
+    ...(pending.cacheWrite5m !== undefined ? { cacheWrite5m: pending.cacheWrite5m } : {}),
+    ...(pending.contextUsage ? { contextUsage: { ...pending.contextUsage } } : {}),
+    ...(pending.usageReport ? { usageReport: { ...pending.usageReport } } : {}),
+    totalTokens: pending.total ?? input + output + cacheRead + cacheWrite,
+    ...(pending.reasoningTokens !== undefined ? { reasoningTokens: pending.reasoningTokens } : {}),
+  };
+  Object.assign(usage.cost, pending.cost);
+  return usage;
+}
+
 export function hasNonzeroUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   if (!usage || usage.usageReport?.state === "unavailable") {
     return false;

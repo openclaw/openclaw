@@ -12,14 +12,22 @@ import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
+import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
+import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
-import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
+import {
+  assertSessionControllerOperation,
+  isCurrentSessionControllerOperation,
+} from "../../sessions/session-controller.identity.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
 import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
@@ -478,21 +486,41 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     preserveFreshTotalTokensOnStaleUsage: preflightCompactionApplied,
     agentHarnessId: runResult.meta?.agentMeta?.agentHarnessId,
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
-  if (completion) {
-    const { admittedGoalBudget } = context;
-    if (
-      admittedGoalBudget &&
-      hasRunEntryGoalUsage(execution) &&
-      !preserveUserFacingSessionState &&
-      !followupRun.run.scheduledAutomation
+  const { admittedGoalBudget } = context;
+  if (
+    admittedGoalBudget &&
+    hasRunEntryGoalUsage(execution) &&
+    !preserveUserFacingSessionState &&
+    !followupRun.run.scheduledAutomation
+  ) {
+    const charge = {
+      kind: "goal-usage" as const,
+      admitted: admittedGoalBudget,
+      tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
+      updatedAt: Date.now(),
+    };
+    if (completion) {
+      completion.patch(charge);
+    } else if (
+      sessionKey &&
+      context.storePath &&
+      operation &&
+      getBackgroundSessionOperation(operation)
     ) {
-      completion.patch({
-        kind: "goal-usage",
-        admitted: admittedGoalBudget,
-        tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
-        updatedAt: Date.now(),
-      });
+      await patchSessionEntryCore(
+        { agentId: followupRun.run.agentId, storePath: context.storePath, sessionKey },
+        (entry) =>
+          matchesSessionGeneration({ ...expectedSession, exact: "transcript" }, entry)
+            ? reduceSessionBookkeeping(entry, charge)
+            : null,
+        {
+          ...sessionEntryCommitGuardOptions(() => assertSessionControllerOperation(operation)),
+          preserveActivity: true,
+        },
+      );
     }
+  }
+  if (completion) {
     if (
       !usageParams.preserveRuntimeModel &&
       !preserveUserFacingSessionState &&

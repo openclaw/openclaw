@@ -42,28 +42,17 @@ import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
-  if (
+  const deliveredInBackground =
     context.execution.status === "ok" &&
     context.execution.result.sourceReplyDeliveryState === "delivered" &&
-    getBackgroundSessionOperation(context.replyOperation)
-  ) {
-    await accountAgentTurn(context);
-    const state = resolveReplyOperationRunState(context.opts);
-    if (state?.replyCompletion) {
-      state.replyCompletion = resolveReplyCompletion(
-        state.replyCompletion.expectation,
-        "delivered",
-      );
-    }
-    return context.returnWithQueuedFollowupDrain(undefined);
-  }
+    getBackgroundSessionOperation(context.replyOperation);
   markReplyRunStep(context.replyOperation, "terminal-accounting-admission");
   const { result, accounting: completedAccounting } = await withAgentTurnCompletion(
     {
       agentId: context.followupRun.run.agentId,
       storePath: context.storePath,
       sessionKey: context.sessionKey,
-      entry: context.activeSessionEntry,
+      entry: deliveredInBackground ? undefined : context.activeSessionEntry,
       writer: context.execution.sessionWriter,
       operation: context.replyOperation,
       activitySummaryCompletion: context.activitySummaryCompletion,
@@ -78,6 +67,16 @@ export async function finalizeReplyAgentRun(
       const current = { ...context, completion };
       markReplyRunStep(context.replyOperation, "terminal-accounting");
       const accounting = await accountAgentTurn(current);
+      if (deliveredInBackground) {
+        const state = resolveReplyOperationRunState(context.opts);
+        if (state?.replyCompletion) {
+          state.replyCompletion = resolveReplyCompletion(
+            state.replyCompletion.expectation,
+            "delivered",
+          );
+        }
+        return { result: undefined, accounting };
+      }
       markReplyRunStep(context.replyOperation, "terminal-payloads");
       const prepared = await prepareReplyAgentPayloads({ context: current, accounting });
       if (prepared.kind === "return") {

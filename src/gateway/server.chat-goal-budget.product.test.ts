@@ -24,7 +24,7 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 it(
-  "stops built-in Goal continuations after settled usage crosses the cap at fixed context",
+  "continues a moved Goal until settled usage crosses the cap at fixed context",
   {
     timeout: 120_000,
   },
@@ -32,6 +32,8 @@ it(
     await using cleanup = new AsyncDisposableStack();
     const state = await createProductState("goal-settled-budget");
     cleanup.defer(() => state.cleanup());
+    const started = createDeferredCore();
+    const release = createDeferredCore();
     const receivedThird = createDeferredCore();
     const errors: unknown[] = [];
     const samples: Array<number | undefined> = [];
@@ -42,7 +44,7 @@ it(
     let needsRead = true;
     const storePath = state.path("agent", "openclaw-agent.sqlite");
     const scope = { storePath, sessionKey: "" };
-    const provider = productProvider(errors, (text, response) => {
+    const provider = productProvider(errors, async (text, response) => {
       if (text.includes("conversationLabelSource")) {
         writeOpenAiResponsesText(response, {
           text: "Poem index",
@@ -61,6 +63,10 @@ it(
         needsRead = false;
         writeToolCall(response, "read", { path: poemFile }, 0, 0);
         return;
+      }
+      if (samples.length === 1) {
+        started.resolve();
+        await release.promise;
       }
       needsRead = true;
       writeOpenAiResponsesText(response, {
@@ -96,11 +102,22 @@ it(
     });
     scope.sessionKey = key;
     await createSessionGoal({ ...scope, objective, tokenBudget: 100_000 });
-    await gateway.client.request("chat.send", {
+    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
       sessionKey: key,
       message: objective,
       idempotencyKey: randomUUID(),
     });
+    await withinTest(started.promise, signal);
+    try {
+      const moved = await gateway.client.request("chat.background", {
+        sessionKey: key,
+        sessionId: loadSessionEntry(scope)?.sessionId,
+        runId,
+      });
+      expect(moved).toMatchObject({ moved: true });
+    } finally {
+      release.resolve();
+    }
     await withinTest(receivedThird.promise, signal);
     const activeWork = await waitForGatewayActiveWork(30_000);
     expect(

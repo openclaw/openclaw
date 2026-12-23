@@ -48,3 +48,17 @@ it("reports unavailable usage for an interrupted partial saved after a reply", (
     usageUnavailable: true,
   });
 });
+
+it("counts a moved answer without naming its transcript marker as the model", () => {
+  const answer = {
+    provider: "openclaw",
+    model: "automation-result",
+    usage: { input: 221, output: 29, totalTokens: 250 },
+  };
+  expect(extractGroupMeta(group(answer), 1000)).toMatchObject({
+    input: 221,
+    output: 29,
+    model: null,
+    contextPercent: null,
+  });
+});

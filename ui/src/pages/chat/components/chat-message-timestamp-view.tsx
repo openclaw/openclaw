@@ -176,13 +176,12 @@ export function extractGroupMeta(
       continue;
     }
     const usageRecord = asNullableRecord(m.usage);
-    // A transcript notice made no model call: it names no model and adds no usage. An interrupted
-    // partial is saved the same way and still reports that its usage is unavailable.
-    if (isTranscriptArtifactProvider(m.provider)) {
+    const artifact = isTranscriptArtifactProvider(m.provider);
+    if (artifact && !usageRecord?.totalTokens) {
       usageUnavailable ||= asNullableRecord(usageRecord?.usageReport)?.state === "unavailable";
       continue;
     }
-    if (typeof m.model === "string") {
+    if (!artifact && typeof m.model === "string") {
       model = m.model;
     }
     // SAFETY: Gateway display projection validates numeric usage, including the generation rate.

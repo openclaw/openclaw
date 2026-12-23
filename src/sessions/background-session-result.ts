@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { makeZeroUsageSnapshot } from "../agents/usage.js";
+import {
+  makeAssistantUsageSnapshot,
+  makeZeroUsageSnapshot,
+  type NormalizedUsage,
+} from "../agents/usage.js";
 import { resolveSessionWorkStartError } from "../config/sessions/lifecycle.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -39,6 +43,7 @@ export async function commitBackgroundResultToSession(params: {
   sessionKey: string;
   expectedSession?: Parameters<typeof isSameSessionOccurrence>[0] & { replyToId?: string };
   text: string;
+  usage?: NormalizedUsage;
   prepareDisplayContent?: () => Promise<readonly Record<string, unknown>[] | undefined>;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
   idempotencyKey: string;
@@ -129,7 +134,9 @@ export async function commitBackgroundResultToSession(params: {
             api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
             provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
             model: AUTOMATION_RESULT_MODEL,
-            usage: makeZeroUsageSnapshot(),
+            usage: params.usage
+              ? makeAssistantUsageSnapshot(params.usage)
+              : makeZeroUsageSnapshot(),
             stopReason: "stop",
             timestamp: Date.now(),
             idempotencyKey,

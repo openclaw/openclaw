@@ -26,6 +26,7 @@ import {
   deriveSessionTotalTokens,
   hasNonzeroUsage,
   hasObservedModelUsage,
+  makeAssistantUsageSnapshot,
   makeZeroUsageSnapshot,
   normalizeUsage,
   type NormalizedUsage,
@@ -53,29 +54,7 @@ function preserveAssistantUsage(
     return;
   }
 
-  const input = pending.input ?? 0;
-  const output = pending.output ?? 0;
-  const cacheRead = pending.cacheRead ?? 0;
-  const cacheWrite = pending.cacheWrite ?? 0;
-  const usage = {
-    ...makeZeroUsageSnapshot(),
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    ...(pending.cacheTelemetry ? { cacheTelemetry: { ...pending.cacheTelemetry } } : {}),
-    ...(pending.cacheUnmeasuredInput !== undefined
-      ? { cacheUnmeasuredInput: pending.cacheUnmeasuredInput }
-      : {}),
-    ...(pending.cacheWrite1h !== undefined ? { cacheWrite1h: pending.cacheWrite1h } : {}),
-    ...(pending.cacheWrite5m !== undefined ? { cacheWrite5m: pending.cacheWrite5m } : {}),
-    ...(pending.contextUsage ? { contextUsage: { ...pending.contextUsage } } : {}),
-    ...(pending.usageReport ? { usageReport: { ...pending.usageReport } } : {}),
-    totalTokens: pending.total ?? input + output + cacheRead + cacheWrite,
-    ...(pending.reasoningTokens !== undefined ? { reasoningTokens: pending.reasoningTokens } : {}),
-  };
-  message.usage = usage;
-  Object.assign(usage.cost, pending.cost);
+  message.usage = makeAssistantUsageSnapshot(pending);
 }
 
 export function createEmbeddedModelState(

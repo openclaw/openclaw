@@ -724,6 +724,7 @@ async function runEmbeddedAgentForSession(
                   replyToId: background.replyToId,
                 },
                 payloads,
+                usage: result.meta.agentMeta?.usage,
                 idempotencyKey: `chat:background:${background.runId}`,
                 signal: callerAbortSignal,
                 assertCurrent: laneController.assertCurrent,
