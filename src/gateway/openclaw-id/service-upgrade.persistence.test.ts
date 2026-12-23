@@ -50,6 +50,7 @@ import { readOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 const stopTunnel = vi.fn(async () => {});
 vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
+  tunnelTransportProblem: async () => undefined,
   startTunnelRuntime: async ({
     settings,
   }: Parameters<typeof import("./tunnel-runtime.js").startTunnelRuntime>[0]) => ({
@@ -65,7 +66,6 @@ afterEach(() => vi.restoreAllMocks());
 const account = { sub: "owner", exp: Date.now() / 1000 + 600, name: null, email: null };
 const config = {
   enabled: true,
-  protocol: "v2",
   loaderDomain: "claws.example.test",
   issuerUrl: "https://issuer.example.test",
   discoveryUrl: "https://discovery.example.test",
@@ -200,7 +200,7 @@ async function start(
     .mockResolvedValue({ status: "stopped" });
   const stopJobs = vi.fn(async () => ({ stopRequested: 0 }));
   const reconcileNodes = vi.fn(async () => {});
-  const restart = (protocol: "v1" | "v2" = "v2", offline = false, enabled = () => true) => {
+  const restart = (protocol?: "v1" | "v2", offline = false, enabled = () => true) => {
     const service = createOpenClawIdService({
       getConfig: () => ({
         ...config,

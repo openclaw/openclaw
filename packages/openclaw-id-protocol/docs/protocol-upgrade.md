@@ -109,8 +109,8 @@ any trigger changes so the hostname move and v2 insert stay atomic).
 
 - Active protocol: stored by the OpenClaw ID state (`v1` linked, `v2` set up, or none).
 - `gateway.openclawId.protocol` becomes the **offered** protocol for new setups and upgrades.
-  Default remains `v1` until the production cutover decision.
-- A v1-linked Gateway with `protocol: "v2"` keeps serving v1 and offers the upgrade. It no
+  Default: `v2`. An explicit `v1` keeps new setups on v1 and hides the upgrade.
+- A v1-linked Gateway that offers v2 keeps serving v1 and offers the upgrade. It no
   longer refuses to start or silently goes dark.
 - Once v2 is active, the Gateway never runs v1 again, whatever the configuration says. There is
   no v1 fallback.

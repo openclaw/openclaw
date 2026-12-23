@@ -369,6 +369,11 @@ export function showRemoteSetupDialog(options: Options) {
           setStep("failed");
           return;
         }
+        if (next.setupProblem) {
+          setMessage(next.setupProblem);
+          setStep("failed");
+          return;
+        }
         if (state && state !== "available") {
           resetAttempt(true);
           setStep("progress");

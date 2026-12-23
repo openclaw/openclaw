@@ -22,6 +22,7 @@ import {
   TUNNEL_EXIT_UNAVAILABLE,
   type TunnelReadyMessage,
 } from "../tunnel-ipc.js";
+import { tunnelTransportProblem } from "../tunnel-runtime.js";
 import { createTunnelSupervisor, type TunnelSupervisor } from "../tunnel-supervisor.js";
 import { loadIrohBinding, type IrohBinding } from "./addon.js";
 import { FrameReader, writeFrame } from "./frames.js";
@@ -405,6 +406,15 @@ function forkChild() {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
 }
+
+it("checks whether the transport loads without starting a tunnel", async () => {
+  const problem = await tunnelTransportProblem();
+  if (binding) {
+    expect(problem).toBeUndefined();
+  } else {
+    expect(problem).toContain("pnpm build:iroh");
+  }
+}, 30_000);
 
 describe.skipIf(binding)("tunnel child without the iroh binding", () => {
   it("exits by itself as transport unavailable", async () => {

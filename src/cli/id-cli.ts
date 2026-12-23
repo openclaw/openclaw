@@ -47,6 +47,7 @@ const authority = (opts: IdCliOpts, params: Record<string, unknown>) =>
 type KeysStatus = {
   protocol?: { active: string | null; offered: string };
   upgrade?: { state: string; hostname: string; reason?: string } | null;
+  setupProblem?: string;
   status?: {
     state?: string;
     key?: string;
@@ -206,6 +207,9 @@ async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
     if (state === "available") {
       lines.push("Open the local Control UI to upgrade remote access at the same address.");
     }
+  }
+  if (status.setupProblem) {
+    lines.push(`Remote access can't be set up yet: ${sanitizeTerminalText(status.setupProblem)}`);
   }
   lines.push(...describePendingUnlinks(status.link?.pendingUnlinks ?? []));
   if (link?.binding) {

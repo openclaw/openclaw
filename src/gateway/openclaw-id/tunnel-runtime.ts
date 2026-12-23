@@ -1,7 +1,9 @@
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import type { Server as HttpServer } from "node:http";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import {
   isIrohEndpointKey,
@@ -18,6 +20,8 @@ import type { BrowserChannelOwner } from "./tunnel-channel-owner.js";
 import { stagedKeyPath } from "./tunnel-child/keyfile.js";
 import {
   parseTunnelToGatewayMessage,
+  TUNNEL_CHECK_ARG,
+  TUNNEL_EXIT_UNAVAILABLE,
   TUNNEL_STAGE_ARG,
   type TunnelStageMessage,
 } from "./tunnel-ipc.js";
@@ -110,6 +114,26 @@ export async function stageEndpointKey(stateDir: string): Promise<IrohEndpointKe
 
 export async function discardStagedEndpointKey(stateDir: string, keep: string): Promise<void> {
   await askStageChild({ type: "discard", keyPath: stagedKeyPath(tunnelKeyPath(stateDir)), keep });
+}
+
+/** Why the native transport can't load here, if it can't. Loads it in a child, never in the Gateway. */
+export async function tunnelTransportProblem(): Promise<string | undefined> {
+  const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
+  const child = fork(fileURLToPath(entry), [TUNNEL_CHECK_ARG], {
+    env: resolveRuntimeWorkerEnv(entry, process.env),
+    execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
+    stdio: ["ignore", "pipe", "ignore", "ipc"],
+    timeout: STAGE_TIMEOUT_MS,
+  });
+  try {
+    const [output, [code]] = await Promise.all([
+      child.stdout ? text(child.stdout) : "",
+      once(child, "exit"),
+    ]);
+    return code === TUNNEL_EXIT_UNAVAILABLE ? output.trim() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function startTunnelRuntime(params: {

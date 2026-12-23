@@ -153,15 +153,15 @@ OpenClaw ID lets you open this claw from your other devices without opening a po
 }
 ```
 
-No service URL has a production default yet. The Gateway reports `unconfigured` until a relay is set. The default v1 settings apply without a restart. [OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol) needs an explicit protocol choice and a Gateway restart.
+No service URL has a production default yet. The Gateway reports `unconfigured` until `issuerUrl`, `discoveryUrl`, `loaderDomain`, and a relay are set. New setups use [OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol).
 
 <a id="make-a-claw-reachable" />
 
 ### Turn on remote access
 
 1. Open the account menu (your avatar, bottom left).
-   - **v1:** choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
-   - **v2:** choose **Set up remote access**, then sign in.
+   - **v2:** choose **Set up remote access**, then sign in. If setup can't start yet, OpenClaw says why first.
+   - **v1** (`protocol: "v1"`): choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
 2. Choose a name. The address is `<name>-<account tag>.<loaderDomain>`.
 3. Save the recovery kit (`OCK1-…` on v1, `OCK2-…` on v2) and confirm that you saved it. The kit never leaves the browser.
 4. Finish setup. V1 approves this browser as an owner device; without a link code, you publish the claw later. On v2, add your first remote browser with the kit.

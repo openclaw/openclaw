@@ -131,7 +131,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId.enabled":
     "Turns on experimental OpenClaw ID remote access (default: false). Turning it on or off applies without a restart; changing protocols or editing other OpenClaw ID settings while it is enabled requires a Gateway restart. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
   "gateway.openclawId.protocol":
-    "Protocol offered for new setups and upgrades (default: v1). Offering v2 keeps a linked v1 claw on v1 until the local owner upgrades it. Changing this setting cannot downgrade an active v2 claw or enable remote access.",
+    "Protocol for new setups and upgrades (default: v2). A linked v1 claw stays on v1 until the local owner upgrades it. Set v1 to keep new setups on v1 and hide the upgrade. Changing this setting cannot downgrade an active v2 claw or enable remote access.",
   "gateway.openclawId.issuerUrl":
     "OpenClaw ID issuer used to sign in for identity only while linking a claw. It is never trusted for membership, device approval or which server a client dials.",
   "gateway.openclawId.clientId":

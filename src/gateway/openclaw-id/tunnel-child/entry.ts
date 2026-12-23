@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import {
+  TUNNEL_CHECK_ARG,
   TUNNEL_EXIT_KEY_MISMATCH,
   TUNNEL_EXIT_KEY_MISSING,
   TUNNEL_EXIT_KEY_REFUSED,
@@ -238,6 +239,9 @@ function main(): void {
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
     process.exitCode = TUNNEL_EXIT_UNAVAILABLE;
+    return;
+  }
+  if (process.argv.includes(TUNNEL_CHECK_ARG)) {
     return;
   }
   process.on("disconnect", () => void stop(0));

@@ -20,7 +20,12 @@ import { createMemberRolePresetActivation } from "./member-role-presets.js";
 import { createOpenClawIdService } from "./service.js";
 import { ed25519PublicKeyHex, loadKeyFile } from "./tunnel-child/keyfile.js";
 import { isOpenClawIdScheduledPrincipalCurrent } from "./tunnel-principal.js";
-import { tunnelKeyPath } from "./tunnel-runtime.js";
+import { tunnelKeyPath, tunnelTransportProblem } from "./tunnel-runtime.js";
+
+vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
+  tunnelTransportProblem: vi.fn(async () => undefined),
+}));
 
 const it = stateTest("id-production");
 const discoveryUrl = "https://discovery.example.test/";
@@ -98,7 +103,6 @@ it("keeps the original unversioned v1 response and does not initialize v2 keys",
 }) => {
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected network"));
   for (const settings of [
-    config,
     { ...config, protocol: "v1" as const },
     { ...v2, enabled: false },
   ]) {
@@ -135,6 +139,45 @@ it("reports failed v2 initialization to a concurrent status request", async ({ s
       owner.loadTokenBindings(),
       expectUnavailableStatus(owner, incomplete, unconfigured),
     ]);
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("sets up a new claw on v2 when no protocol is configured", async ({ state }) => {
+  const settings: GatewayOpenClawIdConfig = { ...config, enabled: false };
+  const owner = service(state.stateDir, settings);
+  const network = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response(null, { status: 401 }));
+  try {
+    await owner.loadTokenBindings();
+    settings.enabled = true;
+    await owner.reconcileRuntimePolicy();
+    const ready = await requestStatus(owner, settings);
+    expect(ready).toMatchObject({
+      protocol: { active: null, offered: "v2" },
+      link: { version: 2, linked: false },
+      remoteAccessSetup: "local",
+    });
+    expect(ready).not.toHaveProperty("setupProblem");
+    expect(await owner.localSetup()).not.toBeNull();
+    network.mockResolvedValue(new Response(null, { status: 404 }));
+    expect((await requestStatus(owner, settings)).setupProblem).toMatch(
+      /Discovery doesn't support OpenClaw ID v2/,
+    );
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("reports a missing native transport before setup", async ({ state }) => {
+  vi.mocked(tunnelTransportProblem).mockResolvedValueOnce("Transport missing");
+  const network = vi.spyOn(globalThis, "fetch");
+  const owner = service(state.stateDir, config);
+  try {
+    expect((await requestStatus(owner, config)).setupProblem).toBe("Transport missing");
+    expect(network).not.toHaveBeenCalled();
   } finally {
     await owner.stop();
   }
