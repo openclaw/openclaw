@@ -238,6 +238,29 @@ it("qualifies the community fallback when the official app search filled its win
   expect(reply?.text).toContain("Review a community package");
 });
 
+it("offers a semantic official skill before any community package when the official listing search misses", async () => {
+  registry.plugins.mockImplementation(async ({ intent }) => ({
+    items: intent === "official" ? [] : [{ ...remotePlugin, isOfficial: false }],
+  }));
+  registry.skills.mockResolvedValue([
+    skill("Calendar", "community"),
+    skill("Agenda", "verified", true),
+  ]);
+  const { recommendations, reply } = await search(
+    { query: "plan my week" },
+    undefined,
+    "/workspace",
+  );
+  expect(recommendations).toMatchObject([
+    { kind: "skill", id: "@verified/agenda", official: true },
+  ]);
+  expect(reply?.text).not.toContain("community");
+  expect(registry.skills).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ query: "plan my week", skipAuth: true }),
+  );
+  expect(registry.plugins).toHaveBeenCalledTimes(1);
+});
+
 it("offers official matches only, and community ones when nothing official matches", async () => {
   const community = { ...remotePlugin, packageName: "whatsapp-themes", isOfficial: false };
   registry.plugins.mockImplementation(async ({ intent }: { intent: string }) => ({
@@ -558,6 +581,28 @@ it.each([
   expect(registry.plugins).not.toHaveBeenCalled();
   expect(registry.skills).not.toHaveBeenCalled();
 });
+it("delivers anonymous miss guidance alongside the introduction and attachment caption exactly once", async () => {
+  registry.detail.mockRejectedValue(
+    new ClawHubRequestError({ path: "/detail", status: 404, body: "Not found" }),
+  );
+  const media = "https://example.com/info.png";
+  const { recommendations, reply } = await search(
+    { plugin: "@maker/example" },
+    "I’ll check that package.",
+    "/workspace",
+    { caption: "Package info", media },
+  );
+  expect(recommendations).toEqual([]);
+  expect(reply?.text).toBe(
+    "I’ll check that package.\n\nPackage info\n\nNo public ClawHub plugin matched that exact name. Sign in to the Control UI and look up the exact package on the Plugins page with an authorized ClawHub account.",
+  );
+  expect(reply?.mediaUrls).toEqual([media]);
+  expect(registry.detail).toHaveBeenCalledExactlyOnceWith({
+    packageName: "@maker/example",
+    skipAuth: true,
+  });
+});
+
 it("keeps a headless exact miss anonymous without pointing to a disabled UI", async () => {
   registry.detail.mockRejectedValue(
     new ClawHubRequestError({ path: "/detail", status: 404, body: "Not found" }),

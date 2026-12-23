@@ -344,14 +344,6 @@ async function handleInternalSourceReplySendAction(
         ? "cards"
         : "links",
     );
-    if (
-      !recommendations.notice &&
-      recommendations.cards.length === 0 &&
-      !normalizeOptionalString(params.message) &&
-      !normalizeOptionalString(params.caption)
-    ) {
-      params.message = recommendations.text;
-    }
   }
   const mediaSources = collectActionMediaSourceHints(params, [], { structuredAttachments: "all" });
   await waitForLocalMessageMedia({
@@ -390,7 +382,7 @@ async function handleInternalSourceReplySendAction(
     actionParams: params,
     input,
     agentId,
-    appendedReplyText: recommendations?.notice,
+    appendedReplyText: recommendations?.notice ?? recommendations?.text,
     resolvedChannelData: recommendations?.cards.length
       ? {
           ...asOptionalRecord(params.channelData),

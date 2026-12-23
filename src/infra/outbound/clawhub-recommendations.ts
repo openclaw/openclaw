@@ -31,6 +31,7 @@ import {
   type ClawHubPluginCatalogEntry,
 } from "../clawhub-plugin-catalog.js";
 import {
+  type ClawHubSkillSearchResult,
   fetchClawHubSkillCatalog,
   fetchClawHubSkillListing,
   fetchClawHubSkillDetail,
@@ -264,29 +265,33 @@ export async function resolveClawHubRecommendations(
         local,
       );
     };
+    const skillOptions = { ...access, query, limit: SKILL_SEARCH_LIMIT };
+    let semanticMatches: ClawHubSkillSearchResult[] | undefined;
     const skills = async (official: boolean) => {
-      const options = { ...access, query, limit: SKILL_SEARCH_LIMIT };
-      const remoteSkills = await (
-        official
-          ? fetchClawHubSkillCatalog({ ...options, officialOnly: true }).then(
-              (catalog) => catalog.items,
-            )
-          : searchClawHubSkills(options)
-      ).catch(() => undefined);
-      return (
-        remoteSkills &&
-        (await skillCards(
-          remoteSkills
-            .filter(
-              (entry) =>
-                (entry.official === true) === official &&
-                !entry.installOnly &&
-                CLAWHUB_SKILL_REFERENCE.test(entry.installRef),
-            )
-            .slice(0, CLAWHUB_RECOMMENDATION_LIMIT),
-          params,
-        ))
-      );
+      const eligible = (entries: ClawHubSkillSearchResult[]) =>
+        entries
+          .filter(
+            (entry) =>
+              (entry.official === true) === official &&
+              !entry.installOnly &&
+              CLAWHUB_SKILL_REFERENCE.test(entry.installRef),
+          )
+          .slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
+      if (official) {
+        const catalog = await fetchClawHubSkillCatalog({
+          ...skillOptions,
+          officialOnly: true,
+        }).catch(() => undefined);
+        if (!catalog) {
+          return undefined;
+        }
+        const matches = eligible(catalog.items);
+        if (matches.length) {
+          return skillCards(matches, params);
+        }
+      }
+      semanticMatches ??= await searchClawHubSkills(skillOptions).catch(() => undefined);
+      return semanticMatches && skillCards(eligible(semanticMatches), params);
     };
     const wanted = app ? "plugin" : (request.kind ?? "plugin or skill");
     for (const official of [true, false]) {
