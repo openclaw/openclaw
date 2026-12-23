@@ -8,6 +8,7 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { buildMcpHttpFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
@@ -256,6 +257,35 @@ describe("MCP HTTP fetch helpers", () => {
       );
     },
   );
+
+  it("sends the active traceparent only on POSTs to the MCP resource origin", async () => {
+    const trace = {
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      spanId: "00f067aa0ba902b7",
+      traceFlags: "01",
+    };
+    const fetch = buildMcpHttpFetch({ resourceUrl: "https://mcp.example.com/mcp" });
+    const callerTraceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+    await fetch("https://mcp.example.com/mcp", { method: "POST" });
+    await runWithDiagnosticTraceContext(trace, async () => {
+      await fetch("https://mcp.example.com/mcp", { method: "POST" });
+      await fetch("https://mcp.example.com/mcp", {
+        method: "POST",
+        headers: { traceparent: callerTraceparent },
+      });
+      await fetch("https://mcp.example.com/mcp", { method: "GET" });
+      await fetch("https://auth.example.com/token", { method: "POST" });
+    });
+
+    expect(fetchCalls.map((init) => new Headers(init?.headers).get("traceparent"))).toEqual([
+      null,
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+      callerTraceparent,
+      null,
+      null,
+    ]);
+  });
 
   it("composes caller cancellation with the configured timeout", async () => {
     const controller = new AbortController();

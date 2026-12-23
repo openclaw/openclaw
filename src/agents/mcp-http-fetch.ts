@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
@@ -63,6 +65,29 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   };
 }
 
+function withActiveTraceparent(
+  request: ReturnType<typeof resolveFetchRequest>,
+  scopedOrigin: string | undefined,
+): RequestInit | undefined {
+  const init = request.init;
+  if (
+    init?.method?.toUpperCase() !== "POST" ||
+    !scopedOrigin ||
+    new URL(request.url).origin !== scopedOrigin
+  ) {
+    return init;
+  }
+  const headers = new Headers(init.headers);
+  const traceparent = headers.has("traceparent")
+    ? undefined
+    : formatPropagatedDiagnosticTraceparent(getActiveDiagnosticTraceContext());
+  if (!traceparent) {
+    return init;
+  }
+  headers.set("traceparent", traceparent);
+  return { ...init, headers };
+}
+
 function buildMcpHttpFetchWithRedirectPolicy(
   params: McpHttpFetchParams,
   redirectPolicy: "replay" | "reject",
@@ -102,7 +127,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
     const guardedFetchOptions = {
       outboundHttpFamily: "mcp" as const,
       url: request.url,
-      init: request.init,
+      init: withActiveTraceparent(request, scopedOrigin),
       fetchImpl: fetchWithUndiciGuard,
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"

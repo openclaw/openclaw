@@ -31,6 +31,8 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
+Tool calls to HTTP and SSE MCP servers carry the same header, sent only to the configured server URL's origin. If the server's `headers` config already sets `traceparent`, that value is kept.
+
 ## Control UI browser telemetry
 
 With [`diagnostics.otel.controlUi`](/gateway/opentelemetry/configuration#trace-the-control-ui) on, the browser sends spans, JS errors, web vitals and session events. It never sends console output, input values, message or tool content, or element text.
