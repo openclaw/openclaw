@@ -386,7 +386,7 @@ describe("provider-owned memory flush", () => {
     expect(requireEmbeddedAgentCall(3).memoryFlushTools?.flushId).not.toBe(firstId);
   });
 
-  it("gives a checkpoint after an after-reply flush its own stable tools flush ID", async () => {
+  it("keys checkpoints after an after-reply flush by source turn", async () => {
     const { entry, overrides } = await createToolsFlushFixture();
     runEmbeddedAgentMock.mockImplementation(persist);
     const afterReply = await runDefaultMemoryFlush(entry, overrides);
@@ -401,7 +401,10 @@ describe("provider-owned memory flush", () => {
       "failed",
     );
     runEmbeddedAgentMock.mockImplementation(persist);
-    expect((await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint)).outcome).toBe(
+    const retried = await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint);
+    expect(retried.outcome).toBe("completed");
+    const laterCheckpoint = { ...checkpoint, opts: { runId: "later-turn" } };
+    expect((await runDefaultMemoryFlush(retried.sessionEntry!, laterCheckpoint)).outcome).toBe(
       "completed",
     );
 
@@ -410,6 +413,8 @@ describe("provider-owned memory flush", () => {
     expect(checkpointId).toMatch(/^[a-f0-9-]{36}$/);
     expect(checkpointId).not.toBe(afterReplyId);
     expect(requireEmbeddedAgentCall(2).memoryFlushTools?.flushId).toBe(checkpointId);
+    const laterId = requireEmbeddedAgentCall(3).memoryFlushTools?.flushId;
+    expect([afterReplyId, checkpointId]).not.toContain(laterId);
   });
 
   it.each([

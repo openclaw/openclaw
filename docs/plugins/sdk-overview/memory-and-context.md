@@ -94,12 +94,18 @@ A tools-arm flush runs in a detached internal session with the source turn's
 skipped with a debug log. The turn has `senderIsOwner: false`, so authorize through the
 supplied audience and its current-authority check.
 
-`OpenClawPluginToolContext` then includes `memoryFlush: { flushId: string }`. Retries
-within one compaction cycle share an ID; a later cycle, or a session reset, gets a new
-one. A checkpoint before compaction gets its own ID per source turn, distinct from an
-earlier after-reply flush in the same cycle; retries of that checkpoint share it.
-Combine the ID with your mutation's identity to deduplicate retries. It grants no
-authority.
+`OpenClawPluginToolContext` then includes `memoryFlush: { flushId: string }`. The ID's
+scope depends on when the flush runs:
+
+| Flush                        | Scope of `flushId`                           |
+| ---------------------------- | -------------------------------------------- |
+| After a reply                | One compaction cycle of the session          |
+| Checkpoint before compaction | One source turn within that compaction cycle |
+
+A retry in the same scope keeps its ID. A later cycle, a session reset, or a later
+turn's checkpoint gets a new ID, so treat it as a new write even when the cycle already
+had a flush. Combine the ID with your mutation's identity to deduplicate retries. It
+grants no authority.
 
 ### Completion evidence
 

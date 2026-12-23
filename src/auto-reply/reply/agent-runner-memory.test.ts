@@ -383,31 +383,63 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  const confirmedFlush = { kind: "succeeded", compactionCount: 1, confirmed: true } as const;
+  const ambiguousFlush = { kind: "succeeded", compactionCount: 1 } as const;
   it.each([
-    { label: "the after-reply flush", recovery: false, outcome: "skipped" },
-    { label: "a checkpoint before compaction", recovery: true, outcome: "completed" },
+    { label: "after-reply flush", memoryFlush: confirmedFlush, cycle: 1, outcome: "skipped" },
+    { label: "checkpoint", memoryFlush: confirmedFlush, cycle: 1, outcome: "completed" },
+    { label: "checkpoint", memoryFlush: ambiguousFlush, cycle: 1, outcome: "skipped" },
+    { label: "checkpoint", memoryFlush: ambiguousFlush, cycle: 2, outcome: "completed" },
   ] as const)(
-    "after an earlier flush in this compaction cycle, $label returns $outcome",
-    async ({ recovery, outcome }) => {
+    "$label in cycle $cycle with $memoryFlush recorded returns $outcome",
+    async ({ label, memoryFlush, cycle, outcome }) => {
       const storePath = path.join(rootDir, "sessions.json");
-      const sessionEntry = createFlushSessionEntry({
-        memoryFlush: { kind: "succeeded", compactionCount: 1 },
-      });
+      const sessionEntry = createFlushSessionEntry({ memoryFlush, compactionCount: cycle });
       await writeTestSessionStore(storePath, "main", sessionEntry);
 
-      const result = await runDefaultMemoryFlush(sessionEntry, {
+      const result = await runDefaultMemoryFlush(loadMainSessionEntry(storePath), {
         storePath,
-        recoveryContextTokenBudget: recovery ? 8_192 : undefined,
+        recoveryContextTokenBudget: label === "checkpoint" ? 8_192 : undefined,
       });
 
       expect(result.outcome).toBe(outcome);
-      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(recovery ? 1 : 0);
-      expect(loadMainSessionEntry(storePath).memoryFlush).toEqual({
-        kind: "succeeded",
-        compactionCount: 1,
-      });
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(outcome === "completed" ? 1 : 0);
+      expect(loadMainSessionEntry(storePath).memoryFlush).toEqual(
+        outcome === "completed"
+          ? { kind: "succeeded", compactionCount: cycle, confirmed: true }
+          : memoryFlush,
+      );
     },
   );
+
+  it("stops checkpoints after exhausted failures until compaction advances the cycle", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry({ memoryFlush: confirmedFlush });
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const checkpoint = async () =>
+      (
+        await runDefaultMemoryFlush(loadMainSessionEntry(storePath), {
+          storePath,
+          recoveryContextTokenBudget: 8_192,
+        })
+      ).outcome;
+    runEmbeddedAgentMock.mockRejectedValue(new Error("memory writer unavailable"));
+
+    expect([await checkpoint(), await checkpoint(), await checkpoint()]).toEqual([
+      "failed",
+      "failed",
+      "exhausted",
+    ]);
+    expect(await checkpoint()).toBe("skipped");
+    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(TEST_MAX_FLUSH_FAILURES);
+
+    await writeTestSessionStore(storePath, "main", {
+      ...loadMainSessionEntry(storePath),
+      compactionCount: 2,
+    });
+    runEmbeddedAgentMock.mockResolvedValue({ payloads: [], meta: {} });
+    expect(await checkpoint()).toBe("completed");
+  });
 
   it.each([
     { label: "bounded tail", customTail: 512, newUser: false, tainted: true },
@@ -612,6 +644,7 @@ describe("runMemoryFlushIfNeeded", () => {
       expect(loadMainSessionEntry(storePath).memoryFlush).toEqual({
         kind: "succeeded",
         compactionCount: 1,
+        confirmed: true,
       });
     },
   );

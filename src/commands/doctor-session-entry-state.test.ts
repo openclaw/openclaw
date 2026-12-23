@@ -496,7 +496,7 @@ it("backs up original rows and migrates pending delivery state before canonical 
     fallbackNotice: { kind: "active", selectedModel: "current-a", activeModel: "current-b" },
     fallbackNoticeSelectedModel: "old-a",
     fallbackNoticeActiveModel: "old-b",
-    memoryFlush: { kind: "succeeded", compactionCount: 7 },
+    memoryFlush: { kind: "succeeded", compactionCount: 7, confirmed: true },
     memoryFlushCompactionCount: 1,
     memoryFlushFailureCount: 2,
   });
@@ -625,7 +625,7 @@ it("backs up original rows and migrates pending delivery state before canonical 
   expect(currentEntry?.pendingFinalDelivery).toEqual(canonicalPending);
   expect(currentEntry).toMatchObject({
     fallbackNotice: { kind: "active", selectedModel: "current-a", activeModel: "current-b" },
-    memoryFlush: { kind: "succeeded", compactionCount: 7 },
+    memoryFlush: { kind: "succeeded", compactionCount: 7, confirmed: true },
   });
   using backup = readBackup(legacy.databasePath);
   for (const legacyRun of originalRows) {

@@ -21,7 +21,7 @@ export async function recordMemoryFlushSuccess(
     try {
       const updatedEntry = await updateSessionEntry(
         { storePath, sessionKey },
-        async () => ({ memoryFlush: { kind: "succeeded", compactionCount } }),
+        async () => ({ memoryFlush: { kind: "succeeded", compactionCount, confirmed: true } }),
         { skipMaintenance: true, takeCacheOwnership: true },
       );
       sessionEntry = updatedEntry ?? sessionEntry;

@@ -57,6 +57,7 @@ import {
 import {
   estimatePromptTokensForMemoryFlush,
   hasAlreadyFlushedForCurrentCompaction,
+  isCheckpointBlockedForCurrentCompaction,
   resolveCompactionThreshold,
   resolveProjectedPromptTokens,
   shouldRunPreflightCompaction,
@@ -127,8 +128,9 @@ export async function runMemoryFlushIfNeeded(
 
   if (
     !entry ||
-    (params.recoveryContextTokenBudget === undefined &&
-      hasAlreadyFlushedForCurrentCompaction(entry))
+    (params.recoveryContextTokenBudget === undefined
+      ? hasAlreadyFlushedForCurrentCompaction(entry)
+      : isCheckpointBlockedForCurrentCompaction(entry))
   ) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
