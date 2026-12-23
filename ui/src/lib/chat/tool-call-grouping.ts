@@ -68,7 +68,10 @@ function simpleCommand(raw: unknown) {
   return typeof raw === "string" && !/[;&|<>$\n`]/u.test(raw) ? raw.trim() : undefined;
 }
 
-const QUOTED = /"[^"]*"|'[^']*'/gu;
+// Options before the task may take a quoted value. Anything the shell could
+// expand or split there leaves the requested task unknown.
+const PACKAGE_TASK =
+  /^(?:npm|pnpm|yarn|bun)(?:\s+(?:(?:--(?:filter|dir|prefix|cwd)(?:\s+|=)|-[FC]\s+)(?:"[^"]*"|'[^']*'|[^\s"'\\*?[\](){}#~])+|--silent|--recursive|-[rs]))*\s+(run\s+|exec\s+)?(\w[\w:-]*)(?=\s|$)/u;
 
 // A check can be retried. A compound command like "pnpm test && git push"
 // could fail on the push, so only summarize standalone checks this way.
@@ -83,38 +86,11 @@ export function projectCheck(call: { name?: string; args?: unknown }): ProjectCh
   if (/^(?:vitest|jest|pytest|(?:go|cargo)\s+test|python3?\s+-m\s+pytest)(?:\s|$)/u.test(command)) {
     return "tests";
   }
-  if (!/^(?:npm|pnpm|yarn|bun)\s/u.test(command)) {
-    return undefined;
-  }
-  if (/["'\\(){}]|(?:^|\s)[#~]/u.test(command.replace(QUOTED, ""))) {
-    return undefined;
-  }
-  const words = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/gu) ?? [];
-  const word = (at: number) => words[at]?.replace(QUOTED, (text) => text.slice(1, -1));
-  let index = 1;
-  for (let option = word(index); option?.startsWith("-"); option = word(index)) {
-    index++;
-    if (/^(?:--filter|--dir|--prefix|--cwd|-F|-C)$/u.test(option)) {
-      index++;
-    } else if (!/^(?:--(?:filter|dir|prefix|cwd)=.+|--silent|--recursive|-r|-s)$/u.test(option)) {
-      return undefined;
-    }
-  }
-  const sub = word(index);
-  const taskIndex = sub === "run" || sub === "exec" ? index + 1 : index;
-  const task = word(taskIndex);
-  // A glob can expand into extra arguments before the task, but a test file
-  // pattern after the runner cannot change which task was requested.
-  if (
-    !task ||
-    words.slice(0, taskIndex + 1).some((item) => /[*?[]/u.test(item.replace(QUOTED, "")))
-  ) {
-    return undefined;
-  }
+  const [, runner, task = ""] = PACKAGE_TASK.exec(command) ?? [];
   if (/^(?:vitest|jest|pytest)$/u.test(task)) {
     return "tests";
   }
-  if (sub === "exec") {
+  if (runner?.startsWith("exec")) {
     return undefined;
   }
   if (/^test(?::|$)/u.test(task)) {
@@ -128,13 +104,7 @@ export function projectCheck(call: { name?: string; args?: unknown }): ProjectCh
 
 function commandName(raw?: string) {
   const [program, action] = simpleCommand(raw)?.split(/\s+/u, 2) ?? [];
-  if (
-    program === "git" &&
-    action &&
-    /^(?:status|diff|log|show|branch|commit|push|fetch|pull|checkout|switch|add|merge|rebase)$/u.test(
-      action,
-    )
-  ) {
+  if (program === "git" && action && /^[a-z][a-z-]*$/u.test(action)) {
     return program + " " + action;
   }
   return program &&

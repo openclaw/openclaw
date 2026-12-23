@@ -237,7 +237,11 @@ describe("summarizeToolGroup", () => {
     expect(group(glob, retry)).toBe("Ran tests");
     const quoted = { ...failed, args: { command: 'pnpm -C "my [test] project" run test' } };
     expect(group(quoted, retry)).toBe("Ran tests");
-    for (const command of ["pnpm -C packages/* test", 'pnpm -C "my project test']) {
+    for (const command of [
+      "pnpm -C packages/* test",
+      "pnpm -C {ui,api} test",
+      'pnpm -C "my project test',
+    ]) {
       expect(group({ ...failed, args: { command } }, retry)).toBe("pnpm failed");
     }
     const deploy = { ...failed, args: { command: 'pnpm -C "my test project" run deploy' } };
