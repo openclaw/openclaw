@@ -696,6 +696,7 @@ describe("transcript skill references", () => {
     ["  /review-pr", "/review-pr", "Review PR"],
     ["/review-pr\nsecond line", "/review-pr", "Review PR\nsecond line"],
     ["/skill review-pr please", "/skill review-pr", "/skill Review PR please"],
+    ["/skill\nreview-pr please", "/skill\nreview-pr", "/skill\nReview PR please"],
     ["Use $review-pr: today", "$review-pr", "Use Review PR: today"],
   ])("renders the skill pill for %j", (input, title, text) => {
     expect(pills(input)).toEqual([["Review PR", title]]);

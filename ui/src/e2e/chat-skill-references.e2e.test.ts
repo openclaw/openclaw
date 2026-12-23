@@ -236,13 +236,18 @@ suite.define(() => {
         "/usr/local/bin",
         "/tmp/x",
         "/unknown arg",
-        "/new $review-pr",
         "$100 $HOME \\$review-pr `/review-pr`",
       ]) {
         await active().fill(negative);
         await expect.poll(() => composerChips.count()).toBe(0);
       }
-      await screenshot("slash-skill-negative.png", combobox);
+
+      // A native leading command renders its own pill while the dollar
+      // argument stays literal draft text.
+      await active().fill("/new $review-pr");
+      await expect.poll(() => composerChips.allTextContents()).toEqual(["/new"]);
+      await draft("/new $review-pr");
+      await screenshot("slash-native-pill.png", combobox);
     });
   });
 });

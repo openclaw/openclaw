@@ -67,7 +67,15 @@ export function readComposerSkillChips(
       )
     : undefined;
   return command && (editingAt === undefined || editingAt <= start || editingAt > end)
-    ? [{ start, end, name: command.name, label: getSkillDisplayName(command) }]
+    ? [
+        {
+          start,
+          end,
+          name: command.name,
+          label: getSkillDisplayName(command),
+          description: command.description,
+        },
+      ]
     : readComposerSkillReferences(value, editingAt);
 }
 
