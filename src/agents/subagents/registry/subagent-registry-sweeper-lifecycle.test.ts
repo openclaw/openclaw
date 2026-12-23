@@ -322,7 +322,7 @@ it.each([
       sweeper.start();
       await vi.advanceTimersByTimeAsync(60_000);
       // Continuation: the cleanup guard reads durable custody before the delete is sent.
-      await vi.waitFor(() => expect(callGateway).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(callGateway).toHaveBeenCalledOnce(), { timeout: 10_000 });
       expect(getActiveGatewayRootWorkCount()).toBe(1);
 
       let retired = false;

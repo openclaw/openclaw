@@ -89,7 +89,7 @@ it("releases a foreground post-compaction delegate under the compaction tracepar
   releaseState.staged = [{ task: "resume the audit", createdAt: 1 }];
   releaseState.released = [];
   const activeSessionStore: Record<string, SessionEntry> = {
-    [sessionKey]: { sessionId, updatedAt: 1 },
+    [sessionKey]: { sessionId, lifecycleRevision: "foreground-release-revision", updatedAt: 1 },
   };
   let activeSessionEntry: SessionEntry | undefined = activeSessionStore[sessionKey];
   const getActiveSessionEntry = () => activeSessionEntry;
