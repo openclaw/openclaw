@@ -139,6 +139,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
 - **Code and diagrams**: tap a long code block or large `mermaid` diagram to open it. Diagrams zoom, and JSON has a tree view.
+- **Wallpaper**: chat shows the private background saved to your profile in the Dashboard's **Settings → Appearance**. A new chat draft follows the **New Session** switch and saved conversations follow the **Sessions** switch; the **Faded**/**Full bleed** style and visibility slider carry over. Reduce Transparency or increased contrast hides the artwork, and an unreadable image falls back to the default background.
 
 ### Attachments
 
