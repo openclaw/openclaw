@@ -58,13 +58,15 @@ export function resolveProviderFailureNotice(
   const cause = FAILURE_CAUSES[failure.failoverReason];
   let deadline = "";
   const resetAt = asDateTimestampMs(failure.rateLimitResetAt);
+  const nowMs = options.nowMs ?? Date.now();
   if (
     failure.failoverReason === "rate_limit" &&
     resetAt !== undefined &&
-    resetAt > (options.nowMs ?? Date.now()) + 60_000
+    resetAt > nowMs + 60_000
   ) {
     try {
       const reset = new Intl.DateTimeFormat(options.locale ?? "en", {
+        ...(resetAt >= nowMs + 86_400_000 && ({ month: "short", day: "numeric" } as const)),
         hour: "numeric",
         minute: "2-digit",
         timeZoneName: "short",
