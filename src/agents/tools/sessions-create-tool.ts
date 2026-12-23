@@ -8,7 +8,11 @@ import {
   callInProcessGatewayToolWithCreation,
   getInProcessGatewayToolContext,
 } from "./in-process-gateway.js";
-import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
+import {
+  asUserRefusal,
+  captureOrchestratorGrant,
+  withOrchestratorOwner,
+} from "./session-orchestrator-grant.js";
 import { SessionsCreateToolSchema, WorkerCreateSchema } from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
@@ -29,15 +33,11 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
   const agentId = opts?.requesterAgentIdOverride;
   const gateway = agentId ? getInProcessGatewayToolContext() : undefined;
   const orchestrator = agentId && gateway?.startupRequiredAgentId === agentId;
-  const grant =
-    orchestrator && gateway?.isSessionOrchestrator?.(agentId) && opts
-      ? captureOrchestratorGrant(opts, gateway)
-      : undefined;
   return {
     label: "New session",
     name: "sessions_create",
     description: orchestrator
-      ? "Create an idle top-level worker session as the owner with the worker's own permissions. Send the brief with sessions_send using the returned sessionKey. If owner authorization is unavailable, creation is refused."
+      ? "Create an idle top-level worker session as the owner with the worker's own permissions. Send the brief with sessions_send using the returned sessionKey."
       : spawn.description,
     parameters: orchestrator ? WorkerCreateSchema : SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
@@ -66,40 +66,54 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       const caller = getGatewayToolCallerIdentity();
       if (orchestrator) {
         const run = caller?.operationalRunInstance;
-        if (
-          !grant ||
-          !opts ||
-          !run ||
-          !grant.matchesCaller(caller) ||
-          !grant.isEligibleInput() ||
-          params.user !== undefined
-        ) {
+        const requesterSessionKey = opts?.agentSessionKey;
+        if (!run || !requesterSessionKey || params.user !== undefined) {
           return jsonResult({ status: "forbidden", error: asUserRefusal });
         }
-        const assertActive = grant.commitGuard(run.runId, signal);
-        const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
-          callInProcessGatewayToolWithCreation(
-            "sessions.create",
-            {
-              idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
-              agentId: params.agentId ?? grant.agentId,
-              ...(params.label ? { label: params.label } : {}),
-              ...(params.group ? { category: params.group } : {}),
-              ...(params.model ? { model: params.model } : {}),
-              ...(params.cwd ? { cwd: params.cwd } : {}),
-              ...(message ? { message } : {}),
-            },
-            {
-              via: "operator",
-              actor: { type: "human", source: "profile", id: grant.profileId },
-              requesterSessionKey: opts.agentSessionKey,
-              ...(message && { workerSource: grant.workerSource }),
-              applyAgentPermissionDefault: true,
-            },
-            { requesterCommitGuard: assertActive },
-          ),
+        return await withOrchestratorOwner(
+          { agentId, sessionId: opts.expectedParentSessionId, signal },
+          async () => {
+            const grant = captureOrchestratorGrant(
+              {
+                agentId,
+                sessionKey: requesterSessionKey,
+                sandboxed: opts.sandboxed,
+                assertActive: opts.assertActive,
+              },
+              gateway,
+            );
+            if (!grant) {
+              return jsonResult({ status: "forbidden", error: asUserRefusal });
+            }
+            const assertActive = grant.commitGuard(
+              signal && opts.signal
+                ? AbortSignal.any([signal, opts.signal])
+                : (signal ?? opts.signal),
+            );
+            const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
+              callInProcessGatewayToolWithCreation(
+                "sessions.create",
+                {
+                  idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
+                  agentId: params.agentId ?? agentId,
+                  ...(params.label ? { label: params.label } : {}),
+                  ...(params.group ? { category: params.group } : {}),
+                  ...(params.model ? { model: params.model } : {}),
+                  ...(params.cwd ? { cwd: params.cwd } : {}),
+                  ...(message ? { message } : {}),
+                },
+                {
+                  via: "operator",
+                  actor: { type: "human", source: "profile", id: grant.profileId },
+                  requesterSessionKey,
+                  applyAgentPermissionDefault: true,
+                },
+                { requesterCommitGuard: assertActive },
+              ),
+            );
+            return sessionCreated(created.key, created);
+          },
         );
-        return sessionCreated(created.key, created);
       }
       const { message: _message, ...destination } = params;
       const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
