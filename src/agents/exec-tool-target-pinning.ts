@@ -85,10 +85,12 @@ export function retargetProcessFollowUp(
   if (details.status !== "running" || typeof original !== "string") {
     return result;
   }
+  const endsWithTask = original.includes(renderProcessFollowUp(undefined, true));
+  const processFollowUp = renderProcessFollowUp(undefined, endsWithTask);
   const followUp = processToolName
-    ? original.replace(renderProcessFollowUp(), renderProcessFollowUp(processToolName))
+    ? original.replace(processFollowUp, renderProcessFollowUp(processToolName, endsWithTask))
     : original
-        .replace(renderProcessFollowUp(), UNAVAILABLE_PROCESS_FOLLOW_UP)
+        .replace(processFollowUp, UNAVAILABLE_PROCESS_FOLLOW_UP)
         .replace(` ${EXEC_MANUAL_COLLECTION_FOLLOW_UP}`, "");
   return {
     ...result,
