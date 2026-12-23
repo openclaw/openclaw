@@ -410,6 +410,10 @@ async function prepareSessionPatchArchiveFromSource(
     transferred = true;
     return ok({
       canonicalKey,
+      retireIdleMcp:
+        target.fullPatch.requireIdle && entry?.sessionId
+          ? captureSessionMcpRuntimeRetirement({ sessionId: entry.sessionId })?.retire
+          : undefined,
       drain: {
         ...drain,
         release: () => {

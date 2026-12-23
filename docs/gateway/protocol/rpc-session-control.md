@@ -229,7 +229,7 @@ in `resolved`.
 **Archive, restore, snooze, and wake.** Send the session's current `sessionId` as
 `expectedSessionId`. If the session was replaced, the call is refused.
 
-- `archived: true` cancels all work in the session first. If that fails, the session is not archived; retry. Main sessions, `global`, and `unknown` cannot be archived.
+- `archived: true` normally cancels work first. If cancellation fails, archive fails. Only with `archived: true`, add `requireIdle: true` to refuse busy targets without stopping work. If an older Gateway rejects the flag, don’t drop it on retry. Main sessions, `global`, and `unknown` cannot be archived.
 - `snoozedUntil` takes a future time in epoch ms; `null` wakes the session. Archived and child sessions cannot be snoozed. The session keeps running and stays pinned. A new message or a finished run wakes it.
 
 **Read markers.** To mark a session as read automatically, send `unread: false` with

@@ -37,7 +37,7 @@ export async function runSessionPatchGroups(
     ready.some(
       (target) =>
         target.fullPatch.archived === true &&
-        target.fullPatch.expectedSidebarAncestors !== undefined,
+        (target.fullPatch.requireIdle || target.fullPatch.expectedSidebarAncestors !== undefined),
     )
   ) {
     for (const target of ready.toSorted(

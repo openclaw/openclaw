@@ -15,6 +15,9 @@ import { normalizeToolModelOverride, readToolStringParam, ToolInputError } from 
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
 
+export const GUARDED_SELF_ARCHIVE_ERROR =
+  "Session is busy. Have another session or operator archive it after this turn finishes.";
+
 const SESSIONS_TOOL_RESULT_MAX_BYTES = 3_840;
 const RESOLVED_OMITTED_REASON = "response_budget_exceeded";
 
@@ -128,7 +131,9 @@ export async function runSessionsToolPatchMany(params: {
       );
       if (params.patch.archived === true && target.isRequesterSession) {
         throw new ToolInputError(
-          "Archive the current session with a single patch; it is deferred until this run finishes.",
+          params.patch.requireIdle
+            ? GUARDED_SELF_ARCHIVE_ERROR
+            : "Archive the current session with a single patch; it is deferred until this run finishes.",
         );
       }
       if (typeof params.patch.snoozedUntil === "number" && target.isRequesterSession) {

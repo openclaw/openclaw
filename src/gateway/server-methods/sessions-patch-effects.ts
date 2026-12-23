@@ -1,8 +1,4 @@
 import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  captureSessionMcpRuntimeRetirement,
-  startSessionMcpRuntimeRetirement,
-} from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { SessionEntryCommitContext } from "../../config/sessions/session-accessor.types.js";
 import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
@@ -12,6 +8,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { triggerSessionPatchHook } from "../session-patch-hooks.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { registerCommittedSessionCategory } from "./session-create-category.js";
+import type { SessionPatchArchivePreparation } from "./sessions-patch-archive.types.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import { persistSessionPatchModelSelection } from "./sessions-patch-model-selection.js";
 import type { GroupAdmissionResult } from "./sessions-patch-types.js";
@@ -32,6 +29,7 @@ export async function publishSessionPatchEffects(params: {
     target: {
       canonicalKey: string;
       fullPatch: SessionsPatchParams;
+      archivePreparation?: SessionPatchArchivePreparation;
       initialEntry?: SessionEntry;
       requestedAgentId?: string;
       targetAgentId: string;
@@ -99,12 +97,7 @@ export async function publishSessionPatchEffects(params: {
     }
     if (target.fullPatch.archived === true) {
       archivedSessionKeys.add(target.canonicalKey);
-      if (target.fullPatch.requireIdle && entry.sessionId) {
-        const retirement = captureSessionMcpRuntimeRetirement({ sessionId: entry.sessionId });
-        if (retirement) {
-          startSessionMcpRuntimeRetirement(retirement);
-        }
-      }
+      await target.archivePreparation?.retireIdleMcp?.(assertCurrent);
       if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
         try {
           await archiveSubagentDescendants({

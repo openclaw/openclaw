@@ -294,8 +294,8 @@ To patch several sessions, pass 1–100 `targets` instead of `sessionKey`:
 ```
 
 Some targets can succeed while others fail. `succeeded` and `failed` list their positions
-in `targets`, and `errors` explains each failure. Archive or snooze the current session with
-a single patch; it takes effect when the run ends.
+in `targets`, and `errors` explains each failure. A single self-archive or snooze waits until the run ends.
+With `requireIdle: true`, self-archive is refused instead.
 
 ## Sessions versus conversations
 

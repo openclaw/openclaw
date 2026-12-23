@@ -62,6 +62,7 @@ import {
 } from "./sessions-tool-control.js";
 import { reportDeferredSessionVisibilityFailure } from "./sessions-tool-deferred-notice.js";
 import {
+  GUARDED_SELF_ARCHIVE_ERROR,
   readSessionsToolPatch,
   runSessionsToolPatchMany,
   withBoundedSessionsResolved,
@@ -526,7 +527,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       }
 
       if (patch.requireIdle && isRequesterSession) {
-        throw new ToolInputError("Session is busy: the current turn is still running.");
+        throw new ToolInputError(GUARDED_SELF_ARCHIVE_ERROR);
       }
       if (patch.archived === true && isRequesterSession && key !== "global") {
         if (key !== resolveAgentMainSessionKey({ cfg, agentId })) {
