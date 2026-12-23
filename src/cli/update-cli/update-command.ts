@@ -74,11 +74,14 @@ export async function updateCommand(
     (inputOpts.channel || inputOpts.tag || inputOpts.sha)
       ? path.join(resolveStateDir(), "node-runtime")
       : undefined;
-  let readinessPending = false;
+  let restartUnconfirmed = false;
   const opts: UpdateCommandOptions = {
     ...inputOpts,
     onResult(result) {
-      readinessPending = isUpdateGatewayReadinessPending(result);
+      restartUnconfirmed =
+        inputOpts.restart !== false &&
+        (isUpdateGatewayReadinessPending(result) ||
+          result.steps.some((step) => step.name === "managed-service-reconciliation"));
       inputOpts.onResult?.(result);
     },
   };
@@ -97,7 +100,7 @@ export async function updateCommand(
           updateCommandWithRuntime(opts, retainRuntime, executorOptions),
         );
       }
-      if (nodeRuntime && !readinessPending && !process.exitCode) {
+      if (nodeRuntime && !restartUnconfirmed && !process.exitCode) {
         try {
           for (const name of ["current.previous", "current"]) {
             rmSync(path.join(nodeRuntime, name), { force: true });

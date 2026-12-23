@@ -42,6 +42,7 @@ import type * as EngineModule from "./update-command-database-engine.js";
 import type * as ImmutableModule from "./update-command-immutable.js";
 import type * as InitializationRunModule from "./update-command-initialization-run.js";
 import type * as InitializationModule from "./update-command-initialization.js";
+import { recordServiceReconciliationWarning } from "./update-command-result.js";
 import type * as RunModule from "./update-command-run.js";
 import { admitUpdateCommandRun } from "./update-command-run.js";
 import {
@@ -234,6 +235,21 @@ it.each([
     pending: "migrated",
     keep: true,
   },
+  {
+    name: "unconfirmed service reconciliation",
+    tag: "1.0.0",
+    nodeOnly: true,
+    pending: "reconciliation",
+    keep: true,
+  },
+  {
+    name: "prepared no-restart switch",
+    tag: "1.0.0",
+    nodeOnly: true,
+    pending: "reconciliation",
+    restart: false,
+    keep: false,
+  },
   { name: "declined downgrade", channel: "stable", declined: true, keep: true },
   { name: "failed update", channel: "stable", failed: true, keep: true },
   { name: "unremovable selector", channel: "stable", blocked: true, keep: true },
@@ -246,6 +262,7 @@ it.each([
     automatic,
     dryRun,
     internal,
+    restart,
     pending,
     declined,
     failed,
@@ -278,13 +295,21 @@ it.each([
         process.exitCode = failed ? 1 : 0;
         if (pending) {
           const run = { runId: createUpdateRun({ trigger: "cli" }).runId, env: process.env };
+          const reconciliation = pending === "reconciliation";
           const result: UpdateRunResult = {
-            status: "skipped",
-            reason: "gateway-readiness-unverified",
+            status: reconciliation ? "ok" : "skipped",
+            reason: reconciliation ? undefined : "gateway-readiness-unverified",
             mode: "npm",
-            steps: readinessPending.steps ?? [],
+            steps: reconciliation ? [] : (readinessPending.steps ?? []),
             durationMs: 0,
           };
+          if (reconciliation) {
+            recordServiceReconciliationWarning(
+              result,
+              process.env,
+              "Service definition needs repair.",
+            );
+          }
           await withUpdateCommandTerminalResult(async (registerRun) => {
             registerRun(run);
             if (pending === "migrated") {
@@ -301,6 +326,7 @@ it.each([
       channel,
       tag,
       dryRun,
+      restart,
       onResult: observer,
       ...(internal ? options() : {}),
     });
