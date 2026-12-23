@@ -1284,7 +1284,7 @@ describe("secrets apply", () => {
     expect(nextConfig.plugins?.entries?.vault).toEqual({ enabled: true });
   });
 
-  it.each(["valid", "config", "config-env", "state-env"])(
+  it.each(["valid", "config", "config-env", "state-env", "utf16-state-env"])(
     "safely rewrites config and external env files (%s bytes)",
     async (encoding) => {
       await writeProfiles({});
@@ -1302,11 +1302,15 @@ describe("secrets apply", () => {
             : encoding === "config-env"
               ? configEnvPath
               : fixture.envPath;
-        const bytes = await fs.readFile(file);
-        const marker = encoding === "config" ? "sk-openai-plaintext" : "UNRELATED=value";
-        const index = bytes.indexOf(marker);
-        expect(index).toBeGreaterThanOrEqual(0);
-        bytes[index + (encoding === "config" ? 0 : "UNRELATED=".length)] = 0xff;
+        let bytes = await fs.readFile(file);
+        if (encoding === "utf16-state-env") {
+          bytes = Buffer.from(`\uFEFF${bytes.toString("utf8")}`, "utf16le");
+        } else {
+          const marker = encoding === "config" ? "sk-openai-plaintext" : "UNRELATED=value";
+          const index = bytes.indexOf(marker);
+          expect(index).toBeGreaterThanOrEqual(0);
+          bytes[index + (encoding === "config" ? 0 : "UNRELATED=".length)] = 0xff;
+        }
         await fs.writeFile(file, bytes);
         const paths = [configPath, configEnvPath, fixture.envPath];
         const before = await Promise.all(paths.map((pathname) => fs.readFile(pathname)));

@@ -36,6 +36,7 @@ import {
   type SecretProviderConfig,
 } from "../config/types.secrets.js";
 import { visitConfigValueTree } from "../config/value-tree.js";
+import { decodeDotEnvText } from "../infra/dotenv-text.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { isSensitiveFieldKey } from "../logging/redact.js";
@@ -414,7 +415,7 @@ async function projectPlanState(params: {
         continue;
       }
       const bytes = fs.readFileSync(envPath);
-      const current = bytes.toString("utf8");
+      const current = decodeDotEnvText(bytes);
       const scrubbed = scrubEnvRaw(current, scrubbedValues, knownSecretEnvVars);
       if (scrubbed !== current) {
         decodeUtf8Input(bytes, `File ${envPath}`);

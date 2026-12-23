@@ -5,6 +5,7 @@ import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced
 import { parse as parseDotEnv } from "dotenv";
 import { resolveConfigDir } from "./config-dir.js";
 import { resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
+import { decodeDotEnvText } from "./dotenv-text.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeEnvVarKey } from "./host-env-security.js";
@@ -39,7 +40,7 @@ type ReadDotEnvFileOptions = {
 
 function parseDotEnvFile(params: ReadDotEnvFileOptions, content: Buffer): LoadedDotEnvFile {
   const entries: DotEnvEntry[] = [];
-  for (const [rawKey, value] of Object.entries(parseDotEnv(content))) {
+  for (const [rawKey, value] of Object.entries(parseDotEnv(decodeDotEnvText(content)))) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (key && (params.entryFilter?.(key, value) ?? true)) {
       entries.push({ key, value });

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { parse as parseDotEnv } from "dotenv";
+import { decodeDotEnvText } from "../infra/dotenv-text.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
@@ -50,10 +51,10 @@ type ParsedStateDirDotEnv = {
   skippedShellReferenceKeys: string[];
 };
 
-function parseStateDirDotEnvContent(content: string | Buffer): ParsedStateDirDotEnv {
+function parseStateDirDotEnvContent(content: Buffer): ParsedStateDirDotEnv {
   const entries: Record<string, string> = {};
   const skippedShellReferenceKeys: string[] = [];
-  for (const [rawKey, value] of Object.entries(parseDotEnv(content))) {
+  for (const [rawKey, value] of Object.entries(parseDotEnv(decodeDotEnvText(content)))) {
     if (!value?.trim()) {
       continue;
     }

@@ -32,6 +32,29 @@ it.each(["direct", "symlink"])("reads a %s .env file", (kind) => {
   );
 });
 
+it.each([
+  ["UTF-16LE", Buffer.from("\uFEFFAPI_KEY=sécret\r\nOTHER_KEY=value\r\n", "utf16le")],
+  [
+    "UTF-16LE with UTF-8 lines appended",
+    Buffer.concat([
+      Buffer.from("\uFEFFAPI_KEY=sécret\r\n", "utf16le"),
+      Buffer.from("OTHER_KEY=value\r\n"),
+    ]),
+  ],
+  [
+    "UTF-8 with UTF-16LE lines appended",
+    Buffer.concat([
+      Buffer.from("API_KEY=sécret\r\n"),
+      Buffer.from("OTHER_KEY=value\r\n", "utf16le"),
+    ]),
+  ],
+])("reads a .env file saved as %s", (_encoding, contents) => {
+  expect(readDotEnvFile({ filePath: tmpFile(".env", contents) })?.entries).toEqual([
+    { key: "API_KEY", value: "sécret" },
+    { key: "OTHER_KEY", value: "value" },
+  ]);
+});
+
 it("returns null for a missing file", () => {
   expect(readDotEnvFile({ filePath: join(tmpDir(), "missing.env") })).toBeNull();
 });

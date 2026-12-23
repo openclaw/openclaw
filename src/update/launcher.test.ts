@@ -733,20 +733,37 @@ describe("resident update launcher", () => {
   });
 
   it.each([
-    ["the matching config path", "other", "~/owner.json", ""],
-    ["this install's state directory through an alias", "alias", "", ""],
-    ["default selection only", "", "", ""],
-    ["a state directory whose dotenv selects the config", "other", "", "OPENCLAW_CONFIG_PATH="],
-  ])(
+    ["the matching config path", "other", "~/owner.json", "", "utf8"],
+    ["this install's state directory through an alias", "alias", "", "", "utf8"],
+    ["default selection only", "", "", "", "utf8"],
+    [
+      "a state directory whose dotenv selects the config",
+      "other",
+      "",
+      "OPENCLAW_CONFIG_PATH=",
+      "utf8",
+    ],
+    [
+      "a UTF-16 dotenv that selects the config",
+      "other",
+      "",
+      "\uFEFFOPENCLAW_CONFIG_PATH=",
+      "utf16le",
+    ],
+  ] as const)(
     "commits a trial for a Gateway selected by %s",
-    async (_name, stateDir, configPath, dotenv) => {
+    async (_name, stateDir, configPath, dotenv, encoding) => {
       const { state, prefix, launcher } = await fixture("ready();");
       await fs.symlink(state, path.join(state, "alias"));
       const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
       await writeTrial(trial, prefix);
       if (dotenv) {
         await fs.mkdir(path.join(state, stateDir));
-        await fs.writeFile(path.join(state, stateDir, ".env"), dotenv + trial.config + "\n");
+        await fs.writeFile(
+          path.join(state, stateDir, ".env"),
+          dotenv + trial.config + "\n",
+          encoding,
+        );
       }
       const run = start(launcher, undefined, undefined, {
         HOME: state,

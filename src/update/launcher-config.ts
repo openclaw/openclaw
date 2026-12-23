@@ -39,7 +39,7 @@ export function resolveLauncherConfig(): { config: string; stateDir: string } | 
   ]) {
     let text: string;
     try {
-      text = fs.readFileSync(file, "utf8");
+      text = fs.readFileSync(file, "utf8").replaceAll("\0", "");
     } catch {
       continue;
     }

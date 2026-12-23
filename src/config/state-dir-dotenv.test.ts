@@ -61,6 +61,11 @@ it("preserves credential values that merely contain a dollar sign", async () => 
   );
 });
 
+it("reads a .env file saved as UTF-16LE", async () => {
+  await write(Buffer.from("\uFEFFREAL_KEY=from_powershell\r\n", "utf16le"));
+  expect(read()).toEqual({ REAL_KEY: "from_powershell" });
+});
+
 it("returns empty object when .env is missing", () => {
   expect(read()).toEqual({});
 });
