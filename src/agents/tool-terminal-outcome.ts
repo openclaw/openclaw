@@ -160,12 +160,17 @@ export function createToolTerminalObserver(
       } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
         pendingCatalogMiss = failure;
       } else {
-        lastToolError = failure;
-        failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
-        lastToolErrorReplaySafe =
+        const nextReplaySafe =
           normalizeLowercaseStringOrEmpty(observation.toolName) === "message"
             ? isReplaySafeToolCall(observation.toolName, executedArguments)
             : isReplaySafeToolCall(observation.toolName, {});
+        // A read-only failure must not hide an earlier unresolved mutating failure.
+        if (!(lastToolError && !lastToolErrorReplaySafe && nextReplaySafe)) {
+          lastToolError = failure;
+          failedDispatchTarget =
+            typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+          lastToolErrorReplaySafe = nextReplaySafe;
+        }
       }
     } else if (
       !preservesFailure &&

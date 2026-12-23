@@ -663,6 +663,36 @@ describe("tool terminal outcome observer", () => {
     expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
   });
 
+  it("keeps a failed message send visible after a later failed message read and successful work", () => {
+    const observe = createToolTerminalObserver("run-kept-message-send-before-read");
+    observe(
+      failed("message", "Message action send rejected.", {
+        arguments: { action: "send", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({ error: "Message action send rejected." });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message failed"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
   it("classifies a tracked message read from its adjusted arguments", () => {
     const runId = "run-recovered-message-read-tracked";
     const toolCallId = "call-message-read-tracked";
