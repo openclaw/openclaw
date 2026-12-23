@@ -558,8 +558,10 @@ function renderCliPreservedContext(
   label: string,
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
   shareBudget: (index: number) => boolean,
+  deferBudget?: (index: number) => boolean,
 ) {
   const expandable: { content: string }[] = [];
+  const deferred = new Map<{ content: string }, string>();
   const quoted = messages.map((message, index) => {
     const { content } = message;
     if (!shareBudget(index)) {
@@ -572,21 +574,37 @@ function renderCliPreservedContext(
       ...message,
       content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
     };
-    expandable.push(caption);
+    if (deferBudget?.(index)) {
+      deferred.set(caption, sanitizeContextJsonString(content, `\n${STOPPED_PARTIAL_MODEL_TAG}`));
+    } else {
+      expandable.push(caption);
+    }
     return caption;
   });
   const reserved = quoted.reduce(
-    (sum, { content }) => sum + Math.min(content.length, MAX_CONTEXT_JSON_STRING_CHARS),
+    (sum, caption) =>
+      sum +
+      Math.min((deferred.get(caption) ?? caption.content).length, MAX_CONTEXT_JSON_STRING_CHARS),
     0,
   );
   let extra = Math.max(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS - reserved);
-  for (const caption of expandable) {
-    caption.content = truncateWithMarker(caption.content, MAX_CONTEXT_JSON_STRING_CHARS + extra, {
+  for (const caption of [...expandable, ...deferred.keys()]) {
+    const baseline = deferred.get(caption);
+    const reservedChars = Math.min(
+      baseline?.length ?? MAX_CONTEXT_JSON_STRING_CHARS,
+      MAX_CONTEXT_JSON_STRING_CHARS,
+    );
+    const expanded = truncateWithMarker(caption.content, reservedChars + extra, {
       marker: "…[truncated]",
       reserve: 14,
       trimEnd: true,
     });
-    extra -= Math.max(0, caption.content.length - MAX_CONTEXT_JSON_STRING_CHARS);
+    if (baseline !== undefined && expanded.length <= baseline.length) {
+      caption.content = baseline;
+      continue;
+    }
+    caption.content = expanded;
+    extra -= Math.max(0, caption.content.length - reservedChars);
   }
   return [label, "```json", JSON.stringify(quoted), "```"].join("\n");
 }
@@ -779,6 +797,7 @@ function renderCliPreservedTurns(
           label,
           messages,
           (index) => freshOpening || (replayFork && isRequesterTextInput(included[index]!.entry)),
+          (index) => !freshOpening && !isCurrentRequesterInput(included[index]!.entry),
         )
       : undefined,
   };

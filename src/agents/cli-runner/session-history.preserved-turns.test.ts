@@ -180,24 +180,36 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     const child = await forkFrom(requester.messageId);
     const rootInput = { role: "user", content: request };
     expect(child.resumeContext).toContain(JSON.stringify([rootInput]));
-    const task = await append(32.125, makeUserMessage("Inspect the notebook", 32_125));
-    for (const sessionId of [forkBinding.sessionId, "native-child"]) {
-      const leaf = await preserved({
-        nativeSessionId: sessionId,
-        forkRequesterUserEntryId: task.messageId,
-        cliSessionBinding: { ...forkBinding, sessionId },
-        liveForkRequester: {
-          runId: "child-run",
-          opening: child.forkReplay && {
-            ...child.forkReplay,
-            sourceSessionId: forkBinding.sessionId,
-            successorSessionId: "native-child",
+    const taskInstruction = "Report NOTEBOOK-321";
+    for (const [index, content] of [
+      "Inspect the notebook",
+      "Inspect the notebook. ".padEnd(10_289 - taskInstruction.length, "y") + taskInstruction,
+    ].entries()) {
+      const tick = 32.125 + index / 16;
+      const task = await append(tick, makeUserMessage(content, tick * 1000));
+      for (const sessionId of [forkBinding.sessionId, "native-child"]) {
+        const leaf = await preserved({
+          nativeSessionId: sessionId,
+          forkRequesterUserEntryId: task.messageId,
+          cliSessionBinding: { ...forkBinding, sessionId },
+          liveForkRequester: {
+            runId: "child-run",
+            opening: child.forkReplay && {
+              ...child.forkReplay,
+              sourceSessionId: forkBinding.sessionId,
+              successorSessionId: "native-child",
+            },
           },
-        },
-      });
-      expect(leaf).toContain(
-        JSON.stringify([rootInput, { role: "user", content: "Inspect the notebook" }]),
-      );
+        });
+        if (index === 0) {
+          expect(leaf).toContain(JSON.stringify([rootInput, { role: "user", content }]));
+        } else {
+          expect(leaf).toContain(JSON.stringify({ role: "user", content }));
+          expect(leaf).toContain("Review the notes.");
+          expect(leaf).toContain("…[truncated]");
+          expect(leaf).not.toContain(request);
+        }
+      }
     }
     await append(32.25, {
       ...makeUserMessage("Stopped question", 32_250),
