@@ -172,10 +172,24 @@ openclaw_resolve_frozen_plugin_harness_capabilities() {
   local source_root="${1:?missing selected source root}" authorization_status=0 has_old has_new
 
   export OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE="current"
+  export OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE="direct"
 
   openclaw_prepare_frozen_target_context "$source_root" || authorization_status=$?
   [ "$authorization_status" -eq 1 ] && return 0
   [ "$authorization_status" -eq 0 ] || return "$authorization_status"
+
+  local excludes_update has_marker_policy expects_disabled=0
+  excludes_update="$(openclaw_frozen_target_source_flag contains "$source_root" \
+    src/plugins/management-mutations.ts 'replaceUninstallMarker: !params.templateManaged && params.request.mode !== "update"')" || return 2
+  has_marker_policy="$(openclaw_frozen_target_source_flag contains "$source_root" \
+    src/plugins/management-mutations.ts 'replaceUninstallMarker:')" || return 2
+  if [[ "$has_marker_policy" == 0 ]]; then
+    expects_disabled="$(openclaw_frozen_target_source_flag contains "$source_root" \
+      scripts/e2e/lib/plugins/assertions.mjs 'reinstalled npm plugin must remain disabled until explicitly enabled')" || return 2
+  fi
+  if [[ "$excludes_update" == 1 || "$expects_disabled" == 1 ]]; then
+    export OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE="explicit"
+  fi
 
   # The old plugin sweep asserted removal but predated the canonical disabled
   # marker. Only that selected, packaged assertion dialect may relax the marker.
@@ -189,6 +203,9 @@ openclaw_resolve_frozen_plugin_harness_capabilities() {
 }
 
 openclaw_append_frozen_plugin_harness_docker_env() {
+  if [[ "${OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE:-direct}" == "explicit" ]]; then
+    DOCKER_ENV_ARGS+=( -e "OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE=explicit" )
+  fi
   if [[ "${OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE:-current}" == "legacy" ]]; then
     DOCKER_ENV_ARGS+=( -e "OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE=legacy" )
   fi
