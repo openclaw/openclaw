@@ -140,6 +140,8 @@ const lifetimeProcessSource = readFileSync(
   "utf8",
 );
 
+const lifetimeTimeoutMs = 60_000;
+
 function processLifetime(command, payload, mutexFd) {
   const stdio = ["pipe", "pipe", "pipe"];
   if (mutexFd !== undefined) {
@@ -157,7 +159,7 @@ function processLifetime(command, payload, mutexFd) {
       input: payload === null ? undefined : JSON.stringify(payload),
       encoding: "utf8",
       stdio,
-      timeout: 60_000,
+      timeout: lifetimeTimeoutMs,
     },
   );
   if (result.error || result.status !== 0) {
@@ -869,7 +871,8 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   }
   const cacheIdentity = directory(cache);
   const path = join(cache, ".metadata-lock");
-  const deadline = performance.now() + 1_000;
+  const started = performance.now();
+  let deadline = started + 1_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const assertCache = () => {
     try {
@@ -902,7 +905,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     // contention. Bound failed acquisition, not the first admissible attempt.
     if (performance.now() >= deadline) {
       const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
-        ? "metadata is busy"
+        ? `metadata is busy after ${Math.round(performance.now() - started)} ms`
         : "ledger is missing";
       throw new Error(`PR dependency cache ${reason}; retain ${path}`);
     }
@@ -922,6 +925,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
         let gone = false;
         try {
           process.kill(pid, 0);
+          deadline = started + lifetimeTimeoutMs;
         } catch (failure) {
           gone = failure.code === "ESRCH";
         }
@@ -969,7 +973,9 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
         }
       }
     }
-    Atomics.wait(pause, 0, 0, Math.max(0, Math.min(10, deadline - performance.now())));
+    const now = performance.now();
+    const pollMs = now - started < 1_000 ? 10 : 100;
+    Atomics.wait(pause, 0, 0, Math.max(0, Math.min(pollMs, deadline - now)));
   }
   assertCache();
   const identity = directory(path);
