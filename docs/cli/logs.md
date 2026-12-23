@@ -50,8 +50,9 @@ openclaw logs --url wss://gateway-host:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
 - With `--follow`, it reconnects up to 8 times after a dropped connection and prints
   `[logs] gateway reconnected` when it succeeds. On Linux it can switch to the
   systemd journal of the Gateway, and prints the source it uses.
-- If your config cannot be read, it shows the local log file and suggests
-  `openclaw doctor --fix`.
+- If your config cannot be read, `openclaw logs` suggests `openclaw doctor --fix`.
+  With `--port` and `--token` or `--password` (or with `--url`), it still attempts
+  the selected Gateway over RPC. Otherwise, it reads the local log file immediately.
 
 Log files are in `logs/` in the state directory: `openclaw-YYYY-MM-DD.log`, or
 `openclaw-<profile>-YYYY-MM-DD.log` for a named profile. See
