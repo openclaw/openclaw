@@ -294,7 +294,7 @@ const fullTools = {
   fs: { workspaceOnly: true },
   exec: { mode: "ask" },
 };
-const limitedTools = { profile: "minimal", alsoAllow: [], exec: { mode: "deny" } };
+const limitedTools = { profile: "minimal", alsoAllow: [], deny: ["read"], exec: { mode: "deny" } };
 it.each([
   [undefined, undefined, undefined],
   ["inherit-main", fullTools, "guarded"],

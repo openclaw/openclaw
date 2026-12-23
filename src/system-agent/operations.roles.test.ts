@@ -74,10 +74,26 @@ async function readConfig(): Promise<OpenClawConfig> {
 }
 
 describe("custodian role creation through persisted configuration", () => {
-  it.each([undefined, "writer"] as const)(
-    "creates a named agent with role=%s only after approval",
-    (role) =>
-      withState(async ({ root, configPath, original, runtime, lines }) => {
+  const main = {
+    tools: { profile: "coding" },
+    sandbox: { mode: "all" },
+    newSessionPermissionMode: "guarded",
+  };
+  const restricted = {
+    tools: { profile: "minimal", alsoAllow: [], deny: ["read"], exec: { mode: "deny" } },
+    newSessionPermissionMode: "read-only",
+  };
+  it.each([
+    [undefined, undefined, "Default access", {}],
+    ["writer", undefined, "Default access", {}],
+    ["writer", "restricted", "Restricted: can't run commands or use files", restricted],
+    ["writer", "inherit-main", "Same as Main: may include saved credentials", main],
+  ] as const)(
+    "creates a named agent with role=%s and access=%s only after approval",
+    (role, accessPreset, label, expected) =>
+      withState(async ({ root, configPath, runtime, lines }) => {
+        const original = JSON.stringify({ agents: { ownership: "explicit", entries: { main } } });
+        await fs.writeFile(configPath, original);
         const agentId = "qa-writer";
         const workspace = path.join(root, agentId);
         const args = {
@@ -86,6 +102,7 @@ describe("custodian role creation through persisted configuration", () => {
           name: "QA Writer",
           workspace,
           ...(role ? { role } : { purpose }),
+          ...(accessPreset ? { accessPreset } : {}),
         };
         const { tool, approvedTool, directiveRef } = toolPair();
         await tool.execute("propose", args);
@@ -96,7 +113,9 @@ describe("custodian role creation through persisted configuration", () => {
           throw new Error("missing approved creation operation");
         }
         const operation = directive.operation;
-        expect(describeSystemAgentPersistentOperation(operation)).toContain('name: "QA Writer"');
+        const description = describeSystemAgentPersistentOperation(operation);
+        expect(description).toContain('name: "QA Writer"');
+        expect(description).toContain(label);
         expect(tool.parameters).toMatchObject({ properties: { name: { type: "string" } } });
         expect(await executeSystemAgentOperation(operation, runtime)).toMatchObject({
           applied: false,
@@ -112,12 +131,12 @@ describe("custodian role creation through persisted configuration", () => {
           identity: { name: "QA Writer" },
           workspace,
         });
+        const { tools, sandbox, newSessionPermissionMode } = entry!;
+        expect({ tools, sandbox, newSessionPermissionMode }).toEqual(expected);
         expect(lines.join("\n")).toContain("Created agent QA Writer (qa-writer)");
         if (!role) {
           expect(await readText(workspace, "AGENTS.md")).toContain(purpose);
-          expect(describeSystemAgentPersistentOperation(operation)).toContain(
-            `purpose: ${JSON.stringify(purpose)}`,
-          );
+          expect(description).toContain(`purpose: ${JSON.stringify(purpose)}`);
           expect(result).toMatchObject({ bootstrapPending: true });
           expect(await readText(workspace, "BOOTSTRAP.md")).not.toHaveLength(0);
           expect(await readText(workspace, "IDENTITY.md")).not.toContain("QA Writer");
@@ -134,56 +153,6 @@ describe("custodian role creation through persisted configuration", () => {
           expect(loadAgentIdentityFromWorkspace(workspace)).toMatchObject(identity);
           expect(await readText(workspace, "AGENTS.md")).toBe(template.files["AGENTS.md"]);
         }
-      }),
-  );
-
-  it.each([undefined, "restricted", "inherit-main"] as const)(
-    "saves requested access %s after approval",
-    (accessPreset) =>
-      withState(async ({ root, configPath, runtime }) => {
-        const main = {
-          tools: { profile: "coding" },
-          sandbox: { mode: "all" },
-          newSessionPermissionMode: "guarded",
-        };
-        await fs.writeFile(
-          configPath,
-          JSON.stringify({ agents: { ownership: "explicit", entries: { main } } }),
-        );
-        const args = {
-          action: "create_agent",
-          agentId: "writer",
-          role: "writer",
-          workspace: path.join(root, "writer"),
-          ...(accessPreset ? { accessPreset } : {}),
-        };
-        const { tool, approvedTool, directiveRef } = toolPair();
-        await tool.execute("propose", args);
-        await approvedTool.execute("approve", { ...args, approved: true });
-        const directive = directiveRef.current;
-        if (directive?.kind !== "approved-operation") {
-          throw new Error("missing approval");
-        }
-        await executeSystemAgentOperation(directive.operation, runtime, { approved: true });
-        const { tools, sandbox, newSessionPermissionMode } = (await readConfig()).agents!.entries!
-          .writer!;
-        expect({ tools, sandbox, newSessionPermissionMode }).toEqual(
-          accessPreset === "inherit-main"
-            ? main
-            : accessPreset === "restricted"
-              ? {
-                  tools: { profile: "minimal", alsoAllow: [], exec: { mode: "deny" } },
-                  newSessionPermissionMode: "read-only",
-                }
-              : {},
-        );
-        expect(describeSystemAgentPersistentOperation(directive.operation)).toContain(
-          accessPreset === "inherit-main"
-            ? "Same as Main: may include saved credentials"
-            : accessPreset === "restricted"
-              ? "Restricted: can't run commands or use files"
-              : "Default access",
-        );
       }),
   );
 

@@ -384,6 +384,7 @@ describe("application agent creation", () => {
       }
       if (refused) {
         await vi.waitFor(() => expect(toast.toasts).toHaveLength(1));
+        expect(toast.toasts[0]?.options.message).not.toContain("Check your account in Models");
       }
     },
   );

@@ -3,6 +3,7 @@ import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { creationAccess } from "../agents/agent-creation-access.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { readOutboundMediaFile } from "./bounded-read-file.js";
 import { buildOutboundMediaLoadOptions } from "./load-options.js";
@@ -280,6 +281,33 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
 
     expect(result.readFile).toBeTypeOf("function");
     expect(result.localRoots).toContain("/Users/peter/Pictures");
+  });
+
+  it("blocks Restricted workspace replies but keeps generated media", async () => {
+    const dir = tempDirs.make("restricted-media-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+    const workspace = path.join(dir, "workspace");
+    const cfg = {
+      agents: { entries: { scout: { workspace, ...creationAccess({}, "restricted") } } },
+    };
+    const load = async (file: string) => {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, "fixture");
+      const mediaAccess = resolveAgentScopedOutboundMediaAccess({
+        cfg,
+        agentId: "scout",
+        mediaSources: [file],
+      });
+      return loadWebMediaRaw(file, buildOutboundMediaLoadOptions({ mediaAccess }));
+    };
+    await expect(load(path.join(workspace, "AGENTS.md"))).rejects.toThrow(
+      /not under an allowed directory/i,
+    );
+    expect(
+      (
+        await load(path.join(dir, "media", "tool-image-generation", "result.bin"))
+      ).buffer.toString(),
+    ).toBe("fixture");
   });
 
   it("blocks denied workspace attachments while preserving managed artifacts", async () => {

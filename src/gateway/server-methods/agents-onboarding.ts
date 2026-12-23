@@ -4,6 +4,7 @@ import type {
   AgentsCreateParams,
   AgentsCreateResult,
 } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { applyAgentConfig } from "../../commands/agents.config.js";
@@ -129,6 +130,7 @@ export async function completeAgentOnboarding(
     templateInitialization?: SessionEntry["templateInitialization"];
     recover?: true;
   },
+  attendedOperator?: AdmittedRunOperatorAuthority,
 ): Promise<
   NonNullable<AgentsCreateResult["onboarding"]> & {
     rollback?: (() => Promise<void>) & {
@@ -184,6 +186,12 @@ export async function completeAgentOnboarding(
         commitGuard: authority.assertCurrent,
         ...(!prePublication
           ? {
+              ...(attendedOperator
+                ? {
+                    applyAgentPermissionDefault: true,
+                    operatorAuthority: Promise.resolve({ authority: attendedOperator }),
+                  }
+                : {}),
               initialAssistantMessage: {
                 message: {
                   ...buildAssistantMessage({

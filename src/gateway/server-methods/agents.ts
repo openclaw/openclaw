@@ -65,7 +65,7 @@ import {
   startAgentOnboardingConversation,
   type PreparedAgentOnboarding,
 } from "./agents-onboarding.js";
-import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -162,7 +162,12 @@ export const agentsHandlers: GatewayRequestHandlers = {
         leases.defer(op.release);
         return op.authority;
       };
-      let operator = inherit ? await retainOperator(directRequired) : undefined;
+      const firstTurnFailure = "Could not retain operator authority for the agent's first turn.";
+      const attended = params.onboarding && params.accessPreset && isAttendedSessionCreator(client);
+      let operator =
+        inherit || attended
+          ? await retainOperator(inherit ? directRequired : firstTurnFailure)
+          : undefined;
       const source = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
       let preparation: PreparedAgentOnboarding | undefined;
       const request = readGatewayRequestMutationAuthority(options);
@@ -269,13 +274,16 @@ export const agentsHandlers: GatewayRequestHandlers = {
               }),
               error: applicationError,
             }
-          : await completeAgentOnboarding(options, result.agentId)
+          : await completeAgentOnboarding(
+              options,
+              result.agentId,
+              undefined,
+              attended ? operator : undefined,
+            )
         : undefined;
       if (onboarding?.status === "completed" && client && !operator) {
         try {
-          operator = await retainOperator(
-            "Could not retain operator authority for the agent's first turn.",
-          );
+          operator = await retainOperator(firstTurnFailure);
         } catch (error) {
           onboarding = {
             status: "error",

@@ -286,13 +286,14 @@ export function registerAgentCreateTests({
       });
       expect(mocks.startAgentOnboardingConversation).not.toHaveBeenCalled();
     });
-    it("captures operator authority before the create receipt and carries it into onboarding", async () => {
+    it.each([undefined, "restricted"])("retains the first-turn operator: %s", async (preset) => {
       const operatorAuthority = { assertCurrent: vi.fn(), retain: vi.fn(() => vi.fn()) };
       const releaseAuthority = vi.fn();
       const { started, releaseOnboarding } = holdOnboarding();
       const client = {
         connect: { role: "operator", scopes: ["operator.admin"], client: { id: "control-ui" } },
         internal: { authenticatedOperator: true },
+        authenticatedUserProfile: { profileId: "owner" },
       };
       const hasCurrentClientAuthority = vi.fn(() => true);
       mocks.prepareGatewayOperatorRunAuthority.mockImplementationOnce(async () => {
@@ -306,7 +307,7 @@ export function registerAgentCreateTests({
         });
         const handler = expectDefined(agentsHandlers["agents.create"], "agents.create handler");
         await handler({
-          params: previewRequest,
+          params: preset ? { ...previewRequest, accessPreset: preset } : previewRequest,
           respond: response,
           context: createContext() as never,
           req: { type: "req", id: "authority-test", method: "agents.create" },
@@ -317,6 +318,9 @@ export function registerAgentCreateTests({
       });
 
       expectRespondOk(response, previewResult);
+      expect(mocks.completeAgentOnboarding.mock.calls[0]?.[3]).toBe(
+        preset ? operatorAuthority : undefined,
+      );
       const receivedOptions = await started;
       expect(receivedOptions).toMatchObject({
         client: { internal: { operatorRunAuthority: operatorAuthority } },

@@ -1,5 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { creationAccess } from "../../agents/agent-creation-access.js";
 import * as config from "../../config/config.js";
 import * as snapshots from "../../config/runtime-snapshot.js";
 import {
@@ -107,6 +109,32 @@ it("rejects failed inference and settings drift before persistence", async () =>
   await expect(
     prepareAgentOnboarding(options, "bot-stable", { name: "New agent" }),
   ).rejects.toThrow("Gateway settings changed");
+});
+it.each([
+  ["restricted", "read-only"],
+  ["inherit-main", "guarded"],
+  [undefined, undefined],
+] as const)("persists first-chat mode for %s", async (accessPreset, expected) => {
+  await withOpenClawTestState({ label: "agent-first-mode" }, async () => {
+    const main = { newSessionPermissionMode: "guarded" as const };
+    const scout = creationAccess({ agents: { entries: { main } } }, accessPreset) ?? {};
+    const options = invocation({ ...cfg, agents: { entries: { main, scout } } });
+    const operator = createTestOperatorAuthority({
+      profileId: "owner",
+      scopes: ["operator.admin"],
+    });
+    Object.assign(options.client!, { authenticatedUserProfile: { profileId: operator.profileId } });
+    options.client!.connect.role = "operator";
+    const receipt = await completeAgentOnboarding(
+      options,
+      "scout",
+      undefined,
+      accessPreset ? operator : undefined,
+    );
+    expect(receipt.status, JSON.stringify(receipt)).toBe("completed");
+    const entry = loadSessionEntryReadOnly({ agentId: "scout", sessionKey: receipt.sessionKey });
+    expect(entry!.permissionMode).toBe(expected);
+  });
 });
 it("persists the ordinary greeting before a detached model turn", async () => {
   await withOpenClawTestState({ label: "created-agent-onboarding" }, async () => {
