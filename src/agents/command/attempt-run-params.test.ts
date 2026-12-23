@@ -60,6 +60,12 @@ it("selects the target session profile for identified senders and internal comma
     bootstrapUserProfileId: "selected-human",
     sessionUserProfileId: "selected-human",
   });
+  params.sessionKey = "agent:main:cron:nightly";
+  expect(run()).toMatchObject({
+    bootstrapUserProfileId: undefined,
+    sessionUserProfileId: undefined,
+  });
+  params.sessionKey = "agent:main:conversation";
   params.opts.inputParticipant = undefined;
   params.sessionEntry = { ...params.sessionEntry!, spawnedBy: "agent:main:parent" };
   expect(run()).toMatchObject({
