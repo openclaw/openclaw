@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
@@ -82,6 +82,7 @@ describe("outbound delivery recovery retry backoff", () => {
       lastError: "first failure",
     });
     const [before] = await loadPendingDeliveries(stateDir);
+    assert(before?.recoveryState === "producer_claimed");
     delete before.producerClaimId;
     delete before.recoveryState;
     const offline = new PlatformMessageNotDispatchedError("offline", {
