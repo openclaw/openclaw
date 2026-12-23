@@ -109,7 +109,7 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
-  return projection.withDeviceSelection(params.scope.environmentId, async (deviceFilter) => {
+  return projection.withSelectionPreparation(async (deviceFilter) => {
     for (let attempt = 0; attempt < 2; attempt++) {
       params.onPhase?.("prepareSelection");
       do {
@@ -287,5 +287,5 @@ export async function searchProjectedSessionTranscripts(params: {
       }
     }
     throw new Error("Session search scope changed while reading; retry the request");
-  });
+  }, params.scope.environmentId);
 }

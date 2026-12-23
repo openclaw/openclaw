@@ -889,14 +889,13 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     }),
     ensureMaterialized,
     prepareSelection,
-    withSelectionPreparation,
-    withDeviceSelection<T>(
-      environmentId: string | undefined,
+    withSelectionPreparation<T>(
       consume: (filter?: SessionDeviceFilter) => Promise<T>,
+      environmentId?: string,
     ) {
-      return withSelectionPreparation(() =>
-        environmentId ? placementFacts.withDeviceFilter(environmentId, consume) : consume(),
-      );
+      return environmentId
+        ? withSelectionPreparation(() => placementFacts.withDeviceFilter(environmentId, consume))
+        : withSelectionPreparation(consume);
     },
     needsSelectionPreparation: selectionNeedsPreparation,
     ...membershipRead,

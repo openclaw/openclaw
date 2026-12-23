@@ -897,7 +897,7 @@ export async function listProjectedSessions(params: {
         ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
         : undefined,
   };
-  return projection.withDeviceSelection(opts.environmentId, async (deviceFilter) => {
+  return projection.withSelectionPreparation(async (deviceFilter) => {
     const dirtyRowCount = projection.dirtyRowCount;
     const materializedBefore = projection.materializedCount;
     diagnostics?.mark("materialize");
@@ -1164,5 +1164,5 @@ export async function listProjectedSessions(params: {
         await yieldSessionListWork();
       }
     }
-  });
+  }, opts.environmentId);
 }
