@@ -13,7 +13,6 @@ import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { walkMemoryWikiDirectory } from "./bounded-walk.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
-import { FRONTMATTER_PATTERN } from "./frontmatter-source.js";
 import { appendMemoryWikiLog } from "./log.js";
 import { forEachMarkdownCodeRange } from "./markdown-links.js";
 import {
@@ -138,7 +137,7 @@ function parseOkfMarkdown(
 } {
   const normalizedContent = content.replace(/\r\n/g, "\n");
   try {
-    return parseWikiMarkdown(normalizedContent);
+    return parseWikiMarkdown(normalizedContent, "okf");
   } catch (err) {
     return {
       frontmatter: {},
@@ -271,7 +270,7 @@ function rewriteOkfMarkdownLinks(params: {
 
 function normalizeOkfRenderedPageForComparison(content: string): string {
   const withoutRelated = content.replace(OKF_RELATED_SECTION_PATTERN, "\n");
-  const frontmatterMatch = withoutRelated.match(FRONTMATTER_PATTERN);
+  const frontmatterMatch = withoutRelated.match(/^---\n([\s\S]*?)\n---\n?/);
   if (!frontmatterMatch) {
     return withoutRelated.trimEnd();
   }
@@ -351,7 +350,7 @@ async function removeStaleOkfConceptPages(params: {
       continue;
     }
     const raw = await readExistingWikiPageUtf8(vault, pagePath, () => "");
-    const parsed = parseWikiMarkdown(raw);
+    const parsed = parseWikiMarkdown(raw, "okf");
     if (
       asNullableRecord(parsed.frontmatter.okf)?.bundleKey === params.bundleKey &&
       !extractHumanNotesBlock(raw, { producerMarkdown: true })

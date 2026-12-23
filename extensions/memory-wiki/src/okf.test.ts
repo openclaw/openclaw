@@ -345,6 +345,29 @@ describe("importMemoryWikiOkfBundle", () => {
     await expect(read(page(result.pagePaths))).resolves.toContain("Café 😀 literal \uFFFD");
   });
 
+  it("keeps the bundle path when a dash-prefixed index key precedes the ID", async () => {
+    const { bundlePath, run, page, read, write } = await createImport("sales");
+    await write("orders.md", "Old rows.");
+    const first = await run();
+    const file = page(first.pagePaths);
+    const original = await read(file);
+    const { id, sourceIds } = parseWikiMarkdown(original).frontmatter;
+    const end = "<!-- openclaw:human:end -->";
+    await fs.writeFile(file, original.replace(end, "Keep this note.\n" + end));
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      "---\ntags: [x]\n---draft: true\nid: sales-okf\n---\n",
+    );
+    await write("orders.md", "New rows.");
+
+    await expect(run()).resolves.toMatchObject({ pagePaths: first.pagePaths, updatedCount: 1 });
+    const updated = parseWikiMarkdown(await read(file));
+    expect(updated.frontmatter).toMatchObject({ id, sourceIds });
+    expect(updated.body).toContain("New rows.");
+    expect(updated.body).toContain("Keep this note.");
+    await expect(run()).resolves.toMatchObject({ pagePaths: first.pagePaths, updatedCount: 0 });
+  });
+
   it("rejects an unreadable root index without changing existing concept identities", async () => {
     const { bundlePath, config, run, page, read } = await createImport("invalid-index-okf");
     const indexPath = path.join(bundlePath, "index.md");
