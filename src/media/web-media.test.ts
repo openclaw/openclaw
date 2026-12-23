@@ -590,36 +590,36 @@ describe("loadWebMedia", () => {
   it.runIf(process.platform !== "win32").each([
     [2, "invalid-path"],
     [3, "path-not-allowed"],
-  ] as const)(
-    "rejects an inbound URI swapped to a hardlink on guarded open %s",
-    async (swapOpen, code) => {
-      const id = `signal-hardlink-race-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`;
-      const file = await writeFile(`media/inbound/${id}`, "inside", stateDir);
-      const outside = await writeFile(`${id}.outside`, "outside-secret", stateDir);
+  ] as const)("rejects an inbound URI swapped to a hardlink on guarded open %s", (swapOpen, code) =>
+    inState(async (root) => {
+      const id = "signal-hardlink-race.txt";
+      const file = await writeFile(`media/inbound/${id}`, "inside", root);
+      const outside = await writeFile(`${id}.outside`, "outside-secret", root);
       let matchingOpens = 0;
       let linked = false;
-      __setFsSafeTestHooksForTest({
-        afterPreOpenLstat: async (openedPath) => {
-          if (path.basename(openedPath) !== id || ++matchingOpens !== swapOpen) {
-            return;
-          }
-          await fs.rm(file);
-          await fs.link(outside, file);
-          linked = true;
-        },
+      const beforeOpen = async (openedPath: string) => {
+        if (path.basename(openedPath) !== id || ++matchingOpens !== swapOpen) {
+          return;
+        }
+        await fs.rm(file);
+        await fs.link(outside, file);
+        linked = true;
+      };
+      // The two store opens run in a worker; only the final read sees local fs-safe hooks.
+      const store = await import("./store.js");
+      const resolve = store.resolveMediaBufferPath;
+      using _ = vi.spyOn(store, "resolveMediaBufferPath").mockImplementation(async (key, dir) => {
+        await beforeOpen(key);
+        return resolve(key, dir);
       });
-      try {
-        await expectAccessError(
-          media.loadWebMediaRaw(`media://inbound/${id}`, { maxBytes: 1024 }),
-          code,
-        );
-        expect(matchingOpens).toBe(swapOpen);
-        expect(linked).toBe(true);
-      } finally {
-        await fs.rm(file, { force: true });
-        await fs.rm(outside, { force: true });
-      }
-    },
+      __setFsSafeTestHooksForTest({ afterPreOpenLstat: beforeOpen });
+      await expectAccessError(
+        media.loadWebMediaRaw(`media://inbound/${id}`, { maxBytes: 1024 }),
+        code,
+      );
+      expect(matchingOpens).toBe(swapOpen);
+      expect(linked).toBe(true);
+    }),
   );
 
   it("accepts legacy MEDIA prefixes around inbound store URIs", async () => {
