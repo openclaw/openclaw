@@ -417,3 +417,37 @@ export async function readOlderHistoryWindow(
 }
 
 export type OlderHistoryPage = NonNullable<Awaited<ReturnType<typeof loadOlderChatHistoryPage>>>;
+
+export type StagedOlderHistory = {
+  controller: AbortController;
+  page: OlderHistoryPage | null;
+  failed?: ReturnType<typeof captureOlderHistoryWindow>;
+  load: Promise<void> | null;
+};
+
+export function stageNextOlderPage(state: ChatState, staged: StagedOlderHistory) {
+  const pagination = state.chatHistoryPagination;
+  if (
+    staged.page ||
+    staged.load ||
+    staged.failed?.isCurrent() ||
+    !pagination.hasMore ||
+    !pagination.olderCursor
+  ) {
+    return;
+  }
+  const window = captureOlderHistoryWindow(state, { cursor: pagination.olderCursor });
+  staged.failed = undefined;
+  staged.load = (async () => {
+    try {
+      const page = await readOlderHistoryWindow(window, staged.controller.signal);
+      if (page && !staged.controller.signal.aborted) {
+        staged.page = page;
+      }
+    } catch {
+      staged.failed = window;
+    } finally {
+      staged.load = null;
+    }
+  })();
+}

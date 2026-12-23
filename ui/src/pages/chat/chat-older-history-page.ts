@@ -22,7 +22,8 @@ import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
   captureOlderHistoryWindow,
-  loadOlderChatHistoryPage,
+  stageNextOlderPage,
+  type StagedOlderHistory,
   readOlderHistoryWindow,
   type OlderHistoryPage,
 } from "./chat-history-request.ts";
@@ -68,31 +69,6 @@ function prepareOlderHistory(messages: unknown[]) {
     return Promise.all([automation, loadNoticeContent.preload()]).then(([projector]) => projector);
   }
   return automation;
-}
-
-export type StagedOlderHistory = {
-  controller: AbortController;
-  page: OlderHistoryPage | null;
-  load: Promise<void> | null;
-};
-
-function stageNextOlderPage(state: ChatPageHost, staged: StagedOlderHistory) {
-  const pagination = state.chatHistoryPagination;
-  if (staged.page || staged.load || !pagination.hasMore || !pagination.olderCursor) {
-    return;
-  }
-  const cursor = pagination.olderCursor;
-  staged.load = (async () => {
-    try {
-      const page = await loadOlderChatHistoryPage(state, { cursor }, staged.controller.signal);
-      if (page && !staged.controller.signal.aborted) {
-        staged.page = page;
-      }
-    } catch {
-    } finally {
-      staged.load = null;
-    }
-  })();
 }
 
 export async function prependNativeHistoryPage(
