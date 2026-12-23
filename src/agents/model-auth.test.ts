@@ -787,6 +787,8 @@ describe("resolveApiKeyForProviderCore – synthetic local auth for custom provi
     [1, "https://api.example.com/v1", "ollama-local", false],
     [1, "http://llama:8080/v1", "ollama-local", true],
     [1, "http://llama:8080/v1", undefined, false],
+    [1, "http://localhost.:11434/v1", "ollama-local", false],
+    [1, "http://inference.local.:11434/v1", "ollama-local", false],
   ] as const)(
     "resolves local auth with %i saved rows at %s and key %s: %s",
     async (modelCount, baseUrl, apiKey, accepted) => {

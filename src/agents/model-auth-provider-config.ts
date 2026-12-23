@@ -211,6 +211,7 @@ export function resolveUsableCustomProviderApiKey(params: {
     customProviderConfig &&
     (customProviderConfig.api === "openai-completions" || customProviderConfig.api === "ollama") &&
     customProviderConfig.baseUrl &&
+    !hasTrailingDnsDot(customProviderConfig.baseUrl) &&
     isLocalProviderBaseUrl(customProviderConfig.baseUrl, EXPLICIT_LOCAL_HOSTNAMES, customKey)
   ) {
     return {
@@ -219,6 +220,17 @@ export function resolveUsableCustomProviderApiKey(params: {
     };
   }
   return null;
+}
+
+function hasTrailingDnsDot(baseUrl: string): boolean {
+  try {
+    const hostname = new URL(baseUrl).hostname;
+    const bracketless =
+      hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+    return bracketless.endsWith(".");
+  } catch {
+    return false;
+  }
 }
 
 export const hasUsableCustomProviderApiKey = (
