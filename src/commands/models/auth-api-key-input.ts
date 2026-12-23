@@ -107,15 +107,16 @@ export function assertApiKeyPasteAllowed(
   );
   throw new Error(
     [
-      `Provider ${JSON.stringify(params.provider)} is set to use a shared key from config. Pasting without --profile-id cannot select a private key for agent ${JSON.stringify(params.agentId)}. No API key was saved.`,
-      `Create a new private profile (the suggested id is currently unused):\n${paste}`,
+      `Provider ${JSON.stringify(params.provider)} uses a shared key from config; nothing was saved for agent ${JSON.stringify(params.agentId)}.`,
+      paste,
       ...(keepModel
         ? []
         : [
-            `Choose a model for this provider with:\n${formatRecoveryCommand(`openclaw models list --agent ${agent} --provider ${provider} --plain`)}\nReplace <provider/model> below with a full model key from that list, including the provider. This changes this agent's primary model.`,
+            formatRecoveryCommand(
+              `openclaw models list --agent ${agent} --provider ${provider} --plain`,
+            ),
           ]),
-      `Then select that profile for ${keepModel ? "this agent's current model" : "the chosen model"}:\n${select}`,
-      "These steps keep the shared provider key and main's key unchanged, and preserve this agent's current fallbacks. Pasting may also add this provider to allowed models, as reported by the command.",
+      select,
     ].join("\n\n"),
   );
 }
