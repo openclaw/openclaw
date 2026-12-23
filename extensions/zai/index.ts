@@ -77,6 +77,9 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       ? resolveZaiReasoningEffort(ctx.modelId, "off")
       : (mapped ?? reasoningEffort);
     const turnOff = disableThinking || (disabled && !target);
+    // Only the encoder knows whether this route accepted a scalar off value.
+    // Restore that decision if a hook edits or replaces the request.
+    let offEffort: "none" | "off" | false | undefined;
     const effort =
       target &&
       (allowed.findLast((tier) => tiers.indexOf(tier) <= tiers.indexOf(target)) ?? allowed[0]);
@@ -87,9 +90,25 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       options,
       (payload) => {
         if (turnOff) {
+          offEffort ??=
+            payload.reasoning_effort === "none" || payload.reasoning_effort === "off"
+              ? payload.reasoning_effort
+              : false;
           payload.thinking = { type: "disabled" };
-          delete payload.enable_thinking;
-          delete payload.reasoning_effort;
+          if (
+            model.compat &&
+            "thinkingFormat" in model.compat &&
+            model.compat.thinkingFormat === "qwen"
+          ) {
+            payload.enable_thinking = false;
+          } else {
+            delete payload.enable_thinking;
+          }
+          if (offEffort) {
+            payload.reasoning_effort = offEffort;
+          } else {
+            delete payload.reasoning_effort;
+          }
           return;
         }
         if (reasoningEffort) {

@@ -261,10 +261,13 @@ Use [`/think`](/tools/thinking) to choose an effort your current model supports.
 | Token Plan GLM 5.2                                             | `minimal` through `max`                                         | `high`  |
 | Token Plan GLM 5.1, GLM 5                                      | `minimal` through `xhigh`                                       | `high`  |
 
-On Qwen 3.8, use `/think xhigh` for the highest effort in the table. OpenClaw
-rejects `/think high` and keeps your previous setting. If you switch to Qwen 3.8
-with `high` already saved, OpenClaw uses `medium` and keeps `high` for when
-you switch back.
+On the bundled Qwen 3.8 models, `/think max` is an alias for `/think xhigh`.
+Both send `xhigh`. The menu also includes `ultra` for OpenClaw's planning and
+verification mode.
+
+OpenClaw rejects `/think high` and keeps your previous setting. If you switch
+to Qwen 3.8 with `high` already saved, OpenClaw uses `medium` and keeps `high`
+for when you switch back.
 
 Integrations that pass `high` directly to the Qwen 3.8 plugin request `xhigh`.
 Both Qwen 3.8 models support 131,072 output tokens.

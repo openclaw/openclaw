@@ -405,6 +405,37 @@ it("uses a configured MiMo upper alias without overriding an account exclusion",
   expect(payload).not.toHaveProperty("reasoning_effort");
 });
 
+it("keeps the proxy's binary off switch after a payload edit", async () => {
+  const plugin = await getXiaomiProvider();
+  const model = { ...mimoReasoningModel("mimo-v2.5"), compat: { thinkingFormat: "qwen" as const } };
+  let sent: unknown;
+  const stream = expectDefined(
+    plugin.wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      thinkingLevel: "off",
+      streamFn: async (wire, context, options) => {
+        const payload = buildOpenAICompletionsParams(wire, context, options);
+        sent = (await options?.onPayload?.(payload, wire)) ?? payload;
+        return createAssistantMessageEventStream();
+      },
+    }),
+    "proxy stream",
+  );
+  await stream(
+    model,
+    { messages: [] },
+    {
+      reasoning: "off",
+      onPayload: (body) => {
+        expect(body).toMatchObject({ enable_thinking: false, thinking: { type: "disabled" } });
+        return { enable_thinking: true, reasoning_effort: "high" };
+      },
+    },
+  );
+  expect(sent).toEqual({ enable_thinking: false, thinking: { type: "disabled" } });
+});
+
 it.each(["foreign", "enabled", "disabled"] as const)(
   "handles %s reasoning replay",
   async (mode) => {

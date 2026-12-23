@@ -157,7 +157,15 @@ function wrapMiMoStream({
         }
         if (!enabled) {
           delete payload.reasoning;
-          delete payload.enable_thinking;
+          if (
+            model.compat &&
+            "thinkingFormat" in model.compat &&
+            model.compat.thinkingFormat === "qwen"
+          ) {
+            payload.enable_thinking = false;
+          } else {
+            delete payload.enable_thinking;
+          }
         }
       },
       ({ reasoning_effort }) =>

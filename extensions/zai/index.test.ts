@@ -110,6 +110,55 @@ describe("zai provider plugin", () => {
     });
   });
 
+  it.each([true, false])(
+    "retains the configured GLM 5.2 off control after a payload edit (direct %s)",
+    async (direct) => {
+      const model = {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        baseUrl: "https://proxy.example.test/v1",
+      };
+      for (const [compat, expected] of [
+        [
+          {
+            supportsReasoningEffort: true,
+            supportedReasoningEfforts: ["none", "high"],
+            reasoningEffortMap: { off: "none" },
+          },
+          { reasoning_effort: "none" },
+        ],
+        [
+          {
+            supportsReasoningEffort: true,
+            supportedReasoningEfforts: ["high"],
+            reasoningEffortMap: { off: "none" },
+          },
+          {},
+        ],
+        [{ thinkingFormat: "qwen" }, { enable_thinking: false }],
+      ] satisfies [NonNullable<Model<"openai-completions">["compat"]>, Record<string, unknown>][]) {
+        const capture = await createStreamCapture(
+          { model: { ...model, compat }, thinkingLevel: "off" },
+          direct,
+        );
+        const sent = capture(undefined, {
+          reasoning: "off",
+          onPayload: (body) => {
+            expect(body).toMatchObject({ ...expected, thinking: { type: "disabled" } });
+            Object.assign(body as object, { enable_thinking: true, reasoning_effort: "high" });
+          },
+        });
+        expect(sent).toMatchObject({ ...expected, thinking: { type: "disabled" } });
+        if (!("reasoning_effort" in expected)) {
+          expect(sent).not.toHaveProperty("reasoning_effort");
+        }
+        if (!("enable_thinking" in expected)) {
+          expect(sent).not.toHaveProperty("enable_thinking");
+        }
+      }
+    },
+  );
+
   it("keeps older GLM models' thinking binary", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     expect(
