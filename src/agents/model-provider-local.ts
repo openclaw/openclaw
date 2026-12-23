@@ -96,20 +96,19 @@ export function isLocalProviderBaseUrl(
   apiKey?: string,
 ): boolean {
   try {
-    let host = normalizeLowercaseStringOrEmpty(new URL(baseUrl).hostname);
-    if (host.startsWith("[") && host.endsWith("]")) {
-      host = host.slice(1, -1);
-    }
-    host = host.replace(/\.$/, "");
+    const parsedHost = normalizeLowercaseStringOrEmpty(new URL(baseUrl).hostname);
+    const bracketless =
+      parsedHost.startsWith("[") && parsedHost.endsWith("]") ? parsedHost.slice(1, -1) : parsedHost;
+    const dotted = bracketless.replace(/\.$/, "");
     return (
-      host === "localhost" ||
-      host === "0.0.0.0" ||
-      host.endsWith(".local") ||
-      additionalHostnames?.has(host) === true ||
-      (apiKey !== undefined && isBareLocalProviderHostname(host, apiKey)) ||
-      isLoopbackIpAddress(host) ||
-      isRfc1918Ipv4Address(host) ||
-      isCarrierGradeNatIpv4Address(host)
+      dotted === "localhost" ||
+      dotted === "0.0.0.0" ||
+      dotted.endsWith(".local") ||
+      additionalHostnames?.has(bracketless) === true ||
+      (apiKey !== undefined && isBareLocalProviderHostname(bracketless, apiKey)) ||
+      isLoopbackIpAddress(dotted) ||
+      isRfc1918Ipv4Address(dotted) ||
+      isCarrierGradeNatIpv4Address(dotted)
     );
   } catch {
     return false;

@@ -31,6 +31,11 @@ describe("isLocalProviderBaseUrl", () => {
   ])("classifies provider endpoint %s with an optional DNS root dot", (baseUrl, local) => {
     expect(isLocalProviderBaseUrl(baseUrl)).toBe(local);
   });
+
+  it("does not treat a root-dotted single-label host as a bare local hostname", () => {
+    expect(isLocalProviderBaseUrl("http://llama.:8080/v1", undefined, "ollama-local")).toBe(false);
+    expect(isLocalProviderBaseUrl("http://llama:8080/v1", undefined, "ollama-local")).toBe(true);
+  });
 });
 
 describe("isLocalProviderHostname", () => {
