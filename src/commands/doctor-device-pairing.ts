@@ -259,6 +259,20 @@ function collectPairedRecordFindings(snapshot: DoctorPairingSnapshot): HealthFin
 
 function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): HealthFinding {
   const inspectCommand = formatCliArgs(["openclaw", "devices", "list"]);
+  const inheritedDevProfile =
+    process.env.OPENCLAW_PROFILE?.trim() === "dev" &&
+    !process.env.OPENCLAW_GATEWAY_PORT?.trim() &&
+    !process.env.OPENCLAW_CONTAINER_HINT?.trim();
+  let doctorCommand = formatRecoveryCommand(
+    "openclaw doctor",
+    inheritedDevProfile ? { ...process.env, OPENCLAW_PROFILE: undefined } : process.env,
+  );
+  if (inheritedDevProfile) {
+    doctorCommand =
+      process.platform === "win32"
+        ? `cmd /d /c "set OPENCLAW_PROFILE=dev&& ${doctorCommand}"`
+        : `env OPENCLAW_PROFILE=dev ${doctorCommand}`;
+  }
   return {
     checkId: DEVICE_PAIRING_CHECK_ID,
     severity: "warning",
@@ -267,7 +281,7 @@ function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): He
     path: "identity.device-auth",
     requirement: "local-device-auth-unreadable",
     message: `Could not read ${subject}, so local device token scopes were not checked: ${sanitizeTerminalText(shortenHomeInString(formatErrorMessage(error)))}`,
-    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun ${formatCliArgs(["openclaw", "doctor"])} and inspect the device with ${inspectCommand}.`,
+    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun ${doctorCommand} and inspect the device with ${inspectCommand}.`,
   };
 }
 
