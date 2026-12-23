@@ -24,7 +24,9 @@ import {
   resolveChatPaneObserverRunId,
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
+import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { findUiSessionRow } from "../../lib/sessions/route-navigation.ts";
 import {
   resolveStoredUiConversationIdentity,
   resolveUiConfiguredMainKey,
@@ -36,7 +38,6 @@ import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./cha
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
-import type { ChatPaneElement } from "./chat-pane-elements.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication, syncPublicationTasks } from "./chat-pane-publication.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
@@ -403,6 +404,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     );
     state.chatFollowUpMode =
       state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
+    const sourceKey = this.inputRegion === "page" && this.workContext?.sessionKey;
     const props: ChatProps = {
       ...pendingControls,
       applicationContext: this.context,
@@ -660,16 +662,15 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       },
       onScrollToBottom: state.scrollToBottom,
       ...this.chatState.attachmentInputProps(state),
-      pageReference:
-        this.inputRegion === "page" && this.workContext
-          ? {
-              label: this.workContext.title || this.workContext.page,
-              remove: () => {
-                const pane: ChatPaneElement = this.element;
-                pane.workContext = undefined;
-              },
-            }
-          : undefined,
+      pageReference: sourceKey
+        ? {
+            label: resolveSessionDisplayName(
+              sourceKey,
+              findUiSessionRow(this.context, sourceKey, this.workContext?.agentId),
+            ),
+            remove: () => this.context.assistantDock.pageSession?.removeReference(),
+          }
+        : undefined,
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,

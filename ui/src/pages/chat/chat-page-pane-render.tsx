@@ -8,7 +8,7 @@ import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { projectSource } from "../../lib/reactive/projection.ts";
+import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
@@ -178,6 +178,14 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
     active()
       ? routeDraft(props.options.data, props.options.consumedDraftData, props.sessionKey)
       : undefined;
+  const dock = createMemo(() => {
+    const owner = props.options.context?.assistantDock;
+    return owner && projectOwner(owner, (current) => current.pageSession);
+  });
+  const visit = () => {
+    const page = active() && dock()?.read();
+    return page && areUiSessionKeysEquivalent(page.paneKey, props.sessionKey) ? page : undefined;
+  };
   const creations = createMemo(() => {
     const context = props.options.context;
     return (
@@ -251,6 +259,8 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         visuallyPresented={presented()}
         active={active()}
         draft={draft()}
+        workContext={visit()?.source}
+        workContextAttachment={visit()?.params.context}
         routeMessageId={active() ? routeData()?.messageId : undefined}
         ownsRouteComposer={active() && routeData() !== undefined}
         focusComposer={props.options.draftFocus.shouldFocusPane(

@@ -22,6 +22,7 @@ import { agentRoster } from "./agent-roster.test-support.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -440,8 +441,43 @@ suite.define(() => {
     });
   });
 
+  it("leaves the other split selected when a tablet plugin closes", async () => {
+    await suite.withPage(tablet, async ({ page }) => {
+      const other = "agent:main:plans";
+      const sessions = [
+        { key: WORK_SESSION_KEY, derivedTitle: "Schedule", kind: "direct", updatedAt: 1 },
+        createControlUiSessionRow(other, "Plans", 2),
+      ];
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(sessions, 0),
+      });
+      const gateway = await installMockGateway(page, {
+        ...tabletScenario,
+        sessions: [...sessions, createControlUiSessionRow(CARD_SESSION_KEY, "Card", 3)],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
+      const input = page.getByRole("textbox", { name: "Chat composer", exact: true });
+      await input.waitFor();
+      await openCard(page);
+      await page.getByRole("button", { name: "Remove Schedule", exact: true }).waitFor();
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await input.last().fill("Keep the plans");
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/plans" });
+      await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+      await page.setViewportSize(tablet.viewport);
+      await expect.poll(() => input.inputValue()).toBe("Keep the plans");
+      await input.press("Enter");
+      expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+        sessionKey: other,
+      });
+    });
+  });
+
   it("keeps the source chat on repeated tablet plugin sends until removed", async () => {
     await suite.withPage(tablet, async ({ page }) => {
+      await page.addInitScript(() => {
+        Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
+      });
       const secondKey = "agent:main:plans";
       const gateway = await installMockGateway(page, {
         ...tabletScenario,
@@ -466,6 +502,14 @@ suite.define(() => {
       };
       const source = { page: "chat", sessionKey: WORK_SESSION_KEY };
       expect(await send("Check the schedule")).toMatchObject({ workContext: source });
+      await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+      await navigateToControlUiSession(page, CARD_SESSION_KEY);
+      expect(await send("Check independently")).not.toHaveProperty("workContext");
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+      await openCard(page);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/card" });
       await openCard(page);
       expect(await send("Check the date too")).toMatchObject({ workContext: source });
       await page.setViewportSize({ width: 820, height: 560 });

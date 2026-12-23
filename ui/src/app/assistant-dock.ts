@@ -3,6 +3,7 @@ import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ChatSelectionAnnotation } from "../lib/chat/chat-types.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
+import type { ChatWorkContext } from "../pages/chat/chat-work-context.ts";
 
 type SessionParams = Parameters<NonNullable<ControlUiHost["dock"]>["openSession"]>[0];
 
@@ -23,6 +24,12 @@ export type AssistantDockOwner = {
   openSession: (params: SessionParams, activation: object) => void;
   closeSession: (activation?: object) => void;
   readonly openSessionKey: string | null;
+  readonly pageSession?: {
+    paneKey: string;
+    params: SessionParams;
+    source?: ChatWorkContext;
+    removeReference(): void;
+  };
   readonly homeOpen?: boolean;
   resolveHomePageSelection?: (source: Node) => HomePageSelection | undefined;
   openHomePage: () => void;
@@ -72,6 +79,10 @@ export class AssistantDock {
 
   get openSessionKey(): string | null {
     return this.owner?.openSessionKey ?? null;
+  }
+
+  get pageSession() {
+    return this.owner?.pageSession;
   }
 
   get homeOpen(): boolean {

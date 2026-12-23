@@ -56,7 +56,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
-      for (const key of ["label", "agentId", "cwd", "group", "model"]) {
+      for (const key of ["label", "agentId", "cwd", "projectId", "group", "model"]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
         }
@@ -68,6 +68,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (message !== undefined && !message.trim()) {
         throw new ToolInputError("message must not be blank");
       }
+      const project = params.projectId ? { projectId: params.projectId, worktree: true } : {};
       const caller = getGatewayToolCallerIdentity();
       if (orchestrator) {
         const run = caller?.operationalRunInstance;
@@ -105,6 +106,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
                   ...(params.group ? { category: params.group } : {}),
                   ...(params.model ? { model: params.model } : {}),
                   ...(params.cwd ? { cwd: params.cwd } : {}),
+                  ...project,
                   ...(message ? { message } : {}),
                 },
                 {
@@ -134,7 +136,12 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       }
       const result = await spawn.execute(
         toolCallId,
-        { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
+        {
+          ...destination,
+          ...project,
+          visible: true,
+          ...(message !== undefined ? { task: message } : {}),
+        },
         signal,
       );
       const created = asOptionalRecord(result.details);

@@ -19,7 +19,6 @@ export type ChatPaneElement = HTMLElement & {
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;
   visuallyPresented?: boolean;
-  workContext?: ChatWorkContext;
   workContextAttachment?: ChatWorkContext;
   stageSelectionComment?: (annotation: ChatSelectionAnnotation) => boolean;
 };

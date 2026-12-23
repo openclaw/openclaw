@@ -1046,6 +1046,7 @@ describe("runSetupWizard", () => {
           mode: "local",
           gatewayPort: port,
           gatewayBind: "lan",
+          gatewayBindDisplay: "loopback",
           gatewayAuth: "password",
           gatewayPassword: password,
           ...(flow === "advanced" ? { gatewayToken: token, tailscale: "off" } : {}),
@@ -1069,6 +1070,7 @@ describe("runSetupWizard", () => {
           ...vi.mocked(runtime.error).mock.calls.flat(),
         ].join("\n");
         expect(visibleOutput).toContain(String(port));
+        expect(visibleOutput).toContain("Gateway bind: Loopback (127.0.0.1)");
         expect(visibleOutput).not.toContain("Keeping your current gateway settings:");
         expect(visibleOutput).not.toContain(password);
       }
