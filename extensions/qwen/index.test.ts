@@ -311,8 +311,14 @@ describe("qwen provider plugin", () => {
       expect(resolve({ ...ctx, api: "anthropic-messages" })?.defaultLevel).toBe("xhigh");
       expect(resolve({ ...ctx, modelId: modelId.toUpperCase() })?.defaultLevel).toBe("xhigh");
       expect(resolve({ ...ctx, modelId: modelId + "-preview" })).toBeUndefined();
-      lookup.mockReturnValue("high");
-      expect(resolve(ctx)?.defaultLevel).toBe("xhigh");
+      for (const [authored, selected] of [
+        ["minimal", "low"],
+        ["high", "medium"],
+        ["max", "xhigh"],
+      ] as const) {
+        lookup.mockReturnValue(authored);
+        expect(resolve(ctx)?.defaultLevel).toBe(selected);
+      }
     },
   );
 

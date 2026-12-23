@@ -128,8 +128,14 @@ describe("Qwen streams", () => {
       expect(payload("medium")).toEqual({ enable_thinking: true, reasoning_effort: "medium" });
       lookup.mockReturnValue("off");
       expect(payload()).toEqual({ enable_thinking: false });
-      lookup.mockReturnValue("high");
-      expect(payload()).toEqual({ enable_thinking: true, reasoning_effort: "xhigh" });
+      for (const [authored, selected] of [
+        ["minimal", "low"],
+        ["high", "medium"],
+        ["max", "xhigh"],
+      ] as const) {
+        lookup.mockReturnValue(authored);
+        expect(payload()).toEqual({ enable_thinking: true, reasoning_effort: selected });
+      }
     },
   );
 

@@ -56,7 +56,16 @@ export function resolveQwenDefault(provider: string, modelId: string) {
       QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId))
     : (QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
       QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId));
-  return QWEN_38_THINKING_LEVEL_IDS.find((id) => id === level);
+  switch (level) {
+    case "minimal":
+      return "low" as const;
+    case "high":
+      return "medium" as const;
+    case "max":
+      return "xhigh" as const;
+    default:
+      return level;
+  }
 }
 
 export function isQwen4MaxModelId(modelId: string): boolean {

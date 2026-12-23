@@ -173,6 +173,29 @@ describe("zai provider plugin", () => {
     },
   );
 
+  it.each([true, false])(
+    "omits an enabled fallback for a disabled GLM alias (direct %s)",
+    async (direct) => {
+      const model: Model<"openai-completions"> = {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        baseUrl: "https://proxy.example.test/v1",
+        compat: {
+          supportsReasoningEffort: true,
+          supportedReasoningEfforts: ["high"],
+          reasoningEffortMap: { high: " oFF " },
+        },
+      };
+      const capture = await createStreamCapture({ model, thinkingLevel: "high" }, direct);
+      const replacement = { reasoning_effort: "high" };
+      const sent = capture(undefined, { reasoning: "high", onPayload: () => replacement });
+      for (const body of [sent, replacement]) {
+        expect(body).toHaveProperty("thinking.type", "disabled");
+        expect(body).not.toHaveProperty("reasoning_effort");
+      }
+    },
+  );
+
   it("keeps older GLM models' thinking binary", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     expect(

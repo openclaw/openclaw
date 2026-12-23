@@ -1,4 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
 import type {
   ProviderAuthContext,
   ProviderAuthResult,
@@ -90,8 +91,16 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       options,
       (payload) => {
         if (turnOff) {
+          // An off alias can reach the encoder as an enabled request. Keep
+          // a provider-specific scalar only if explicit off would send it.
+          const scalar = payload.reasoning_effort;
           offEffort ??=
-            typeof payload.reasoning_effort === "string" ? payload.reasoning_effort : false;
+            typeof scalar === "string" &&
+            (scalar === "none" ||
+              scalar === "off" ||
+              scalar === resolveOpenAIRequestReasoning(model, "off").effort)
+              ? scalar
+              : false;
           payload.thinking = { type: "disabled" };
           if (
             model.compat &&
