@@ -381,26 +381,24 @@ export function deleteExpiredPluginStateEntries(
   if (!hasExpiredEntries && pluginStateExpiryQuery(db)(now).rows.length === 0) {
     return 0;
   }
-  const expiredEntries = kysely
+  const expiredKeys = kysely
     .selectFrom("plugin_state_entries")
-    .select(["plugin_id", "namespace", "entry_key"])
+    .select("entry_key")
     .where("expires_at", "is not", null)
     .where("expires_at", "<=", now)
     .where("plugin_id", "=", scope.pluginId)
-    .where("namespace", "=", scope.namespace);
+    .where("namespace", "=", scope.namespace)
+    .limit(PLUGIN_STATE_EXPIRY_BATCH_ROWS);
+  // Bind the scoped plugin/namespace in the outer DELETE and match only entry_key so the
+  // composite primary key is usable; a tuple IN forced a full-table scan that read every row
+  // even when zero expired entries matched the scope.
   const result = executeSqliteQuerySync(
     db,
     kysely
       .deleteFrom("plugin_state_entries")
-      .where((expression) =>
-        expression(
-          expression.refTuple("plugin_id", "namespace", "entry_key"),
-          "in",
-          expiredEntries
-            .limit(PLUGIN_STATE_EXPIRY_BATCH_ROWS)
-            .$asTuple("plugin_id", "namespace", "entry_key"),
-        ),
-      )
+      .where("plugin_id", "=", scope.pluginId)
+      .where("namespace", "=", scope.namespace)
+      .where("entry_key", "in", expiredKeys)
       .returning(["plugin_id", "namespace", "entry_key"]),
   );
   pluginStatePublication.stageDeletions(db, result.rows);

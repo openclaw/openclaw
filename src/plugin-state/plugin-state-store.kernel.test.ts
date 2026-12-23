@@ -1,9 +1,15 @@
-import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { expect, it } from "vitest";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { explainQueryPlan, observeQueries } from "../test-utils/sqlite-query-plan.test-support.js";
 import type { PluginStateOperationInput } from "./plugin-state-operation-contract.js";
 import { executePluginStateOperation } from "./plugin-state-operation.kernel.js";
-import { selectPluginStateEntry, upsertPluginStateEntry } from "./plugin-state-store.kernel.js";
+import {
+  deleteExpiredPluginStateEntries,
+  selectPluginStateEntry,
+  upsertPluginStateEntry,
+} from "./plugin-state-store.kernel.js";
 import type { PluginStateOperationTransaction } from "./plugin-state-store.types.js";
 
 function database() {
@@ -195,3 +201,86 @@ it.each([false, true])(
     ]);
   },
 );
+
+it("deletes only the scoped expired rows when an unrelated namespace is expired", () => {
+  using db = database();
+  db.exec(`INSERT INTO plugin_state_entries VALUES
+    ('plugin', 'scoped', 'live', '1', 1, NULL),
+    ('plugin', 'scoped', 'future', '1', 1, 9_000),
+    ('plugin', 'scoped', 'stale-a', '1', 1, 5),
+    ('plugin', 'scoped', 'stale-b', '1', 1, 6),
+    ('other-plugin', 'scoped', 'sibling-stale', '1', 1, 5),
+    ('unrelated', 'other', 'dead', '1', 1, 5)`);
+  const deleted = deleteExpiredPluginStateEntries(db, 100, {
+    pluginId: "plugin",
+    namespace: "scoped",
+  });
+  expect(deleted).toBe(2);
+  expect(db.prepare("SELECT entry_key FROM plugin_state_entries ORDER BY entry_key").all()).toEqual(
+    [
+      { entry_key: "dead" },
+      { entry_key: "future" },
+      { entry_key: "live" },
+      { entry_key: "sibling-stale" },
+    ],
+  );
+});
+
+it("deletes nothing and preserves every row when the scope has no expired entries", () => {
+  using db = database();
+  db.exec(`INSERT INTO plugin_state_entries VALUES
+    ('plugin', 'scoped', 'live', '1', 1, NULL),
+    ('plugin', 'scoped', 'future', '1', 1, 9_000),
+    ('unrelated', 'other', 'dead', '1', 1, 5)`);
+  // The global expiry probe sees the unrelated row, but the scoped delete must touch nothing.
+  expect(
+    deleteExpiredPluginStateEntries(db, 100, { pluginId: "plugin", namespace: "scoped" }),
+  ).toBe(0);
+  expect(db.prepare("SELECT entry_key FROM plugin_state_entries ORDER BY entry_key").all()).toEqual(
+    [{ entry_key: "dead" }, { entry_key: "future" }, { entry_key: "live" }],
+  );
+});
+
+it("deletes expired rows by primary key without rescanning the shared table", () => {
+  using db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(new URL("../state/openclaw-state-schema.sql", import.meta.url), "utf8"));
+  const insert = db.prepare("INSERT INTO plugin_state_entries VALUES (?, ?, ?, '0', ?, ?)");
+  db.exec("BEGIN");
+  // The written scope plugin1/ns1 holds only live and future rows; only an unrelated namespace is expired.
+  insert.run("plugin1", "ns1", "live", 1, null);
+  insert.run("plugin1", "ns1", "future", 1, 9_000);
+  insert.run("unrelated", "any", "dead", 1, 5);
+  for (let index = 0; index < 500; index++) {
+    insert.run(`plugin-${index % 25}`, `ns-${index % 9}`, `key-${index}`, index, null);
+  }
+  db.exec("COMMIT");
+
+  const deletes: { sql: string; params: SQLInputValue[] }[] = [];
+  let deleted: number;
+  {
+    using _ = observeQueries(/delete\s+from\s+"?plugin_state_entries"?/iu, (sql, params) =>
+      deletes.push({ sql, params }),
+    );
+    deleted = deleteExpiredPluginStateEntries(db, 100, { pluginId: "plugin1", namespace: "ns1" });
+  }
+
+  // The unrelated expired row fires the probe, but the scoped delete still runs and touches nothing.
+  expect(deleted).toBe(0);
+  expect(deletes).toHaveLength(1);
+  const deleteSql = deletes[0]!.sql;
+  // The old shape matched a (plugin_id, namespace, entry_key) tuple against a subquery that re-derived
+  // the same columns; on SQLite 3.55 that pushed the outer DELETE into a full scan of the shared table.
+  expect(deleteSql).not.toMatch(
+    /\(\s*"?plugin_id"?\s*,\s*"?namespace"?\s*,\s*"?entry_key"?\s*\)\s+in\b/iu,
+  );
+  expect(deleteSql).toMatch(/"plugin_id"\s*=\s*\?/iu);
+  expect(deleteSql).toMatch(/"namespace"\s*=\s*\?/iu);
+  const plan = explainQueryPlan(db, deleteSql, deletes[0]!.params);
+  expect(plan).not.toMatch(/^SCAN /mu);
+  expect(plan).toContain(
+    "SEARCH plugin_state_entries USING COVERING INDEX sqlite_autoindex_plugin_state_entries_1 (plugin_id=? AND namespace=? AND entry_key=?)",
+  );
+  expect(db.prepare("SELECT entry_key FROM plugin_state_entries ORDER BY entry_key").all()).toEqual(
+    expect.arrayContaining([{ entry_key: "live" }, { entry_key: "future" }, { entry_key: "dead" }]),
+  );
+});
