@@ -150,7 +150,7 @@ it.for(["named", "unavailable"] as const)(
   "names the worker without exposing routing IDs when its title is %s",
   async (outcome, { onTestFinished }) => {
     await loadNoticeContent.preload();
-    const sessionKey = "agent:main:subagent:worker";
+    const sessionKey = "agent:main:launch checklist";
     const runId = "unread-run";
     const content = `OpenClaw did not deliver a message this chat sent to ${sessionKey} (runId ${runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`;
     const message = {

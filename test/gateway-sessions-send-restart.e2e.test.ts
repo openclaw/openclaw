@@ -108,10 +108,6 @@ it.skipIf(process.platform === "win32").for(["followup", "steer"] as const)(
     delete config.agents!.defaults!.workspace;
     config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
     config.tools = { ...config.tools, sessions: { visibility: "all" } };
-    const proxyUrl = process.env.HTTPS_PROXY ?? process.env.https_proxy;
-    if (proxyUrl) {
-      config.proxy = { ...config.proxy, proxyUrl };
-    }
     const instance = await createOpenClawTestInstance({
       name: "session-message-restart",
       config: config as Record<string, unknown>,
@@ -214,6 +210,9 @@ it.skipIf(process.platform === "win32").for(["followup", "steer"] as const)(
         async () => {
           expect(requests.slice(before).some((entry) => entry.busy)).toBe(true);
           expect(await undeliveredNotices()).toHaveLength(1);
+          expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
+            mode === "steer" ? [] : [{ state: "cancelled", end_cause: "restart-unrecoverable" }],
+          );
         },
         { timeout: 60_000 },
       );
@@ -222,9 +221,6 @@ it.skipIf(process.platform === "win32").for(["followup", "steer"] as const)(
       expect(after.every((entry) => entry.waiting === 0)).toBe(true);
       // The started message is in the history once, so no request may show it twice.
       expect(Math.max(...after.map((entry) => entry.started), 0)).toBeLessThanOrEqual(1);
-      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
-        mode === "steer" ? [] : [{ state: "cancelled", end_cause: "restart-unrecoverable" }],
-      );
       // The sender learns once that its message did not arrive, without its text or a new turn.
       expect(await undeliveredNotices()).toEqual([expect.stringContaining(chat("busy"))]);
       // The notice names the runId the sender got back for the dropped message.
