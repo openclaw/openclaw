@@ -2819,6 +2819,7 @@ packages/ai/src/stream.ts
 packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
 packages/ai/src/transports/anthropic-endpoint.ts
+packages/ai/src/transports/anthropic-fetch-document.ts
 packages/ai/src/transports/anthropic-messages-api.ts
 packages/ai/src/transports/anthropic-prewarm.ts
 packages/ai/src/transports/anthropic-search-replay.ts
