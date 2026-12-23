@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { agentVitestProjectOwners } from "../../test/vitest/vitest.agents-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "../../test/vitest/vitest.database-worker-core-paths.mjs";
 import {
@@ -11,6 +14,10 @@ import {
   type VitestRuntimeTestSelection,
 } from "./vitest-build-prerequisites.mts";
 import { collectVitestFileFilters } from "./vitest-cli-mode.mts";
+import {
+  runtimeProcessDeclarationEntries,
+  vitestWorkerDeclarationEntries,
+} from "./vitest-worker-declarations.mts";
 import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
 
 export const TUI_PTY_BUILT_CLI_CANARY_PATTERN =
@@ -104,7 +111,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/plugin-generation-source-inspection.worker.test.ts",
   "src/plugins/plugin-generation-worker.test.ts",
   "src/plugins/update.test.ts",
-  "src/state/dreaming-startup-admission.test.ts",
+  "src/state/memory-startup-admission.test.ts",
   "src/status/status-text.test.ts",
   "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",
@@ -154,7 +161,7 @@ const toolingOnlyUnitFiles = new Set([
   "test/plugin-extension-import-boundary.test.ts",
   "test/vitest-pr-exempt-retention.test.ts",
   "test/scripts/vitest-prebuilt-ai.test.ts",
-  "test/scripts/check-database-workers.test.ts",
+  "test/scripts/check-database-worker-ratchet.test.ts",
   "test/scripts/ci-changed-build-selection.test.ts",
   "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
   "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
@@ -332,6 +339,51 @@ export function shouldUseRuntimeOnlyVitestWorkers(
     env.OPENCLAW_TUI_PTY_USE_BUILT_CLI === "1" &&
     pattern === TUI_PTY_BUILT_CLI_CANARY_PATTERN &&
     files.every((file) => file === "src/tui/tui-pty-local.e2e.test.ts")
+  );
+}
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const declarationNames = (entries: Record<string, string>) =>
+  Object.values(entries).map((source) => path.basename(source).replace(/\.[cm]?ts$/u, ""));
+const runtimeNames = declarationNames(runtimeProcessDeclarationEntries);
+const fixtureNames = declarationNames(vitestWorkerDeclarationEntries).filter(
+  (name) => !runtimeNames.includes(name),
+);
+const fixtureImport = new RegExp(`/(?:${fixtureNames.join("|")})\\.`, "u");
+const helperImport = /"(\.{1,2}\/[^"]*(?:test|harness|fixture|suite|support)[^"]*\.[cm]?[jt]s)"/gu;
+
+function namesWorkerFixture(file: string, seen: Set<string>): boolean {
+  if (seen.has(file) || !fs.existsSync(file)) {
+    return false;
+  }
+  seen.add(file);
+  const source = fs.readFileSync(file, "utf8");
+  return (
+    fixtureImport.test(source) ||
+    [...source.matchAll(helperImport)].some(([, helper]) =>
+      namesWorkerFixture(path.resolve(path.dirname(file), helper!.replace(/js$/u, "ts")), seen),
+    )
+  );
+}
+
+/** Local product tests skip fixture workers that neither they nor their helpers name. */
+export function canUseRuntimeVitestWorkers(
+  ...selection: Parameters<typeof shouldUseRuntimeOnlyVitestWorkers>
+): boolean {
+  const [, args, env, , includePatterns] = selection;
+  const files = selectedFiles(args, env, includePatterns);
+  const seen = new Set<string>();
+  return (
+    shouldUseRuntimeOnlyVitestWorkers(...selection) ||
+    (env.GITHUB_ACTIONS !== "true" &&
+      !env.OPENCLAW_VITEST_OBSERVATION_DIR &&
+      files.length > 0 &&
+      files.every(
+        (file) =>
+          /^(?:src|extensions|packages)\/.*\.test\.tsx?$/u.test(file) &&
+          fs.existsSync(path.join(root, file)) &&
+          !namesWorkerFixture(path.join(root, file), seen),
+      ))
   );
 }
 

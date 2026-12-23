@@ -31,7 +31,13 @@ export type UserTurnPromptReactionSource = Readonly<{
   createReaction: (recorder: UserTurnTranscriptRecorder) => CurrentPromptReaction;
 }>;
 
+export type RewriteAdmittedUserTurn = (
+  prepare: (message: PersistedUserTurnMessage) => PersistedUserTurnMessage | undefined,
+  assertCurrent?: () => void,
+) => Promise<{ generation: string; message: PersistedUserTurnMessage } | null>;
+
 type AdmissionOwner = {
+  rewriteRecording?: RewriteAdmittedUserTurn;
   markInputAccepted: () => void;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (
@@ -50,6 +56,7 @@ type AdmissionOwner = {
   invalidateSubmittedText: () => void;
   blocked: () => boolean;
   sentToProvider: () => boolean;
+  queuedRecordingRevision?: Promise<string | undefined>;
   promptProjection?: "captures" | "external";
   declarePromptProjection: (kind: "captures" | "external" | undefined) => void;
   refresh: (
@@ -105,6 +112,30 @@ export function getUserTurnTranscriptAdmissionOwner(
   recorder: UserTurnTranscriptRecorder,
 ): AdmissionOwner | undefined {
   return admissionOwners.get(recorder);
+}
+
+export function readRecordingDestination(recorder: UserTurnTranscriptRecorder | undefined) {
+  if (!recorder) {
+    return undefined;
+  }
+  const message =
+    recorder.getPersistedMessage?.() ?? recorder.getPendingInputMessage?.() ?? recorder.message;
+  const revision = message?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+  if (!revision || recorder.isBlocked()) {
+    return undefined;
+  }
+  const owner = admissionOwners.get(recorder);
+  return {
+    recorder,
+    revision,
+    queuedRevision: owner?.queuedRecordingRevision,
+    submitted: owner?.sentToProvider() === true,
+  };
+}
+
+export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
+  const recording = readRecordingDestination(recorder);
+  return recording?.submitted ? undefined : recording;
 }
 
 export function isDispatchedUserTurnFallback(attempt: {

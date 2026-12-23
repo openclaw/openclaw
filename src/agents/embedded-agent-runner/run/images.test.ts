@@ -345,24 +345,70 @@ describe("detectAndLoadPromptImages", () => {
     expect(result.images).toEqual([pngImage()]);
   });
 
-  it("keeps inline fact indexes aligned when an earlier attachment is suppressed", async () => {
-    const kept = gifImage();
-    const result = await loadImages({
-      prompt: "describe the remaining image",
-      workspaceDir: "/tmp",
-      existingImages: [pngImage(), kept],
+  it.each([
+    {
+      label: "an explicitly omitted attachment",
       media: [{ contentType: "image/png" }, { contentType: "image/gif" }],
-      mediaImageLayout: {
+      layout: {
         slots: [
-          { kind: "inline", factIndex: 0 },
-          { kind: "inline", factIndex: 1 },
+          { kind: "inline" as const, factIndex: 0 },
+          { kind: "inline" as const, factIndex: 1 },
         ],
         suppressedFactIndexes: [0],
       },
-    });
-    expect(result.images).toEqual([kept]);
-    expect(result.imageFactIndexes).toEqual([1]);
-  });
+      existingImages: [pngImage(), gifImage()],
+      expectedImages: [gifImage()],
+      expectedIndexes: [1],
+    },
+    {
+      label: "hydration-suppressed steered inline facts",
+      media: [
+        { contentType: "image/png", hydrationSuppressed: true },
+        { contentType: "image/gif", hydrationSuppressed: true },
+      ],
+      layout: {
+        slots: [
+          { kind: "inline" as const, factIndex: 0 },
+          { kind: "inline" as const, factIndex: 1 },
+        ],
+        suppressedFactIndexes: [],
+      },
+      existingImages: [pngImage(), gifImage()],
+      expectedImages: [pngImage(), gifImage()],
+      expectedIndexes: [0, 1],
+    },
+    {
+      label: "a hydration-suppressed offloaded fact with a missing source",
+      media: [
+        {
+          path: "/tmp/openclaw-missing-steer-source.png",
+          contentType: "image/png",
+          hydrationSuppressed: true,
+        },
+      ],
+      layout: {
+        slots: [{ kind: "offloaded" as const, factIndex: 0 }],
+        suppressedFactIndexes: [],
+      },
+      existingImages: [],
+      expectedImages: [],
+      expectedIndexes: [],
+    },
+  ])(
+    "keeps inline fact indexes aligned with $label",
+    async ({ media, layout, existingImages, expectedImages, expectedIndexes }) => {
+      const result = await loadImages({
+        prompt: "describe the remaining image",
+        workspaceDir: "/tmp",
+        existingImages,
+        media,
+        mediaImageLayout: layout,
+      });
+      expect(result.images).toEqual(expectedImages);
+      expect(result.imageFactIndexes).toEqual(expectedIndexes);
+      expect(result.failedMediaCount).toBe(0);
+    },
+  );
 
   it("classifies prompt and attachment refs while preserving mixed attachment order", async () => {
     const stateDir = await imageWorkspace({

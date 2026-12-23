@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
   createConfigServerMock,
@@ -265,10 +265,7 @@ describe("config write coordinator", () => {
 
     await expect(
       runtimeConfig.runExternalMutation(async () => {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "invalid config",
-        });
+        throw gatewayRequestError("INVALID_REQUEST", "invalid config");
       }),
     ).resolves.toEqual({
       ok: false,
@@ -374,7 +371,7 @@ describe("config write coordinator", () => {
     runtimeConfig.dispose();
   });
 
-  it("defers autosaves behind a manual write and keeps the newer edit", async () => {
+  it.each([1, 3])("saves a newer edit to %i after a manual save", async (next) => {
     vi.useFakeTimers();
     const { request, submissions, firstSet } = createDeferredSetServerMock();
     const { runtimeConfig, state } = await loadHarness(request);
@@ -384,7 +381,7 @@ describe("config write coordinator", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(submissions).toHaveLength(1);
 
-    runtimeConfig.patchForm(["count"], 3);
+    runtimeConfig.patchForm(["count"], next);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
     expect(submissions).toHaveLength(1);
 
@@ -394,8 +391,8 @@ describe("config write coordinator", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(submissions).toHaveLength(2);
-    expect(submissions[1]).toEqual({ raw: '{\n  "count": 3\n}\n', baseHash: "hash-2" });
-    expect(state.configForm).toEqual({ count: 3 });
+    expect(submissions[1]).toEqual({ raw: `{\n  "count": ${next}\n}\n`, baseHash: "hash-2" });
+    expect(state.configForm).toEqual({ count: next });
     expect(state.configAutoSaveStatus).toBe("saved");
     runtimeConfig.dispose();
   });

@@ -22,6 +22,7 @@ import type {
   CodexNativeSubagentSubmissionAcknowledgement,
   CodexNativeSubagentSubmissionStore,
 } from "./native-subagent-submission.js";
+import type { CodexServerNotification } from "./protocol.js";
 
 type DescendantCancellation = NonNullable<AgentHarness["withDescendantCancellation"]>;
 type NativeRequestCustody = NonNullable<
@@ -159,7 +160,7 @@ export type NativeChildAdmissionEvidence = DirectSpawnEvidence &
         itemId?: string;
         owner?: ParentOwner;
         admittedOwner?: ParentOwner;
-        modelSource?: NativeModelSourceCustody;
+        modelSource?: NativeModelSourceCustody | NativeModelExecution;
         modelOwner?: ParentOwner;
         modelSourceTurnId?: string;
         modelSourceConsumed?: true;
@@ -236,6 +237,7 @@ export type ChildState = NativeSubagentAssignment & {
   recoveryAttempt: number;
   recoveryTimer?: ReturnType<typeof setTimeout>;
   recoveryInFlight?: Promise<boolean>;
+  interruptedSuccessorId?: string;
   terminal: boolean;
   fallbackCompletion?: RecoveredCompletion;
   pendingCompletion?: RecoveredCompletion;
@@ -261,6 +263,10 @@ export type KnownChild = {
     NativeTurnObservation & {
       admittedOwner?: ParentOwner;
       admittedSubmission?: CodexNativeSubagentSubmission;
+      completion?: CodexServerNotification;
+      completionSource?: "history";
+      reconcilingInterruption?: true;
+      cancelledModelTurnId?: string;
       modelSource?: NativeModelExecution;
       completionCustody?: AgentHarnessCompletionCustody;
     }
@@ -284,6 +290,7 @@ export type ThreadRecovery = {
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;
+  interruptedSuccessorId?: string;
   observedPendingTurns: NativeTurnObservation[];
   completion?: RecoveredCompletion;
   fallbackCompletion?: RecoveredCompletion;

@@ -156,10 +156,10 @@ CodeQL batches main security scans hourly. CI retains
 `security-fast` (committed private keys and changed-workflow security auditing)
 on its existing non-docs push scope. Pull-request, push, and scheduled CI skip
 production dependency auditing; only release dispatches run it, as a warning.
-Default main pushes also check lint disables, database worker boundaries, and
-SQL portability. The protocol metadata check identifies new methods against
-the exact push `before` SHA. Workflow Sanity checks tracked conflict markers
-on every admitted push.
+Default main pushes also run the baseline-growth, assertion-safety, test timeout
+race, and new protocol-method metadata guards there against the exact push
+`before` SHA, so scheduled CI's main-against-itself comparison cannot lose these
+checks; Workflow Sanity checks tracked conflict markers on every admitted push.
 Its workflow lint and security tools run only when workflow, action, or lint
 policy inputs change. The full CI aggregate job is
 skipped on default main pushes, **not** on runnable PRs or full manual runs.
@@ -730,7 +730,7 @@ The pull request guard stays light: it starts for root or nested `.gitattributes
 
 ### Platform-specific security shards
 
-- `CodeQL Android Critical Security` — scheduled Android security shard. Builds the Android app manually for CodeQL on the smallest Blacksmith Linux runner accepted by workflow sanity. Uploads under `/codeql-critical-security/android`.
+- `CodeQL Android Critical Security` — scheduled/manual Android security shard. Builds the Android app manually for CodeQL on `boat-xlarge` for canonical scheduled main runs with the Boat backend, or GitHub-hosted `ubuntu-24.04` for manual dispatches. Other scheduled contexts retain the Blacksmith runner. Uploads under `/codeql-critical-security/android`.
 - `CodeQL macOS Critical Security` — weekly/manual macOS security shard. Prepares the generated Mermaid resources on GitHub-hosted Linux, then builds the ARM64 macOS app manually for CodeQL on a GitHub-hosted Intel runner without unused index-store or debug-info artifacts; filters dependency build results out of uploaded SARIF while retaining first-party generated protocol models; and uploads under `/codeql-critical-security/macos`. Its macOS job has a 90-minute ceiling because the complete traced build and analysis exceed the previous 45-minute budget. Kept outside daily defaults because macOS build dominates runtime even when clean.
 
 ### Critical Quality categories
@@ -944,13 +944,17 @@ It replaces the old issue action, separate bug marker, inline backfill and globa
 | Contributor-assigned ordinary issue or PR | 14 days                     | 7 days            |
 | Bug issue, assigned or unassigned         | 30 days                     | 14 days to retest |
 
+For maintainer authors, maintainer assignees or items labeled `maintainer`,
+Barnacle warns after **30 days** of inactivity and waits **14 full days**
+after the warning before closing any issue, bug report or PR.
+
 Creation age does not override recent human activity. Human comments, reviews,
 content edits, assignment changes and PR head changes restart the clock. Bot
 comments, review ratings and automation-only edits do not. Unknown history,
 ownership or head timing preserves the item. PR exact-head executed CI protection
 remains: a successful named CI gate, or a product check with a successful aggregate.
 
-Security/P0/P1, current maintainer authors/assignees, `no-stale`, `bad-barnacle`,
+Security/P0/P1, `no-stale`, `bad-barnacle`,
 pinned/hold/in-progress labels and `clawsweeper:queueable-fix` are protected.
 On PRs, `merge-risk: 🚨 security-boundary` describes merge risk; by itself it does
 not block an inactivity warning or closure after the full notice grace. It still

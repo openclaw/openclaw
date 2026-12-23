@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getSafeSessionStorage } from "../../local-storage.ts";
+import { listen } from "../reactive/listener.ts";
 import { generateUUID } from "../uuid.ts";
 import {
   attachmentSize,
@@ -7,11 +8,7 @@ import {
   type StoredAttachment,
 } from "./attachment-storage.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
-import {
-  openControlUiDatabase,
-  requestResult,
-  transactionComplete,
-} from "./control-ui-database.runtime.ts";
+import { openControlUiDatabase, transactionComplete } from "./control-ui-database.runtime.ts";
 
 export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
@@ -48,6 +45,41 @@ export function outboxPayloadStorageFailure(error: unknown): {
   };
 }
 
+function readRetainedPayloadUsage(
+  store: IDBObjectStore,
+): Promise<{ count: number; bytes: number }> {
+  return new Promise((resolve, reject) => {
+    const request = store.openCursor();
+    let count = 0;
+    let bytes = 0;
+    // Quota accounting must not retain an array containing every queued attachment.
+    listen(request, "success", () => {
+      try {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve({ count, bytes });
+          return;
+        }
+        const value: unknown = cursor.value;
+        count += 1;
+        bytes +=
+          isRecord(value) &&
+          typeof value.bytes === "number" &&
+          Number.isSafeInteger(value.bytes) &&
+          value.bytes >= 0
+            ? value.bytes
+            : MAX_RETAINED_BYTES;
+        cursor.continue();
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    listen(request, "error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
+      once: true,
+    });
+  });
+}
+
 export async function writeOutboxPayload(
   owner: PayloadOwner,
   attachments: StoredAttachment[],
@@ -72,22 +104,13 @@ export async function writeOutboxPayload(
     });
     const completed = transactionComplete(transaction);
     const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-    const records: unknown[] = await requestResult(store.getAll()).catch(async (error: unknown) => {
-      await completed;
-      throw error;
-    });
-    const retainedBytes = records.reduce<number>(
-      (total, value) =>
-        total +
-        (isRecord(value) &&
-        typeof value.bytes === "number" &&
-        Number.isSafeInteger(value.bytes) &&
-        value.bytes >= 0
-          ? value.bytes
-          : MAX_RETAINED_BYTES),
-      0,
+    const { count, bytes: retainedBytes } = await readRetainedPayloadUsage(store).catch(
+      async (error: unknown) => {
+        await completed;
+        throw error;
+      },
     );
-    if (records.length >= MAX_RETAINED_PAYLOADS || retainedBytes + bytes > MAX_RETAINED_BYTES) {
+    if (count >= MAX_RETAINED_PAYLOADS || retainedBytes + bytes > MAX_RETAINED_BYTES) {
       await completed;
       return { status: "failed", reason: "capacity" };
     }

@@ -7,7 +7,7 @@ title: "Microsoft Teams, Slack, and Telegram troubleshooting"
 sidebarTitle: "Teams, Slack, Telegram"
 ---
 
-Channel-specific fixes for Microsoft Teams, Slack, and Telegram. Start with the shared checks in [Channel troubleshooting](/channels/troubleshooting).
+Start with the shared checks in [Channel troubleshooting](/channels/troubleshooting).
 
 ## Microsoft Teams
 
@@ -23,11 +23,8 @@ Channel-specific fixes for Microsoft Teams, Slack, and Telegram. Start with the 
 
 ### Webhook limits
 
-- Request bodies are limited to 1 MiB of decoded JSON, including gzip, deflate, and Brotli callbacks.
-- The `legacyWebhook` compatibility listener keeps the previous Teams limits: 30s inactivity, 30s total request, and 15s to receive headers.
-- During channel stop, new callbacks get a retryable HTTP 503 for up to 30 seconds.
-- Optional context enrichment (team identity, quoted messages, thread history) gets 10 seconds.
-- If handling misses the transport window, Teams may retry the activity; a repeated event ID is rejected.
+- Request bodies are limited to 1 MiB of decoded JSON.
+- While the channel stops, callbacks get HTTP 503 for up to 30 seconds. Teams can retry them.
 
 ### Manifest upload errors
 
@@ -55,7 +52,7 @@ Check, in order:
 - Per-channel `users` allowlist
 - `messages.groupChat.visibleReplies` and `messages.groupChat.unmentionedInbound` (see [Common failures](/channels/troubleshooting#common-failures))
 
-Each inbound event logs `Slack inbound admitted: …` or `Slack inbound dropped: reason=<reason> …` at info level. A dropped `message` event can be followed by an admitted `app_mention` event for the same post.
+Each inbound event logs `Slack inbound admitted: …` or `Slack inbound dropped: reason=<reason> …` at info level.
 
 ### DM messages ignored
 
@@ -63,22 +60,20 @@ Each inbound event logs `Slack inbound admitted: …` or `Slack inbound dropped:
 - `channels.slack.dmPolicy` (or legacy `channels.slack.dm.policy`)
 - `dmPolicy: "open"` still requires `channels.slack.allowFrom: ["*"]`
 - Group DMs: enable `channels.slack.dm.groupEnabled` and, if configured, list the MPIM in `channels.slack.dm.groupChannels`
-- Verbose logs with `drop message_changed` on Assistant DMs: Slack sent an edited Assistant-thread event without a recoverable human sender
 
 ### Agent View DMs share one session
 
 Every top-level message in the app's **Messages** tab lands on one session instead of its own `:thread:<rootTs>` session. Check, in order:
 
 - The manifest uses `features.agent_view` with `assistant:write` and subscribes to `app_context_changed`. Apps on `features.assistant_view` get Assistant View threads, and Slack cannot move an app back after it switches to Agent View.
-- OpenClaw has seen an Agent View signal since install: open the app's **Messages** tab once, or send a DM from the Agent View composer. `slack suggested prompts update failed for channel D...: internal_error` in verbose logs is expected and counts as a signal.
+- OpenClaw has seen an Agent View signal since install: open the app's **Messages** tab once, or send a DM from the Agent View composer.
 - In HTTP mode, the Gateway has received at least one signed event since it started (`slack app id <id> learned from signed event`). Socket Mode reads the app ID from the app token.
-- `Slack Agent View state failed to open`, `persist`, or `load` warnings mean the stored marker could not be written or read; after a restart Agent View resumes when a marker loads or a new signal arrives.
 
 See [Agent View DMs](/channels/slack/messaging#agent-view-dms).
 
 ### Session status could not return to active
 
-Slack accepted `processing` but rejected the final `active` update. Enable [verbose logging](/logging) to inspect the Slack API failure. An accepted `active` write does not guarantee Slack Desktop refreshed its working indicator.
+Slack accepted `processing` but rejected the final `active` update. Enable [verbose logging](/gateway/logging) to inspect the Slack API failure. An accepted `active` write does not guarantee Slack Desktop refreshed its working indicator.
 
 ### Socket mode not connecting
 
@@ -107,8 +102,9 @@ Slack accepted `processing` but rejected the final `active` update. Enable [verb
 
 ### Bot does not respond to non mention group messages
 
-- With `requireMention=false`, disable privacy mode: BotFather `/setprivacy` → Disable, then remove and re-add the bot to the group.
-- `openclaw channels status` warns when config expects unmentioned group messages.
+- With `requireMention=false`, disable privacy mode (BotFather `/setprivacy` → Disable) or make the bot a group admin. If messages still do not arrive, remove and re-add the bot.
+- If `/status@<bot_username>` works but `@<bot_username> ping` does not, check [privacy mode](/channels/telegram/setup#privacy-mode-and-group-visibility).
+- `openclaw channels status --probe` checks privacy mode and warns when it can hide messages your config expects in groups where the bot is not an admin.
 - `openclaw channels status --probe` checks explicit numeric group IDs; it cannot check membership for the wildcard `"*"`.
 - Quick session test: `/activation always`.
 
@@ -135,11 +131,11 @@ Run `openclaw security audit` and check the config allowlists. Run `openclaw doc
 
 ### Messages fail with runtime owner was not published
 
-The agent's model runtime failed to start. OpenClaw retries it when the next message arrives; after two failed recoveries the message stays in the failed ingress queue with reason `runtime-recovery-failed`. Check `openclaw logs --follow` for the publication error, fix the model or plugin problem, and resend.
+The agent's model runtime failed to start. Check `openclaw logs --follow` for the cause, fix the model or plugin problem, and resend.
 
 ### A final reply fails during a network interruption or restart
 
-OpenClaw resends an ordinary text final reply once after an ambiguous network failure or a Gateway stop mid-send. Telegram has no idempotency key, so if the original arrived, you can see a duplicate. Media, interactive payloads, and tool-initiated message actions are not resent. A generic `Network request ... failed` log alone does not show whether Telegram received the request.
+OpenClaw resends an ordinary text final reply once after an ambiguous network failure or a Gateway stop mid-send. If the original arrived, you see a duplicate. Media, buttons, and messages sent by tools are not resent, so check the chat before sending them again.
 
 ### Group replies arrive slowly or logs show flood control
 
@@ -150,12 +146,9 @@ Telegram allows about 20 sends or edits per minute in each group, shared by all 
 
 ### Polling or network instability
 
-`Node 22+` below refers to Node networking behavior, not supported runtime versions. See [Node.js](/install/node).
-
-- Node 22+ with a custom fetch or proxy can abort immediately if `AbortSignal` types mismatch.
 - Some hosts resolve `api.telegram.org` to IPv6 first; broken IPv6 egress causes intermittent failures.
 - `TypeError: fetch failed` or `Network request for 'getUpdates' failed!` are retried as recoverable network errors.
-- `Polling stall detected`: OpenClaw restarts polling after 120 seconds without long-poll liveness.
+- `Polling stall detected`: OpenClaw restarts polling after 120 seconds without a response.
 - Bun logs `failed to persist update offset ... Telegram runtime not initialized`: update OpenClaw. Clearing the checkpoint can replay received updates.
 - `openclaw channels status --probe` and `openclaw doctor` warn when a polling account has not completed `getUpdates`, a webhook account has not completed `setWebhook`, or polling activity is stale.
 - Bot API calls honor `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and lowercase variants. `NO_PROXY` / `no_proxy` can bypass `api.telegram.org`. Without those, `OPENCLAW_PROXY_URL` is used.

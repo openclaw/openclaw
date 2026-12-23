@@ -1,5 +1,6 @@
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import * as hostMemory from "../../infra/host-memory.js";
 import { prepareSessionCostUsageRefreshLock } from "../../infra/session-cost-usage-cache.sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { buildCreatedSessionGoal } from "./goals-transitions.js";
@@ -387,7 +388,7 @@ it("keeps transcript residency across entry patches without losing either owner'
     const rolledBack = f.read();
     expect(rolledBack.entry).toEqual(retained.entry);
     expect(rolledBack.transcript).toEqual(retained.transcript);
-    expect(rolledBack.pendingInputs).toEqual(retained.pendingInputs);
+    expect(rolledBack.hasUnconsumedInputs).toBe(retained.hasUnconsumedInputs);
     entryPatch({ lifecycleRevision: "new-lifecycle" });
     const replaced = f.read();
     expect(replaced.version.epoch).not.toBe(rolledBack.version.epoch);
@@ -713,145 +714,160 @@ it.each([false, true])("keeps large-transcript accounting correct (invalidate: %
   }),
 );
 
+async function withConstrainedResidencyBudget<T>(fn: () => Promise<T>): Promise<T> {
+  const limitSpy = vi
+    .spyOn(hostMemory, "readProcessMemoryLimitBytes")
+    .mockReturnValue(4 * 1024 ** 3);
+  try {
+    return await fn();
+  } finally {
+    limitSpy.mockRestore();
+  }
+}
+
 it("retains one oversized actor across competing small actors and replaces it with a second oversized actor", () =>
-  withActor(async (f) => {
-    const largeLabel = "x".repeat(9 * 1024 * 1024);
-    const other = { ...f.target, sessionKey: "agent:main:byte-budget-other" };
-    const companion = { ...f.target, sessionKey: "agent:main:byte-budget-companion" };
-    runSqliteImmediateTransactionSync(f.database.db, () => {
-      const entry = {
-        sessionId: f.scope.sessionId,
-        updatedAt: 1,
-        label: largeLabel,
-      };
-      writeSessionEntry(f.database, f.target.sessionKey, {
-        ...entry,
-        goal: buildCreatedSessionGoal(entry, { objective: "oversized adoption" }, 1),
+  withConstrainedResidencyBudget(() =>
+    withActor(async (f) => {
+      const largeLabel = "x".repeat(9 * 1024 * 1024);
+      const other = { ...f.target, sessionKey: "agent:main:byte-budget-other" };
+      const companion = { ...f.target, sessionKey: "agent:main:byte-budget-companion" };
+      runSqliteImmediateTransactionSync(f.database.db, () => {
+        const entry = {
+          sessionId: f.scope.sessionId,
+          updatedAt: 1,
+          label: largeLabel,
+        };
+        writeSessionEntry(f.database, f.target.sessionKey, {
+          ...entry,
+          goal: buildCreatedSessionGoal(entry, { objective: "oversized adoption" }, 1),
+        });
+        for (const [target, sessionId] of [
+          [other, "byte-budget-other"],
+          [companion, "byte-budget-companion"],
+        ] as const) {
+          writeSessionEntry(f.database, target.sessionKey, { sessionId, updatedAt: 1 });
+        }
       });
-      for (const [target, sessionId] of [
-        [other, "byte-budget-other"],
-        [companion, "byte-budget-companion"],
-      ] as const) {
-        writeSessionEntry(f.database, target.sessionKey, { sessionId, updatedAt: 1 });
-      }
-    });
 
-    const small = f.read(other);
-    f.read(companion);
-    expect(f.read(other).version).toEqual(small.version);
+      const small = f.read(other);
+      f.read(companion);
+      expect(f.read(other).version).toEqual(small.version);
 
-    const initial = f.read();
-    const command: Mutation = {
-      type: "session.actor.adoptRun",
-      input: {
-        target: initial.target,
-        expected: initial.version,
-        commandId: "oversized-activity",
-        phaseId: "terminal-accounting",
-        sessionId: f.scope.sessionId,
-        expectedState: buildSessionTranscriptTurnExpectedState(initial.entry!),
-        runId: "oversized-run",
-        lifecycle: {},
-        reducers: [
-          { kind: "activity", updatedAt: 2 },
-          { kind: "goal-continuation", goalId: initial.entry!.goal!.id },
-        ],
-      },
-    };
-    await f.prepare(command);
-    const committed = f.mutate(command);
-    assert(committed.kind === "committed", "Expected the oversized actor to commit");
-    expect(committed.failure).toBeUndefined();
-    expect(committed.receipt.postimage.entry?.goal?.continuationTurns).toBe(1);
-    expect(f.nativeEntry()?.goal?.continuationTurns).toBe(1);
-    expect(f.reply()).toEqual({ kind: "committed" });
-    expect(committed.receipt.afterVersion).toEqual({
-      epoch: initial.version.epoch,
-      sequence: initial.version.sequence + 1,
-    });
-    const current = f.read();
-    expect(current.version).toEqual(committed.receipt.afterVersion);
-    expect(current.entry?.updatedAt).toBe(2);
-    expect(current.entry?.label === largeLabel).toBe(true);
-    expect(current.entry?.goal?.continuationTurns).toBe(1);
-
-    const competing = f.read(other);
-    expect(f.read().version).toEqual(current.version);
-    expect(f.read(other).version).toEqual(competing.version);
-    const neighboring = f.read(companion);
-    expect(f.read(other).version).toEqual(competing.version);
-    expect(f.read(companion).version).toEqual(neighboring.version);
-
-    expect(
-      f.mutate({
-        type: "session.actor.patch",
+      const initial = f.read();
+      const command: Mutation = {
+        type: "session.actor.adoptRun",
         input: {
-          target: f.target,
-          expected: current.version,
-          commandId: "competing-activity",
+          target: initial.target,
+          expected: initial.version,
+          commandId: "oversized-activity",
           phaseId: "terminal-accounting",
+          sessionId: f.scope.sessionId,
+          expectedState: buildSessionTranscriptTurnExpectedState(initial.entry!),
+          runId: "oversized-run",
+          lifecycle: {},
           reducers: [
             { kind: "activity", updatedAt: 2 },
-            { kind: "goal-continuation", goalId: current.entry!.goal!.id },
+            { kind: "goal-continuation", goalId: initial.entry!.goal!.id },
           ],
         },
-      }).kind,
-    ).toBe("committed");
-    expect(f.nativeEntry()?.goal?.continuationTurns).toBe(2);
+      };
+      await f.prepare(command);
+      const committed = f.mutate(command);
+      assert(committed.kind === "committed", "Expected the oversized actor to commit");
+      expect(committed.failure).toBeUndefined();
+      expect(committed.receipt.postimage.entry?.goal?.continuationTurns).toBe(1);
+      expect(f.nativeEntry()?.goal?.continuationTurns).toBe(1);
+      expect(f.reply()).toEqual({ kind: "committed" });
+      expect(committed.receipt.afterVersion).toEqual({
+        epoch: initial.version.epoch,
+        sequence: initial.version.sequence + 1,
+      });
+      const current = f.read();
+      expect(current.version).toEqual(committed.receipt.afterVersion);
+      expect(current.entry?.updatedAt).toBe(2);
+      expect(current.entry?.label === largeLabel).toBe(true);
+      expect(current.entry?.goal?.continuationTurns).toBe(1);
 
-    f.writeEntry(
-      { sessionId: "byte-budget-companion", updatedAt: 2, label: largeLabel },
-      companion.sessionKey,
-    );
-    const secondOversized = f.read(companion);
-    expect(secondOversized.version.epoch).not.toBe(neighboring.version.epoch);
-    expect(f.read(other).version).toEqual(competing.version);
-    const rehydrated = f.read();
-    expect(rehydrated.version.epoch).not.toBe(current.version.epoch);
-    expect(rehydrated.entry?.updatedAt).toBe(2);
-    expect(rehydrated.entry?.label === largeLabel).toBe(true);
-    expect(rehydrated.entry?.goal?.continuationTurns).toBe(2);
-    expect(f.read(other).version).toEqual(competing.version);
-    expect(f.read(companion).version.epoch).not.toBe(secondOversized.version.epoch);
+      const competing = f.read(other);
+      expect(f.read().version).toEqual(current.version);
+      expect(f.read(other).version).toEqual(competing.version);
+      const neighboring = f.read(companion);
+      expect(f.read(other).version).toEqual(competing.version);
+      expect(f.read(companion).version).toEqual(neighboring.version);
 
-    f.read();
-    f.writeEntry({ sessionId: f.scope.sessionId, updatedAt: 3, label: "small replacement" });
-    const smaller = f.read();
-    f.read(other);
-    f.read(companion);
-    expect(f.read().version).toEqual(smaller.version);
-    expect(f.read().entry?.label).toBe("small replacement");
-  }));
+      expect(
+        f.mutate({
+          type: "session.actor.patch",
+          input: {
+            target: f.target,
+            expected: current.version,
+            commandId: "competing-activity",
+            phaseId: "terminal-accounting",
+            reducers: [
+              { kind: "activity", updatedAt: 2 },
+              { kind: "goal-continuation", goalId: current.entry!.goal!.id },
+            ],
+          },
+        }).kind,
+      ).toBe("committed");
+      expect(f.nativeEntry()?.goal?.continuationTurns).toBe(2);
+
+      f.writeEntry(
+        { sessionId: "byte-budget-companion", updatedAt: 2, label: largeLabel },
+        companion.sessionKey,
+      );
+      const secondOversized = f.read(companion);
+      expect(secondOversized.version.epoch).not.toBe(neighboring.version.epoch);
+      expect(f.read(other).version).toEqual(competing.version);
+      const rehydrated = f.read();
+      expect(rehydrated.version.epoch).not.toBe(current.version.epoch);
+      expect(rehydrated.entry?.updatedAt).toBe(2);
+      expect(rehydrated.entry?.label === largeLabel).toBe(true);
+      expect(rehydrated.entry?.goal?.continuationTurns).toBe(2);
+      expect(f.read(other).version).toEqual(competing.version);
+      expect(f.read(companion).version.epoch).not.toBe(secondOversized.version.epoch);
+
+      f.read();
+      f.writeEntry({ sessionId: f.scope.sessionId, updatedAt: 3, label: "small replacement" });
+      const smaller = f.read();
+      f.read(other);
+      f.read(companion);
+      expect(f.read().version).toEqual(smaller.version);
+      expect(f.read().entry?.label).toBe("small replacement");
+    }),
+  ));
 
 it("evicts ordinary actors under byte pressure while keeping the oversized working set", () =>
-  withActor((f) => {
-    const ordinary = { ...f.target, sessionKey: "agent:main:ordinary" };
-    const newcomers = Array.from({ length: 3 }, (_, index) => ({
-      ...f.target,
-      sessionKey: `agent:main:newcomer-${index}`,
-    }));
-    runSqliteImmediateTransactionSync(f.database.db, () => {
-      for (const [target, mib] of [
-        [f.target, 9],
-        [ordinary, 1],
-        ...newcomers.map((newcomer) => [newcomer, 1] as const),
-      ] as const) {
-        writeSessionEntry(f.database, target.sessionKey, {
-          sessionId: target.sessionKey,
-          updatedAt: 1,
-          label: "x".repeat(mib * 1024 * 1024),
-        });
+  withConstrainedResidencyBudget(() =>
+    withActor((f) => {
+      const ordinary = { ...f.target, sessionKey: "agent:main:ordinary" };
+      const newcomers = Array.from({ length: 3 }, (_, index) => ({
+        ...f.target,
+        sessionKey: `agent:main:newcomer-${index}`,
+      }));
+      runSqliteImmediateTransactionSync(f.database.db, () => {
+        for (const [target, mib] of [
+          [f.target, 9],
+          [ordinary, 1],
+          ...newcomers.map((newcomer) => [newcomer, 1] as const),
+        ] as const) {
+          writeSessionEntry(f.database, target.sessionKey, {
+            sessionId: target.sessionKey,
+            updatedAt: 1,
+            label: "x".repeat(mib * 1024 * 1024),
+          });
+        }
+      });
+      const oversizedVersion = f.read().version;
+      const ordinaryVersion = f.read(ordinary).version;
+      for (const newcomer of newcomers) {
+        f.read(newcomer);
       }
-    });
-    const oversizedVersion = f.read().version;
-    const ordinaryVersion = f.read(ordinary).version;
-    for (const newcomer of newcomers) {
-      f.read(newcomer);
-    }
-    expect(f.read().version).toEqual(oversizedVersion);
-    expect(f.read(ordinary).version.epoch).not.toBe(ordinaryVersion.epoch);
-    expect(f.read().version).toEqual(oversizedVersion);
-  }));
+      expect(f.read().version).toEqual(oversizedVersion);
+      expect(f.read(ordinary).version.epoch).not.toBe(ordinaryVersion.epoch);
+      expect(f.read().version).toEqual(oversizedVersion);
+    }),
+  ));
 
 it("keeps decoded snapshot working sets resident across hydration and committed replacements", () =>
   withActor((f) => {

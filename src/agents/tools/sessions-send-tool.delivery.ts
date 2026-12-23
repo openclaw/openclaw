@@ -179,6 +179,7 @@ type SessionsSendDeliveryParams = {
   requestedSessionKey?: string;
   workerMessageOwner?: string;
   allowActiveRunQueueDelivery?: boolean;
+  onSteerPending?: (pending: boolean) => void;
   expectedSessionId?: string;
   preparedTargetSessionId?: string;
   retainAcceptance?: boolean;
@@ -258,11 +259,9 @@ export async function trySessionsSendActiveRunDelivery(
         return {};
       }
       let accepted = false;
-      let assertSenderWrite =
-        inputProvenance.sourceSessionKey &&
-        inputProvenance.sourceSessionKey !== params.sessionStoreTarget.canonicalKey
-          ? captureOwnedTranscriptSenderAssertion(inputProvenance.sourceSessionKey)
-          : undefined;
+      let assertSenderWrite = captureOwnedTranscriptSenderAssertion(
+        params.sessionStoreTarget.canonicalKey,
+      );
       let assertSessionWrite: (() => void) | undefined;
       const assertInputCurrent = () => {
         if (!accepted) {
@@ -288,7 +287,9 @@ export async function trySessionsSendActiveRunDelivery(
             steeringMode: "all",
             debounceMs: 0,
             ...(childReport ? { childReport } : {}),
+            onInputSubmitted: () => params.onSteerPending?.(true),
             onQueueAccepted: (value) => {
+              params.onSteerPending?.(false);
               if (value) {
                 accepted = true;
                 assertSenderWrite = undefined;
@@ -477,7 +478,7 @@ export async function startSessionsSendAgentRun(
       admissionPending?: boolean;
     }>({
       method: "agent",
-      ...(caller && selection.requesterOrigin
+      ...(caller && (selection.requesterOrigin || params.workerMessageOwner)
         ? {
             agentToolCaller: {
               agentId: caller.agentId,

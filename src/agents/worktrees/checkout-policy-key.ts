@@ -28,7 +28,6 @@ type CachedCheckoutPolicy = {
   statFingerprint: string;
   externalAttrPaths: string[];
   externalAttrFingerprint: string;
-  autoSetupMerge: string;
   result:
     | { kind: "ok"; checkoutConfig: string[]; filtersConfigured: boolean }
     | { kind: "reject"; reason: string; checkoutPolicyComponent: string };
@@ -135,28 +134,6 @@ function policyCacheKey(
     process.env.GIT_CONFIG_SYSTEM ?? "",
     process.env.GIT_CONFIG_NOSYSTEM ?? "",
   ].join("\0");
-}
-
-export async function readCachedWorktreeAutoSetupMerge(
-  commonDir: string,
-  sourceOnly: boolean,
-): Promise<string | undefined> {
-  if (sourceOnly) {
-    return undefined;
-  }
-  const key = policyCacheKey(commonDir, false, "template");
-  if (!key) {
-    return undefined;
-  }
-  const entry = checkoutPolicyCache().policies.get(key);
-  if (!entry || entry.result.kind !== "ok") {
-    return undefined;
-  }
-  const statFingerprint = await fingerprintPaths(entry.watchedPaths);
-  if (statFingerprint !== entry.statFingerprint) {
-    return undefined;
-  }
-  return entry.autoSetupMerge;
 }
 
 export async function validateWorktreeTemplateStatus(
@@ -303,11 +280,7 @@ export async function resolveWorktreeCheckoutKey(
         } else if (origin === "command line:") {
           const splitAt = field.indexOf("\n");
           const key = (splitAt === -1 ? field : field.slice(0, splitAt)).toLowerCase();
-          if (
-            checkoutConfigKey.test(key) ||
-            key === "include.path" ||
-            key === "branch.autosetupmerge"
-          ) {
+          if (checkoutConfigKey.test(key) || key === "include.path") {
             uncacheableConfig = true;
           }
         } else if (origin) {
@@ -337,15 +310,11 @@ export async function resolveWorktreeCheckoutKey(
     const watchedPaths = cacheKey ? watchedConfigPaths(options.commonDir, originPaths) : undefined;
     const statFingerprint = watchedPaths ? await fingerprintPaths(watchedPaths) : undefined;
     const collectedConfig: string[] = [];
-    let autoSetupMerge = "";
     for (const field of config) {
       const splitAt = field.indexOf("\n");
       const key = (splitAt === -1 ? field : field.slice(0, splitAt)).toLowerCase();
       if (key === "include.path") {
         uncacheableConfig = true;
-      }
-      if (key === "branch.autosetupmerge") {
-        autoSetupMerge = (splitAt === -1 ? "" : field.slice(splitAt + 1)).trim().toLowerCase();
       }
       if (key === "extensions.worktreeconfig") {
         const value =
@@ -371,7 +340,6 @@ export async function resolveWorktreeCheckoutKey(
             statFingerprint,
             externalAttrPaths: [],
             externalAttrFingerprint: "",
-            autoSetupMerge,
             result: {
               kind: "reject",
               reason: "checkout-configuration",
@@ -393,7 +361,6 @@ export async function resolveWorktreeCheckoutKey(
           statFingerprint,
           externalAttrPaths: [repoAttributesPath],
           externalAttrFingerprint: await fingerprintPaths([repoAttributesPath], "lstat"),
-          autoSetupMerge,
           result: {
             kind: "reject",
             reason: "repository-attributes",
@@ -449,7 +416,6 @@ export async function resolveWorktreeCheckoutKey(
             statFingerprint,
             externalAttrPaths,
             externalAttrFingerprint: await fingerprintPaths(externalAttrPaths, "lstat"),
-            autoSetupMerge,
             result: {
               kind: "reject",
               reason: "external-attributes",
@@ -470,7 +436,6 @@ export async function resolveWorktreeCheckoutKey(
         statFingerprint,
         externalAttrPaths,
         externalAttrFingerprint: await fingerprintPaths(externalAttrPaths, "lstat"),
-        autoSetupMerge,
         result: { kind: "ok", checkoutConfig, filtersConfigured },
       });
     }

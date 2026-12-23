@@ -14,13 +14,14 @@ export function prepareGatewayWorktreeMaintenance(params: {
     getRuntimeConfig: params.getRuntimeConfig,
     deferBackground: true,
     onComplete: (result) => {
-      const message = formatWorktreeGcResult(result);
+      const message = formatWorktreeGcResult(result, "health");
       if (result.outcome === "partial") {
         params.logHealth.error(message);
       } else {
         params.logHealth.info(message);
       }
     },
+    onBacklogGrowth: (message) => params.logHealth.error(message),
     onPressureWait: (message) => params.logHealth.error(message),
     onError: (message) => params.logHealth.error(`managed worktree cleanup failed: ${message}`),
   });

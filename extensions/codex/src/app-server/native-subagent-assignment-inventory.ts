@@ -11,8 +11,12 @@ import type {
   ParentState,
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
+import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
 import {
+  hasCanonicalRunId,
+  hasGenericRunId,
   matchesNativeAssignmentLifecycle,
+  sameRunId,
   type CodexNativeSubagentPendingAssignment,
 } from "./native-subagent-pending-assignments.js";
 import { DEFAULT_RECOVERY_POLL_DELAYS_MS } from "./native-subagent-recovery-coordinator.js";
@@ -26,6 +30,7 @@ type Restoration = {
   workerPaths: Map<string, Map<string, string>>;
   retired: Map<string, Set<string>>;
   custody: AgentHarnessCompletionCustody;
+  deliveryOnly: boolean;
   attempt: number;
   refresh: boolean;
   writeRevision: number;
@@ -133,6 +138,10 @@ function sameWorker(entry: Pending, assignment: Pending): boolean {
   );
 }
 
+function findAssignmentByRun(rows: readonly Pending[] | undefined, assignment: Pending) {
+  return rows?.find((row) => sameRunId(row, assignment));
+}
+
 function savedSuccessor(
   assignment: Pending,
   recovery: ThreadRecovery | undefined,
@@ -151,14 +160,20 @@ function savedSuccessor(
     return undefined;
   }
   const start = assignment.nativeTurnId ?? recovery.confirmedInitialTurnId;
-  const chain = [...(recovery.interruptedTurnIds ?? []), recovery.nativeTurnId];
+  const chain = [
+    ...(recovery.interruptedTurnIds ?? []),
+    recovery.interruptedSuccessorId ?? recovery.nativeTurnId,
+  ];
   const interrupted = start && recovery.interruptedTurnIds?.has(start) ? start : undefined;
   const later = interrupted ? chain.slice(chain.indexOf(interrupted) + 1) : [recovery.nativeTurnId];
   for (const id of later) {
     const matches = (row: Pending) =>
-      row.nativeTurnId === id && row.runId !== assignment.runId && sameWorker(row, assignment);
+      row.nativeTurnId === id && !sameRunId(row, assignment) && sameWorker(row, assignment);
     const live = rows.find(matches);
-    const delivered = !live && acknowledged.find(matches);
+    if (live) {
+      return interrupted ? { supersededBy: live, retiredTurnId: interrupted } : undefined;
+    }
+    const delivered = acknowledged.find(matches);
     if (delivered) {
       // An intermediate interruption can lead to a different answer. The
       // delivered endpoint cannot be adopted, even if it still appears active.
@@ -166,9 +181,7 @@ function savedSuccessor(
         continue;
       }
       const initialAlias =
-        !assignment.nativeTurnId &&
-        start === id &&
-        delivered.runId === codexNativeSubagentRunId(assignment.childThreadId, id);
+        !assignment.nativeTurnId && start === id && hasCanonicalRunId(delivered, id);
       const retiredTurnId = initialAlias ? id : interrupted;
       if (
         !retiredTurnId ||
@@ -181,12 +194,16 @@ function savedSuccessor(
     if (!interrupted) {
       return undefined;
     }
-    const next = live ?? cached.find(matches);
+    const next = cached.find(matches);
     if (next) {
-      const current = rows.find((row) => row.runId === next.runId && sameWorker(row, assignment));
+      const current = findAssignmentByRun(rows, next);
       return {
         supersededBy:
-          current?.nativeTurnId && later.includes(current.nativeTurnId) ? current : next,
+          current?.nativeTurnId &&
+          sameWorker(current, assignment) &&
+          later.includes(current.nativeTurnId)
+            ? current
+            : next,
         retiredTurnId: interrupted,
       };
     }
@@ -234,18 +251,19 @@ function recoveryConflict(
     return state === "completed" || state === "failed" ? "assignment" : "worker";
   }
 
-  if (
-    !row.nativeTurnId ||
-    (row.nativeTurnId === first && row.runId === codexNativeSubagentRunId(row.childThreadId))
-  ) {
+  if (!row.nativeTurnId || (row.nativeTurnId === first && hasGenericRunId(row))) {
     return undefined;
   }
   const confirmed = (entry: Pending) => order && findPendingAssignment(order, entry);
   const known = confirmed(row);
-  const unordered = [...waitPeers, ...peers].filter(
+  for (const other of waitPeers) {
+    if (sameWorker(other, row)) {
+      peers.push(other);
+    }
+  }
+  const unordered = peers.filter(
     (other) =>
-      sameWorker(other, row) &&
-      other.runId !== row.runId &&
+      !sameRunId(other, row) &&
       other.nativeTurnId !== row.nativeTurnId &&
       needsTurnOrder(other, recovery) &&
       (!known || !confirmed(other)),
@@ -274,7 +292,7 @@ function findPendingAssignment(
     (entry) =>
       sameWorker(entry, assignment) &&
       ((assignment.nativeTurnId !== undefined && entry.nativeTurnId === assignment.nativeTurnId) ||
-        (entry.runId === assignment.runId &&
+        (sameRunId(entry, assignment) &&
           (!recovery ||
             entry.nativeTurnId === assignment.nativeTurnId ||
             entry.nativeTurnId === recovery.nativeTurnId ||
@@ -288,7 +306,11 @@ export class CodexNativeSubagentAssignmentInventory {
   // observed order through that handoff while the parent remains live.
   private readonly verifiedTurns = new WeakMap<ParentState, Restoration["turnOrder"]>();
   private readonly writes = new Map<ParentState, Promise<void>>();
-  private readonly snapshots = new WeakMap<ChildState, { key: string; assignment: Pending }>();
+  private readonly snapshots = new WeakMap<
+    ChildState | CodexNativeSubagentSubmission,
+    { key: string; assignment: Pending }
+  >();
+  private readonly savedAdmissions = new WeakMap<CodexNativeSubagentSubmission, Pending>();
   private readonly acknowledged = new WeakSet<ChildState>();
 
   constructor(
@@ -300,7 +322,7 @@ export class CodexNativeSubagentAssignmentInventory {
       readHistory: (
         state: ParentState,
         assignment: Pending,
-        savedTurnIds: readonly string[],
+        savedAssignments: readonly Pending[],
       ) => Promise<ThreadRecovery | undefined>;
       pendingReceiptPeers: (
         state: ParentState,
@@ -323,7 +345,7 @@ export class CodexNativeSubagentAssignmentInventory {
         state: ParentState,
         assignment: CodexNativeSubagentPendingAssignment,
         recovery: ThreadRecovery,
-        custody: AgentHarnessCompletionCustody,
+        batch: Pick<Restoration, "custody" | "deliveryOnly">,
         worker: readonly Pending[],
         delivered: readonly Pending[],
         existing?: ChildState,
@@ -375,29 +397,74 @@ export class CodexNativeSubagentAssignmentInventory {
     });
   }
 
+  private rememberAssignment(
+    target: ChildState | CodexNativeSubagentSubmission,
+    assignment: Pending,
+  ): boolean {
+    const key = JSON.stringify(assignment);
+    if (this.snapshots.get(target)?.key === key) {
+      return false;
+    }
+    this.snapshots.set(target, { key, assignment });
+    return true;
+  }
+
   recordSubmission(
     state: ParentState,
     submission: CodexNativeSubagentSubmission,
     nativeParentThreadId: string,
-  ): void {
-    if (!state.historyOwner || !state.assignmentStore) {
-      return;
+    answer?: { completion: CodexNativeSubagentCompletion; custody?: AgentHarnessCompletionCustody },
+  ): Promise<void> | undefined {
+    if (!state.historyOwner || !state.assignmentStore || answer?.custody?.isCurrent() === false) {
+      return undefined;
     }
+    const admitted = answer && this.savedAdmissions.get(submission);
     const assignment: CodexNativeSubagentPendingAssignment = {
       runId: codexNativeSubagentRunId(submission.childThreadId, submission.submissionId),
       childThreadId: submission.childThreadId,
       nativeTurnId: submission.submissionId,
-      nativeParentThreadId,
-      owner: state.historyOwner,
+      nativeParentThreadId: admitted?.nativeParentThreadId ?? nativeParentThreadId,
+      owner: admitted?.owner ?? state.historyOwner,
       submission,
+      ...(answer && {
+        recordedCompletion: {
+          childThreadId: submission.childThreadId,
+          status: answer.completion.status,
+          statusLabel: "recorded_task_result" as const,
+          result: answer.completion.result,
+        },
+      }),
     };
-    void this.enqueue(state, async () => {
-      if (
-        !(await state.assignmentStore?.record(assignment, () =>
-          this.dependencies.assertCurrent(state),
-        ))
-      ) {
-        throw new Error("Native submission inventory binding changed before persistence.");
+    const pending = answer?.custody?.retain();
+    if (answer && !this.rememberAssignment(submission, assignment)) {
+      pending?.release();
+      return undefined;
+    }
+    return this.enqueue(state, async () => {
+      try {
+        const assertCurrent = () => {
+          this.dependencies.assertCurrent(state);
+          if (pending && !pending.isCurrent()) {
+            throw new Error("Native submission is no longer current.");
+          }
+        };
+        const saved = answer
+          ? await state.assignmentStore?.record(assignment, assertCurrent, {
+              mode: "complete",
+              ...(!this.savedAdmissions.has(submission) && { recoverAdmission: true as const }),
+            })
+          : await state.assignmentStore?.record(assignment, assertCurrent);
+        if (!saved) {
+          throw new Error("Native submission inventory binding changed before persistence.");
+        }
+        this.savedAdmissions.set(submission, assignment);
+      } catch (error) {
+        if (this.snapshots.get(submission)?.assignment === assignment) {
+          this.snapshots.delete(submission);
+        }
+        throw error;
+      } finally {
+        pending?.release();
       }
     });
   }
@@ -413,11 +480,9 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return;
     }
-    const snapshot = JSON.stringify(assignment);
-    if (this.snapshots.get(child)?.key === snapshot) {
+    if (!this.rememberAssignment(child, assignment)) {
       return;
     }
-    this.snapshots.set(child, { key: snapshot, assignment });
     void this.enqueue(state, async () => {
       try {
         const applied = await state.assignmentStore?.record(assignment, () =>
@@ -427,7 +492,9 @@ export class CodexNativeSubagentAssignmentInventory {
           throw new Error("Native assignment binding changed before persistence.");
         }
       } catch (error) {
-        this.snapshots.delete(child);
+        if (this.snapshots.get(child)?.assignment === assignment) {
+          this.snapshots.delete(child);
+        }
         throw error;
       }
     });
@@ -581,11 +648,13 @@ export class CodexNativeSubagentAssignmentInventory {
     state: ParentState,
     child: ChildState,
     recovery: ThreadRecovery,
+    submissionCustody: AgentHarnessCompletionCustody | undefined,
   ): Promise<boolean> {
     const assignment = this.fact(child);
     if (!assignment || !state.assignmentStore) {
       return false;
     }
+    await this.drain(state);
     const acknowledged: Pending[] = [];
     const rows = await state.assignmentStore.read(child.childThreadId, (row) =>
       acknowledged.push(row),
@@ -600,16 +669,21 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!savedSuccessor(assignment, recovery, rows, acknowledged)) {
       return false;
     }
-    void this.restore(state, child);
+    void this.restore(state, child, submissionCustody);
     return true;
   }
 
-  async restore(state: ParentState, owner: Pick<ParentOwner, "completionCustody">): Promise<void> {
+  async restore(
+    state: ParentState,
+    owner: Pick<ParentOwner, "completionCustody">,
+    deliveryCustody?: AgentHarnessCompletionCustody,
+  ): Promise<void> {
+    const source = owner.completionCustody ?? deliveryCustody;
     if (
       !this.dependencies.isCurrent(state) ||
       !state.assignmentStore ||
       !state.historyOwner ||
-      !owner.completionCustody?.isCurrent()
+      !source?.isCurrent()
     ) {
       return;
     }
@@ -617,7 +691,8 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!batch?.custody.isCurrent()) {
       this.retire(state);
       batch = {
-        custody: owner.completionCustody.retain(),
+        custody: source.retain(),
+        deliveryOnly: !owner.completionCustody,
         attempt: 0,
         refresh: true,
         turnOrder: this.verifiedTurns.get(state) ?? new Map(),
@@ -627,6 +702,12 @@ export class CodexNativeSubagentAssignmentInventory {
       };
       this.verifiedTurns.set(state, batch.turnOrder);
       this.restorations.set(state, batch);
+    } else if (batch.deliveryOnly && owner.completionCustody) {
+      const delivery = batch.custody;
+      batch.custody = source.retain();
+      batch.deliveryOnly = false;
+      batch.resumeExecution = undefined;
+      delivery.release();
     }
     batch.refresh = true;
     batch.cancelRetry?.();
@@ -703,13 +784,12 @@ export class CodexNativeSubagentAssignmentInventory {
   }
 
   private async restorePending(state: ParentState, batch: Restoration): Promise<void> {
-    const { custody } = batch;
     const store = state.assignmentStore;
     const current = state.historyOwner;
     const active = () =>
       this.restorations.get(state) === batch &&
       this.dependencies.isCurrent(state) &&
-      custody.isCurrent() &&
+      batch.custody.isCurrent() &&
       store === state.assignmentStore;
     try {
       if (batch.resumeExecution) {
@@ -791,9 +871,8 @@ export class CodexNativeSubagentAssignmentInventory {
             return;
           }
           const { childThreadId } = saved;
-          const retry = priorFailures
-            ?.get(childThreadId)
-            ?.find((entry) => entry.runId === saved.runId);
+          const previousRows = priorFailures?.get(childThreadId);
+          const retry = findAssignmentByRun(previousRows, saved);
           // Retries read the whole worker history. A reused run ID alone
           // cannot tell a resumed turn from an independent follow-up.
           const assignment =
@@ -803,7 +882,7 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           const worker = mergePositions(
-            priorFailures?.get(childThreadId),
+            previousRows,
             savedRows.filter((row) => row.childThreadId === childThreadId),
           ).filter((row) => row.nativeParentThreadId === assignment.nativeParentThreadId);
           const unbound = !assignment.nativeTurnId && !assignment.recordedCompletion;
@@ -817,15 +896,7 @@ export class CodexNativeSubagentAssignmentInventory {
               (await this.dependencies.readHistory(
                 state,
                 assignment,
-                worker
-                  .concat(claims.filter((row) => sameWorker(row, assignment)))
-                  .flatMap(({ nativeTurnId, submission }) =>
-                    nativeTurnId
-                      ? submission
-                        ? [submission.predecessorNativeTurnId, nativeTurnId]
-                        : [nativeTurnId]
-                      : [],
-                  ),
+                worker.concat(claims.filter((row) => sameWorker(row, assignment))),
               ));
           } catch (error) {
             if (unbound) {
@@ -934,7 +1005,7 @@ export class CodexNativeSubagentAssignmentInventory {
               return;
             }
             if (!applied) {
-              defer(saved, pending.some((row) => row.runId === successor.runId) ? "worker" : "row");
+              defer(saved, findAssignmentByRun(pending, successor) ? "worker" : "row");
               continue;
             }
             if (!retirement) {
@@ -1013,7 +1084,7 @@ export class CodexNativeSubagentAssignmentInventory {
             pending.some(
               (entry) =>
                 entry.childThreadId === childThreadId &&
-                entry.runId !== assignment.runId &&
+                !sameRunId(entry, assignment) &&
                 (entry.submission || !surviving) &&
                 entry.nativeTurnId === recovery.nativeTurnId,
             )
@@ -1032,6 +1103,9 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (surviving) {
+            if (surviving.submission) {
+              this.savedAdmissions.set(surviving.submission, surviving);
+            }
             const agentPath = batch.workerPaths
               .get(surviving.nativeParentThreadId)
               ?.get(childThreadId);
@@ -1046,7 +1120,7 @@ export class CodexNativeSubagentAssignmentInventory {
                   ? [...retired, ...(recovery.priorInterruptions ?? [])]
                   : recovery.priorInterruptions,
               },
-              custody,
+              batch,
               worker,
               acknowledged.filter((row) => sameWorker(row, surviving)),
               registered.get(surviving.runId),
@@ -1067,8 +1141,8 @@ export class CodexNativeSubagentAssignmentInventory {
         batch.failed = failed;
         batch.detachedRetries = detachedRetries;
       } while (batch.refresh && active());
-      if (active() && this.canRetry(state, batch)) {
-        batch.resumeExecution = custody.pauseExecution?.();
+      if (!batch.deliveryOnly && active() && this.canRetry(state, batch)) {
+        batch.resumeExecution = batch.custody.pauseExecution?.();
         if (!active()) {
           return;
         }

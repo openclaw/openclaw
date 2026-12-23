@@ -203,7 +203,7 @@ internal data class SidebarSessionPresentation(
 
 private val agentMainSessionKey = Regex("^agent:[^:]+:main$")
 
-private fun isHomeSession(
+internal fun isHomeSession(
   key: String,
   entry: ChatSessionEntry?,
 ): Boolean = entry?.isMain == true || key == "main" || agentMainSessionKey.matches(key)
@@ -847,6 +847,7 @@ internal fun OpenClawSidebar(
       recentFirst = true,
       nowMs = sessionNowMs,
       personalPins = personalPins,
+      searchQuery = searchState.query,
     )
 
   Column(
