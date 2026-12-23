@@ -4,7 +4,10 @@ import {
   publishTranscriptUpdate,
 } from "../config/sessions/session-accessor.js";
 import { appendExpectedSessionTranscriptTurn } from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
-import type { SessionTranscriptWriteScope } from "../config/sessions/session-accessor.types.js";
+import type {
+  SessionTranscriptReadScope,
+  SessionTranscriptWriteScope,
+} from "../config/sessions/session-accessor.types.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -297,17 +300,23 @@ function appendVoiceTranscript(
     providerOwned?: boolean;
     timestamp?: number;
     config?: OpenClawConfig;
+    consultDelivery?: { runId?: string };
+    findConsultReply?: (
+      scope: SessionTranscriptReadScope,
+      runId: string,
+    ) => Promise<{ id: string; text: string } | undefined>;
   },
   retainedWriter?: ClientVoiceSessionWriter,
-): Promise<void> {
+): Promise<{ duplicateOf: string } | undefined> {
   const normalized = {
     ...params,
     sessionTarget: { ...params.sessionTarget },
     text: normalizeVoiceTranscriptText(params.text),
   };
   if (!normalized.text) {
-    return Promise.resolve();
+    return Promise.resolve(undefined);
   }
+  let duplicateOf: string | undefined;
   return withClientVoiceSessionSettlement(
     async () => {
       const writer = retainedWriter ?? captureClientVoiceSessionWriter(normalized);
@@ -347,6 +356,34 @@ function appendVoiceTranscript(
                 throw new Error(`agent session not found (${normalized.sessionKey})`);
               }
               const transcriptTarget = { ...target, sessionId: entry.sessionId };
+              const confirm = () =>
+                writer.mutate({
+                  agentId: normalized.agentId,
+                  sessionKey: normalized.sessionKey,
+                  voiceSessionId: normalized.voiceSessionId,
+                  kind: "confirm",
+                  role: normalized.role,
+                  failureKey,
+                  now: Date.now(),
+                });
+              const delivery = normalized.consultDelivery;
+              const consultRunId = delivery && (delivery.runId ?? record.consultRunIds.at(-1));
+              const consultReply =
+                normalized.role === "assistant" &&
+                consultRunId &&
+                record.consultRunIds.includes(consultRunId)
+                  ? await normalized
+                      .findConsultReply?.(transcriptTarget, consultRunId)
+                      .catch((error: unknown) => {
+                        console.warn(`[talk] consult reply lookup failed: ${String(error)}`);
+                        return undefined;
+                      })
+                  : undefined;
+              if (consultReply) {
+                await confirm();
+                duplicateOf = consultReply.id;
+                return;
+              }
               const messageOptions = {
                 ...(normalized.config ? { config: normalized.config } : {}),
                 eventId: voiceTranscriptEventId(normalized.voiceSessionId, normalized.entryId),
@@ -398,15 +435,7 @@ function appendVoiceTranscript(
               }
 
               if (!workerTranscript) {
-                await writer.mutate({
-                  agentId: normalized.agentId,
-                  sessionKey: normalized.sessionKey,
-                  voiceSessionId: normalized.voiceSessionId,
-                  kind: "confirm",
-                  role: normalized.role,
-                  failureKey,
-                  now: Date.now(),
-                });
+                await confirm();
               }
             };
             const memory = await acquireSessionActorStorage(sessionTarget, {
@@ -529,6 +558,7 @@ function appendVoiceTranscript(
           },
           { weight: normalized.text.length },
         );
+        return duplicateOf ? { duplicateOf } : undefined;
       });
     },
     undefined,
@@ -539,7 +569,7 @@ function appendVoiceTranscript(
 export function appendClientVoiceTranscript(
   params: Omit<Parameters<typeof appendVoiceTranscript>[0], "origin">,
   retainedWriter?: ClientVoiceSessionWriter,
-): Promise<void> {
+): ReturnType<typeof appendVoiceTranscript> {
   return appendVoiceTranscript({ ...params, origin: "client" }, retainedWriter);
 }
 
@@ -568,7 +598,7 @@ export async function flushClientVoiceSessionWrites(
 export function appendRelayVoiceTranscript(
   params: Omit<Parameters<typeof appendVoiceTranscript>[0], "origin">,
   retainedWriter?: ClientVoiceSessionWriter,
-): Promise<void> {
+): ReturnType<typeof appendVoiceTranscript> {
   return appendVoiceTranscript({ ...params, origin: "relay" }, retainedWriter);
 }
 

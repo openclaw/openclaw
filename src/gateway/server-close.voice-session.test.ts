@@ -99,7 +99,7 @@ it("settles accepted voice work with diagnostics disabled even when provider cle
       return owner;
     });
   let closing: Promise<void> | undefined;
-  let writing: Promise<void> | undefined;
+  let writing: Promise<unknown> | undefined;
   let toolRun: Promise<void> | undefined;
   let restoreAppend: (() => void) | undefined;
   try {

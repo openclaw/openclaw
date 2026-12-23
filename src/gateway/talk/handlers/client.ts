@@ -73,7 +73,7 @@ import {
   sendTalkClientGatewayControlSpeech,
 } from "../client-gateway-control.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
-import { appendTalkClientTranscript } from "../client-transcript.js";
+import { appendTalkClientTranscript, findTalkConsultReply } from "../client-transcript.js";
 import { createTalkRunCancel } from "../realtime-run-control.js";
 import {
   ensureTalkRealtimeRelayVoiceSession,
@@ -567,7 +567,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         sessionMutationAuthorization?.talkSessionTarget ??
         (await prepareTalkSessionTarget(config, params.sessionKey));
       sessionMutationAuthorization?.assertCurrent();
-      await appendTalkClientTranscript(
+      const result = await appendTalkClientTranscript(
         {
           agentId: target.agentId,
           sessionKey: target.sessionKey,
@@ -578,10 +578,12 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           text: params.text,
           ...(params.timestamp !== undefined ? { timestamp: params.timestamp } : {}),
           config,
+          ...(params.consultDelivery ? { consultDelivery: params.consultDelivery } : {}),
+          findConsultReply: findTalkConsultReply,
         },
         context,
       );
-      respond(true, { ok: true }, undefined);
+      respond(true, { ok: true, ...result }, undefined);
     },
     clientMutationError,
   ),

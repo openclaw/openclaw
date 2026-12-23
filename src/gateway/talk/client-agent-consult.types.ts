@@ -89,7 +89,7 @@ export type TalkClientGatewayControlOptions = {
     entryId: string;
     role: "user" | "assistant";
     text: string;
-  }) => Promise<void>;
+  }) => Promise<unknown>;
   flushTranscript: () => Promise<void>;
   closeLogicalSession: () => Promise<void>;
   withCloseSettlement?: (run: () => Promise<void>) => Promise<void>;
