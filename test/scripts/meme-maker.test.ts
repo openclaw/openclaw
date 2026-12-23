@@ -50,7 +50,7 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
       "render",
       template.id,
       "--text",
-      `\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f${chips}\uffff`,
+      `\u001b7\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f\u001b8${chips}\uffff`,
       "--out",
       out,
     ],

@@ -5,7 +5,6 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
 
 const BASE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TEMPLATES_PATH = path.join(BASE_DIR, "references", "templates.json");
@@ -197,15 +196,17 @@ function escapeXml(value) {
 }
 
 // oxlint-disable-next-line eslint/no-control-regex -- OSC strings end with BEL or ST.
-const OSC = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c\u009d]*(?:\u0007|\u001b\\|\u009c)/gu;
+const OSC = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c\u009d]*(?:\u0007|\u001b\\|\u009c)/u;
 // oxlint-disable-next-line eslint/no-control-regex -- ECMA-48 CSI sequences start with ESC [ or CSI.
-const CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/gu;
+const CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/u;
+// oxlint-disable-next-line eslint/no-control-regex -- ECMA-48 escape sequences and C1 controls.
+const ESCAPE = /\u001b[ -/]*[0-~]|[\u0080-\u009f]/u;
+const TERMINAL_CONTROL = new RegExp([OSC.source, CSI.source, ESCAPE.source].join("|"), "gu");
 // oxlint-disable-next-line eslint/no-control-regex -- XML 1.0 excludes these control characters.
 const INVALID_XML = /[\u0000-\u0008\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu;
 
 function wrapText(text, maxChars) {
-  const unstyled = text.replace(OSC, "").replace(CSI, "");
-  const caption = stripVTControlCharacters(unstyled).replace(INVALID_XML, "");
+  const caption = text.replace(TERMINAL_CONTROL, "").replace(INVALID_XML, "");
   const words = caption.trim().split(/\s+/).filter(Boolean);
   const lines = [];
   let current = "";
