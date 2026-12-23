@@ -8,7 +8,7 @@ import { FsSafeError, openLocalFileSafely, root as fsRoot } from "../infra/fs-sa
 import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { ensureStagedInputDirectory } from "../media/staged-inputs.js";
+import { STAGED_INPUT_GITIGNORE, ensureStagedInputDirectory } from "../media/staged-inputs.js";
 import { resolveUserPath } from "../utils.js";
 import { toRelativeSandboxPath, toRelativeWorkspacePath } from "./path-policy.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
@@ -23,8 +23,6 @@ import {
 import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
   WorkspaceFilesystemCommand,
-  WorkspaceFilesystemReadCommand,
-  WorkspaceFilesystemReadReply,
   WorkspaceFilesystemReply,
   WorkspaceLegacyResetOperation,
 } from "./workspace-filesystem.types.js";
@@ -261,6 +259,25 @@ export async function executeWorkspaceFilesystemOperation(
         await root.remove(operation.name, { force: true, assertBeforeMutation: assertCurrent });
         break;
       }
+      case "remove-empty-input": {
+        const root = await fsRoot(dir, { symlinks: "reject", assertBeforeMutation: assertCurrent });
+        const { directory } = operation;
+        const marker = `${directory}/.gitignore`;
+        // A completed copy keeps its marker even if cancellation hid the result.
+        if (await root.exists(marker)) {
+          if (
+            (await root.list(directory)).length !== 1 ||
+            (await root.readText(marker, { maxBytes: 1024 })) !== STAGED_INPUT_GITIGNORE
+          ) {
+            break;
+          }
+          await root.remove(marker);
+        }
+        for (let name = directory; name !== "."; name = path.posix.dirname(name)) {
+          await root.remove(name, { force: true });
+        }
+        break;
+      }
       case "stage-input": {
         const { sourcePath, destination, prepareDirectory, maxBytes } = operation;
         let size: number;
@@ -384,24 +401,4 @@ export async function executeWorkspaceFilesystemOperation(
         : {}),
     };
   }
-}
-
-export async function executeWorkspaceFilesystemRead(
-  command: WorkspaceFilesystemReadCommand,
-): Promise<WorkspaceFilesystemReadReply> {
-  const result = await readLocalWorkspaceFileWithGuards(command.input);
-  if (result.ok) {
-    return { type: "workspace-read", result };
-  }
-  return {
-    type: "workspace-read",
-    result: {
-      ok: false,
-      reason: result.reason,
-      ...(result.error === undefined ? {} : { error: encodeNativeWorkerFailure(result.error) }),
-      ...(result.error instanceof FsSafeError
-        ? { fsCode: result.error.code, details: result.error.details }
-        : {}),
-    },
-  };
 }

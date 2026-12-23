@@ -3,14 +3,18 @@ import type { Slot } from "./worker-task-pool.types.js";
 
 export class WorkerTaskError extends Error {
   readonly capacityAvailable?: Promise<void>;
+  readonly recheckCapacity?: () =>
+    | { message: string; capacityAvailable: Promise<void> }
+    | undefined;
   constructor(
     message: string,
     readonly code: "unavailable" | "timeout" | "failed" | "overloaded",
-    options?: ErrorOptions & { capacityAvailable?: Promise<void> },
+    options?: ErrorOptions & Pick<WorkerTaskError, "capacityAvailable" | "recheckCapacity">,
   ) {
     super(message, options);
     this.name = "WorkerTaskError";
     this.capacityAvailable = options?.capacityAvailable;
+    this.recheckCapacity = options?.recheckCapacity;
   }
 }
 
@@ -20,7 +24,19 @@ export function workerTaskUnavailableError<Input, Output>(
   cause?: unknown,
   task = slot.task,
 ): Error {
-  const stage = slot.ready === false ? "startup" : task?.exchange ? "exchange" : "running";
+  const progressObserved =
+    slot.ready === true ||
+    task?.inputConsumed === true ||
+    task?.progressNotified === true ||
+    (task?.exchangeSequence ?? 0) > 0;
+  const stage =
+    slot.ready === false
+      ? "startup"
+      : task?.exchange
+        ? "exchange"
+        : progressObserved
+          ? "running"
+          : "unconfirmed";
   const detail = task?.diagnosticLabel
     ? ` [task=${task.diagnosticLabel} admittedInputBytes=${task.inputBytes} exchanges=${task.exchangeSequence} stage=${stage}]`
     : "";

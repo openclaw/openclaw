@@ -43,6 +43,7 @@ const workflowToolingClosure = [
   "scripts/lib/direct-run.mjs",
   "scripts/lib/plugin-prerelease-test-plan.mts",
   "scripts/plan-targeted-docker-lane-groups.mjs",
+  "scripts/lib/update-compat-contract.mjs",
   "scripts/lib/numeric-options.mjs",
 ];
 const maxRecordBytes = 256 * 1024;
@@ -70,7 +71,10 @@ const shellOwners = {
     "agent_bundle_mcp_contract",
     [`${prefix}AGENT_BUNDLE_MCP_MODE`, `${prefix}AGENT_BUNDLE_MCP_CLIENT_PATH`],
   ],
-  plugins: ["plugin_harness_capabilities", [`${prefix}PLUGIN_UNINSTALL_MODE`]],
+  plugins: [
+    "plugin_harness_capabilities",
+    [`${prefix}PLUGIN_UNINSTALL_MODE`, `${prefix}PLUGIN_REINSTALL_MODE`],
+  ],
   "update-channel-switch": [
     "update_channel_switch_contract",
     [`${prefix}UPDATE_MAIN_TAG`, `${prefix}PACKAGE_TO_GIT_MODE`, `${prefix}GIT_TO_PACKAGE_MODE`],
@@ -169,7 +173,7 @@ const selectedMetadata = {
     "src/agents/agent-bundle-mcp-manager-api.ts",
     "src/agents/agent-bundle-mcp-runtime.ts",
   ],
-  plugins: ["scripts/e2e/lib/plugins/assertions.mjs"],
+  plugins: ["scripts/e2e/lib/plugins/assertions.mjs", "src/plugins/management-mutations.ts"],
   "upgrade-survivor": [
     "package.json",
     "src/cli/update-cli/update-command-terminal-publication.ts",
@@ -510,6 +514,9 @@ async function planWorkflowAdmission(input) {
     sourcePaths.add("src/infra/fs-safe-defaults.ts");
   }
   if (possibleLanes.some(isUpdateFirstHopCompatLane)) {
+    if (input.workflow === "reusable") {
+      sourcePaths.add("package.json");
+    }
     sourcePaths.add("scripts/lib/update-compat-inventory.json");
     sourcePaths.add("scripts/runtime-postbuild.mts");
   }
@@ -572,12 +579,14 @@ async function preflightWorkflow(input) {
     identities: Object.freeze(verified.source.blobIdentities().map(Object.freeze)),
   };
   const evaluations = [];
+  const shellResults = new Map();
   for (const docker of plan.docker) {
     evaluations.push(
       await preflightFrozenTargetContracts(
         { ...common, selection: { docker } },
         true,
         verifiedTooling,
+        shellResults,
       ),
     );
   }
@@ -593,6 +602,7 @@ async function preflightWorkflow(input) {
       },
       true,
       verifiedTooling,
+      shellResults,
     ),
   );
   const executionStates = evaluations.flatMap((evaluation) => [
@@ -624,8 +634,73 @@ async function preflightWorkflow(input) {
       { sourceRefs, digest: evaluation.digest },
     );
   });
+  let executionLanes = input.options.dockerLanes ?? "";
+  const unsupportedFirstHop = [];
+  if (
+    input.workflow === "reusable" &&
+    plan.sourcePaths.includes("scripts/lib/update-compat-inventory.json")
+  ) {
+    const selected = verified.createFrozenTargetSource(input.selected.root, input.selected.sha);
+    const { version, openclaw } = JSON.parse(required(selected, "package.json"));
+    const { parseReleaseVersion } = await import("./lib/release-version.mjs");
+    if (
+      typeof version !== "string" ||
+      !parseReleaseVersion(version) ||
+      (input.binding.packageVersion && version !== input.binding.packageVersion)
+    ) {
+      throw new Error("missing or inconsistent first-hop version");
+    }
+    for (const identity of selected.blobIdentities()) {
+      if (!identityIndexes.selected.has(JSON.stringify(identity))) {
+        sources.selected.push(identity);
+      }
+    }
+    const {
+      expandUpdateFirstHopCompatLanes,
+      isUpdateFirstHopCompatLane,
+      updateFirstHopCompatLaneName,
+      UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+    } = await import("./lib/update-first-hop-lanes.mjs");
+    const lanes = expandUpdateFirstHopCompatLanes(executionLanes.split(/[,\s]+/u).filter(Boolean));
+    if (
+      lanes.some(
+        (lane) =>
+          isUpdateFirstHopCompatLane(lane) && lane !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+      )
+    ) {
+      const { supportsUpdateSchemas } = await import("./lib/update-compat-contract.mjs");
+      const target = openclaw?.schemaVersions;
+      if (!target || !supportsUpdateSchemas(target, target)) {
+        throw new Error("invalid first-hop target schemas");
+      }
+      const { releases } = JSON.parse(
+        required(verified.source, "scripts/lib/update-compat-inventory.json"),
+      );
+      const seen = new Set();
+      for (const { version: source, schemaVersions: schema } of releases) {
+        if (
+          !parseReleaseVersion(source) ||
+          !schema ||
+          !supportsUpdateSchemas(schema, schema) ||
+          seen.has(source)
+        ) {
+          throw new Error("invalid first-hop inventory");
+        }
+        seen.add(source);
+        const lane = updateFirstHopCompatLaneName(source);
+        if (lanes.includes(lane) && !supportsUpdateSchemas(schema, target)) {
+          unsupportedFirstHop.push(lane);
+        }
+      }
+      if (!seen.size) {
+        throw new Error("empty first-hop inventory");
+      }
+      executionLanes = lanes.filter((lane) => !unsupportedFirstHop.includes(lane)).join(" ");
+    }
+  }
   const content = {
     version: 2,
+    ...(unsupportedFirstHop.length ? { executionLanes, unsupportedFirstHop } : {}),
     repository: input.repository,
     selectedSha: input.selected.sha,
     toolingSha: input.tooling.sha,
@@ -831,7 +906,12 @@ function consumerForLane(name) {
   return Object.hasOwn(shellOwners, name) || Object.hasOwn(targetFiles, name) ? name : null;
 }
 
-async function preflightFrozenTargetContracts(input, workflow = false, verifiedTooling = null) {
+async function preflightFrozenTargetContracts(
+  input,
+  workflow = false,
+  verifiedTooling = null,
+  shellResults = null,
+) {
   object(
     input,
     [
@@ -963,8 +1043,14 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
     OPENCLAW_TOOLING_SHA: input.tooling.sha,
   };
   const deadline = Date.now() + 60_000;
-  const shell = (command, args) =>
-    execFileSync(
+  const shell = (command, args) => {
+    // Share only resolver output within this request; each child still binds its own source evidence.
+    const key = shellResults && JSON.stringify([command, args, roots.tooling, env]);
+    const cached = shellResults?.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const output = execFileSync(
       "bash",
       [
         "--noprofile",
@@ -984,6 +1070,9 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
+    shellResults?.set(key, output);
+    return output;
+  };
   const rootOrder = ["tooling", "selected"].toSorted((a, b) => roots[b].length - roots[a].length);
   const bindPath = (absolute) => {
     if (!absolute) {

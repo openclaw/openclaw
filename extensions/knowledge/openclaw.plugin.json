@@ -24,6 +24,10 @@
         "type": "boolean",
         "default": true
       },
+      "memoryImportId": {
+        "type": "string",
+        "pattern": "^[a-f0-9-]{36}$"
+      },
       "stores": {
         "type": "object",
         "patternProperties": {
@@ -186,6 +190,7 @@
       "knowledge_grep",
       "knowledge_record",
       "knowledge_remember",
+      "knowledge_correct",
       "knowledge_lookup",
       "knowledge_source_check",
       "knowledge_status",
@@ -196,7 +201,6 @@
       "knowledge_attach_file",
       "knowledge_attachment",
       "knowledge_connections",
-      "knowledge_correct",
       "knowledge_create_claim",
       "knowledge_create_relationship",
       "knowledge_edit_body",
@@ -227,7 +231,7 @@
     "knowledge_attach_file": { "profiles": ["coding"] },
     "knowledge_attachment": { "profiles": ["coding"] },
     "knowledge_connections": { "profiles": ["coding"] },
-    "knowledge_correct": { "profiles": ["coding"] },
+    "knowledge_correct": { "profiles": ["coding"], "loading": "always", "sideEffecting": true },
     "knowledge_create_claim": { "profiles": ["coding"] },
     "knowledge_create_relationship": { "profiles": ["coding"] },
     "knowledge_edit_body": { "profiles": ["coding"] },

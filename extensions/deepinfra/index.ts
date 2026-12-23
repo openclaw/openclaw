@@ -15,6 +15,8 @@ import {
 import { deepinfraEmbeddingProviderAdapter } from "./embedding-adapter.js";
 import { buildDeepInfraImageGenerationProvider } from "./image-generation-provider.js";
 import { deepinfraMediaUnderstandingProvider } from "./media-understanding-provider.js";
+import { isAnthropicModel, resolveModelProfileClasses } from "./model-profile-policy.js";
+import { DEEPINFRA_ANTHROPIC_CACHE_RETENTION } from "./model-profiles/anthropic.generated.js";
 import { applyDeepInfraConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildDeepInfraApiKeyCatalog } from "./provider-catalog.js";
@@ -54,6 +56,7 @@ export default defineSingleProviderPluginEntry({
       staticRun: async () => ({ provider: buildStaticDeepInfraProvider() }),
     },
     ...buildProviderReplayFamilyHooks({ family: "passthrough-gemini" }),
+    resolveModelProfileClasses,
     normalizeResolvedModel: ({ model }) =>
       model.api === "openai-completions" &&
       model.baseUrl?.trim().replace(/\/+$/u, "") ===
@@ -79,13 +82,19 @@ export default defineSingleProviderPluginEntry({
             payload.reasoning = { enabled: false };
           })(model, context, options);
         }
-        if (!model.id.toLowerCase().startsWith("anthropic/")) {
+        if (!isAnthropicModel(model.id)) {
           return baseStreamFn(model, context, options);
         }
         const isCompletions = model.api === "openai-completions";
-        const configured = options?.cacheRetention ?? extraParams?.cacheRetention;
+        const explicit = options?.cacheRetention ?? extraParams?.cacheRetention;
+        const configured =
+          explicit === undefined && isCompletions && model.provider === PROVIDER_ID
+            ? options?.cacheRetentionDefault
+            : explicit;
         const cacheRetention =
-          configured === "none" || configured === "long" ? configured : "short";
+          configured === "none" || configured === "short" || configured === "long"
+            ? configured
+            : DEEPINFRA_ANTHROPIC_CACHE_RETENTION;
         return createPayloadPatchStreamWrapper(baseStreamFn, ({ payload }) => {
           if (isCompletions) {
             applyCompletionsAnthropicCacheControl(
@@ -99,7 +108,7 @@ export default defineSingleProviderPluginEntry({
       };
     },
     isModernModelRef: () => true,
-    isCacheTtlEligible: (ctx) => ctx.modelId.toLowerCase().startsWith("anthropic/"),
+    isCacheTtlEligible: (ctx) => isAnthropicModel(ctx.modelId),
   },
   register(api) {
     api.registerImageGenerationProvider(buildDeepInfraImageGenerationProvider());

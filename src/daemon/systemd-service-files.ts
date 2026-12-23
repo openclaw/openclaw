@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -38,8 +39,10 @@ import {
 } from "./systemd-environment-files.js";
 import { assertSystemdServiceAccount } from "./systemd-service-identity.js";
 import {
+  SYSTEMD_FILESYSTEM_MAPPINGS,
   canResolveSystemdStateFromHost,
   readSystemdAccountHome,
+  usesHostFilesystem,
 } from "./systemd-state-identity.js";
 import {
   parseSystemdEnvAssignments,
@@ -53,11 +56,7 @@ const SYSTEMD_NODE_DOTENV_FILENAME = "node.systemd.env";
 
 export function resolveSystemdUnitPathForName(env: GatewayServiceEnv, name: string): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
-  const configHome =
-    env.XDG_CONFIG_HOME && path.posix.isAbsolute(env.XDG_CONFIG_HOME)
-      ? env.XDG_CONFIG_HOME
-      : path.posix.join(home, ".config");
-  return path.posix.join(configHome, "systemd", "user", `${name}.service`);
+  return path.posix.join(resolveSystemdUserUnitDir(home, env.XDG_CONFIG_HOME), `${name}.service`);
 }
 
 export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
@@ -89,6 +88,7 @@ async function isSameRegularFileDirectoryAlias(
   candidate: string,
   target: string,
   checkDeadline?: () => void,
+  allowSymlink = false,
 ): Promise<boolean> {
   if (candidate === target) {
     return true;
@@ -103,8 +103,7 @@ async function isSameRegularFileDirectoryAlias(
       fs.lstat(target, { bigint: true }),
     ]);
     if (
-      !candidateStat.isFile() ||
-      !targetStat.isFile() ||
+      !(candidateStat.isFile() || (allowSymlink && candidateStat.isSymbolicLink())) ||
       !sameFileIdentity(candidateStat, targetStat)
     ) {
       return false;
@@ -120,11 +119,13 @@ async function isSameRegularFileDirectoryAlias(
   }
 }
 
+type SystemdCommandOptions = GatewayServiceReadOptions;
+
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
   localDefinition: GatewayServiceCommandSnapshot | null,
   managedUnsetEnvironment: string[],
-  opts?: GatewayServiceReadOptions,
+  opts?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
@@ -243,12 +244,14 @@ async function readSystemdManagerCommand(
         "WorkingDirectory",
         ...(locationOnly ? [] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
         ...(systemScope && !locationOnly ? ["User"] : []),
+        ...(opts?.requireHostLauncher ? Object.keys(SYSTEMD_FILESYSTEM_MAPPINGS) : []),
       ],
       [
         "a(sasbttttuii)",
         "s",
         ...(locationOnly ? [] : ["as", "a(sb)", "as"]),
         ...(systemScope && !locationOnly ? ["s"] : []),
+        ...(opts?.requireHostLauncher ? Object.values(SYSTEMD_FILESYSTEM_MAPPINGS) : []),
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
@@ -257,6 +260,7 @@ async function readSystemdManagerCommand(
     const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
     const programArguments = Array.isArray(execution) ? execution[1] : null;
     if (
+      (opts?.requireHostLauncher && !usesHostFilesystem(details.slice(systemScope ? 4 : 3))) ||
       !Array.isArray(execution) ||
       execution.length !== 10 ||
       typeof execution[0] !== "string" ||
@@ -354,6 +358,7 @@ async function readSystemdManagerCommand(
                 dropInPath,
                 candidate,
                 opts?.checkDeadline,
+                true,
               ))
                 ? candidate
                 : dropInPath;
@@ -419,7 +424,7 @@ async function readSystemdManagerCommand(
 
 export async function readSystemdServiceExecStart(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions,
+  options?: SystemdCommandOptions,
 ): Promise<GatewayServiceCommandConfig | null> {
   const command = await readSystemdServiceCommand(env, options);
   if (command === "not-loaded") {
@@ -458,6 +463,8 @@ export async function readSystemdServiceExecStartAsRoot(
 export async function readSystemdServiceCommandLocation(
   env: GatewayServiceEnv,
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"],
+  inspectionTimeoutMs = 5000,
+  requireLoaded = true,
 ): Promise<
   | { kind: "not-loaded" }
   | {
@@ -469,12 +476,15 @@ export async function readSystemdServiceCommandLocation(
     }
 > {
   return await withServiceInspectionBudget(async (inspectionBudget) => {
-    const deadline = inspectionBudget.now() + 5000;
+    const deadline = inspectionBudget.now() + inspectionTimeoutMs;
     const target =
       systemdReadTarget ??
       (await (
         await import("./systemd-scope.js")
-      ).findInstalledSystemdGatewayScope(env, { requireLoaded: true, timeoutMs: 5000 })) ??
+      ).findInstalledSystemdGatewayScope(env, {
+        requireLoaded,
+        timeoutMs: inspectionTimeoutMs,
+      })) ??
       undefined;
     const read = (systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"]) => {
       const timeoutMs = deadline - inspectionBudget.now();
@@ -485,7 +495,7 @@ export async function readSystemdServiceCommandLocation(
         env,
         {
           requireEffective: true,
-          requireLoaded: true,
+          requireLoaded,
           systemdReadTarget: target,
           systemdReadBinding,
           timeoutMs,
@@ -494,7 +504,7 @@ export async function readSystemdServiceCommandLocation(
       );
     };
     let command: Awaited<ReturnType<typeof read>>;
-    if (target?.scope === "system") {
+    if (target?.scope === "system" || !requireLoaded) {
       command = await read();
     } else {
       const [{ withSystemdServiceReadBinding }, { admitSystemdServiceReadBinding }] =
@@ -514,7 +524,7 @@ export async function readSystemdServiceCommandLocation(
 
 async function readSystemdServiceCommand(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions,
+  options?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
@@ -564,10 +574,14 @@ async function readSystemdServiceCommand(
     let inlineEnvironment: Record<string, string> = {};
     const environmentFileSpecs: SystemdEnvironmentFileSpec[] = [];
     const unsetEnvironment: string[] = [];
+    let section = "";
     for (const rawLine of splitSystemdLogicalLines(content ?? "")) {
       const line = rawLine.trim();
       const separator = line.indexOf("=");
-      if (separator < 0 || line.startsWith("#")) {
+      if (line.startsWith("[")) {
+        section = line;
+      }
+      if (separator < 0 || line.startsWith("#") || section !== "[Service]") {
         continue;
       }
       const directive = line.slice(0, separator).trim();

@@ -67,11 +67,11 @@ public final class OpenClawChatSidebarPeople {
                 ? String(localized: "Shared owner") : self.user.name ?? self.user.email ?? self.user.id
         }
 
-        var lastActivity: Int? {
+        var lastActivity: Int64? {
             self.entries.compactMap(\.lastactivityat).max()
         }
 
-        var onlineSince: Int? {
+        var onlineSince: Int64? {
             self.entries.compactMap(\.onlinesince).min()
         }
 

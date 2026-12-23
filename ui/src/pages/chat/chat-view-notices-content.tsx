@@ -325,10 +325,17 @@ function ChatErrorNotice(props: {
     return { message, severity: "error" as const };
   });
   const detail = createMemo(() => {
-    const diagnostic = displayError().trim();
-    return diagnostic && diagnostic !== toast().message.trim()
-      ? (props.detail ?? displayError())
-      : undefined;
+    const normalize = (text: string) => text.trim().replace(/\s+/gu, " ");
+    const diagnostic = displayError();
+    const preview = normalize(toast().message);
+    if (normalize(diagnostic) === preview) {
+      return undefined;
+    }
+    const hasDetails = diagnostic.split("\n").some((line) => {
+      const text = normalize(line);
+      return text !== "" && text !== preview;
+    });
+    return hasDetails ? (props.detail ?? diagnostic) : undefined;
   });
   const details = (
     <ErrorDetails
@@ -523,7 +530,11 @@ function ProviderPolicyNoticeView(props: { notice: ProviderPolicyNotice }) {
   const namesModel = () => props.notice.state !== "buffering" && props.notice.state !== "blocked";
   const body = () =>
     namesModel() && !model()
-      ? t("chat.providerPolicy.fallbackUnknownBody")
+      ? t(
+          props.notice.state === "unavailable"
+            ? "chat.providerPolicy.unavailableUnknownBody"
+            : "chat.providerPolicy.fallbackUnknownBody",
+        )
       : t(`chat.providerPolicy.${props.notice.state}Body`, { model: model() ?? "" });
   return (
     <StatusNotice

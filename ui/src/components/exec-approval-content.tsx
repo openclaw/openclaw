@@ -10,6 +10,7 @@ import type {
 import { t } from "../lib/reactive/i18n.ts";
 import { shortenOpaqueIdRuns } from "../lib/session-display.ts";
 import type { JSX as SolidJSX } from "../types/solid-elements.d.ts";
+import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover } from "./solid/popover.tsx";
 import { useScrollState } from "./solid/scroll-state.ts";
@@ -305,11 +306,7 @@ export function renderPluginBody(active: ExecApprovalRequest, variant: "inline" 
       {active.pluginDescription ? (
         <pre class="exec-approval-command mono">{active.pluginDescription}</pre>
       ) : undefined}
-      {active.pluginDetail ? (
-        <pre class="exec-approval-command mono" dir="ltr">
-          {active.pluginDetail}
-        </pre>
-      ) : undefined}
+      <PluginApprovalArguments approval={active} />
       {variant === "modal" && active.request.sessionKey
         ? renderDetails(renderMetaRow(t("execApproval.labels.session"), active.request.sessionKey))
         : undefined}

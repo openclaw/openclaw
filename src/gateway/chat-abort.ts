@@ -68,10 +68,11 @@ import {
   notifyChatAbortControllerRemoved,
   waitForChatAbortTerminalPersistence,
 } from "./chat-abort-lifecycle-internal.js";
-import { appendChatCanvasBlocksToMessage } from "./chat-display-projection.canvas.js";
+import { chatAbortMessageKey } from "./chat-abort-message.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
 import { readQueuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
+import { projectChatTerminalMessage } from "./server-chat-live-text.js";
 import { createChatAbortMarker, type ChatRunState } from "./server-chat-state.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
@@ -377,7 +378,8 @@ function resolveDefaultGlobalAgentId(ops: ChatAbortOps): string | undefined {
 }
 
 export function captureChatRunAbortPresentation(ops: ChatAbortOps, runId: string) {
-  const bufferedText = ops.chatRunState.resolveBuffer(runId, { final: true }).text;
+  const buffered = ops.chatRunState.resolveBuffer(runId, { final: true });
+  const bufferedText = buffered.text;
   const run = ops.chatRunState.runs.get(runId);
   const liveTextGroup = run?.liveTextGroup?.signal;
   const partialText = bufferedText && bufferedText.trim() ? bufferedText : undefined;
@@ -386,12 +388,17 @@ export function captureChatRunAbortPresentation(ops: ChatAbortOps, runId: string
     (partialText || !(run?.rawBuffer ?? run?.buffer ?? "").trim())
       ? (run?.canvasBlocks ?? [])
       : [];
-  const message = appendChatCanvasBlocksToMessage(
+  const message =
     partialText || canvasBlocks.length
-      ? { role: "assistant", content: partialText ? [{ type: "text", text: partialText }] : [] }
-      : undefined,
-    canvasBlocks,
-  );
+      ? projectChatTerminalMessage({
+          runId,
+          text: partialText ?? "",
+          displayText: partialText ? buffered.displayText : undefined,
+          timestamp: Date.now(),
+          canvasBlocks,
+          idempotencyKey: canvasBlocks.length ? undefined : chatAbortMessageKey(runId),
+        })
+      : undefined;
   return { message, liveTextGroup };
 }
 

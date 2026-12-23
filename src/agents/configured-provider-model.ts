@@ -4,7 +4,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { stripRedundantProviderPrefix } from "../shared/model-key.js";
+import { modelKey, stripRedundantProviderPrefix } from "../shared/model-key.js";
 
 type ConfiguredProviderModelParams = {
   cfg?: OpenClawConfig;
@@ -33,6 +33,19 @@ export function hasExactConfiguredProviderModel(params: ConfiguredProviderModelP
       (entry) => entry.id.trim() === model,
     ),
   );
+}
+
+// Resolved IDs can start with their own provider. Only a declared literal
+// owns the doubled key. Keep transport-added prefixes on the normal path.
+export function configuredModelKey(
+  cfg: OpenClawConfig | undefined,
+  provider: string,
+  model: string,
+): string {
+  const key = modelKey(provider, model);
+  return key === model.trim() && hasExactConfiguredProviderModel({ cfg, provider, model })
+    ? `${provider.trim()}/${key}`
+    : key;
 }
 
 export function hasConfiguredProviderModelRef(

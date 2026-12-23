@@ -65,6 +65,12 @@ export function buildSubagentPromptGuidance(params: {
     inTurnCollectionGuidance,
     hasSubagentsList: availableTools.has("subagents"),
     hasSessionsSend: availableTools.has("sessions_send"),
+    suggestTaskToolName:
+      availableTools.has("suggest_task") ||
+      hasSessionsSpawn ||
+      availableTools.has("sessions_create")
+        ? params.resolveToolName("suggest_task")
+        : undefined,
     sessionsCreateToolName: availableTools.has("sessions_create")
       ? params.resolveToolName("sessions_create")
       : undefined,
@@ -105,7 +111,7 @@ export function buildDelegationGuidanceSection(params: {
             ? "Delegated helpers: visible `sessions_spawn` children."
             : "",
           params.suggestTaskToolName
-            ? `- Proactive, unrequested follow-up proposals use \`${params.suggestTaskToolName}\`: record a suggestion card; nothing starts until the user accepts. An explicit request to start work is not a proposal.`
+            ? `- When you discover confirmed work outside the current task, proactively use \`${params.suggestTaskToolName}\` for follow-up proposals only when available this turn. Nothing starts until the user accepts.`
             : "",
         ].filter(Boolean)
       : [];

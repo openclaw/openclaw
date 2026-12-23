@@ -46,7 +46,7 @@ import "../styles/plugin-session-summary.css";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-export type PluginSessionSummaryProps = {
+type PluginSessionSummaryProps = {
   session: BoardGetParams | null;
   gateway: ApplicationGateway | null;
   presented: boolean;

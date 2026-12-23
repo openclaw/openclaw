@@ -27,6 +27,7 @@ const performanceSources = [
   "scripts/check-control-ui-performance.mts",
   "ui/config/control-ui-startup-assets.ts",
   "ui/config/control-ui-asset-compression.ts",
+  "ui/config/control-ui-gzip.ts",
   "ui/config/control-ui-chat-locale-preloads.ts",
   "src/gateway/control-ui-route-preloads.ts",
   "src/shared/non-packaged-plugin-dirs.ts",
@@ -266,6 +267,25 @@ describe("Control UI performance budgets", () => {
     });
   });
 
+  it("uses indexed gzip rather than stale sidecars for served and normalized sizes", () => {
+    const { distDir } = createStartupFixture();
+    const assets = path.join(distDir, "assets");
+    const source = `import "./chunk-AbCd1234.js";${"console.log(1);".repeat(256)}`;
+    fs.writeFileSync(path.join(assets, "chunk-AbCd1234.js"), "export {};");
+    fs.writeFileSync(path.join(assets, "index-a.js"), source);
+    fs.writeFileSync(path.join(assets, "gzip.list"), "assets/index-c.css");
+    expect(collectMetrics(distDir).startup.js).toMatchObject({
+      servedGzipBytes: source.length,
+      gzipBytes: source.length,
+    });
+    fs.writeFileSync(path.join(assets, "gzip.list"), "assets/index-a.js");
+    const indexed = collectMetrics(distDir).startup.js;
+    fs.unlinkSync(path.join(assets, "index-a.js.gz"));
+    expect(collectMetrics(distDir).startup.js).toEqual(indexed);
+    expect(indexed.servedGzipBytes).toBeLessThan(source.length);
+    expect(indexed.gzipBytes).toBeLessThan(source.length);
+  });
+
   it("ignores generated asset renames but budgets real code growth and reports served bytes", () => {
     const buildFixture = (hash: string, extra = "", sidecars = true) => {
       const { distDir, writeHtml } = createDistFixture();
@@ -463,6 +483,9 @@ describe("Control UI performance budgets", () => {
     expect(evaluateBudgets(metrics).map((entry) => entry.metric)).toEqual([
       "startup Mermaid JS assets",
     ]);
+    expect(evaluateBudgets(metrics, undefined, null, undefined, metrics)).toMatchObject([
+      { metric: "startup Mermaid JS assets", limit: 0 },
+    ]);
     expect(metrics.total.js.gzipBytes).toBe(200_110);
     expect(metrics.largest.js.file).toBe("assets/lazy-b.js");
     expect(formatReport(metrics)).toContain("isolated Mermaid JS:");
@@ -650,6 +673,7 @@ describe("Control UI performance budgets", () => {
 
   it.each([
     ["chat", "requests"],
+    ["chat", "gzip"],
     ["new", "gzip"],
   ] as const)("enforces the %s boot %s limit in Actions", (route, metric) => {
     const fixture = createCliFixture();
@@ -679,9 +703,11 @@ describe("Control UI performance budgets", () => {
     const fixture = createCliFixture();
     const assetsDir = path.join(fixture.distDir, "assets");
     fixture.writeAsset("ru-a.js", 100_000, 100_000, 100);
-    fixture.writeAsset("locale-config-hints-ru-a.js", 207_200, 207_200, 100);
+    fixture.writeAsset("locale-config-hints-ru-a.js", 200_000, 200_000, 100);
     fixture.writeAsset("de-a.js", 130_000, 130_000, 100);
-    fixture.writeAsset("locale-config-hints-de-a.js", 177_200, 177_200, 100);
+    fixture.writeAsset("locale-config-hints-de-a.js", 170_000, 170_000, 100);
+    // Every locale downloads the shared keys, so they count toward each cap.
+    fixture.writeAsset("locale-config-hints-keys-a.js", 7_200, 7_200, 100);
     const actions = { GITHUB_ACTIONS: "true" };
     const passing = jsonCli(fixture, [], 0, actions);
     expect(passing.violations).toEqual([]);
@@ -853,12 +879,15 @@ export default {
       packageVersion: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version,
       entryCode: Object.values(bundle).find((output) => output.type === "chunk" && output.isEntry).code,
     }) + "\\n");
+    const gzipAssets = [];
     for (const output of Object.values(bundle)) {
       if (!/\\.(css|js)$/.test(output.fileName)) continue;
       for (const variant of createControlUiPrecompressedAssetVariants(output.fileName, fs.readFileSync(path.join(outDir, output.fileName)))) {
         fs.writeFileSync(path.join(outDir, variant.fileName), variant.source);
+        if (variant.fileName.endsWith(".gz")) gzipAssets.push(output.fileName);
       }
     }
+    fs.writeFileSync(path.join(outDir, "assets/gzip.list"), gzipAssets.sort().join("\\n"));
   } }],
 };
 `;
@@ -928,6 +957,7 @@ export default {
     for (const file of [
       "src/shared/worker-bundle-hash.ts",
       "src/infra/runtime-process-manifest.ts",
+      "src/infra/directory-walk.ts",
     ]) {
       write(file, fs.readFileSync(path.join(repoRoot, file), "utf8"));
     }
@@ -1006,7 +1036,7 @@ const packageVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"
 const output = path.join(root, "dist/extensions/fixture/dist/control-ui");
 fs.mkdirSync(output, { recursive: true });
 fs.writeFileSync(path.join(output, "runtime.js"), "globalThis.nativeDistribution = " + JSON.stringify({ packageVersion, workspace: message }) + ";");
-fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({ phase: "prepare", packageVersion, workspace: message, sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === root }) + "\\n");
+fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({ phase: "prepare", packageVersion, workspace: message, sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === root, workerDeployBundle: process.env.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE }) + "\\n");
 }
 `,
       "packages/styles/main.js":
@@ -1148,64 +1178,80 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     );
   }
 
-  test("compares archived source revisions", { baseOnlyDependency: true }, async (repo) => {
-    repo.write("ui/style.css", css(1_400));
-    const viteLink = repo.at("ui/node_modules/vite");
-    const installed = fs.realpathSync(viteLink);
-    repo.write("candidate-vite/package.json", '{"name":"vite","version":"1.0.0","type":"module"}');
-    repo.write(
-      "candidate-vite/bin/vite.js",
-      `console.log("candidate Vite launcher"); await import(${JSON.stringify(pathToFileURL(path.join(installed, "bin/vite.js")).href)});`,
+  for (const workerDeployBundle of ["0", "1"]) {
+    test(
+      `compares archived source revisions with worker bundles ${workerDeployBundle}`,
+      { baseOnlyDependency: true },
+      async (repo) => {
+        repo.write("ui/style.css", css(1_400));
+        const viteLink = repo.at("ui/node_modules/vite");
+        const installed = fs.realpathSync(viteLink);
+        repo.write(
+          "candidate-vite/package.json",
+          '{"name":"vite","version":"1.0.0","type":"module"}',
+        );
+        repo.write(
+          "candidate-vite/bin/vite.js",
+          `console.log("candidate Vite launcher"); await import(${JSON.stringify(pathToFileURL(path.join(installed, "bin/vite.js")).href)});`,
+        );
+        fs.unlinkSync(viteLink);
+        fs.symlinkSync(repo.at("candidate-vite"), viteLink, "junction");
+        const head = await repo.commit("candidate");
+        expect(head).not.toBe(repo.base);
+        const dependencyLinks = () =>
+          ["vite", "pako"].map((name) => fs.readlinkSync(repo.at("ui/node_modules", name)));
+        const links = dependencyLinks();
+        const externalModules = path.join(repo.temporaryRoot, "runner-modules");
+        const { output } = await repo.runComparison(repo.base, 1, {
+          PNPM_CONFIG_MODULES_DIR: externalModules,
+          PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(externalModules, ".pnpm"),
+          OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: workerDeployBundle,
+        });
+        expect(
+          repo.readIdentityEvents().filter((entry) => entry.phase === "prepare"),
+        ).toMatchObject([
+          { packageVersion: "1.0.1", workerDeployBundle },
+          { packageVersion: "1.0.0", workerDeployBundle },
+        ]);
+        expect(fs.existsSync(externalModules)).toBe(false);
+        expect(output.match(/candidate Vite launcher/gu)).toHaveLength(1);
+        expect(output).toContain(`head ${head}; base ${repo.base}; Node ${process.version}; Vite `);
+        expect(output).toContain("Pako ");
+        expect(output).toMatch(
+          /startup JS gzip vs base: \d+ B -> \d+ B \([+-]\d+ B\); requests \d+ -> \d+/u,
+        );
+        expect(output).toMatch(/startup CSS gzip vs base: \d+ B -> \d+ B \(\+\d+ B/u);
+        expect(output).toContain("startup CSS gzip growth:");
+        expect(output).toContain("Control UI candidate failure attribution:");
+        expect(output).toContain("Control UI baseline failure attribution:");
+        expect(output.match(/"moduleAttribution": \{/gu)).toHaveLength(2);
+        expect(output).toMatch(/"standaloneGzipBytes": \d+/u);
+        expect(output).toContain("ui/main.js");
+        expect(output).toContain("[control-ui-performance-base] FAILED (exit 1)");
+        const identities = repo.readIdentities();
+        expect(identities).toMatchObject([
+          { packageVersion: "1.0.1", gitDisabled: true },
+          { packageVersion: "1.0.0", gitDisabled: true },
+        ]);
+        expect(identities[0]?.identity).toEqual(identities[1]?.identity);
+        expect(
+          identities.map(({ entryCode }) => {
+            const document = {
+              createElement: () => ({ relList: { supports: () => true } }),
+              body: { textContent: "" },
+            };
+            runInNewContext(entryCode, { document });
+            return document.body.textContent;
+          }),
+        ).toEqual(["candidate workspace/2.0.0", "base workspace/1.0.0/base dependency"]);
+        expect(dependencyLinks()).toEqual(links);
+        for (const directory of ["node_modules", "ui/node_modules"]) {
+          expect(fs.existsSync(repo.at(directory, "base-only-library"))).toBe(false);
+        }
+        expect(fs.existsSync(repo.at("dist/control-ui/index.html"))).toBe(true);
+      },
     );
-    fs.unlinkSync(viteLink);
-    fs.symlinkSync(repo.at("candidate-vite"), viteLink, "junction");
-    const head = await repo.commit("candidate");
-    expect(head).not.toBe(repo.base);
-    const dependencyLinks = () =>
-      ["vite", "pako"].map((name) => fs.readlinkSync(repo.at("ui/node_modules", name)));
-    const links = dependencyLinks();
-    const externalModules = path.join(repo.temporaryRoot, "runner-modules");
-    const { output } = await repo.runComparison(repo.base, 1, {
-      PNPM_CONFIG_MODULES_DIR: externalModules,
-      PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(externalModules, ".pnpm"),
-    });
-    expect(fs.existsSync(externalModules)).toBe(false);
-    expect(output.match(/candidate Vite launcher/gu)).toHaveLength(1);
-    expect(output).toContain(`head ${head}; base ${repo.base}; Node ${process.version}; Vite `);
-    expect(output).toContain("Pako ");
-    expect(output).toMatch(
-      /startup JS gzip vs base: \d+ B -> \d+ B \([+-]\d+ B\); requests \d+ -> \d+/u,
-    );
-    expect(output).toMatch(/startup CSS gzip vs base: \d+ B -> \d+ B \(\+\d+ B/u);
-    expect(output).toContain("startup CSS gzip growth:");
-    expect(output).toContain("Control UI candidate failure attribution:");
-    expect(output).toContain("Control UI baseline failure attribution:");
-    expect(output.match(/"moduleAttribution": \{/gu)).toHaveLength(2);
-    expect(output).toMatch(/"standaloneGzipBytes": \d+/u);
-    expect(output).toContain("ui/main.js");
-    expect(output).toContain("[control-ui-performance-base] FAILED (exit 1)");
-    const identities = repo.readIdentities();
-    expect(identities).toMatchObject([
-      { packageVersion: "1.0.1", gitDisabled: true },
-      { packageVersion: "1.0.0", gitDisabled: true },
-    ]);
-    expect(identities[0]?.identity).toEqual(identities[1]?.identity);
-    expect(
-      identities.map(({ entryCode }) => {
-        const document = {
-          createElement: () => ({ relList: { supports: () => true } }),
-          body: { textContent: "" },
-        };
-        runInNewContext(entryCode, { document });
-        return document.body.textContent;
-      }),
-    ).toEqual(["candidate workspace/2.0.0", "base workspace/1.0.0/base dependency"]);
-    expect(dependencyLinks()).toEqual(links);
-    for (const directory of ["node_modules", "ui/node_modules"]) {
-      expect(fs.existsSync(repo.at(directory, "base-only-library"))).toBe(false);
-    }
-    expect(fs.existsSync(repo.at("dist/control-ui/index.html"))).toBe(true);
-  });
+  }
 
   test(
     "seeds pinned native archives after candidate preparation and before historical preparation",

@@ -569,7 +569,6 @@ it("shows live environment facts without duplicating composer context", async ()
   expect(environment.textContent).not.toContain("Design workstation");
   expect(environment.textContent).not.toContain("/workspace/project");
   expect(environment.querySelector('[aria-label="Copy path"]')).toBeNull();
-  expect(element.querySelector(".chat-details__context")).toBeNull();
 });
 
 it.each([

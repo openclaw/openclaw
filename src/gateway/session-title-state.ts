@@ -34,7 +34,7 @@ export const sessionTitleRequests = {
   },
   run(
     target: SessionTitleTarget,
-    create: (markStarted: () => void) => Promise<boolean>,
+    create: (markStarted: (started?: boolean) => void) => Promise<boolean>,
     onStateChanged?: () => void,
   ) {
     const key = requestKey(target);
@@ -43,9 +43,11 @@ export const sessionTitleRequests = {
       return existing.request;
     }
     const request = Promise.resolve().then(() =>
-      create(() => {
-        owner.started = true;
-        onStateChanged?.();
+      create((started = true) => {
+        if (started || owner.started) {
+          owner.started = started;
+          onStateChanged?.();
+        }
       }),
     );
     const owner = { request, started: creating.delete(key) };

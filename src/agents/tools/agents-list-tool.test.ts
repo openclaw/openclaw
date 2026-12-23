@@ -129,26 +129,26 @@ describe("agents_list tool", () => {
     await expectAgents([]);
   });
 
-  it("names agents by configured name, then identity name", async () => {
+  it("lists short descriptions alongside configured or identity names", async () => {
     configureAgents(
       { model: "openai/gpt-5.6-sol", subagents: { allowAgents: ["*"] } },
       {
-        main: { identity: { name: "Nova" } },
-        codex: { name: "Codex", identity: { name: "Ignored" } },
+        main: { identity: { name: "Nova" }, description: "  Reviews\n  code  " },
+        codex: { name: "Codex", identity: { name: "Ignored" }, description: "x".repeat(181) },
       },
     );
 
     const tool = createAgentsListTool({ agentSessionKey: "agent:main:main" });
     expect((await tool.execute("call", {})).details).toMatchObject({
       agents: [
-        { id: "main", name: "Nova" },
-        { id: "codex", name: "Codex" },
+        { id: "main", name: "Nova", description: "Reviews code" },
+        { id: "codex", name: "Codex", description: `${"x".repeat(179)}…` },
       ],
     });
   });
 
   it("returns requester as the only target when no subagent allowlist is configured", async () => {
-    configureAgents({ model: "openai/gpt-5.6-sol" }, { main: {}, codex: {} });
+    configureAgents({ model: "openai/gpt-5.6-sol" }, { main: { description: " " }, codex: {} });
 
     await expectAgents([expectedAgent("openai/gpt-5.6-sol", { id: "codex", source: "implicit" })]);
   });

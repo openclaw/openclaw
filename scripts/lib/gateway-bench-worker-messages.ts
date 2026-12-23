@@ -92,7 +92,7 @@ const taskOperations = new Set([
   "transcript-latest-assistant",
   "projection-status",
   "trajectory-events",
-  "trajectory-retention",
+  "trajectory-log-source",
   "board-snapshot",
   "board-widget-document",
   "branch-summaries",

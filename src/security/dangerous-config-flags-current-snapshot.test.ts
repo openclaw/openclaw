@@ -38,7 +38,6 @@ describe("collectEnabledInsecureOrDangerousFlags current metadata snapshot", () 
         [
           "acpx",
           {
-            id: "acpx",
             origin: "bundled",
             configContracts: {
               dangerousFlags: [{ path: "permissionMode", equals: "approve-all" }],

@@ -236,7 +236,10 @@ describe("configured speed defaults", () => {
       });
       const before = params.length;
       const output = await stream(astra, { messages: [] }, { apiKey: "synthetic-test-key" });
-      expect((await output.result()).errorMessage).toContain("does not support Ultrafast");
+      const result = await output.result();
+      expect(result.errorMessage).toContain("does not support Ultrafast");
+      expect(result.errorType).toBe("invalid_request_error");
+      expect(result.errorCode).toBe("unsupported_service_tier");
       expect(params).toHaveLength(before);
     }
   });
@@ -518,3 +521,62 @@ it.each(["priority", "ultrafast"])(
     expect(underlying.mock.calls[0]?.[0]).toBe(model);
   },
 );
+
+it("inlines input_audio as audio_url for official Platform and ChatGPT Responses endpoints only", async () => {
+  const wavBlock = {
+    type: "input_audio",
+    input_audio: { data: "UklGRgQAAABXQVZF", format: "wav" },
+  };
+  for (const [api, baseUrl, expectedAudio] of [
+    [
+      "openai-responses",
+      "https://api.openai.com/v1",
+      { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+    ],
+    [
+      "openai-chatgpt-responses",
+      "https://chatgpt.com/backend-api/codex",
+      { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+    ],
+    ["openai-responses", "https://proxy.example/v1", wavBlock],
+    ["openai-chatgpt-responses", "https://proxy.example/v1", wavBlock],
+  ] as const) {
+    const model: Model<typeof api> = {
+      id: "gpt-6.3-astra",
+      name: "GPT-6.3 Astra",
+      provider: "openai",
+      api,
+      baseUrl,
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_050_000,
+      maxTokens: 16384,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const captured: unknown[] = [];
+    const underlying = vi.fn<typeof streamSimple>((_model, _context, options) => {
+      const payload = {
+        model: model.id,
+        input: [{ role: "user", content: [wavBlock] }],
+      };
+      void Promise.resolve(options?.onPayload?.(payload, model)).then((next) =>
+        captured.push(next ?? payload),
+      );
+      return createAssistantMessageEventStream();
+    });
+    const stream = wrapOpenAIResponsesStream({
+      provider: "openai",
+      modelId: model.id,
+      model,
+      streamFn: underlying,
+      nativeWebSearchAllowedByToolPolicy: false,
+    });
+    await stream(model, { messages: [] }, {});
+    await vi.waitFor(() =>
+      expect(captured.at(-1)).toMatchObject({
+        model: model.id,
+        input: [{ role: "user", content: [expectedAudio] }],
+      }),
+    );
+  }
+});

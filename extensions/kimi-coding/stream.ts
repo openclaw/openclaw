@@ -20,8 +20,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isKimiCodeEnabledOnlyModelId,
-  isKimiK3ModelId,
-  KIMI_K3_THINKING_EFFORTS,
+  isKimiEffortModelId,
+  KIMI_CODING_ON,
+  KIMI_THINKING_EFFORTS,
+  rejectsKimiDisabledThinking,
+  resolveKimiEffortDefault,
 } from "./provider-policy-api.js";
 
 const TOOL_CALLS_SECTION_BEGIN = "<|tool_calls_section_begin|>";
@@ -46,23 +49,23 @@ const KIMI_ANTHROPIC_THINKING_BUDGETS: Record<Exclude<KimiThinkingLevel, "off">,
   xhigh: 8192,
   max: 8192,
 };
-const KIMI_ANTHROPIC_VISIBLE_OUTPUT_RESERVE_TOKENS = 1024;
-const KIMI_ANTHROPIC_MIN_OUTPUT_TOKENS = 16000;
+const KIMI_VISIBLE_OUTPUT_RESERVE_TOKENS = 1024;
+const KIMI_MIN_THINKING_OUTPUT_TOKENS = 16000;
 
-function ensureKimiAnthropicMaxTokens(
+function ensureKimiThinkingMaxTokens(
   payloadObj: Record<string, unknown>,
   thinkingConfig: KimiThinkingConfig,
+  field: "max_tokens" | "max_completion_tokens" = "max_tokens",
 ): void {
   if (thinkingConfig.type !== "enabled" || thinkingConfig.budget_tokens === undefined) {
     return;
   }
   const required = Math.max(
-    KIMI_ANTHROPIC_MIN_OUTPUT_TOKENS,
-    thinkingConfig.budget_tokens + KIMI_ANTHROPIC_VISIBLE_OUTPUT_RESERVE_TOKENS,
+    KIMI_MIN_THINKING_OUTPUT_TOKENS,
+    thinkingConfig.budget_tokens + KIMI_VISIBLE_OUTPUT_RESERVE_TOKENS,
   );
-  const current = asFiniteNumberInRange(payloadObj.max_tokens, { min: 1 });
-  payloadObj.max_tokens =
-    current === undefined ? required : Math.max(Math.floor(current), required);
+  const current = asFiniteNumberInRange(payloadObj[field], { min: 1 });
+  payloadObj[field] = current === undefined ? required : Math.max(Math.floor(current), required);
 }
 
 function normalizeKimiThinkingType(value: unknown): KimiThinkingType | undefined {
@@ -218,31 +221,44 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
   return (model, context, options) => {
     const api = ctx.sourceApi ?? model.api;
     const anthropic = api === "anthropic-messages";
-    const k3 = anthropic && isKimiK3ModelId(model.id);
-    const openaiK3 = api === "openai-completions" && isKimiK3ModelId(model.id);
-    const requestedLevel = options?.reasoning ?? ctx.thinkingLevel ?? (k3 ? "high" : undefined);
+    const anthropicEffort = anthropic && isKimiEffortModelId(model.id);
+    const openaiEffort = api === "openai-completions" && isKimiEffortModelId(model.id);
+    const enabledOnly = (anthropic || openaiEffort) && isKimiCodeEnabledOnlyModelId(model.id);
+    const requestedLevel =
+      options?.reasoning ??
+      ctx.thinkingLevel ??
+      (anthropicEffort || (openaiEffort && enabledOnly)
+        ? resolveKimiEffortDefault(model.id)
+        : undefined);
     const thinkingLevel =
-      anthropic &&
-      isKimiCodeEnabledOnlyModelId(model.id) &&
-      (!requestedLevel || requestedLevel === "off")
-        ? k3
+      enabledOnly && (!requestedLevel || requestedLevel === "off")
+        ? anthropicEffort || openaiEffort
           ? "high"
-          : "low"
+          : KIMI_CODING_ON
         : requestedLevel;
-    const thinkingConfig = resolveKimiThinkingConfig(configured, thinkingLevel);
+    const thinkingConfig = resolveKimiThinkingConfig(
+      enabledOnly && configured?.type === "disabled" && rejectsKimiDisabledThinking(model.id)
+        ? undefined
+        : configured,
+      thinkingLevel,
+    );
     const enabledLevel =
-      thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : k3 || openaiK3 ? "high" : "low";
+      thinkingLevel && thinkingLevel !== "off"
+        ? thinkingLevel
+        : anthropicEffort || openaiEffort
+          ? "high"
+          : "low";
     const nativeLevel = enabledLevel === "adaptive" ? "high" : enabledLevel;
     const reasoning =
       thinkingConfig.type === "disabled"
         ? "off"
-        : k3
-          ? KIMI_K3_THINKING_EFFORTS[nativeLevel]
+        : anthropicEffort
+          ? KIMI_THINKING_EFFORTS[nativeLevel]
           : nativeLevel;
-    const runtimeModel = k3
+    const runtimeModel = anthropicEffort
       ? { ...model, compat: { ...model.compat, allowEmptySignature: true } }
-      : openaiK3
-        ? { ...model, thinkingLevelMap: { ...KIMI_K3_THINKING_EFFORTS, ...model.thinkingLevelMap } }
+      : openaiEffort
+        ? { ...model, thinkingLevelMap: { ...KIMI_THINKING_EFFORTS, ...model.thinkingLevelMap } }
         : model;
     const stream = streamWithPayloadPatch(
       underlying,
@@ -255,7 +271,7 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         delete payloadObj.reasoningEffort;
         stripAnthropicCacheControlMarkers(payloadObj);
 
-        if (k3) {
+        if (anthropicEffort) {
           const outputConfig = isRecord(payloadObj.output_config)
             ? { ...payloadObj.output_config }
             : {};
@@ -265,6 +281,9 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           } else {
             payloadObj.thinking = { type: "adaptive", display: "summarized" };
             outputConfig.effort = reasoning;
+            if (enabledOnly) {
+              ensureKimiThinkingMaxTokens(payloadObj, thinkingConfig);
+            }
           }
           if (Object.keys(outputConfig).length > 0) {
             payloadObj.output_config = outputConfig;
@@ -276,12 +295,23 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
 
         payloadObj.thinking = anthropic ? { ...thinkingConfig } : { type: thinkingConfig.type };
         if (anthropic) {
-          ensureKimiAnthropicMaxTokens(payloadObj, thinkingConfig);
+          ensureKimiThinkingMaxTokens(payloadObj, thinkingConfig);
         } else {
-          if (openaiK3 && reasoning !== "off" && templateKwargs?.reasoning_effort === undefined) {
+          if (
+            openaiEffort &&
+            reasoning !== "off" &&
+            templateKwargs?.reasoning_effort === undefined
+          ) {
             const { effort } = resolveOpenAIRequestReasoning(runtimeModel, reasoning);
             if (effort !== undefined) {
               payloadObj.reasoning_effort = effort;
+            }
+          }
+          if (enabledOnly) {
+            for (const field of ["max_tokens", "max_completion_tokens"] as const) {
+              if (payloadObj[field] !== undefined) {
+                ensureKimiThinkingMaxTokens(payloadObj, thinkingConfig, field);
+              }
             }
           }
           normalizeOpenAICompatibleReasoningReplay(payloadObj, {

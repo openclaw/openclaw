@@ -9,7 +9,7 @@ import { syncSelectedSessionMessageSubscription } from "../chat-history-subscrip
 import { requestCalls } from "../chat-host.test-support.ts";
 import { createChatPaneResourceProps } from "../chat-pane-resource-presentation.ts";
 import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
-import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
+import { nativeMessage, openAIModel, person } from "../chat-thread-fixtures.test-support.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import {
   createTestTranscript as createTranscript,
@@ -26,7 +26,10 @@ import {
   toggleTranscriptSearch,
   type ChatThreadProps,
 } from "./chat-thread-interactions.ts";
-import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
+import {
+  emitTranscriptResize,
+  transcriptContainer,
+} from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
   installTranscriptDomMocks,
@@ -42,7 +45,7 @@ function createTestTranscript(...args: Parameters<typeof createTranscript>) {
   return transcript;
 }
 function threadView(props: ChatThreadProps, transcript = createTestTranscript()) {
-  const container = document.body.appendChild(document.createElement("div"));
+  const container = transcriptContainer();
   const rerender = (start = false) => {
     render(renderChatThread(props, transcript), container);
     if (start) {
@@ -366,11 +369,6 @@ it.each([true, false])(
   },
 );
 
-const person = (id: string, name: string) => ({
-  senderId: id,
-  senderName: name,
-  senderIdentity: { type: "profile", id },
-});
 const alice = person("alice", "Alice");
 const bob = person("bob", "Bob");
 const owner: NonNullable<GatewaySessionRow["owner"]> = {
@@ -382,12 +380,7 @@ const turn = (
   content: string,
   openclaw: object = {},
   timestamp = Number(id.replace(/\D/g, "")),
-) => ({
-  role,
-  content,
-  timestamp,
-  __openclaw: { id, ...openclaw },
-});
+) => nativeMessage(role, content, timestamp, { id, ...openclaw });
 const ownPromptReply = [
   turn("p1", "user", "Deploy?", alice),
   turn("a2", "assistant", "Deploying", { replyToId: "p1" }),
@@ -423,6 +416,53 @@ const deliveredSend = (automation?: object) => ({
   __openclaw: { id: "a4", idempotencyKey: "outbound-delivery:delivery-1:0" },
   ...(automation ? { openclawAutomation: automation } : {}),
 });
+
+it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
+  const run = { runId: "run-a" };
+  const messages = [
+    turn("p1", "user", "Earlier", bob),
+    prompt,
+    { ...turn("a3", "assistant", "Checking the layout", run), ...openAIModel, phase: "commentary" },
+    {
+      ...turn("a4", "assistant", "", {
+        ...run,
+        contextHandoff: { previousModel: "fixture/old", omitted: 12 },
+      }),
+      ...openAIModel,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "check", name: "exec", arguments: { command: "pwd" } }],
+    },
+    {
+      ...turn("a5", "assistant", "Checking the controls", run),
+      ...openAIModel,
+      phase: "commentary",
+    },
+  ];
+  const props = threadProps("handoff", "agent:main:dashboard:handoff", messages, {
+    showToolCalls: true,
+  });
+  const { container, start, rerender } = threadView(props);
+  await start();
+  expect(container.textContent).toContain("Context handoff");
+  expectEntryText(container, "a3", "Checking the layout");
+  expectEntryText(container, "a5", "Checking the controls");
+  const names = () =>
+    [...container.querySelectorAll(replyName)].map((el) => el.textContent?.trim());
+  expect(names()).toEqual(["Alice"]);
+
+  props.messages = [
+    ...messages,
+    { ...turn("a6", "assistant", "All checks passed", run), ...openAIModel, stopReason: "stop" },
+  ];
+  rerender();
+  await flushDeferredRowPrune();
+  expectEntryText(container, "a6", "All checks passed");
+  expect(requireElement(container, ".chat-work-group button").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(names()).toEqual(["Alice"]);
+});
+
 type ContextSession = Pick<GatewaySessionRow, "owner" | "participants">;
 type ReplyContext = [string, ChatThreadProps["messages"], string[], ContextSession?];
 const outsideParticipant: ContextSession = {
@@ -464,6 +504,7 @@ it.each<ReplyContext>([
 ])(
   "keeps cached reply attribution from the full conversation when %s",
   async (_name, messages, strips, session) => {
+    vi.stubGlobal("scheduler", { yield: () => Promise.resolve() });
     const props = replyProps([...messages]);
     if (session) {
       props.transcriptMetadata = projectChatTranscriptMetadata({
@@ -473,9 +514,9 @@ it.each<ReplyContext>([
         ...session,
       } as GatewaySessionRow);
     }
-    const { container, rerender } = threadView(props);
+    const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
     const names = [...container.querySelectorAll(".chat-reply-attribution--reply")].map((strip) =>
       strip.querySelector(replyName)?.textContent?.trim(),
     );
@@ -490,8 +531,8 @@ it.each([
   { target: "loaded automatic in a read-only archive", loaded: true, readOnly: true },
 ])("clears search and navigates to a $target reply target", async ({ loaded, readOnly }) => {
   const transcript = createTestTranscript();
-  const searchContainer = document.body.appendChild(document.createElement("div"));
-  const threadContainer = document.body.appendChild(document.createElement("div"));
+  const searchContainer = transcriptContainer();
+  const threadContainer = transcriptContainer();
   const access = replyAccess();
   const [sourceMessage, followUp] = replyMessages();
   const sourceId = readOnly ? "p2" : "source";

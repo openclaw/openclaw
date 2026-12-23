@@ -1,4 +1,7 @@
-import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import {
+  captureSessionMcpRuntimeRetirement,
+  startSessionMcpRuntimeRetirement,
+} from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -86,6 +89,9 @@ export function prepareChatSessionAbort(
     {
       sessionKey: params.sessionKey,
       sessionId: params.requiredSessionId ?? params.sessionId,
+      includeUnboundActions:
+        params.requiredSessionId === undefined &&
+        (params.stopSource === "client-session" || params.stopSource === "channel-user"),
       agentId: params.agentId,
     },
     acceptsRequest,
@@ -319,9 +325,7 @@ export function prepareChatSessionAbort(
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
       for (const retirement of mcpRetirements.get(target) ?? []) {
-        const closing = retirement.retire(() => {});
-        terminalWrites.push(closing);
-        void closing.catch(() => undefined);
+        startSessionMcpRuntimeRetirement(retirement);
       }
       const source = "instance" in target ? targetByInput.get(target) : undefined;
       const controllerRun = controllerRuns.get(target);
@@ -396,6 +400,7 @@ export function prepareChatSessionAbort(
           cancelWorker();
         }
         if (commands.cancel()) {
+          result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
       }
@@ -464,11 +469,13 @@ export function prepareChatSessionAbort(
     abort: abortAuthorizedRuns,
     async finish() {
       let stopFailure: unknown;
+      params.markPhase?.("stopSettlement");
       try {
         await stopExecution?.completed;
       } catch (error) {
         stopFailure = error;
       }
+      params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
       const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([

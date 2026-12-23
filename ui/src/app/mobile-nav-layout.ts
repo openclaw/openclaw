@@ -28,7 +28,12 @@ export function mobileNavLayoutMediaQuery(): string {
   if (isNativeWebChromeHost()) {
     return `(max-width: ${NATIVE_WEB_CHROME_MOBILE_NAV_MAX_WIDTH}px)`;
   }
-  return `(max-width: ${MOBILE_NAV_MAX_WIDTH}px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)`;
+  return [
+    "(max-width: 768px)",
+    `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (orientation: portrait)`,
+    `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (not (pointer: coarse))`,
+    "(max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
+  ].join(", ");
 }
 
 export function isMobileNavLayout(): boolean {

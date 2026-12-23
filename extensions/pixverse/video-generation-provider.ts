@@ -126,7 +126,7 @@ function readPixVerseStatus(payload: PixVerseVideoResultResponse): number {
 function buildPixVerseModeCapabilities(imageToVideo = false): VideoGenerationModeCapabilities {
   return {
     maxVideos: 1,
-    ...(imageToVideo ? { maxInputImages: 1 } : {}),
+    ...(imageToVideo ? { maxInputImages: 1, supportedImageRoles: ["first_frame"] } : {}),
     maxDurationSeconds: MAX_DURATION_SECONDS,
     supportedDurationSeconds: Array.from({ length: MAX_DURATION_SECONDS }, (_, index) => index + 1),
     ...(!imageToVideo ? { aspectRatios: [...PIXVERSE_TEXT_ASPECT_RATIOS] } : {}),
@@ -316,7 +316,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       if (seed !== undefined) {
         body.seed = seed;
       }
-      if (req.audio !== undefined) {
+      if (req.audio !== undefined && !templateId) {
         body.generate_audio_switch = req.audio;
       }
 

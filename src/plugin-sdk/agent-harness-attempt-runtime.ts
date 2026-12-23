@@ -535,6 +535,7 @@ export class AgentHarnessProjectionSettlement<
 }
 
 export { buildCurrentInboundPrompt } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+export { buildModelProfileReport } from "../agents/system-prompt-profile-report.js";
 
 export {
   NativeToolOutputAccumulator,

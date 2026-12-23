@@ -67,7 +67,7 @@ struct ChatActivitySheetView: View {
         .tint(.primary)
         .accessibilityIdentifier("chat-activity-sheet")
         .presentationDetents([self.restingDetent, .large], selection: Binding(
-            get: { (self.expanded ?? (self.sheet == .subagents)) ? .large : self.restingDetent },
+            get: { (self.expanded ?? self.startsExpanded) ? .large : self.restingDetent },
             set: { self.expanded = $0 == .large }))
         .presentationContentInteraction(self.isPullRequest ? .scrolls : .automatic)
         .presentationDragIndicator(.visible)
@@ -86,8 +86,13 @@ struct ChatActivitySheetView: View {
         return false
     }
 
+    private var startsExpanded: Bool {
+        if case .swarm = self.sheet { return true }
+        return self.sheet == .subagents
+    }
+
     private var restingDetent: PresentationDetent {
-        if self.sheet == .subagents || self.isPullRequest { return .medium }
+        if self.startsExpanded || self.isPullRequest { return .medium }
         let fitted = (self.fittedHeight ?? 0) - ChatActivitySheetMetrics.emptySpaceAfterLastGroup
         return .height(max(ChatActivitySheetMetrics.minimumHeight, fitted))
     }
@@ -105,6 +110,8 @@ struct ChatActivitySheetView: View {
                     self.dismiss()
                 },
                 onTurnOff: { self.dismiss() })
+        case let .swarm(id):
+            ChatSwarmSheet(viewModel: self.viewModel, groupID: id, onOpenChild: self.onOpenChild)
         case .subagents:
             ChatActivitySubagentsPage(onOpen: self.onOpenChild, viewModel: self.viewModel)
         case .pullRequest(_, true):
@@ -355,7 +362,7 @@ private struct ChatActivityGoalPage: View {
         operation: OpenClawChatGoalMutation?,
         retry: Bool) -> some View
     {
-        let resumeBusy = goal.status != .active && (self.viewModel.hasBlockingRunActivity || self.viewModel.isSending)
+        let resumeBusy = self.viewModel.goalResumeBusy(goal.status)
         let showsControls = self.controls.update || self.controls.clear
         let footer = self.editing || showsControls ? self.footer(goal: goal, retry: retry, resumeBusy: resumeBusy) : nil
         return VStack(alignment: .leading, spacing: 0) {
@@ -387,15 +394,8 @@ private struct ChatActivityGoalPage: View {
                         .openClawFloatingAction(.circle)
                         .accessibilityLabel(Text("Delete goal"))
                         .accessibilityIdentifier("chat-goal-delete")
-                        .confirmationDialog(
-                            Text("Delete this goal?"),
-                            isPresented: self.$confirmsDelete,
-                            titleVisibility: .visible)
-                        {
-                            Button(role: .destructive) { self.perform(.clear, goal: goal) } label: {
-                                Text("Delete goal")
-                            }
-                            Button(role: .cancel) {} label: { Text("Cancel") }
+                        .goalDeleteConfirmation(isPresented: self.$confirmsDelete) {
+                            self.perform(.clear, goal: goal)
                         }
                     }
                     Spacer(minLength: 0)
@@ -485,10 +485,7 @@ private struct ChatActivityGoalPage: View {
                         String(localized: "Couldn’t confirm the edit. Cancel and check its outcome.")
                         : String(localized: "Couldn’t save the goal. Try again.")
                 } else {
-                    self
-                        .error = uncertain ?
-                        String(localized: "Couldn’t confirm the change. Check whether it went through.")
-                        : String(localized: "Couldn’t change the goal. Review its status and try again.")
+                    self.error = self.viewModel.goalChangeFailure
                 }
             }
         }

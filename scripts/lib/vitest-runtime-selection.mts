@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { agentVitestProjectOwners } from "../../test/vitest/vitest.agents-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "../../test/vitest/vitest.database-worker-core-paths.mjs";
 import {
@@ -11,6 +14,10 @@ import {
   type VitestRuntimeTestSelection,
 } from "./vitest-build-prerequisites.mts";
 import { collectVitestFileFilters } from "./vitest-cli-mode.mts";
+import {
+  runtimeProcessDeclarationEntries,
+  vitestWorkerDeclarationEntries,
+} from "./vitest-worker-declarations.mts";
 import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
 
 export const TUI_PTY_BUILT_CLI_CANARY_PATTERN =
@@ -85,10 +92,12 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server.config-patch.test.ts",
   "src/gateway/server.cron-schedule-validation.test.ts",
   "src/gateway/server.cron.test.ts",
+  "src/gateway/server.operator-role-scope-matrix.test.ts",
   "src/gateway/server.plugin-reload-send-continuation.product.test.ts",
   "src/gateway/server.plugin-reload-send-revocation.product.test.ts",
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
+  "src/gateway/server.subagent-stop-followup.product.test.ts",
   "src/gateway/server.subagent-transcript-conflict.test.ts",
   "src/gateway/session-activity-summaries.freshness.test.ts",
   "src/gateway/session-row-projection.subagent-index.test.ts",
@@ -102,7 +111,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/plugin-generation-source-inspection.worker.test.ts",
   "src/plugins/plugin-generation-worker.test.ts",
   "src/plugins/update.test.ts",
-  "src/state/dreaming-startup-admission.test.ts",
+  "src/state/memory-startup-admission.test.ts",
   "src/status/status-text.test.ts",
   "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",
@@ -164,7 +173,10 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/ci-test-timings.test.ts",
   "test/scripts/ci-ui-e2e-selection.test.ts",
   "test/scripts/database-worker-compat.test.ts",
+  "test/scripts/deepseek-profile-defaults.test.ts",
   "test/scripts/eager-import-closure.test.ts",
+  "test/scripts/installed-profile-defaults.test.ts",
+  "test/scripts/lint-suppressions.test.ts",
   "test/scripts/personal-credential-writer-guard.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
   "test/scripts/runtime-process-build-graph.test.ts",
@@ -267,7 +279,9 @@ export function shouldUseToolingOnlyVitestWorkers(
 ): boolean {
   const boundary = config === "test/vitest/vitest.boundary.config.ts";
   return (
-    (boundary || config === "test/vitest/vitest.tooling.config.ts") &&
+    (boundary ||
+      config === "test/vitest/vitest.tooling.config.ts" ||
+      config === "test/vitest/vitest.unit-fast-isolated.config.ts") &&
     areToolingOnlyVitestUnitFiles(
       selectedFiles(args, env, includePatterns, boundary ? boundaryTestFiles : []),
     )
@@ -325,6 +339,51 @@ export function shouldUseRuntimeOnlyVitestWorkers(
     env.OPENCLAW_TUI_PTY_USE_BUILT_CLI === "1" &&
     pattern === TUI_PTY_BUILT_CLI_CANARY_PATTERN &&
     files.every((file) => file === "src/tui/tui-pty-local.e2e.test.ts")
+  );
+}
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const declarationNames = (entries: Record<string, string>) =>
+  Object.values(entries).map((source) => path.basename(source).replace(/\.[cm]?ts$/u, ""));
+const runtimeNames = declarationNames(runtimeProcessDeclarationEntries);
+const fixtureNames = declarationNames(vitestWorkerDeclarationEntries).filter(
+  (name) => !runtimeNames.includes(name),
+);
+const fixtureImport = new RegExp(`/(?:${fixtureNames.join("|")})\\.`, "u");
+const helperImport = /"(\.{1,2}\/[^"]*(?:test|harness|fixture|suite|support)[^"]*\.[cm]?[jt]s)"/gu;
+
+function namesWorkerFixture(file: string, seen: Set<string>): boolean {
+  if (seen.has(file) || !fs.existsSync(file)) {
+    return false;
+  }
+  seen.add(file);
+  const source = fs.readFileSync(file, "utf8");
+  return (
+    fixtureImport.test(source) ||
+    [...source.matchAll(helperImport)].some(([, helper]) =>
+      namesWorkerFixture(path.resolve(path.dirname(file), helper!.replace(/js$/u, "ts")), seen),
+    )
+  );
+}
+
+/** Local product tests skip fixture workers that neither they nor their helpers name. */
+export function canUseRuntimeVitestWorkers(
+  ...selection: Parameters<typeof shouldUseRuntimeOnlyVitestWorkers>
+): boolean {
+  const [, args, env, , includePatterns] = selection;
+  const files = selectedFiles(args, env, includePatterns);
+  const seen = new Set<string>();
+  return (
+    shouldUseRuntimeOnlyVitestWorkers(...selection) ||
+    (env.GITHUB_ACTIONS !== "true" &&
+      !env.OPENCLAW_VITEST_OBSERVATION_DIR &&
+      files.length > 0 &&
+      files.every(
+        (file) =>
+          /^(?:src|extensions|packages)\/.*\.test\.tsx?$/u.test(file) &&
+          fs.existsSync(path.join(root, file)) &&
+          !namesWorkerFixture(path.join(root, file), seen),
+      ))
   );
 }
 

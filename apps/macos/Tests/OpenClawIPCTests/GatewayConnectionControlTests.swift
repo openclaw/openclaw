@@ -254,26 +254,33 @@ private func assertConfigLookupCannotRecreateRoute(
         var allIterator = all.makeAsyncIterator()
         await connection._test_handlePush(.event(EventFrame(
             type: "event", event: "health", payload: AnyCodable(["ok": false]))), socketGeneration: 1)
-        var dropCounts: [Int] = []
+        var lostCounts: [Int] = []
         for _ in 0..<250 {
-            dropCounts = await connection._test_handlePush(
+            lostCounts = await connection._test_handlePush(
                 .event(EventFrame(type: "event", event: "cron")), socketGeneration: 1)
         }
-        // The chat queue lost its initial snapshot, the lifecycle queue lost nothing,
-        // and the unfiltered queue lost one buffered delivery for every server event.
-        #expect(dropCounts == [0, 1, 251])
+        // Capacity never evicts a hello, so only the unfiltered queue lost events:
+        // the health value and every cron event but the newest.
+        #expect(lostCounts == [0, 0, 250])
         let chatDelivery = await chatIterator.next()
-        if let push = chatDelivery?.push,
+        #expect(gatewayGenerationSnapshotVersion(chatDelivery) == "filtered")
+        #expect(chatDelivery?.isCurrent == true)
+        let chatHealth = await chatIterator.next()
+        if let push = chatHealth?.push,
            case .health(ok: false) = MacGatewayChatTransport.mapPushToTransportEvent(push)
         {
-            #expect(chatDelivery?.isCurrent == true)
+            #expect(chatHealth?.isCurrent == true)
         } else {
             Issue.record("Unrelated traffic evicted the chat health event")
         }
         let lifecycleDelivery = await lifecycleIterator.next()
         #expect(gatewayGenerationSnapshotVersion(lifecycleDelivery) == "filtered")
-        let allDelivery = await allIterator.next()
-        if case let .event(frame) = allDelivery?.push {
+        // The first loss queues one sequence gap; later losses stay covered by it.
+        #expect(await gatewayGenerationSnapshotVersion(allIterator.next()) == "filtered")
+        if case .seqGap = await allIterator.next()?.push {} else {
+            Issue.record("Lost events must become a sequence gap")
+        }
+        if case let .event(frame) = await allIterator.next()?.push {
             #expect(frame.event == "cron")
         } else {
             Issue.record("The unfiltered subscriber must still receive unrelated events")
@@ -294,9 +301,8 @@ private func assertConfigLookupCannotRecreateRoute(
         await connection._test_handleDisconnect(socketGeneration: 1)
         let afterDisconnect = await connection._test_handlePush(
             .event(EventFrame(type: "event", event: "presence")), socketGeneration: 1)
-        // Retirement evicts the unfiltered queue's sequence gap. The stale push
-        // is not admitted, so it must not add another drop.
-        #expect(afterDisconnect == [0, 1, 252])
+        // Capacity never evicts gaps or disconnects. The stale push is not admitted.
+        #expect(afterDisconnect == [0, 0, 250])
         for stream in [chat, lifecycle] {
             var iterator = stream.makeAsyncIterator()
             let delivery = await iterator.next()
@@ -321,20 +327,25 @@ private func assertConfigLookupCannotRecreateRoute(
         try await connection.refresh()
         await connection._test_handlePush(
             .snapshot(makeGatewayGenerationSnapshot(version: "overflow")), socketGeneration: 1)
-        // Zero capacity drops the initial snapshot even before the caller can start reading.
+        // Capacity bounds events only: even a zero-capacity queue keeps its hello.
         let unbuffered = await connection.subscribe(bufferingNewest: 0, matching: { _ in false })
         let slow = await connection.subscribe(bufferingNewest: 1)
         for sequence in 1...8 {
             let counts = await connection._test_handlePush(
                 .event(EventFrame(type: "event", event: "target", seq: sequence)), socketGeneration: 1)
-            #expect(counts == [1, sequence])
+            #expect(counts == [0, sequence - 1])
         }
+        var unbufferedIterator = unbuffered.makeAsyncIterator()
+        #expect(await gatewayGenerationSnapshotVersion(unbufferedIterator.next()) == "overflow")
         var slowIterator = slow.makeAsyncIterator()
-        let latest = await slowIterator.next()
-        if case let .event(frame) = latest?.push {
+        #expect(await gatewayGenerationSnapshotVersion(slowIterator.next()) == "overflow")
+        if case .seqGap = await slowIterator.next()?.push {} else {
+            Issue.record("Lost events must become one sequence gap")
+        }
+        if case let .event(frame) = await slowIterator.next()?.push {
             #expect(frame.seq == 8)
         } else {
-            Issue.record("Overflow must retain the newest delivery without synthesizing recovery")
+            Issue.record("Overflow must retain the newest delivery")
         }
         for stream in [unbuffered, slow] {
             let consumer = Task {
@@ -359,6 +370,109 @@ private func assertConfigLookupCannotRecreateRoute(
             var iterator = replacement.makeAsyncIterator()
             _ = await iterator.next()
         }
+        consumer.cancel()
+        await consumer.value
+        await connection.shutdown()
+    }
+
+    @Test func `overflow keeps the reconnect hello and terminal outcome and queues one resync gap`() async throws {
+        let (connection, _) = makeTestGatewayConnection()
+        try await connection.refresh()
+        await connection._test_handlePush(
+            .snapshot(makeGatewayGenerationSnapshot(version: "reconnect")), socketGeneration: 1)
+        // A reconnect queues the hello; a burst arrives before the consumer reads it.
+        let stalled = await connection.subscribe(bufferingNewest: 2)
+        let terminal = EventFrame(type: "event", event: "chat", payload: AnyCodable(["state": "final"]), seq: 2)
+        for push: GatewayPush in [
+            .event(EventFrame(type: "event", event: "cron", seq: 1)),
+            .event(terminal),
+            .event(EventFrame(type: "event", event: "cron", seq: 3)),
+            .event(EventFrame(type: "event", event: "cron", seq: 4)),
+            // Arrives after the gap is queued and moves the gap behind itself.
+            .event(EventFrame(type: "event", event: "chat", payload: AnyCodable(["state": "error"]), seq: 5)),
+        ] {
+            await connection._test_handlePush(push, socketGeneration: 1)
+        }
+        var iterator = stalled.makeAsyncIterator()
+        let hello = await iterator.next()
+        #expect(gatewayGenerationSnapshotVersion(hello) == "reconnect")
+        #expect(hello?.isCurrent == true)
+        // Ordinary events are evicted first; terminal outcomes settle before the gap.
+        for expected in [2, 5] {
+            if case let .event(frame) = await iterator.next()?.push {
+                #expect(frame.seq == expected)
+            } else {
+                Issue.record("Overflow must keep the terminal outcome and newest events")
+            }
+        }
+        let gap = await iterator.next()
+        if case .seqGap = gap?.push {
+            #expect(gap?.isCurrent == true)
+        } else {
+            Issue.record("A lost event must become a trailing sequence gap")
+        }
+        let consumer = Task { for await _ in stalled {} }
+        consumer.cancel()
+        await consumer.value
+        await connection.shutdown()
+    }
+
+    @Test func `resync gap is reached while ordinary traffic continues and terminals count against capacity`() async throws {
+        let (connection, _) = makeTestGatewayConnection()
+        try await connection.refresh()
+        await connection._test_handlePush(
+            .snapshot(makeGatewayGenerationSnapshot(version: "drain")), socketGeneration: 1)
+        let stalled = await connection.subscribe(bufferingNewest: 2)
+        func push(_ event: String, _ seq: Int, state: String? = nil) async -> [Int] {
+            await connection._test_handlePush(.event(EventFrame(
+                type: "event", event: event, payload: state.map { AnyCodable(["state": $0]) }, seq: seq)),
+                socketGeneration: 1)
+        }
+        for sequence in 1...3 { _ = await push("cron", sequence) }
+        var iterator = stalled.makeAsyncIterator()
+        #expect(await gatewayGenerationSnapshotVersion(iterator.next()) == "drain")
+        if case let .event(frame) = await iterator.next()?.push { #expect(frame.seq == 2) }
+        // Queue is [3, gap]. Sustained traffic queues behind the gap instead of postponing it.
+        for sequence in 4...9 { _ = await push("cron", sequence) }
+        if case .seqGap = await iterator.next()?.push {} else {
+            Issue.record("Continuing traffic must not postpone recovery")
+        }
+        // Terminal outcomes count against capacity once no ordinary event is left to evict.
+        for sequence in 10...12 { _ = await push("chat", sequence, state: "final") }
+        var received: [Int] = []
+        for _ in 0..<2 {
+            if case let .event(frame) = await iterator.next()?.push, let seq = frame.seq { received.append(seq) }
+        }
+        #expect(received == [11, 12])
+        if case .seqGap = await iterator.next()?.push {} else {
+            Issue.record("An evicted terminal outcome must queue recovery")
+        }
+        let consumer = Task { for await _ in stalled {} }
+        consumer.cancel()
+        await consumer.value
+        await connection.shutdown()
+    }
+
+    @Test func `overflow coalesces superseded latest-wins events without resyncing`() async throws {
+        let (connection, _) = makeTestGatewayConnection()
+        try await connection.refresh()
+        await connection._test_handlePush(
+            .snapshot(makeGatewayGenerationSnapshot(version: "coalesce")), socketGeneration: 1)
+        let health = await connection.subscribe(bufferingNewest: 2, matching: { $0.event == "health" })
+        var iterator = health.makeAsyncIterator()
+        #expect(await gatewayGenerationSnapshotVersion(iterator.next()) == "coalesce")
+        var lostCounts: [Int] = []
+        for sequence in 1...6 {
+            lostCounts = await connection._test_handlePush(
+                .event(EventFrame(type: "event", event: "health", seq: sequence)), socketGeneration: 1)
+        }
+        #expect(lostCounts == [0])
+        if case let .event(frame) = await iterator.next()?.push {
+            #expect(frame.seq == 6)
+        } else {
+            Issue.record("Coalescing must keep the newest health value")
+        }
+        let consumer = Task { for await _ in health {} }
         consumer.cancel()
         await consumer.value
         await connection.shutdown()

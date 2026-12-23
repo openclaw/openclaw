@@ -8,6 +8,7 @@ struct ChatActionsMenu: View {
     enum Item: Hashable {
         case newChat
         case share
+        case sideChat
         case pin
         case rename
         case moveToGroup
@@ -25,10 +26,12 @@ struct ChatActionsMenu: View {
         hasInfoPage: Bool,
         hasContextUsage: Bool,
         canArchive: Bool,
-        canShare: Bool = false) -> [[Item]]
+        canShare: Bool = false,
+        canSideChat: Bool = false) -> [[Item]]
     {
         let sections: [[Item]] = [
-            (isMainChat ? [] : [.newChat]) + (isSaved && canShare ? [.share] : []),
+            (isMainChat ? [] : [.newChat]) + (isSaved && canSideChat ? [.sideChat] : []) +
+                (isSaved && canShare ? [.share] : []),
             isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
             isSaved && canArchive ? [.archive] : [],
@@ -49,6 +52,7 @@ struct ChatActionsMenu: View {
     let newChat: () -> Void
     /// Opens the chat's Share sheet; nil where the chat can't be shared.
     var share: (() -> Void)?
+    var sideChat: (() -> Void)?
 
     @State private var editor: Editor?
     @State private var draftText = ""
@@ -70,7 +74,8 @@ struct ChatActionsMenu: View {
             hasContextUsage: self.viewModel?.contextUsage != nil,
             canArchive: session.map { ChatSessionSidebarModel.canArchiveSession($0, mainSessionKey: mainKey) }
                 ?? false,
-            canShare: self.share != nil)
+            canShare: self.share != nil,
+            canSideChat: self.sideChat != nil)
     }
 
     var body: some View {
@@ -86,7 +91,6 @@ struct ChatActionsMenu: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.primary)
-                .openClawToolbarGlyphScale()
                 .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
                 .openClawToolbarHitTarget()
                 .contentShape(Rectangle())
@@ -122,6 +126,11 @@ struct ChatActionsMenu: View {
         case .share:
             Button { self.share?() } label: {
                 Label("Share…", systemImage: "person.badge.plus")
+            }
+            .disabled(self.isDisabled)
+        case .sideChat:
+            Button { self.sideChat?() } label: {
+                Label("Side Chat", systemImage: "bubble.left.and.bubble.right")
             }
             .disabled(self.isDisabled)
         case .pin:

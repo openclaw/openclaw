@@ -15,6 +15,9 @@ import {
 } from "./sessions/session-manager-view-types.js";
 import type { SessionEntry, SessionManager } from "./sessions/session-manager.js";
 
+/** From this prompt size a cold return costs enough to compact it. */
+export const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
+
 /** Settings under which no held idle summary may be read, applied or kept. */
 export function isIdleSummaryDisabled(config: OpenClawConfig | undefined): boolean {
   const defaults = config?.agents?.defaults;
@@ -101,6 +104,7 @@ export async function readsForeignIdleSummary(
   manager: SessionManager,
   signal?: AbortSignal,
   scope = manager.getSessionTarget(),
+  laterReplies = true,
 ): Promise<boolean> {
   const source = await resolveIdleCompactionSource(idle, manager, signal, scope);
   return (
@@ -110,9 +114,19 @@ export async function readsForeignIdleSummary(
       source,
       manager,
       manager[sessionManagerReadTranscriptBranch](),
-      true,
+      laterReplies,
     )
   );
+}
+
+/** Whether its own model's next request can still commit this held summary. */
+export function appliesOwnIdleSummary(
+  idle: PromptCacheIdleCompaction,
+  manager: SessionManager,
+  signal?: AbortSignal,
+  scope = manager.getSessionTarget(),
+): Promise<boolean> {
+  return readsForeignIdleSummary(idle, manager, signal, scope, false);
 }
 
 export async function resolveIdleCompactionAppend(

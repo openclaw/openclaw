@@ -3,13 +3,16 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
+import type { CodeModeExecBudget } from "../code-mode-config.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
+  participationPermission,
   participationToolConstraints,
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
+import type { ToolSearchConfig } from "../tool-search-protocol.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
@@ -74,29 +77,38 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,
-  participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
+  participantSeries?: ParticipationCeiling,
+  advertisedLimits?:
+    | { codeModeExecBudget: CodeModeExecBudget }
+    | { toolSearchDefaultLimit: number; toolSearchInclude?: ToolSearchConfig["include"] },
+  orchestrator = false,
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
+  const tools = config?.tools;
   return sha256Hex(
     stableStringify([
-      config?.tools,
+      // Grants use membership. Reordering an allowlist must not replace the pinned prompt prefix.
+      tools?.allow?.length ? { ...tools, allow: tools.allow.toSorted() } : tools,
       config?.agents?.entries?.[agentId]?.tools,
       config?.plugins,
       config?.mcp,
       config?.desktop,
       readGitHubPublicationToolSelection(config ?? {}),
       scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
-      ...(participationCeiling
+      ...(participantSeries
         ? [
             {
-              participation: participationToolConstraints(participationCeiling).map((allow) =>
+              participation: participationToolConstraints(participantSeries).map((allow) =>
                 [...new Set(allow)].toSorted(),
               ),
+              permission: participationPermission(participantSeries),
             },
           ]
         : []),
+      ...(orchestrator ? ["session-orchestrator-projects"] : []),
+      ...(advertisedLimits ? [advertisedLimits] : []),
     ]),
   );
 }

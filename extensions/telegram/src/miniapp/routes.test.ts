@@ -118,6 +118,8 @@ function registerMiniApp(cfg: OpenClawConfig, current = () => cfg, routesOnly = 
     registerHttpRoute: (route) => routes.push(route),
   });
   api.runtime.config = { current, mutateConfigFile: vi.fn(), replaceConfigFile: vi.fn() };
+  const gatewayRequest = vi.fn();
+  api.runtime.gateway = { ...api.runtime.gateway, request: gatewayRequest };
   if (routesOnly) {
     registerTelegramMiniAppRoutes(api, launchTickets);
   } else {
@@ -142,6 +144,7 @@ function registerMiniApp(cfg: OpenClawConfig, current = () => cfg, routesOnly = 
   };
   return {
     route,
+    gatewayRequest,
     command: (overrides: Partial<PluginCommandContext> = {}) => {
       const command = commands.find((entry) => entry.name === "controlui");
       if (!command) {
@@ -266,6 +269,87 @@ function authBody(nonce: string, accountId?: string, launchTicket?: string) {
       launchTicket ?? launchTickets.issue({ accountId: accountId ?? "default", userId: "123456" }),
   };
 }
+
+const openPortal = {
+  id: "p3000",
+  publicUrl: "https://preview.example/app?mode=inspect",
+  url: "https://preview.example/app?mode=inspect&openclaw_portal=fixture",
+  tokenQuery: "openclaw_portal=fixture",
+  createdAtMs: 1,
+  exposure: { kind: "non-loopback" },
+};
+
+async function portalCommand() {
+  const { command, route, gatewayRequest } = registerMiniApp(config());
+  const reply = await command({ args: "portal p3000" });
+  const buttons = reply.presentation?.blocks.find((block) => block.type === "buttons");
+  const url = new URL(buttons?.buttons[0]?.webApp?.url ?? "");
+  const ticket = new URLSearchParams(url.hash.slice(1)).get("launchTicket");
+  if (!ticket) {
+    throw new Error("Expected a Portal ticket");
+  }
+  const body = { ...authBody("portal", "ops", ticket), portal: true, portalId: "p4000" };
+  const ip = `203.0.113.${100 + (signedNonceSequence % 100)}`;
+  const redeem = (origin = "https://gateway.example") => {
+    const req = prepareAuthRequest(createMockIncomingRequest([JSON.stringify(body)]), ip);
+    req.headers.origin = origin;
+    return callRouteRequest(route, req);
+  };
+  return { url, redeem, gatewayRequest, body };
+}
+
+it("opens only the ticket-bound Portal and never issues a Control UI credential", async () => {
+  const { url, redeem, gatewayRequest } = await portalCommand();
+  expect(url.href).toMatch(
+    /^https:\/\/gateway\.example\/__openclaw_tg_miniapp\/portal\?accountId=ops#launchTicket=[\w-]+$/,
+  );
+  gatewayRequest.mockResolvedValue({
+    portals: [{ ...openPortal, id: "p4000", url: "https://other.example/" }, openPortal],
+  });
+  const res = await redeem();
+  expect(gatewayRequest).toHaveBeenCalledWith(
+    "portal.list",
+    {},
+    expect.objectContaining({ scopes: ["operator.write"] }),
+  );
+  expect(JSON.parse(res.body)).toEqual({ portalUrl: openPortal.url });
+  expect((await redeem()).statusCode).toBe(401);
+  expect(gatewayRequest).toHaveBeenCalledOnce();
+  expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["missing", []],
+  ["reopened", [{ ...openPortal, createdAtMs: Date.now() + 600_000 }]],
+  ["read-only", [{ ...openPortal, url: undefined, tokenQuery: undefined }]],
+  ["loopback", [{ ...openPortal, exposure: { kind: "loopback-only" } }]],
+  ["wrong origin", [{ ...openPortal, url: "https://other.example/" }]],
+  [
+    "same origin",
+    [{ ...openPortal, url: "https://gateway.example/", publicUrl: "https://gateway.example/" }],
+  ],
+  [
+    "insecure",
+    [{ ...openPortal, url: "http://preview.example/", publicUrl: "http://preview.example/" }],
+  ],
+] as const)("fails closed for a %s Portal", async (_, portals) => {
+  const { redeem, gatewayRequest } = await portalCommand();
+  gatewayRequest.mockResolvedValue({ portals });
+  expect((await redeem()).statusCode).toBe(404);
+  expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
+});
+
+it("rejects another origin, a stripped viewer flag and URL arguments", async () => {
+  const { command } = registerMiniApp(config());
+  expect((await command({ args: "portal https://other.example" })).presentation).toBeUndefined();
+  const other = await portalCommand();
+  expect((await other.redeem("https://other.example")).statusCode).toBe(403);
+  expect(other.gatewayRequest).not.toHaveBeenCalled();
+  const stripped = await portalCommand();
+  stripped.body.portal = false;
+  expect((await stripped.redeem()).statusCode).toBe(401);
+  expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
+});
 
 it("serves the page without resolving published URLs", async () => {
   const req = createMockIncomingRequest([]);

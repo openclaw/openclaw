@@ -80,7 +80,12 @@ function captureAgentHarnessSessionMutations(
                   warnSessionPersistenceDeprecation(
                     `AgentHarness.${hook} unbound commit/rollback callbacks`,
                     "createNativeSessionBindingLifecycleV2 or createNativeSessionCommitFinalizer",
-                    { pluginId: owner.registration.pluginId, family: "native-session-deletion" },
+                    {
+                      pluginId: owner.registration.pluginId,
+                      family: "native-session-deletion",
+                      compatibility:
+                        "Durable Gateway operations call commit only after worker acknowledgement and skip rollback. Offline maintenance, incognito deletion and incognito resets can still roll back.",
+                    },
                   );
                 }
                 preparing = false;

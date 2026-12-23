@@ -1,4 +1,5 @@
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
@@ -264,13 +265,21 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const isPluginUpdateCommand = commandPath[0] === "plugins" && commandPath[1] === "update";
   const isNodeRunCommand = commandPath[0] === "node" && commandPath[1] === "run";
   const showUpdateDiagnostics = ["0", "1"].includes(env.OPENCLAW_UPDATE_IN_PROGRESS ?? "");
-  if (
-    isGatewayTransportError(options.error) &&
-    !showDebugDetails &&
-    !showUpdateDiagnostics &&
-    !isUpdateCommand
-  ) {
+  if (isGatewayTransportError(options.error) && !showUpdateDiagnostics && !isUpdateCommand) {
     const error = options.error;
+    const showStartHint =
+      error.requestDispatched === false &&
+      error.socketCode === "ECONNREFUSED" &&
+      error.matchesLocalGatewayConfig === true &&
+      (commandPath[0] === "agent" || (commandPath[0] === "gateway" && commandPath[1] === "health"));
+    const startHint = showStartHint
+      ? [
+          `Start it with \`${formatCliCommand("openclaw gateway run", env)}\`, or \`${formatCliCommand("openclaw gateway start", env)}\` for an installed background service.`,
+        ]
+      : [];
+    if (showDebugDetails) {
+      return [...resolveExpectedCliOutput(error).humanOutput.trimEnd().split("\n"), ...startHint];
+    }
     return [
       error.kind === "timeout"
         ? "OpenClaw took too long to respond."
@@ -280,11 +289,20 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
       ...(error.requestDispatched
         ? ["Your request may have completed. Check its result before trying again."]
         : []),
+      ...startHint,
       `Check the Control UI or run \`${formatCliCommand("openclaw gateway status", options.env)}\` in your terminal.`,
     ];
   }
   if (isExpectedCliError(options.error)) {
     const output = resolveExpectedCliOutput(options.error);
+    if (
+      commandPath[0] === "agents" &&
+      commandPath[1] === "add" &&
+      options.error.name === "LocalStateOwnerError" &&
+      extractErrorCode(options.error) === "OWNER_REFUSED"
+    ) {
+      return [sanitizeTerminalText(output.humanOutput.trimEnd())];
+    }
     return output.humanOutputWritten ? [] : output.humanOutput.trimEnd().split("\n");
   }
 
@@ -292,6 +310,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const stateBusy = errors.some(
     (error) => error instanceof Error && error.name === "GatewayStateOwnerContentionError",
   );
+  const credentialBusy = errors.some(
+    (error) => error instanceof Error && error.name === "ClientCredentialBusyError",
+  );
+  const credentialBusyHint =
+    "[openclaw] Another OpenClaw process is using the local client credentials. Wait for it to finish before trying again.";
   const stateRefusal =
     findStartupMaintenanceRequiredError(options.error) ??
     errors.find(
@@ -327,12 +350,17 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
           commandPath[1] === "start") ||
         commandPath[0] === "connect" ||
         isForegroundGatewayRunArgv(argv);
+    let nextStep = `[openclaw] For help, run \`${formatCliCommand("openclaw doctor", env)}\`.`;
+    if (stateBusy) {
+      nextStep =
+        "[openclaw] Another OpenClaw process is using your data. Wait for it to finish before trying again.";
+    } else if (credentialBusy) {
+      nextStep = credentialBusyHint;
+    }
     return [
       `[openclaw] ${options.title}`,
       ...(showReason ? [reason(options.error)] : []),
-      stateBusy
-        ? "[openclaw] Another OpenClaw process is using your data. Wait for it to finish before trying again."
-        : `[openclaw] For help, run \`${formatCliCommand("openclaw doctor", env)}\`.`,
+      nextStep,
     ];
   }
   const lines = [`[openclaw] ${options.title}`, reason(options.error)];
@@ -346,8 +374,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
   }
 
-  if (!stateBusy) {
+  if (!stateBusy && !credentialBusy) {
     lines.push(`[openclaw] Try: ${formatCliCommand("openclaw doctor", env)}`);
+  }
+  if (credentialBusy) {
+    lines.push(credentialBusyHint);
   }
   lines.push(`[openclaw] Help: ${formatCliCommand("openclaw --help", env)}`);
   return lines;
