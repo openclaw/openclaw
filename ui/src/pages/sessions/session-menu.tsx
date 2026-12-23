@@ -26,7 +26,7 @@ import {
   canCopySessionMarkdown,
   runSessionNavigationAction,
 } from "../../lib/sessions/session-menu-navigation.ts";
-import { pluginSessionMenuActions } from "../../plugins/plugin-session-menu-actions.ts";
+import { pluginSessionMenuActions } from "../../plugins/control-ui-actions.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 
 type SessionsPageMenuAction = Exclude<SessionMenuAction, { kind: "snooze" | "wake" }>;
