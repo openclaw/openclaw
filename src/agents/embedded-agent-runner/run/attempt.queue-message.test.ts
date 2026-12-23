@@ -224,7 +224,7 @@ it.each([
       undefined,
       undefined,
       undefined,
-      { closedSignal: closed.signal, withdrawnYieldMail: [] },
+      { closedSignal: closed.signal, withdrawnMail: [] },
     ),
   );
   await vi.advanceTimersByTimeAsync(0);

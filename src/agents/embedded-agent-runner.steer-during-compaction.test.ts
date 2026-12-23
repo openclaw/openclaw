@@ -11,6 +11,7 @@ import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
@@ -75,12 +76,13 @@ function reply(id: string, blocks: Block[], inputTokens: number): Response {
 }
 
 it.each([
-  { name: "during the compaction before the final answer", compacts: true },
-  { name: "between the last tool result and the final answer", compacts: false },
+  { name: "during a compaction that continues the turn", compacts: true, recorded: false },
+  { name: "during a compaction that replays the saved turn", compacts: true, recorded: true },
+  { name: "between the last tool result and the final answer", compacts: false, recorded: false },
 ])(
-  "keeps an accepted sessions_send message that arrives $name",
+  "keeps accepted sessions_send messages that arrive $name",
   { timeout: TEST_TIMEOUT_MS },
-  async ({ compacts }) => {
+  async ({ compacts, recorded }) => {
     await withOpenClawTestState({ label: "steer-compaction" }, async (state) => {
       const pluginDir = state.path("probe-plugin");
       await fs.mkdir(pluginDir, { recursive: true });
@@ -177,39 +179,48 @@ it.each([
         );
       }
 
+      const provenance = {
+        kind: "inter_session" as const,
+        sourceSessionKey: "agent:main:sender",
+        sourceTool: "sessions_send",
+      };
       const host = getAiTransportHost();
       const requests: Array<{ label: string; payload: Payload }> = [];
       let mainRequests = 0;
-      const correction = "Use the South warehouse figures.";
-      let sent: Awaited<ReturnType<typeof trySessionsSendActiveRunDelivery>> | undefined;
+      const corrections = ["Use the South warehouse figures.", "Round to whole units."];
+      const sent: Array<Awaited<ReturnType<typeof trySessionsSendActiveRunDelivery>>> = [];
       const send = async () => {
-        sent = await withGatewayToolCallerIdentity(
-          createSessionsSendTestCaller("agent:main:sender"),
-          () =>
-            trySessionsSendActiveRunDelivery(
-              {
-                cfg: config,
-                callGateway: async () => {
-                  throw new Error("Unexpected Gateway fallback");
-                },
-                runId: "peer-correction",
-                mode: "steer",
-                sendParams: {
-                  message: correction,
-                  agentId: "main",
-                  inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
-                  sourceReplyDeliveryMode: "automatic",
-                },
-                sessionKey,
-                sessionStoreTarget: {
-                  agentId: "main",
-                  canonicalKey: sessionKey,
-                  storePath: target.storePath,
-                },
-              },
-              false,
+        for (const [index, message] of corrections.entries()) {
+          sent.push(
+            await withGatewayToolCallerIdentity(
+              createSessionsSendTestCaller("agent:main:sender"),
+              () =>
+                trySessionsSendActiveRunDelivery(
+                  {
+                    cfg: config,
+                    callGateway: async () => {
+                      throw new Error("Unexpected Gateway fallback");
+                    },
+                    runId: `peer-correction-${index}`,
+                    mode: "steer",
+                    sendParams: {
+                      message,
+                      agentId: "main",
+                      inputProvenance: provenance,
+                      sourceReplyDeliveryMode: "automatic",
+                    },
+                    sessionKey,
+                    sessionStoreTarget: {
+                      agentId: "main",
+                      canonicalKey: sessionKey,
+                      storePath: target.storePath,
+                    },
+                  },
+                  false,
+                ),
             ),
-        );
+          );
+        }
       };
       configureAiTransportHost({
         ...host,
@@ -289,6 +300,14 @@ it.each([
             timeoutMs: 120_000,
             prompt,
             replyOperation: operation,
+            ...(recorded
+              ? {
+                  userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                    target: { ...target, sessionEntry: undefined },
+                    input: { text: prompt, idempotencyKey: `${runId}:user` },
+                  }),
+                }
+              : {}),
           });
         } finally {
           operation.complete();
@@ -297,19 +316,35 @@ it.each([
       };
       try {
         await run("run-1", "Check the record, then answer.");
+        const answered = JSON.stringify(requests.at(-1)?.payload);
         await run("run-2", "And now?");
-        expect(sent).toMatchObject({ ok: true, targetDisposition: "steered" });
+        expect(sent).toMatchObject(
+          corrections.map(() => ({ ok: true, targetDisposition: "steered" })),
+        );
         expect(requests.filter(({ label }) => label === "summary")).toHaveLength(compacts ? 1 : 0);
-        const saved = (await SessionManager.openAsync(target, state.workspaceDir))
-          .getEntries()
-          .filter(
-            (entry) =>
-              entry.type === "message" &&
-              entry.message.role === "user" &&
-              JSON.stringify(entry.message.content).includes(correction),
-          );
-        expect(saved, "accepted message is not in the transcript").toHaveLength(1);
-        expect(JSON.stringify(requests.at(-1)?.payload)).toContain(correction);
+        const messages = (await SessionManager.openAsync(target, state.workspaceDir))
+          .getBranch()
+          .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+        const saved = messages.filter(
+          (message) =>
+            message.role === "user" &&
+            corrections.some((text) => JSON.stringify(message.content).includes(text)),
+        );
+        expect(saved, "accepted message is not in the transcript").toHaveLength(2);
+        expect(saved).toMatchObject(
+          corrections.map((text, index) => ({
+            content: expect.stringContaining(text),
+            idempotencyKey: `peer-correction-${index}:user`,
+            provenance,
+          })),
+        );
+        expect(messages.indexOf(saved[0]!)).toBeGreaterThan(
+          messages.findIndex((message) => message.role === "toolResult"),
+        );
+        // The turn that received them answers with both in view, each once.
+        for (const text of corrections) {
+          expect(answered.split(text)).toHaveLength(2);
+        }
       } finally {
         cleanupSessionResources(sessionId);
         configureAiTransportHost(host);
