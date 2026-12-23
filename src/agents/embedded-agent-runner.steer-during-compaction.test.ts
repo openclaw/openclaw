@@ -338,9 +338,9 @@ it.each([
             provenance,
           })),
         );
-        expect(messages.indexOf(saved[0]!)).toBeGreaterThan(
-          messages.findIndex((message) => message.role === "toolResult"),
-        );
+        const toolResult = messages.findIndex((message) => message.role === "toolResult");
+        expect(toolResult).toBeGreaterThanOrEqual(0);
+        expect(messages.indexOf(saved[0]!)).toBeGreaterThan(toolResult);
         // The turn that received them answers with both in view, each once.
         for (const text of corrections) {
           expect(answered.split(text)).toHaveLength(2);

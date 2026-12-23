@@ -3,6 +3,7 @@ import {
   bindMessageInjectionAdmission,
   MessageInjectionAcceptedUnconfirmedError,
 } from "../../../auto-reply/reply/message-injection-authority.js";
+import type { UserMessage } from "../../../llm/types.js";
 import { resolveReplyMessageInjectionFailure } from "../../../sessions/session-controller.message-injection-failure.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../../sessions/user-turn-transcript.test-support.js";
@@ -258,7 +259,7 @@ it.each([
 it("collects accepted session mail before closing returns and refuses a send still in flight", async () => {
   const { session } = await createTestSession();
   const closed = new AbortController();
-  const withdrawnMail: Array<{ content: unknown }> = [];
+  const withdrawnMail: UserMessage[] = [];
   const send = (text: string) =>
     steerActiveSessionWithOptionalDeliveryWait(
       session,
@@ -275,7 +276,7 @@ it("collects accepted session mail before closing returns and refuses a send sti
       undefined,
       undefined,
       undefined,
-      { closedSignal: closed.signal, withdrawnMail: withdrawnMail as never },
+      { closedSignal: closed.signal, withdrawnMail },
     );
   await send("first");
   await send("second");

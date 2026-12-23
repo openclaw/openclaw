@@ -793,29 +793,33 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
-  it("keeps a session message in place through an internal retry", async () => {
-    await withPersistedOrphanBoundary(
-      {
-        parent: true,
-        metadata: true,
-        idempotencyKey: "peer-message:user",
-        orphanProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
-      },
-      async ({ input, target }) => {
-        const before = loadTranscriptEventsSync(target);
-        input.attempt.prompt = "continue the current turn";
-        Object.assign(input.attempt, { skipPreparedUserTurnMessage: true });
+  // An owner's send to a delegated worker is recorded as external_user.
+  it.each(["inter_session", "external_user"] as const)(
+    "keeps a session message in place through an internal retry: %s",
+    async (kind) => {
+      await withPersistedOrphanBoundary(
+        {
+          parent: true,
+          metadata: true,
+          idempotencyKey: "peer-message:user",
+          orphanProvenance: { kind, sourceTool: "sessions_send" },
+        },
+        async ({ input, target }) => {
+          const before = loadTranscriptEventsSync(target);
+          input.attempt.prompt = "continue the current turn";
+          Object.assign(input.attempt, { skipPreparedUserTurnMessage: true });
 
-        const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
+          const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
 
-        expect(boundary.orphanRepair).toBeUndefined();
-        expect(loadTranscriptEventsSync(target)).toEqual(before);
-        expect(input.activeSession.agent.state.messages).toMatchObject([
-          { role: "user", content: "orphan wake", idempotencyKey: "peer-message:user" },
-        ]);
-      },
-    );
-  });
+          expect(boundary.orphanRepair).toBeUndefined();
+          expect(loadTranscriptEventsSync(target)).toEqual(before);
+          expect(input.activeSession.agent.state.messages).toMatchObject([
+            { role: "user", content: "orphan wake", idempotencyKey: "peer-message:user" },
+          ]);
+        },
+      );
+    },
+  );
 
   it("keeps one canonical user turn through an internal retry", async () => {
     await withPersistedOrphanBoundary(
