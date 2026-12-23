@@ -204,7 +204,7 @@ const heldWarning = (...sessionIds: string[]) =>
   `Left chat(s) ${sessionIds.map((id) => `agent:main:${id}`).join(", ")} unchanged: a reply or machine setup from before the update is not finished. Connect the chat's machine while the Gateway runs, then restart the Gateway.`;
 
 describe("Doctor worker placement execution mode migration", () => {
-  it("runs only from Doctor, never from Gateway startup", () => {
+  it("runs as a state migration step only in Doctor", () => {
     expect(preludeSteps("doctor").map((step) => step.id)).toContain(STEP_ID);
     expect(preludeSteps("startup").map((step) => step.id)).not.toContain(STEP_ID);
     expect(buildUnresolvedBlockedPreludeSteps("doctor", "doctor").map((step) => step.id)).toContain(
@@ -631,7 +631,9 @@ describe("Doctor worker placement execution mode migration", () => {
     const result = await start();
     expect(loads).toBe(1);
     expect(result.warnings).toEqual([
-      expect.stringContaining("Affected chat(s): agent:main:cloud."),
+      expect.stringMatching(
+        /provider\(s\) cloudbox \(plugin failed to load\) .*Affected chat\(s\): agent:main:cloud\./,
+      ),
     ]);
     expect(modes()).toEqual({ local: null, cloud: "worker-turn", device: "remote-exec" });
   });

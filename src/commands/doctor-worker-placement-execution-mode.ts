@@ -15,6 +15,7 @@ import {
   jsonSetPath,
   jsonType,
 } from "../infra/database-engine/json-values.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
@@ -317,20 +318,22 @@ export async function migrateWorkerPlacementExecutionMode(
   }
   const pluginProviders = inspected.providers.filter((id) => id !== DEVICE_WORKER_PROVIDER_ID);
   let confirmed: ReadonlySet<string> = new Set();
+  let loadError = "";
   if (pluginProviders.length > 0) {
     try {
       confirmed = await (
         options.resolveRemoteExecProviders ?? pluginRemoteExecProviders(options.config)
       )(pluginProviders);
-    } catch {
-      confirmed = new Set();
+    } catch (error) {
+      loadError = ` (${formatErrorMessage(error)})`;
     }
   }
   const providers = [
     DEVICE_WORKER_PROVIDER_ID,
     ...pluginProviders.filter((id) => confirmed.has(id)),
   ];
-  const unsupported = pluginProviders.filter((id) => !confirmed.has(id)).toSorted();
+  const missing = pluginProviders.filter((id) => !confirmed.has(id)).toSorted();
+  const unsupported = missing.map((id) => `${id}${loadError}`);
   const rewritten = runOpenClawStateWriteTransaction(
     ({ db }) => {
       const kysely = getNodeSqliteKysely<MigrationDatabase>(db);
