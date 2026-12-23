@@ -115,6 +115,46 @@ struct ChatMentionPickerTests {
         #expect(model.composerMentionPicks == [ChatMentionPick(profileID: "two", name: "Sam", start: 9)])
     }
 
+    @Test @MainActor func `a rejected send keeps both picks when the same name was picked again`() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: RejectingTransport())
+        defer { model.detachTransport() }
+        self.pickSam(in: model)
+        let send = try #require(model.send())
+        #expect(model.input.isEmpty)
+        model.input = "@Sa"
+        model.pickMention(.init(profileId: "other", displayName: "Sam"))
+        await send.value
+        #expect(model.input == "@Sam \n\n@Sam ")
+        #expect(model.composerMentionPicks == [
+            ChatMentionPick(profileID: "two", name: "Sam", start: 0),
+            ChatMentionPick(profileID: "other", name: "Sam", start: 7),
+        ])
+    }
+
+    private struct RejectingTransport: OpenClawChatTransport {
+        func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
+            throw OpenClawChatTransportSendError.notDispatched
+        }
+
+        func sendMessage(
+            sessionKey _: String,
+            message _: String,
+            thinking _: String,
+            idempotencyKey _: String,
+            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        {
+            throw OpenClawChatTransportSendError.notDispatched
+        }
+
+        func requestHealth(timeoutMs _: Int) async throws -> Bool {
+            true
+        }
+
+        func events() -> AsyncStream<OpenClawChatTransportEvent> {
+            AsyncStream { $0.finish() }
+        }
+    }
+
     @MainActor private func pickSam(in model: OpenClawChatViewModel) {
         model.sessionPresence.routeID = UUID()
         model.sessionPresence.hasMultiplePeople = true

@@ -566,7 +566,9 @@ extension OpenClawChatViewModel {
 
     private func restorePickedDraft(_ draft: SendDraft) {
         _ = self.cancelInputRecall()
-        guard !self.input.utf8.elementsEqual(draft.input.utf8) else { return }
+        if self.input.utf8.elementsEqual(draft.input.utf8), self.composerMentionPicks == draft.mentionPicks {
+            return
+        }
         let combined = OpenClawChatComposerDraft.appending(self.input, to: draft.input)
         let offset = combined.utf16.count - self.input.utf16.count
         let picks = draft.mentionPicks + self.composerMentionPicks.map { $0.shifted(by: offset) }
