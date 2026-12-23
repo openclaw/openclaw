@@ -3,6 +3,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { failControlUiModuleForDocuments } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -161,13 +162,9 @@ suite.define(() => {
         { colorScheme, reducedMotion, viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
           const ready = createDeferred();
-          let actionsBlocked = false;
-          if (blockActions) {
-            await page.route("**/assets/chat-image-actions-*.js", async (route) => {
-              await route.abort("connectionreset");
-              actionsBlocked = true;
-            });
-          }
+          const failure = blockActions
+            ? await failControlUiModuleForDocuments(page, /\/assets\/chat-image-actions-.+\.js$/u)
+            : undefined;
           let imageRequests = 0;
           const source = "/api/chat/media/outgoing/agent%3Amain%3Amain/shimmer-proof/full";
           await page.route("**/api/chat/media/outgoing/**", async (route) => {
@@ -237,12 +234,13 @@ suite.define(() => {
               expect(motion.duration).toBe(2);
               expect(motion.iterations).toBe("infinite");
             }
+            const origin = await page.evaluate(() => performance.timeOrigin);
             ready.resolve();
             const image = frame.locator("img");
             await image.waitFor({ state: "visible" });
             await image.evaluate((element) => (element as HTMLImageElement).decode());
-            if (blockActions) {
-              await expect.poll(() => actionsBlocked).toBe(true);
+            if (failure) {
+              await expect.poll(failure.documentCount).toBe(1);
             }
             await waitForChatScrollIdle(page);
             expect(await frame.boundingBox()).toEqual(before);
@@ -259,6 +257,7 @@ suite.define(() => {
             expect(await skeleton.count()).toBe(0);
             await image.evaluate((element) => (element as HTMLImageElement).decode());
             expect(imageRequests).toBe(1);
+            expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
           } finally {
             ready.resolve();
           }
