@@ -463,7 +463,7 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow; row
         current: thinking(),
         options: [
           { value: "", label: thinkingState().inherited.displayLabel },
-          ...thinkingState().options,
+          ...thinkingState().options.filter((option) => option.value !== ""),
         ],
         onChange: (value: string) => props.onPatch(row().key, { thinkingLevel: value || null }),
       },
