@@ -6,7 +6,10 @@ import { prepareSessionDeliveryEnqueue } from "../infra/session-delivery-queue-s
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { updateConfigMachineStateInDatabase } from "./config-machine-state-write.js";
 import { computeEffectPayloadDigest } from "./continuation-effect-ledger.js";
-import { recordInterruptedObligationWithDimensions } from "./continuation-lineage-adoption.js";
+import {
+  abortAbandonedSessionTransitions,
+  recordInterruptedObligationWithDimensions,
+} from "./continuation-lineage-adoption.js";
 
 const BOOT_EPOCH_STATE_KEY = "continuation.bootEpoch";
 
@@ -655,6 +658,7 @@ export function runAgentContinuationCustodyBoot(
     : (turnRunId: string) => readDurableRunTerminalEvidence(db, turnRunId);
 
   return runSqliteImmediateTransactionSync(db, () => {
+    abortAbandonedSessionTransitions(db);
     const fencedTurns: string[] = [];
     const transferredEntries: AgentCustodyBootResult["transferredEntries"] = [];
     const reconciledEntries: AgentCustodyBootResult["reconciledEntries"] = [];
