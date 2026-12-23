@@ -4,7 +4,9 @@ import type { createOpenClawCodingToolsInternalAsync } from "../agents/agent-too
 import { prepareCliMcpGrant } from "../agents/cli-runner/prepare-mcp.js";
 import type { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import type { createOpenClawTools } from "../agents/openclaw-tools.js";
+import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 
 type CreateOpenClawToolsArg = Parameters<typeof createOpenClawTools>[0];
 type CreateOpenClawCodingToolsArg = Parameters<typeof createOpenClawCodingToolsInternalAsync>[0];
@@ -51,6 +53,11 @@ vi.mock("../agents/agent-tools.async.js", () => ({
 
 vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: getChannelPlugin,
+}));
+
+vi.mock("../acp/runtime/availability.js", () => ({ isAcpRuntimeSpawnAvailable: () => true }));
+vi.mock("../agents/subagents/spawn/acp-spawn.js", () => ({
+  spawnAcpDirect: async () => ({ status: "accepted" }),
 }));
 
 vi.mock("../agents/lazy-exec-tool.js", async (importOriginal) => ({
@@ -681,6 +688,76 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     });
     result.captureFinalToolAllowlists?.(new Set(names));
     expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual([]);
+  });
+
+  async function resolveHarnessParent(options: {
+    nativeSpawnToolAllowlist?: string[];
+    runtimeToolsAllowPolicy?: string[];
+    toolExecutionAllow?: string[];
+    promptBuildRestrictsTools?: boolean;
+    cfg?: OpenClawConfig;
+  }) {
+    const { mcpGrant } = prepareCliMcpGrant(
+      {
+        sessionId: "parent",
+        sessionFile: "fixture.jsonl",
+        workspaceDir: "/workspace",
+        prompt: "delegate",
+        provider: "acpx",
+        model: "fixture",
+        runId: "parent-run",
+        timeoutMs: 1000,
+      },
+      {
+        context: {
+          sessionKey: "agent:main:direct:test",
+          senderIsOwner: true,
+          excludedToolNames: ["sessions_yield"],
+          nativeSpawnToolAllowlist: options.nativeSpawnToolAllowlist,
+          toolExecutionAllow: options.toolExecutionAllow,
+        },
+        tools: [makeTool("sessions_spawn")],
+        hostOwnedTools: [],
+        runtimeToolsAllowPolicy: options.runtimeToolsAllowPolicy ?? ["*"],
+        promptBuildRestrictsTools: options.promptBuildRestrictsTools ?? false,
+        nativeAuthorityAllowed: false,
+        projectNativeToolAuthority: undefined,
+      },
+    );
+    expect.assert(mcpGrant);
+    mockTools("sessions_spawn", "sessions_yield");
+    const result = await resolveMcpLoopbackScopedTools({
+      cfg: options.cfg ?? { tools: { profile: "full" } },
+      context: mcpGrant.context,
+    });
+    expect(toolNames(result)).toEqual(["sessions_spawn"]);
+    return readCreateToolsArgs();
+  }
+
+  const piTools = ["ls", "read", "write", "edit", "exec"];
+  it.each([
+    ["Pi", piTools],
+    ["Copilot", [...piTools, "apply_patch", "process"]],
+  ] as const)("keeps ACP spawn unrestricted when %s omits sessions_yield", async (_, native) => {
+    const parent = await resolveHarnessParent({ nativeSpawnToolAllowlist: [...native] });
+    const result = await createSessionsSpawnTool(parent).execute("spawn", {
+      runtime: "acp",
+      agentId: "fixture",
+      task: "delegate",
+    });
+    expect(result.details).toMatchObject({ status: "accepted" });
+    expect(parent.inheritedToolAllowlist).toEqual([]);
+    expect(parent.inheritedToolDenylist).not.toContain("sessions_yield");
+  });
+
+  it.each<[string, Parameters<typeof resolveHarnessParent>[0]]>([
+    ["user grant", { runtimeToolsAllowPolicy: ["sessions_spawn"] }],
+    ["operator policy", { cfg: { tools: { allow: ["sessions_spawn"] } } }],
+    ["execution limit", { toolExecutionAllow: ["sessions_spawn"] }],
+    ["selected tool server", { promptBuildRestrictsTools: true }],
+  ])("keeps the %s when the host omits sessions_yield", async (_, options) => {
+    const parent = await resolveHarnessParent(options);
+    expect(parent.inheritedToolAllowlist).toEqual(["sessions_spawn"]);
   });
 
   it("lets children, not cron jobs, inherit a harness parent's allowed native tools", async () => {
