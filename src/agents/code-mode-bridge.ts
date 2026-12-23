@@ -536,6 +536,14 @@ export async function runBridgeRequest(params: {
             (relativePath !== undefined && typeof relativePath !== "string") ||
             (locationNote !== undefined && typeof locationNote !== "string")
           ) {
+            if (result.details.status === "blocked" && typeof result.details.reason === "string") {
+              throw new Error(
+                `Installed skill request blocked: ${truncateUtf16Safe(
+                  redactToolPayloadText(result.details.reason),
+                  1_024,
+                )}`,
+              );
+            }
             throw new ToolInputError("Installed skill instructions are unavailable.");
           }
           value = formatSkillInstructions({ name, location, locationNote, relativePath, content });
