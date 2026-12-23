@@ -600,13 +600,8 @@ describe("gateway config methods", () => {
   registerAgentConfigMutationTests({
     getCurrentConfigObject,
     getConfigHash,
-    rpc: (method, params, timeoutMs) =>
-      rpcReq(
-        requireClient(),
-        method,
-        params,
-        timeoutMs ?? (method === "agents.delete" ? 30_000 : undefined),
-      ),
+    rpc: (method, params) =>
+      rpcReq(requireClient(), method, params, method === "agents.delete" ? 30_000 : undefined),
     workspacePath: configRpcWorkspacePath,
     reloadBarrier,
   });

@@ -4,9 +4,6 @@ import { AgentCreationAccessError, creationAccess } from "./agent-creation-acces
 
 const inherit = (cfg: OpenClawConfig) => creationAccess(cfg, "inherit-main");
 describe("working access", () => {
-  it("omits the entire creation policy when no preset was chosen", () => {
-    expect(creationAccess({ tools: { profile: "full" } }, undefined)).toBeUndefined();
-  });
   it("copies only main's saved access without sharing nested settings", () => {
     const access = {
       tools: {

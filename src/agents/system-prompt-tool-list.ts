@@ -44,7 +44,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     conversations_list: "List exact external conversation addresses",
     conversations_send: "Send directly to an external conversation",
     conversations_turn: "Send and wait for one correlated external reply",
-    openclaw: "Gateway restart/system setup/config",
+    openclaw: "Gateway restart/setup/config; create agents with requested access",
     gateway: "Read this Gateway's config/schema; owner-only update/restart",
     agents_list: acpSpawnRuntimeEnabled
       ? "List allowed OpenClaw subagent ids; not ACP ids"

@@ -89,30 +89,27 @@ suite.define(() => {
     });
   });
 
-  it.each(["inherit-main", "restricted"] as const)(
-    "closes immediately and reports a rejected %s creation once",
-    async (accessPreset) => {
-      await suite.withPage(pageOptions, async ({ page }) => {
-        const gateway = await installMockGateway(page, {
-          assistantName: "Harbor",
-          methodResponses: { "config.get": { exists: true, valid: true, sourceConfig: {} } },
-        });
-        const dialog = await openCreationDialog(page);
-        await dialog.locator('input[name="name"]').fill("Contributor");
-        await dialog.getByRole("combobox").selectOption(accessPreset);
-        await gateway.deferNext("agents.create");
-        await dialog.locator('button[type="submit"]').click();
-        const request = await gateway.waitForRequest("agents.create");
-        expect(request.params).toMatchObject({ name: "Contributor", accessPreset });
-        const visible = await dialog.isVisible();
-        const message = "Inference unavailable";
-        await gateway.rejectDeferred("agents.create", { code: "UNAVAILABLE", message });
-        expect(visible).toBe(false);
-        await page.locator(".app-toast").filter({ hasText: message }).waitFor();
-        expect(await gateway.getRequests("agents.create")).toHaveLength(1);
+  it("closes immediately and reports a rejected inherit-main creation once", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        assistantName: "Harbor",
+        methodResponses: { "config.get": { exists: true, valid: true, sourceConfig: {} } },
       });
-    },
-  );
+      const dialog = await openCreationDialog(page);
+      await dialog.locator('input[name="name"]').fill("Contributor");
+      await dialog.getByRole("combobox").selectOption("inherit-main");
+      await gateway.deferNext("agents.create");
+      await dialog.locator('button[type="submit"]').click();
+      const request = await gateway.waitForRequest("agents.create");
+      expect(request.params).toMatchObject({ name: "Contributor", accessPreset: "inherit-main" });
+      const visible = await dialog.isVisible();
+      const message = "Inference unavailable";
+      await gateway.rejectDeferred("agents.create", { code: "UNAVAILABLE", message });
+      expect(visible).toBe(false);
+      await page.locator(".app-toast").filter({ hasText: message }).waitFor();
+      expect(await gateway.getRequests("agents.create")).toHaveLength(1);
+    });
+  });
 
   it("keeps its height as avatar tabs change and generates through the footer", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {

@@ -1,3 +1,4 @@
+import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import {
@@ -24,6 +25,13 @@ export function describeDelegatedChangePolicyApproval(
 ): string | undefined {
   if (sessionFullAccessConsent) {
     return undefined;
+  }
+  if (
+    operation.kind === "create-agent" &&
+    operation.accessPreset === "inherit-main" &&
+    readAgentConfigEntry(config ?? {}, "main")?.tools?.openclaw?.autoApproveChanges === true
+  ) {
+    return "Exact approval is required to copy Main’s tools.openclaw.autoApproveChanges: true. This allows future delegated changes without individual approval.";
   }
   if (operation.kind === "plugin-install") {
     if (operation.capabilityReview) {

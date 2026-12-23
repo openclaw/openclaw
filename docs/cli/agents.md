@@ -63,10 +63,11 @@ If your config already has an agent with a reserved ID, move it to another ID an
 
 `--workspace`, `--model`, `--agent-dir`, and `--bind` also turn prompts off.
 
-Omit `--access-preset` to use Gateway defaults. Presets apply only to new agents, not updates, bootstrap, or retained database restores.
+**Working access** applies only to new agents, not updates, bootstrap, or retained database restores.
 
-- `restricted` sets the minimal tool profile without fleet tool additions, denies exec, and starts new chats read-only.
-- `inherit-main` copies the saved `tools`, `sandbox`, and `newSessionPermissionMode` from `main`. Unset fields stay unset. Check identity settings and paths such as GitHub profiles and sandbox mounts before copying: they are not remapped. The Gateway requires a direct, current admin for this choice.
+- **Default access** (omit `--access-preset`) follows the Gateway defaults.
+- **Restricted: can't run commands or use files** (`--access-preset restricted`) disables OpenClaw command and file tools. New operator chats default to **Read only**. A CLI backend's own tools, such as Gemini CLI file tools, follow the [backend's settings](/gateway/cli-backends), not this preset.
+- **Same as Main: may include saved credentials** (`--access-preset inherit-main`) copies Main's saved tool, sandbox and new-chat permission settings once. It does not copy command approvals or later changes to Main. Unset fields stay unset. Check identities, mounts and credential references before copying: they are not remapped. The `agents.create` RPC requires a current direct admin for this choice.
 
 Stop the local Gateway before interactive setup, or when you use `--role`, `--agent-dir`, or `--bind`. Basic non-interactive creation works while the Gateway runs. If the result is unclear, check `agents list` before you retry.
 

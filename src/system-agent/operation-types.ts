@@ -1,3 +1,4 @@
+import type { AgentsCreateParams } from "@openclaw/gateway-protocol";
 import type {
   TemplatesAddReviewedApplyParams,
   TemplatesAddPlanParams,
@@ -65,6 +66,7 @@ export type SystemAgentOperation =
   | { kind: "audit" }
   | {
       kind: "create-agent";
+      accessPreset?: AgentsCreateParams["accessPreset"];
       agentId: string;
       name?: string;
       purpose?: string;

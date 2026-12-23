@@ -1,4 +1,5 @@
 import { Option, type Command } from "commander";
+import { AGENT_ACCESS_HELP } from "../../../packages/gateway-protocol/src/agent-access.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { hasExplicitOptions } from "../command-options.js";
 import { formatDocsHelp, formatHelpExamples } from "../help-format.js";
@@ -68,11 +69,14 @@ export function registerAgentsCommands(program: Command): void {
     });
   }
 
-  const workingAccess = new Option("--access-preset <preset>", "Working access");
+  const workingAccess = new Option(
+    "--access-preset <preset>",
+    `Working access: ${AGENT_ACCESS_HELP}`,
+  );
   agents
     .command("add [name]")
     .description("Add a new isolated agent")
-    .addOption(workingAccess.choices(["inherit-main", "restricted"]))
+    .addOption(workingAccess.choices(["restricted", "inherit-main"]))
     .option("--workspace <dir>", "Workspace directory for the new agent")
     .option("--role <role>", "Seed a role: coordinator, researcher, writer, reviewer")
     .option("--model <id>", "Model id for this agent")

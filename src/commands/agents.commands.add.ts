@@ -3,6 +3,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { AGENT_ACCESS } from "../../packages/gateway-protocol/src/agent-access.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   checkAgentCreationGate,
@@ -317,12 +318,12 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       }
       accessPreset ??=
         (await prompter.select({
-          message: "Working access for this agent",
+          message: "Working access",
           initialValue: "",
           options: [
-            { value: "", label: "Use Gateway defaults" },
-            { value: "inherit-main", label: "Inherit main’s working access" },
-            { value: "restricted", label: "Start restricted" },
+            { value: "", label: AGENT_ACCESS.default },
+            { value: "restricted", label: AGENT_ACCESS.restricted },
+            { value: "inherit-main", label: AGENT_ACCESS["inherit-main"] },
           ] as const,
         })) || undefined;
       if (accessPreset === "inherit-main") {

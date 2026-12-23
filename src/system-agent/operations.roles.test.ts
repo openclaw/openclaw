@@ -14,6 +14,7 @@ import * as agentProvenance from "../state/agent-provenance.js";
 import { readAgentProvenance } from "../test-utils/agent-provenance.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
+import { describeDelegatedChangePolicyApproval } from "./delegated-change-policy.js";
 import {
   describeSystemAgentPersistentOperation,
   executeSystemAgentOperation,
@@ -135,6 +136,79 @@ describe("custodian role creation through persisted configuration", () => {
         }
       }),
   );
+
+  it.each([undefined, "restricted", "inherit-main"] as const)(
+    "saves requested access %s after approval",
+    (accessPreset) =>
+      withState(async ({ root, configPath, runtime }) => {
+        const main = {
+          tools: { profile: "coding" },
+          sandbox: { mode: "all" },
+          newSessionPermissionMode: "guarded",
+        };
+        await fs.writeFile(
+          configPath,
+          JSON.stringify({ agents: { ownership: "explicit", entries: { main } } }),
+        );
+        const args = {
+          action: "create_agent",
+          agentId: "writer",
+          role: "writer",
+          workspace: path.join(root, "writer"),
+          ...(accessPreset ? { accessPreset } : {}),
+        };
+        const { tool, approvedTool, directiveRef } = toolPair();
+        await tool.execute("propose", args);
+        await approvedTool.execute("approve", { ...args, approved: true });
+        const directive = directiveRef.current;
+        if (directive?.kind !== "approved-operation") {
+          throw new Error("missing approval");
+        }
+        await executeSystemAgentOperation(directive.operation, runtime, { approved: true });
+        const { tools, sandbox, newSessionPermissionMode } = (await readConfig()).agents!.entries!
+          .writer!;
+        expect({ tools, sandbox, newSessionPermissionMode }).toEqual(
+          accessPreset === "inherit-main"
+            ? main
+            : accessPreset === "restricted"
+              ? {
+                  tools: { profile: "minimal", alsoAllow: [], exec: { mode: "deny" } },
+                  newSessionPermissionMode: "read-only",
+                }
+              : {},
+        );
+        expect(describeSystemAgentPersistentOperation(directive.operation)).toContain(
+          accessPreset === "inherit-main"
+            ? "Same as Main: may include saved credentials"
+            : accessPreset === "restricted"
+              ? "Restricted: can't run commands or use files"
+              : "Default access",
+        );
+      }),
+  );
+
+  it("requires exact approval only for copying automatic approval without Full access consent", () => {
+    const op = { kind: "create-agent", agentId: "writer", accessPreset: "inherit-main" } as const;
+    const cfg = {
+      agents: { entries: { main: { tools: { openclaw: { autoApproveChanges: true } } } } },
+    };
+    expect(describeDelegatedChangePolicyApproval(op, cfg, true)).toBeUndefined();
+    expect(describeDelegatedChangePolicyApproval(op, {})).toBeUndefined();
+    expect(
+      describeDelegatedChangePolicyApproval({ ...op, accessPreset: "restricted" }, cfg),
+    ).toBeUndefined();
+    expect(describeDelegatedChangePolicyApproval(op, cfg)).toContain("autoApproveChanges");
+  });
+
+  it("rejects an unknown creation preset", async () => {
+    await expect(
+      toolPair().tool.execute("unknown", {
+        action: "create_agent",
+        agentId: "writer",
+        accessPreset: "typo",
+      }),
+    ).rejects.toThrow(/restricted.*inherit-main/);
+  });
 
   it("preserves existing instructions", () =>
     withState(async ({ root, configPath, original, runtime }) => {

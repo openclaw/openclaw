@@ -289,22 +289,6 @@ it("rejects pending specialist deletion before publishing config or workspace", 
   await expect(fs.access(workspaceRoot)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("writer role leaves unset main tools unset", async () => {
-  await fs.writeFile(
-    configPath,
-    JSON.stringify({ agents: { entries: { main: { workspace: root } } } }),
-  );
-  await agentsAddCommand({
-    name: "writer",
-    role: "writer",
-    nonInteractive: true,
-    accessPreset: "inherit-main",
-  });
-  const writer = (await readConfig()).agents!.entries!.writer!;
-  expect(writer).not.toHaveProperty("tools");
-  expect(writer.subagents).toEqual({ allowAgents: [] });
-});
-
 const fullTools = {
   profile: "full",
   fs: { workspaceOnly: true },

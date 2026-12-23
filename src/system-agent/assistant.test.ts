@@ -38,6 +38,18 @@ function expectContents(prompt: string, parts: string[]) {
   }
 }
 
+it("keeps working access help in the typed command prompt only", () => {
+  expectContents(SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT, [
+    "workspace <path> [access restricted|inherit-main]",
+    "Default access",
+  ]);
+  const setup = buildSystemAgentSystemPrompt();
+  expect(setup).toContain(
+    "pass stated working access as accessPreset without asking a separate question; otherwise omit it.",
+  );
+  expect(setup).not.toContain("Default access");
+});
+
 it.each([
   ["fallback planner", SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT, "copy-only hosted flow"],
   ["primary agent loop", buildSystemAgentSystemPrompt(), "default agent's existing workspace"],

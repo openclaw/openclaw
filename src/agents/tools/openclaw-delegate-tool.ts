@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
+import { AGENT_ACCESS_HELP } from "../../../packages/gateway-protocol/src/agent-access.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   createRuntimeConfigReader,
@@ -244,6 +245,7 @@ export function createOpenClawDelegateToolsForRun(
     catalogMode: "direct-only",
     description:
       "Setup/repair: Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. Routine status/session/workspace: use available tools. " +
+      `When creating an agent, include any requested working access: ${AGENT_ACCESS_HELP} ` +
       "Natural language starts a model turn. Deterministic recovery without helper inference: message 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', 'config validate'; same approval/write checks. " +
       "Named custom/local endpoints; provider IDs user-defined; api selects protocol. " +
       "Masked entry hides keys from model context; pass only credentials the user supplied for this setup; never echo them. " +

@@ -436,6 +436,7 @@ export async function executeSystemAgentOperation(
                   }
                 : {}),
             },
+            ...(operation.accessPreset ? { accessPreset: operation.accessPreset } : {}),
             ...(operation.role ? { role: operation.role } : {}),
             ...(operation.purpose ? { purpose: operation.purpose } : {}),
             ...(operation.workspace ? { workspace: operation.workspace } : {}),

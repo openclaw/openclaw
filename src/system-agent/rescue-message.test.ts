@@ -505,10 +505,15 @@ describe("OpenClaw rescue message", () => {
   it.each([
     { role: "writer", name: undefined },
     { role: undefined, name: "QA Writer" },
-    { role: "writer", name: "QA Writer", purpose: "Write release notes" },
+    {
+      role: "writer",
+      name: "QA Writer",
+      purpose: "Write release notes",
+      accessPreset: "inherit-main",
+    },
   ])(
     "queues and applies agent creation with role $role, name $name and purpose $purpose through conversational approval",
-    async ({ role, name, purpose }) => {
+    async ({ role, name, purpose, accessPreset }) => {
       vi.mocked(createAgent).mockImplementation(async () => ({
         status: "created" as const,
         agentId: "work",
@@ -522,12 +527,12 @@ describe("OpenClaw rescue message", () => {
 
       await expect(
         runRescue(
-          `/openclaw create agent work${name ? ` name ${JSON.stringify(name)}` : ""}${role ? ` role ${role}` : ""}${purpose ? ` purpose ${JSON.stringify(purpose)}` : ""} workspace /tmp/work`,
+          `/openclaw create agent work${name ? ` name ${JSON.stringify(name)}` : ""}${role ? ` role ${role}` : ""}${purpose ? ` purpose ${JSON.stringify(purpose)}` : ""} workspace /tmp/work${accessPreset ? " access inherit-main" : ""}`,
           {},
           commandContext(),
         ),
       ).resolves.toBe(
-        `Plan: create agent work with workspace /tmp/work${name ? `, name: ${JSON.stringify(name)}` : ""}${purpose ? `, purpose: ${JSON.stringify(purpose)}` : ""}${role ? ", role: Writer" : ""}. Reply /openclaw yes to apply.`,
+        `Plan: create agent work with workspace /tmp/work${name ? `, name: ${JSON.stringify(name)}` : ""}${purpose ? `, purpose: ${JSON.stringify(purpose)}` : ""}${role ? ", role: Writer" : ""}, Working access: ${accessPreset ? "Same as Main: may include saved credentials" : "Default access"}. Reply /openclaw yes to apply.`,
       );
       expect(createAgent).not.toHaveBeenCalled();
       await expectReply("/openclaw yes", "[openclaw] done: agents.create");
@@ -540,6 +545,7 @@ describe("OpenClaw rescue message", () => {
         },
         ...(role ? { role } : {}),
         ...(purpose ? { purpose } : {}),
+        ...(accessPreset ? { accessPreset } : {}),
         workspace: "/tmp/work",
         provenance: { createdVia: "agent", creatorAgentId: "openclaw" },
         beforePersistentApply: expect.any(Function),

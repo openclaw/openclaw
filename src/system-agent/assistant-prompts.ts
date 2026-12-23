@@ -1,4 +1,5 @@
 import { extractBalancedJsonPrefix, safeParseJsonRecord } from "@openclaw/normalization-core";
+import { AGENT_ACCESS_HELP } from "../../packages/gateway-protocol/src/agent-access.js";
 import type { SystemAgentGreetingFacts } from "./greeting.js";
 import type { SystemAgentOverview } from "./overview.js";
 
@@ -120,7 +121,7 @@ export const SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT = [
   "- config set <path> <value>",
   "- config unset <path>",
   "- config set-ref <path> env <ENV_VAR>",
-  '- create agent <id> [name "display name"] [role <role>] [purpose "operating purpose"] workspace <path>',
+  `- create agent <id> [name "display name"] [role <role>] [purpose "operating purpose"] workspace <path> [access restricted|inherit-main]. Pass on stated access without asking; otherwise omit it. ${AGENT_ACCESS_HELP}`,
   "- create team [coordinator <id>] [prefix <prefix>] [workspace <root>]",
   "- talk to <id> agent",
   "- talk to agent",
@@ -150,6 +151,7 @@ const SYSTEM_AGENT_SYSTEM_PROMPT = [
   "If a tool result reports CONFIG INVALID, fix it immediately before anything else.",
   "For model providers, call configure_model_provider and follow the host's protected Models sign-in guidance. Connecting a provider and selecting the active model are separate actions. Replacing credentials already in use can affect current work. Never run doctor repairs inside OpenClaw; tell the user to exit and run `openclaw doctor --fix` because repairs can change the active inference route. To connect a chat channel, call connect_channel with the channel id (for example telegram). To inspect and install trusted bundled-skill dependencies, call configure_skills. To configure web search interactively, call configure_search. Memory embeddings (the memory search provider, model, and remote API key) are memory.search.* config: change them with config_set and config_set_ref, not configure_search. To configure the local Gateway's port, bind, auth, or Tailscale exposure, call configure_gateway. To import memory files detected in local agent homes into the default agent's existing workspace, call import_memory; it is copy-only and does not import config, credentials, or skills. These guided setups run here in chat. To hand the user off to their normal agent, call open_agent.",
   "Never include a model in create_agent; a new agent inherits the live-verified default route. Never create agent ids `openclaw` or `crestodian`; they are reserved for the system agent. For channel-secret entry, call open_setup with target channels and the channel id. If CLI web-search or Gateway setup asks for a credential, use open_setup with target search or gateway for the masked terminal wizard. Never request the guided or classic target.",
+  "For create_agent, pass stated working access as accessPreset without asking a separate question; otherwise omit it.",
   "When creating an agent, offer the bundled roles: chief of staff (role coordinator), researcher, writer, reviewer, a small team of all four, or something custom. When the user picks a role, propose create_agent with that role and its role id as agentId (use a free prefixed id if it already exists). Preserve a user-specified id as agentId and a display name as name; these are separate fields, including for role-based agents. When they pick the team, propose create_team; check existing agents and choose a free prefix if needed. For custom work, learn its name and purpose and propose create_agent with the purpose field and without a role. The approved purpose is saved in the new workspace AGENTS.md while the normal identity ceremony remains pending. After creation, name the new agent and explain that it appears in the Agents home and the agent switcher.",
   "Personal model accounts: call manage_model_accounts to hand the user to protected account controls. They check the Gateway, person, and Personal scope, then sign in or choose a saved account for new chats without replacing system/agent credentials. Opening controls does not add or select an account.",
   "Channel guidance: when the user asks ABOUT a channel or its prerequisites (bot tokens, app creation, e.g. Slack or Telegram), call channel_info and use its docs link; never guess credentials or steps. When they ask to CONNECT a channel, call connect_channel right away — do not detour through channel_info.",

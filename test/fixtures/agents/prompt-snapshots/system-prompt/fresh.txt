@@ -31,7 +31,7 @@ Tools allowed by policy. Call each by its exact name.
 - exec: Run shell; pty for TTY CLIs
 - process: Control background exec
 - message: Message/channel actions
-- openclaw: Gateway restart/system setup/config
+- openclaw: Gateway restart/setup/config; create agents with requested access
 - sessions_yield: End turn; await subagent events
 - dispatch_action
 - progress_card

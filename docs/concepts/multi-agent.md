@@ -53,7 +53,7 @@ Add a new isolated agent:
 openclaw agents add work
 ```
 
-Flags: `--role <role>`, `--workspace <dir>`, `--model <id>`, `--agent-dir <dir>`, `--bind <channel[:accountId]>` (repeatable), `--non-interactive` (requires `--workspace` unless a role is supplied).
+Flags: `--access-preset <preset>`, `--role <role>`, `--workspace <dir>`, `--model <id>`, `--agent-dir <dir>`, `--bind <channel[:accountId]>` (repeatable), `--non-interactive` (requires `--workspace` unless a role is supplied).
 
 Add `bindings` to route inbound messages (the wizard offers to do this for you), then verify:
 
@@ -77,6 +77,8 @@ openclaw agent --agent coordinator --message "Research the options and draft a r
 ```
 
 The preset creates a chief of staff (`coordinator`), researcher, writer, and reviewer, each with its own workspace. You talk to the chief of staff. It gives work to the others, checks the results, and reports back. The others do not delegate further. Their instructions are in `AGENTS.md`.
+
+In **New agent**, [Working access](/cli/agents#agents-add-name) starts at **Default access** (Gateway defaults). **Restricted** removes OpenClaw command and file tools and defaults new operator chats to Read only. **Same as Main** copies Main's saved tool, sandbox and new-chat permission settings once, including any saved credentials in them. Later edits and command approvals do not carry over.
 
 In the Control UI, choose **New agent**, then a role or the small team. To add one role from the CLI, use `openclaw agents add --role <role>`. The roles come from [Template sources](/cli/templates).
 

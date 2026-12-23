@@ -1,5 +1,6 @@
 import path from "node:path";
 import { Type } from "typebox";
+import * as access from "../../../packages/gateway-protocol/src/agent-access.js";
 import {
   validateTemplatesAddApplyParams,
   validateTemplatesAddPlanParams,
@@ -187,6 +188,11 @@ const SystemAgentToolSchema = Type.Object({
   ),
   name: Type.Optional(
     Type.String({ description: "Display name for create_agent, separate from agentId" }),
+  ),
+  accessPreset: Type.Optional(
+    stringEnum(["restricted", "inherit-main"], {
+      description: `create_agent working access: ${access.AGENT_ACCESS_HELP}`,
+    }),
   ),
   purpose: Type.Optional(
     Type.String({
@@ -391,6 +397,10 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
       };
     }
     case "create_agent": {
+      const { accessPreset } = params;
+      if (accessPreset !== undefined && !access.isAccessPreset(accessPreset)) {
+        throw new ToolInputError(access.UNKNOWN_ACCESS);
+      }
       const role = listAgentRoles().find((candidate) => candidate === params.role);
       if (params.role !== undefined && !role) {
         throw new ToolInputError(`openclaw: unknown role; choose ${listAgentRoles().join(", ")}`);
@@ -402,6 +412,7 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
         kind: "create-agent",
         agentId: requireParam(params, "agentId"),
         ...identity,
+        ...(accessPreset ? { accessPreset } : {}),
         ...(role ? { role } : {}),
         ...workspace,
         ...model,

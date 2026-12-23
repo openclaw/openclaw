@@ -68,6 +68,11 @@ describe("operation grammar", () => {
         model: "openai/gpt-5.2",
       },
     ],
+    [
+      "create agent ops access restricted",
+      "create-agent",
+      { agentId: "ops", accessPreset: "restricted" },
+    ],
     ["add agent ops", "create-agent", { agentId: "ops" }],
     ["create team", "create-team", {}],
     [
@@ -110,6 +115,7 @@ describe("operation grammar", () => {
     expect(parseOperation(input).kind).toBe("none");
   });
   it.each([
+    ["create agent ops access typo", "restricted, inherit-main"],
     ["create agent editor role unknown", "Unknown agent role"],
     ["plugin install git:file:///tmp/plugin.git", "requires a remote package source"],
   ])("explains rejected command %s", (input, message) => {

@@ -100,6 +100,11 @@ it.each(["", "restricted", "inherit-main"] as const)(
       view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
     ).not.toBeNull();
     const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
+    expect(Array.from(access.options, (o) => o.text)).toEqual([
+      "Default access",
+      "Restricted: can't run commands or use files",
+      "Same as Main: may include saved credentials",
+    ]);
     expect(access.value).toBe("");
     if (preset) {
       access.value = preset;

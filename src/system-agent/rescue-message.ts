@@ -4,6 +4,7 @@ import {
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { isAccessPreset } from "../../packages/gateway-protocol/src/agent-access.js";
 import { listAgentRoles } from "../agents/agent-roles.js";
 import { resolveAgentEntry } from "../agents/agent-scope-config.js";
 import type { CommandContext } from "../auto-reply/reply/commands-types.js";
@@ -56,7 +57,10 @@ const RESCUE_OPERATION_FIELDS = new Map<
   ["plugin-install", { required: ["spec"] }],
   [
     "create-agent",
-    { required: ["agentId"], optional: ["name", "purpose", "workspace", "model", "role"] },
+    {
+      required: ["agentId"],
+      optional: ["name", "purpose", "workspace", "model", "role", "accessPreset"],
+    },
   ],
   ["create-team", { optional: ["coordinatorId", "prefix", "workspaceRoot"] }],
   ["gateway-start", {}],
@@ -156,6 +160,9 @@ function parsePendingOperation(value: unknown): SystemAgentOperation | null {
   }
   const operation = value.operation;
   if (typeof operation.kind !== "string") {
+    return null;
+  }
+  if (operation.accessPreset !== undefined && !isAccessPreset(operation.accessPreset)) {
     return null;
   }
   const fields = RESCUE_OPERATION_FIELDS.get(operation.kind);

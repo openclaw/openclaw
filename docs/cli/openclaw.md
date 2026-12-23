@@ -66,7 +66,7 @@ configure gateway
 open gateway wizard
 restart gateway
 agents
-create agent work workspace ~/path/to/work
+create agent work workspace ~/path/to/work access restricted
 models
 configure model provider
 set default model openai/gpt-5.6
@@ -135,6 +135,9 @@ the entry: reuse it instead of pasting the key again.
 ### When another agent asks for a change
 
 Your regular agents can ask the setup agent to change settings, install plugins, or create agents.
+
+For a new agent, state the [working access](/cli/agents#agents-add-name) in the request. The setup assistant passes it on without asking a separate question. A typed command can end in `access restricted` or `access inherit-main`. Omit it for **Default access**. Copying Main's automatic approval grant requires exact approval unless the session has explicit Full access consent.
+
 Whether this needs your approval depends on the session's [permission mode](/gateway/permission-modes)
 and [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw):
 

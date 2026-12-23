@@ -82,6 +82,17 @@ function delegate(options: Options = {}) {
   return tool ?? expect.fail("expected OpenClaw delegation tool");
 }
 
+it("explains all working access choices before delegating agent creation", () => {
+  const { description } = delegate();
+  for (const label of [
+    "Default access",
+    "Restricted: can't run commands or use files",
+    "Same as Main: may include saved credentials",
+  ]) {
+    expect(description).toContain(label);
+  }
+});
+
 it("returns the sign-in link only after the Gateway applies the committed server", async () => {
   const cfg = {};
   const committed = {

@@ -476,7 +476,7 @@ describe("SystemAgentChatEngine approval", () => {
         ...(requesterAgentId ? { requesterAgentId } : {}),
       });
       expect(describeSystemAgentPersistentOperation(proposal.operation)).toBe(
-        "create agent researcher with workspace /tmp/researcher" +
+        "create agent researcher with workspace /tmp/researcher, Working access: Default access" +
           (requesterAgentId ? ", requested by agent research" : ""),
       );
       if (source === "model") {

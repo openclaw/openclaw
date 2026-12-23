@@ -95,6 +95,21 @@ beforeEach(() => {
 });
 
 describe("agent command registration", () => {
+  it("explains all working access choices in agents add --help", () => {
+    const root = new Command();
+    registerAgentsCommands(root);
+    const help = root.commands[0]!.commands.find((c) => c.name() === "add")!
+      .helpInformation()
+      .replace(/\s+/gu, " ");
+    for (const label of [
+      "Default access",
+      "Restricted: can't run commands or use files",
+      "Same as Main: may include saved credentials",
+    ]) {
+      expect(help).toContain(label);
+    }
+  });
+
   it("normalizes explicit verbosity", async () => {
     await runCli("agent --message hi --verbose ON --json".split(" "));
     expect(mocks.verbose).toHaveBeenCalledWith(true);
