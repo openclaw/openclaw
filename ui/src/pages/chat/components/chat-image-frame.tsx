@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo, lazy } from "solid-js";
+import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
 import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { imageTitle } from "./chat-image-presentation.ts";
@@ -18,9 +19,14 @@ import { openMessageImage, readImageOriginalBlob } from "./chat-message-image-op
 import { isLocalAssistantAttachmentSource } from "./chat-message-local-media.ts";
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 
-const ChatImageActions = lazy(() => import("./chat-image-actions.tsx"), {
-  export: "ChatImageActions",
-});
+const ChatImageActions = lazy(
+  () =>
+    import("./chat-image-actions.tsx").catch((error: unknown) => {
+      ignoreOptionalImportFailure(error);
+      throw error;
+    }),
+  { export: "ChatImageActions" },
+);
 
 export type ImagePresentation = {
   image: ImageBlock;
