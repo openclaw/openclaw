@@ -79,6 +79,7 @@ it.each(["imperative", "declarative"] as const)(
     expect(state.cronNotice).toContain(
       "recorded session and account are still authorized for the current requester",
     );
+    expect(state.cronNotice).toContain("Keep the original paused when you enable the replacement");
     expect(state.cronNotice).not.toContain("Codex");
     expect(state.cronNotice).toContain(warning);
     expect(state.cronError).toBeNull();

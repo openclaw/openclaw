@@ -116,7 +116,7 @@ const enCron = {
       autoDisabledTitle: "Automatically stopped",
       reauthorizationRequired: "Reauthorization required",
       reauthorizationNotice:
-        "Reauthorization required. Recreate the automation from a fresh authenticated turn using the account that should run it. If its recorded session and account are still authorized for the current requester, ask the agent there to save the tool permissions again.",
+        "Reauthorization required. If the recorded session and account are still authorized for the current requester, ask the agent there to save the tool permissions again. Otherwise, pause this automation, then recreate it from a fresh authenticated turn using the account that should run it. Keep the original paused when you enable the replacement.",
       causeUnknown:
         "There’s no error message here. Check Activity history to see if the run is listed.",
       nextRun: "Next run is scheduled for {time}.",
@@ -208,7 +208,7 @@ const enCron = {
       saveUsingOwnAccountHelp:
         "Future runs use your account and permissions. Connected apps may need reauthorization. This does not run the automation now.",
       saveUsingOwnAccountReauthorize:
-        "Saved using your account. To restore connected apps after changing execution accounts, recreate the automation from a fresh authenticated Codex turn using your account. If the recorded session and account are still authorized for you, ask Codex there to save the tool permissions again.",
+        "Saved using your account. If the recorded session and account are still authorized for you, ask Codex there to save the tool permissions again. Otherwise, pause this automation, then recreate it from a fresh authenticated Codex turn using your account. Keep the original paused when you enable the replacement.",
       cancelTransfer: "Cancel transfer",
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
       transferDraftChanged:

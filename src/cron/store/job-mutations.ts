@@ -545,6 +545,7 @@ export function planCronJobMutation(
       toolsAllowProvenance: options.toolsAllowProvenance,
       reauthorize: mutation.kind === "add" || explicitlyMutatesToolsAllow,
       reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
+      defaultAgentId,
     });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =

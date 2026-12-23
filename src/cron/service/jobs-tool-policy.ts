@@ -428,6 +428,7 @@ export function reconcileCronChannelRequesterAuthority(params: {
   toolsAllowProvenance?: CronToolsAllowProvenance;
   reauthorize?: boolean;
   reauthorizeCallerOrigin?: boolean;
+  defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
   if (
@@ -457,9 +458,7 @@ export function reconcileCronChannelRequesterAuthority(params: {
 
   const executionUnchanged =
     previousJob !== undefined &&
-    resolveCronOperatorExecutionRevision(previousJob) ===
-      resolveCronOperatorExecutionRevision(job) &&
-    isDeepStrictEqual(previousJob.state.triggerState, job.state.triggerState);
+    !resolveCronExecutionChanges(previousJob, job, params.defaultAgentId).executionChanged;
   const acceptsCapture = !executionUnchanged || params.reauthorize === true;
   const acceptsCallerOriginCapture = !executionUnchanged || params.reauthorizeCallerOrigin === true;
   let callerOrigin =

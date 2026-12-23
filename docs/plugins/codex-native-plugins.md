@@ -148,10 +148,9 @@ broader limits.
   app tool name cannot be carried, the create or edit is rejected and names the
   entry. Remove the entry only if the job works without that tool.
 - **Edits:** executable or requester changes retire saved app access unless freshly
-  authorized. Codex apps stay disabled until the owner saves `toolsAllow` from a
-  fresh authenticated Codex turn in the recorded owner session and account under
-  the current requester, or
-  recreates the automation from the intended account.
+  authorized. Restore it from a fresh Codex turn in the recorded session and
+  account under the current requester. Otherwise, pause the original before
+  recreating the automation from the intended account.
 - **Jobs without recorded app access:** they run without Codex apps. Recreate or
   reauthorize the job from a new authenticated owner turn.
 - **Managed settings:** if Codex requirements, a managed file, or MDM requires

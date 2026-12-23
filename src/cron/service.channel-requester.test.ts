@@ -242,7 +242,7 @@ it("keeps the requester of a job created disabled", async () => {
 
 it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
   ["model selection", { payload: { kind: "agentTurn", model: "openai/test-model" } }],
-  ["schedule", { schedule: { kind: "every", everyMs: 120_000 } }],
+  ["schedule", { schedule: { kind: "every", everyMs: 120_000 } }, undefined, true],
   ["delivery target", { delivery: { to: "channel:another", accountId: "work" } }],
   [
     "authored trigger input",
@@ -260,7 +260,16 @@ it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
     true,
   ],
 ])("reconciles requester authority for %s", async (_name, patch, trigger, preserves = false) => {
-  const created = await cron.add(requesterDeclaration({ trigger }), fullAuthority);
+  const runtimeAuthority = {
+    version: 1 as const,
+    runtimeId: "codex",
+    namespace: "codex.apps",
+    payload: { account: "requester-a", apps: [{ id: "calendar" }] },
+  };
+  const created = await cron.add(requesterDeclaration({ trigger }), {
+    ...fullAuthority,
+    captureRuntimeAuthority: () => runtimeAuthority,
+  });
   await cron.update(
     created.id,
     patch,
@@ -272,6 +281,8 @@ it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
     preserves ? fullRequesterProvenance : withoutRequester,
   );
   expectCappedPolicy(stored);
+  expect(stored.runtimeAuthority).toEqual(preserves ? runtimeAuthority : undefined);
+  expect(stored.runtimeAuthorityRecoveryRequired).toBe(preserves ? undefined : true);
 });
 
 it.each(["update", "declaration"] as const)(
