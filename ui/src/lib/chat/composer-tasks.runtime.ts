@@ -8,6 +8,7 @@ import { listen } from "../reactive/listener.ts";
 export type ComposerActionDraft = {
   draft: string;
   getDraft?: () => string;
+  hasAttachments: () => boolean;
   onDraftChange: (next: string) => void;
 };
 
@@ -182,6 +183,10 @@ export function createComposerTasks(pane: {
         get draft() {
           checkComposer();
           return composer.getDraft?.() ?? composer.draft;
+        },
+        get hasAttachments() {
+          checkComposer();
+          return composer.hasAttachments();
         },
         setDraft(text) {
           checkComposer();
