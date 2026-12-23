@@ -480,6 +480,10 @@ describe("release validation no-push transport", () => {
       job(readWorkflow(FULL_RELEASE), "npm_telegram"),
       "Dispatch npm Telegram E2E",
     );
+    const hostedExpression = direct.env?.BETA2_HOSTED;
+    if (!hostedExpression) {
+      throw new Error("Dispatch npm Telegram E2E must declare BETA2_HOSTED");
+    }
     const root = tempDirs.make("beta2-routing-");
     mkdirSync(join(root, "source"));
     const output = join(root, "output");
@@ -508,7 +512,7 @@ describe("release validation no-push transport", () => {
         needs: { resolve_target: { outputs: { sha, target_version: version } } },
         startsWith: (value: string, prefix: string) => value.startsWith(prefix),
       };
-      expect(runInNewContext(direct.env!.BETA2_HOSTED.slice(3, -2), context)).toBe(hosted);
+      expect(runInNewContext(hostedExpression.slice(3, -2), context)).toBe(hosted);
       writeFileSync(output, "");
       writeFileSync(join(root, "source/package.json"), JSON.stringify({ version }));
       if (runInNewContext(scope.if!, context)) {
