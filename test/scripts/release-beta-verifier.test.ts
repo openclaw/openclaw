@@ -1188,6 +1188,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       run?: unknown;
       readbackArtifact?: unknown;
       packageArtifact?: unknown;
+      readProducerLock?: (sha: string) => Buffer;
       evidence?: unknown;
       expectedPackages?: string[];
     } = {},
@@ -1202,6 +1203,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       readbackArtifact: overrides.readbackArtifact ?? readbackArtifact,
       readbackArchiveSha256: readbackSha,
       packageArtifact: overrides.packageArtifact ?? packageArtifact,
+      readProducerLock: overrides.readProducerLock,
       evidence: overrides.evidence ?? evidence,
     });
   }
@@ -1233,7 +1235,18 @@ describe("validateClawHubBootstrapEvidence", () => {
     const producerWorkflowSha = "e".repeat(40);
     const name = "plugin-clawhub-new.yml [v2026.7.1-beta.3] readback=32/1 parent=31/1";
     const artifactName = `clawhub-bootstrap-${releaseSha.slice(0, 12)}-32-1`;
+    const lock = Buffer.from(
+      JSON.stringify({
+        packages: {
+          "node_modules/clawhub": { integrity: clawhubToolchainIntegrity, version: "0.26.0" },
+        },
+      }),
+    );
     const recovered = {
+      readProducerLock: (sha: string) => {
+        expect(sha).toBe(producerWorkflowSha);
+        return lock;
+      },
       run: { ...run, name, display_title: name, run_attempt: 1 },
       readbackArtifact: { ...readbackArtifact, name: "clawhub-bootstrap-readback-34-1" },
       packageArtifact: {
@@ -1244,6 +1257,8 @@ describe("validateClawHubBootstrapEvidence", () => {
       evidence: {
         ...evidence,
         schemaVersion: 3,
+        clawhubToolchainSha256: sha256(lock),
+        clawhubToolchainVersion: "0.26.0",
         terminalRunAttempt: "1",
         artifactName,
         producerRunId: "32",
@@ -1252,6 +1267,26 @@ describe("validateClawHubBootstrapEvidence", () => {
         approvedWorkflowSha: "f".repeat(40),
       },
     };
+    const tagged = {
+      ...recovered,
+      packageArtifact: {
+        ...recovered.packageArtifact,
+        workflow_run: {
+          ...recovered.packageArtifact.workflow_run,
+          head_branch: "release-publish/eeeeeeeeeeee-123",
+        },
+      },
+    };
+    expect(() => validate(tagged)).toThrow("approved SHA-pinned");
+    expect(
+      validate({
+        ...tagged,
+        evidence: { ...tagged.evidence, approvedWorkflowSha: producerWorkflowSha },
+      }).bootstrapEvidence.clawhubToolchainSha256,
+    ).toBe(sha256(lock));
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, clawhubToolchainSha256 } }),
+    ).toThrow("clawhubToolchainSha256 mismatch");
     expect(validate(recovered).bootstrapEvidence).toMatchObject({
       producerRunId: "32",
       producerWorkflowSha,

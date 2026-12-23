@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   downloadClawHubBootstrapArtifact,
+  recoveryProducerRef,
+  readClawHubProducerLock,
   verifyClawHubBootstrapArtifactManifest,
 } from "./lib/clawhub-bootstrap-artifact.mjs";
 import { verifyPublishedClawHubArtifacts } from "./verify-clawhub-published-artifact.mjs";
@@ -26,7 +28,6 @@ export function requirePublishedBootstrap(run, jobs, env) {
     run.conclusion !== "failure" ||
     run.display_title !== title ||
     run.repository?.full_name !== "openclaw/openclaw" ||
-    run.head_branch !== "main" ||
     run.path !== ".github/workflows/plugin-clawhub-new.yml" ||
     run.event !== "workflow_dispatch" ||
     jobs.total_count !== jobs.jobs.length ||
@@ -39,7 +40,7 @@ export function requirePublishedBootstrap(run, jobs, env) {
     )
   ) {
     throw new Error(
-      "Expected the original failed trusted-main bootstrap attempt for this release and parent.",
+      "Expected the original failed trusted bootstrap attempt for this release and parent.",
     );
   }
   unique(jobs.jobs, "Validate release publish approval", "success");
@@ -48,6 +49,7 @@ export function requirePublishedBootstrap(run, jobs, env) {
   unique(publish.steps, "Publish exact ClawHub bootstrap artifacts", "success");
   unique(publish.steps, "Verify exact ClawHub registry artifact bytes", "failure");
   unique(publish.steps, "Upload ClawHub bootstrap readback evidence", "skipped");
+  return recoveryProducerRef(run.head_branch, run.head_sha, env.APPROVED_WORKFLOW_SHA);
 }
 
 async function recover(env) {
@@ -68,14 +70,14 @@ async function recover(env) {
       ),
     );
   const run = api("");
-  requirePublishedBootstrap(run, api("/attempts/1/jobs?per_page=100"), env);
+  const workflowRef = requirePublishedBootstrap(run, api("/attempts/1/jobs?per_page=100"), env);
   const artifactName = `clawhub-bootstrap-${env.TARGET_SHA.slice(0, 12)}-${run.id}-1`;
   const { total_count, artifacts } = api(`/artifacts?name=${artifactName}`);
   if (total_count !== 1 || artifacts.length !== 1 || artifacts[0].name !== artifactName) {
     throw new Error("Expected one original bootstrap pack.");
   }
   const [artifact] = artifacts;
-  const lock = readFileSync(".github/release/clawhub-cli/package-lock.json");
+  const lock = readClawHubProducerLock(run.head_sha);
   const cli = JSON.parse(lock).packages["node_modules/clawhub"];
   const identity = {
     repository: env.GITHUB_REPOSITORY,
@@ -96,8 +98,8 @@ async function recover(env) {
     artifactSize: String(artifact.size_in_bytes),
     consumerRunAttempt: "1",
     producerJobName: "Pack immutable ClawHub bootstrap artifacts",
-    workflowHeadBranch: "main",
-    workflowRef: "refs/heads/main",
+    workflowHeadBranch: run.head_branch,
+    workflowRef,
     outputRoot: artifactRoot,
     token: env.GH_TOKEN,
   });

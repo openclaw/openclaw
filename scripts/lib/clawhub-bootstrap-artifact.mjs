@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -429,6 +430,32 @@ function validateBootstrapArchiveInventory(files, expectedBinding) {
     );
   }
   return { entries, manifest, requestedPlugins };
+}
+
+export function recoveryProducerRef(branch, sha, approvedSha) {
+  if (branch === "main") {
+    return "refs/heads/main";
+  }
+  const ref = `refs/tags/${branch}`;
+  const tag = PROTECTED_WORKFLOW_TAG_PATTERN.exec(ref);
+  if (!tag || !COMMIT_PATTERN.test(sha) || sha !== approvedSha || tag[2] !== sha.slice(0, 12)) {
+    fail("Expected main or the approved SHA-pinned release-publish tag for recovery.");
+  }
+  return ref;
+}
+
+export function readClawHubProducerLock(sha) {
+  requirePattern(sha, COMMIT_PATTERN, "producer workflow SHA");
+  return execFileSync(
+    "gh",
+    [
+      "api",
+      "-H",
+      "Accept: application/vnd.github.raw+json",
+      `repos/openclaw/openclaw/contents/.github/release/clawhub-cli/package-lock.json?ref=${sha}`,
+    ],
+    { timeout: 30000, maxBuffer: 2 * 1024 * 1024 },
+  );
 }
 
 export async function downloadClawHubBootstrapArtifact(options) {

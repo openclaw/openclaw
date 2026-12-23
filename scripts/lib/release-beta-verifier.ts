@@ -25,6 +25,7 @@ import {
 } from "./actions-artifact-archive.mjs";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./arg-utils.mts";
 import { readBoundedResponseText } from "./bounded-response.mjs";
+import { readClawHubProducerLock, recoveryProducerRef } from "./clawhub-bootstrap-artifact.mjs";
 import { collectPublishableCorePackages } from "./npm-core-release-packages.mjs";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
 import { npmRegistryReadbackDeadline } from "./npm-publish-plan.mjs";
@@ -525,9 +526,9 @@ function requireString(value: unknown, label: string): string {
   return stringValue;
 }
 
-function readTrustedClawHubToolchainIdentity() {
+function readTrustedClawHubToolchainIdentity(producerLock?: Buffer) {
   const lockPath = resolve(TRUSTED_TOOLING_ROOT, ".github/release/clawhub-cli/package-lock.json");
-  const lockBytes = readFileSync(lockPath);
+  const lockBytes = producerLock ?? readFileSync(lockPath);
   const lock = parseJson(lockBytes.toString("utf8"), "trusted ClawHub CLI package-lock.json");
   if (!isJsonRecord(lock) || !isJsonRecord(lock.packages)) {
     throw new Error("Trusted ClawHub CLI package-lock.json is invalid.");
@@ -1181,7 +1182,7 @@ function requireStringArray(value: unknown, label: string): string[] {
 
 function requireArtifactWorkflowRun(
   artifact: JsonRecord,
-  params: { label: string; runId: string; headSha: string },
+  params: { label: string; runId: string; headSha: string; recoveryApproval?: string },
 ): void {
   if (artifact.expired !== false) {
     throw new Error(`${params.label} is expired or missing its immutable state.`);
@@ -1200,7 +1201,10 @@ function requireArtifactWorkflowRun(
   ) {
     throw new Error(`${params.label} belongs to a different workflow head SHA.`);
   }
-  if (requireString(workflowRun.head_branch, `${params.label} workflow head branch`) !== "main") {
+  const branch = requireString(workflowRun.head_branch, `${params.label} workflow head branch`);
+  if (params.recoveryApproval) {
+    recoveryProducerRef(branch, params.headSha, params.recoveryApproval);
+  } else if (branch !== "main") {
     throw new Error(`${params.label} was not produced by trusted main.`);
   }
 }
@@ -1354,6 +1358,7 @@ export function validateClawHubBootstrapEvidence(params: {
   readbackArtifact: unknown;
   readbackArchiveSha256: string;
   packageArtifact: unknown;
+  readProducerLock?: (sha: string) => Buffer;
   evidence: unknown;
 }) {
   const runBinding = requireClawHubBootstrapRunBinding(params.run, params.runId);
@@ -1444,13 +1449,6 @@ export function validateClawHubBootstrapEvidence(params: {
     }
     recovery = { producerRunId, producerWorkflowSha, parent, approvedWorkflowSha };
   }
-  const expectedToolchain = readTrustedClawHubToolchainIdentity();
-  for (const [key, expected] of Object.entries(expectedToolchain)) {
-    if (params.evidence[key] !== expected) {
-      throw new Error(`Plugin ClawHub New ${key} mismatch.`);
-    }
-  }
-
   const expectedPackages = [...new Set(params.expectedPackages)].toSorted(compareCodeUnits);
   if (expectedPackages.length === 0) {
     throw new Error("Plugin ClawHub New expected package set is empty.");
@@ -1508,7 +1506,18 @@ export function validateClawHubBootstrapEvidence(params: {
     label: "Plugin ClawHub New package artifact",
     runId: producerRunId,
     headSha: producerWorkflowSha,
+    recoveryApproval: recovery?.approvedWorkflowSha,
   });
+  const expectedToolchain = readTrustedClawHubToolchainIdentity(
+    recovery
+      ? (params.readProducerLock ?? readClawHubProducerLock)(producerWorkflowSha)
+      : undefined,
+  );
+  for (const [key, expected] of Object.entries(expectedToolchain)) {
+    if (params.evidence[key] !== expected) {
+      throw new Error(`Plugin ClawHub New ${key} mismatch.`);
+    }
+  }
   const packageArtifactDigest = requireArtifactDigest(
     params.packageArtifact.digest,
     "Plugin ClawHub New package artifact digest",

@@ -320,7 +320,20 @@ esac
         },
       ],
     };
-    requirePublishedBootstrap(run, sourceJobs, env);
+    expect(requirePublishedBootstrap(run, sourceJobs, env)).toBe("refs/heads/main");
+    const tagged = { ...run, head_branch: "release-publish/aaaaaaaaaaaa-123" };
+    const approved = { ...env, APPROVED_WORKFLOW_SHA: run.head_sha };
+    expect(requirePublishedBootstrap(tagged, sourceJobs, approved)).toBe(
+      `refs/tags/${tagged.head_branch}`,
+    );
+    expect(() => requirePublishedBootstrap(tagged, sourceJobs, env)).toThrow("approved SHA-pinned");
+    expect(() =>
+      requirePublishedBootstrap(
+        { ...tagged, head_branch: "release-publish/bbbbbbbbbbbb-123" },
+        sourceJobs,
+        approved,
+      ),
+    ).toThrow("approved SHA-pinned");
     expect(() =>
       requirePublishedBootstrap(run, sourceJobs, { ...env, RELEASE_PARENT: "31/2" }),
     ).toThrow("original failed");
