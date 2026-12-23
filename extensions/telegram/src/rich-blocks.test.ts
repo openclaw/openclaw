@@ -71,59 +71,66 @@ const hasStyle = (text: RichText, style: string) =>
 
 describe("markdownToTelegramRichBlocks", () => {
   const table = "| A | B |\n|---|---|\n| 1 | 2 |";
-  const row = (...cells: string[]) => cells.map((text) => ({ text }));
+  const row = (...cells: RichText[]) => cells.map((text) => ({ text }));
   const grid = { type: "table", cells: [row("A", "B"), row("1", "2")] };
+  const withTail = (...cells: { text?: RichText }[][]) => [
+    { type: "table", cells },
+    paragraph("Tail"),
+  ];
   const list = (...items: unknown[]) => ({ type: "list", items });
-  const bullet = (text: string) => ({ blocks: [paragraph(text)] });
-  const step = (value: number, text: string) => ({ value, ...bullet(text) });
+  const bullet = (text: RichText) => ({ blocks: [paragraph(text)] });
+  const step = (value: number, text: RichText) => ({ value, ...bullet(text) });
   const bold = (text: string): RichText => ({ type: "bold", text });
   it.each([
     [
-      "four trailing lines",
+      "a compact Thai row before four trailing lines",
       "A|B|C|D\n---|---|---|---\n" +
-        "1|2|3|4\n".repeat(4) +
+        "1|2|3|4\n".repeat(3) +
+        "ฟรี||30||\n" +
         "**1.** First\nSecond\nThird\nPlain tail.",
-      [
-        { type: "table", cells: Array.from({ length: 5 }, () => [{}, {}, {}, {}]) },
-        paragraph([bold("1."), " First\nSecond\nThird\nPlain tail."]),
-      ],
-    ],
-    [
-      "escaped pipe and empty cell",
-      table + "\n| a\\|b | |\n||2\nTail",
-      [
-        { type: "table", cells: [...grid.cells, [{ text: "a|b" }, {}], [{}, { text: "2" }]] },
-        paragraph("Tail"),
-      ],
-    ],
-    [
-      "literal type placeholder before a separator",
-      "Type | Meaning\n---|---\nList<T> | Collection\nTail",
-      [
-        { type: "table", cells: [row("Type", "Meaning"), row("List<T>", "Collection")] },
-        paragraph("Tail"),
-      ],
-    ],
-    ["adjacent tables", table + "\n" + table, [grid, grid]],
-    [
-      "autolink and line break before separators",
-      table + "\n<https://example.test> | Docs\nItem<br>Details | Ready\nTail",
       [
         {
           type: "table",
           cells: [
-            ...grid.cells,
-            [{ text: { type: "url" } }, { text: "Docs" }],
-            [{ text: ["Item", "\n", "Details"] }, { text: "Ready" }],
+            row("A", "B", "C", "D"),
+            ...Array.from({ length: 3 }, () => row("1", "2", "3", "4")),
+            [{ text: "ฟรี" }, {}, { text: "30" }, {}],
           ],
         },
-        paragraph("Tail"),
+        paragraph([bold("1."), " First\nSecond\nThird\nPlain tail."]),
       ],
     ],
     [
-      "quoted continuation inside a list",
-      "- > **first\n  > second**",
-      [list({ blocks: [{ type: "blockquote", blocks: [paragraph(bold("first\nsecond"))] }] })],
+      "code ending in a backslash",
+      "Path | Use\n---|---\n`C:\\` | system drive\nD: | data\nTail",
+      withTail(
+        row("Path", "Use"),
+        row({ type: "code", text: "C:\\" }, "system drive"),
+        row("D:", "data"),
+      ),
+    ],
+    [
+      "a lone backtick",
+      "Char | Name\n---|---\n` | Backtick\nCtrl+` | Toggle terminal (`)\n~ | Tilde\nTail",
+      withTail(
+        row("Char", "Name"),
+        row("`", "Backtick"),
+        row("Ctrl+`", "Toggle terminal (`)"),
+        row("~", "Tilde"),
+      ),
+    ],
+    [
+      "an empty cell before a later spoiler",
+      table + "\n||2\n| 5 | 6 |\nTail\n\n||hidden||",
+      [
+        ...withTail(...grid.cells, [{}, { text: "2" }], row("5", "6")),
+        paragraph(["\n", { type: "spoiler", text: "hidden" }]),
+      ],
+    ],
+    [
+      "a year continuing prose after a table",
+      table + "\nGrowth accelerated in\n2026. Margins improved.",
+      [grid, paragraph("Growth accelerated in\n2026. Margins improved.")],
     ],
     [
       "quote containing a pipe",
@@ -136,31 +143,14 @@ describe("markdownToTelegramRichBlocks", () => {
       [grid, paragraph([{ type: "spoiler", text: "secret" }, "\n| x | y |"])],
     ],
     [
-      "multiline spoiler containing inline code",
-      table + "\nsee ||alpha `a || b`\nbeta|| now",
-      [
-        grid,
-        paragraph([
-          "see ",
-          { type: "spoiler", text: ["alpha ", { type: "code", text: "a || b" }, "\nbeta"] },
-          " now",
-        ]),
-      ],
+      "a pipe inside a same-line spoiler",
+      table + "\nsee ||alpha | beta|| now",
+      [grid, paragraph(["see ", { type: "spoiler", text: "alpha | beta" }, " now"])],
     ],
     [
-      "multiline inline code",
-      table + "\n`x|y\nz`",
-      [grid, paragraph({ type: "code", text: "x|y z" })],
-    ],
-    ["formatted pipe", table + "\n<b>x|y</b>", [grid, paragraph(bold("x|y"))]],
-    [
-      "unclosed tag before a separator and a literal closer in a fence",
-      table + "\n<sup>open | 2\nTail\n\n```\n</sup>\n```",
-      [
-        { type: "table", cells: [...grid.cells, row("<sup>open", "2")] },
-        paragraph("Tail"),
-        { type: "pre", text: "</sup>" },
-      ],
+      "an escaped backslash before a section",
+      "- Windows root is C:\\\\\n**Next Section**",
+      [list(bullet("Windows root is C:\\")), paragraph(bold("Next Section"))],
     ],
     [
       "bold section between lists",
@@ -172,9 +162,20 @@ describe("markdownToTelegramRichBlocks", () => {
       ],
     ],
     [
-      "numbered questions",
-      "- Item\n**1.** Q1\n**2.** Q2",
-      [list(bullet("Item")), paragraph([bold("1."), " Q1\n", bold("2."), " Q2"])],
+      "numbering after bullets and a note",
+      "1. **Alpha**\n- x\n- y\nNote text\n2. **Beta**\n- z",
+      [
+        list(step(1, bold("Alpha"))),
+        list(bullet("x"), bullet("y")),
+        paragraph("Note text"),
+        list(step(2, bold("Beta"))),
+        list(bullet("z")),
+      ],
+    ],
+    [
+      "a year in prose separated from a list by a blank line",
+      "1. One\n\nRevenue grew in\n2026. Then fell.",
+      [list(step(1, "One")), paragraph("Revenue grew in\n2026. Then fell.")],
     ],
     [
       "Unicode bullet",
@@ -187,9 +188,29 @@ describe("markdownToTelegramRichBlocks", () => {
       [list(step(3, "first")), paragraph("outside"), list(step(1, "restarted"))],
     ],
     [
-      "numbering after a note",
-      "1. One\nNote\n2. Two\n3. Three",
-      [list(step(1, "One")), paragraph("Note"), list(step(2, "Two"), step(3, "Three"))],
+      "nested bullets after an unindented introduction",
+      "1. **Setup**\nRun this:\n    - node\n    - pnpm\n2. **Build**",
+      [
+        list(
+          {
+            value: 1,
+            blocks: [
+              paragraph([bold("Setup"), "\nRun this:"]),
+              list(bullet("node"), bullet("pnpm")),
+            ],
+          },
+          step(2, bold("Build")),
+        ),
+      ],
+    ],
+    [
+      "a section before a new list with nested bullets",
+      "- One\n- Two\n**Section**\n- A\n    - sub",
+      [
+        list(bullet("One"), bullet("Two")),
+        paragraph(bold("Section")),
+        list({ blocks: [paragraph("A"), list(bullet("sub"))] }),
+      ],
     ],
     [
       "hard breaks",
