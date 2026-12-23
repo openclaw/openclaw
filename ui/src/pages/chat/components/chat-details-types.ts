@@ -5,7 +5,6 @@ import type {
   ControlUiSessionPullRequestSnapshot,
 } from "../../../../../src/gateway/control-ui-contract.js";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
-import type { GitHubPublicationTaskView } from "../../../lib/reactive/github-publication.ts";
 import type { SessionDisplayPullRequest } from "../../../lib/session-pull-request-presentation.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import type { DetailsSnapshotPatch } from "../chat-details-snapshot.ts";
@@ -121,5 +120,5 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     onDismissPullRequest?: ChatPullRequestsProps["onDismiss"];
     onDismissPullRequestsBranch?: (branch: ControlUiSessionBranch) => void;
     githubPublication?: GitHubPublicationView;
-    githubPublicationTasks?: GitHubPublicationTaskView[];
+    githubPublicationTasks?: GitHubPublicationView[];
   };

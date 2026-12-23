@@ -17,6 +17,7 @@ export type GitHubPublicationOptions = Static<typeof SessionGitHubOptionsResultS
 // A human-facing selector chooses an account; requester resolution belongs only to agent calls.
 type GitHubPublicationSelection = Exclude<PublicationRequestSelection, { source: "requester" }>;
 type GitHubPublicationPresentation = {
+  branch?: string;
   canPublishShared: boolean;
   canPublishPersonal: boolean;
   personalReady: boolean;
@@ -41,14 +42,14 @@ export type GitHubPublicationPresentationBinding = {
   sync: (scope: GitHubPublicationPresentation | null) => void;
   view: (worktreeWithoutPr?: boolean) => GitHubPublicationView | undefined;
   reset: () => void;
-  acknowledgePublished: () => void;
-  refreshPersonal: () => void;
+  settleTask: (parentRunEnded: boolean) => void;
   detach: () => void;
   readonly result: SessionGitHubPublicationResult | null;
 };
 type GitHubPublicationActivity = "read" | "publish" | "confirm";
 
 export type GitHubPublicationView = {
+  branch?: string;
   readiness: { read: Promise<void> | null; retired: Promise<void> };
   activity: GitHubPublicationActivity | null;
   canPublishShared: boolean;
@@ -233,16 +234,14 @@ export class GitHubPublicationOwner {
           this.changed();
         }
       },
-      acknowledgePublished: () => {
+      settleTask: (parentRunEnded) => {
         if (this.result?.status === "published" && !this.busy && this.presented(presentation)) {
           const options = this.options;
           this.resetPresentation();
           this.options = options;
           this.changed();
         }
-      },
-      refreshPersonal: () => {
-        if (this.options?.personal?.state === "connected") {
+        if (parentRunEnded && this.options?.personal?.state === "connected") {
           this.invalidate();
         }
       },
@@ -549,6 +548,7 @@ export class GitHubPublicationOwner {
       return undefined;
     };
     return {
+      branch: scope.branch,
       readiness: {
         read: this.readCompletion?.promise ?? null,
         retired: presentation.lifetime.promise,

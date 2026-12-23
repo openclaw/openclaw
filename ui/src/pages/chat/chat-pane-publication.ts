@@ -23,7 +23,7 @@ export function syncPublicationTasks(
   tasks.sync(
     readRows()
       .filter((row) => row.createdSurface === "github-publication")
-      .map((row) => ({ key: row.key, branch: row.worktree?.branch })),
+      .map((row) => row.key),
     (key, holder) => {
       const readRow = () => readRows().find((row) => row.key === key);
       synchronizeChatPanePublication({
@@ -35,12 +35,9 @@ export function syncPublicationTasks(
       });
       // The chat's pull request list shows published tasks. Holding their receipts here would
       // keep a retained slot and hide the next request from the same task.
-      holder.binding?.acknowledgePublished();
       // Personal requests send no session event, and a reused task keeps the same row.
-      // The agent asks for confirmation as its run ends, so read them then.
-      if (parentRunEnded) {
-        holder.binding?.refreshPersonal();
-      }
+      // The agent asks for confirmation as its run ends, so it also reads them then.
+      holder.binding?.settleTask(parentRunEnded);
     },
   );
 }
@@ -77,6 +74,7 @@ export function synchronizeChatPanePublication(params: {
   const canMutate = !row.archived && !params.participationBlocked;
   const placement = row.placement;
   publication?.sync({
+    branch: row.worktree?.branch,
     canPublishShared:
       canMutate &&
       readSessionMethodAccess(gatewaySnapshot, {

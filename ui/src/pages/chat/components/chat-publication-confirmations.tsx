@@ -1,8 +1,8 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
-import type { GitHubPublicationTaskView } from "../../../lib/reactive/github-publication.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { GitHubPublicationAction, GitHubPublicationDetails } from "./chat-github-publication.tsx";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
@@ -10,14 +10,13 @@ registerEnglishCatalog(registerChatSessionSharingEnglish);
 const COLLAPSED_ROWS = 3;
 
 export function ChatPublicationConfirmations(props: {
-  publications: GitHubPublicationTaskView[];
+  publications: GitHubPublicationView[];
   presented: boolean;
 }) {
   const [expanded, setExpanded] = createSignal(false);
   // Confirmations wait on the user, so older failures must not push them behind the expander.
   const ordered = createMemo(() => {
-    const waiting = (view: GitHubPublicationTaskView) =>
-      view.result?.status === "needs_confirmation";
+    const waiting = (view: GitHubPublicationView) => view.result?.status === "needs_confirmation";
     return [
       ...props.publications.filter(waiting),
       ...props.publications.filter((view) => !waiting(view)),

@@ -29,52 +29,46 @@ export function projectGitHubPublication() {
   };
 }
 
-export type GitHubPublicationTaskView = GitHubPublicationView & { branch?: string };
-type PublicationTask = { binding: GitHubPublicationBinding; branch?: string };
-
 export function projectGitHubPublicationTasks() {
   const holders = new Map<string, { binding: GitHubPublicationBinding | null }>();
-  let tasks: PublicationTask[] = [];
-  const projection = projectSource<PublicationTask[], GitHubPublicationTaskView[]>([], {
+  let bindings: GitHubPublicationBinding[] = [];
+  const projection = projectSource<GitHubPublicationBinding[], GitHubPublicationView[]>([], {
     read: (sources) =>
-      sources.flatMap(({ binding, branch }) => {
-        const view = binding.view();
-        return view?.result || view?.error ? [{ ...view, branch }] : [];
+      sources.flatMap((source) => {
+        const view = source.view();
+        return view?.result || view?.error ? [view] : [];
       }),
     subscribe: (sources, notify) => {
-      const releases = sources.map(({ binding }) => binding.subscribe(notify));
+      const releases = sources.map((source) => source.subscribe(notify));
       return () => releases.forEach((release) => release());
     },
     equality: "revision",
   });
   return {
     sync(
-      rows: { key: string; branch?: string }[],
+      keys: string[],
       synchronize: (key: string, holder: { binding: GitHubPublicationBinding | null }) => void,
     ) {
       for (const [key, holder] of holders) {
-        if (!rows.some((row) => row.key === key)) {
+        if (!keys.includes(key)) {
           holder.binding?.detach();
           holders.delete(key);
         }
       }
-      const next: PublicationTask[] = [];
-      for (const { key, branch } of rows) {
+      const next: GitHubPublicationBinding[] = [];
+      for (const key of keys) {
         const holder = holders.get(key) ?? { binding: null };
         holders.set(key, holder);
         synchronize(key, holder);
         if (holder.binding) {
-          next.push({ binding: holder.binding, branch });
+          next.push(holder.binding);
         }
       }
       if (
-        next.length !== tasks.length ||
-        next.some(
-          (task, index) =>
-            task.binding !== tasks[index]?.binding || task.branch !== tasks[index]?.branch,
-        )
+        next.length !== bindings.length ||
+        next.some((binding, index) => binding !== bindings[index])
       ) {
-        tasks = next;
+        bindings = next;
         projection.replaceSource(next);
       }
     },
