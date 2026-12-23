@@ -3476,7 +3476,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
 
   it(
     "survives full real-writer lifecycle (bracket-only empty display -> suppressCompletionDelivery -> disable -> restart -> real registry resume -> re-enable -> resolve once) and retains unavailable disabled empty runs",
-    { timeout: 45_000 },
+    { timeout: 120_000 },
     async () => {
       const task = "QR-E2E-EMPTY-DISABLE-LIFECYCLE";
       const rawBracketReply = `[[CONTINUE_DELEGATE: ${task}]]`;

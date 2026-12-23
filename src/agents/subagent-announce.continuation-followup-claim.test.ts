@@ -173,8 +173,8 @@ function makeConfig(): OpenClawConfig {
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 4_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() <= deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() <= deadline) {
     if (await predicate()) {
       return;
     }
@@ -341,9 +341,21 @@ describe("continuation coordination while a follow-up runs on the child", () => 
   it.for<{
     work: "tool" | "bracket" | "non-chain tool" | "unpersisted chain-cost tool";
     chain: boolean;
+    delayedClaim?: "immediate" | "hedge";
     ownTasks: readonly string[];
   }>([
-    { work: "tool", chain: true, ownTasks: ["FUC-A-TOOL", "FUC-A-LATER", "FUC-AT-A-END"] },
+    {
+      work: "tool",
+      chain: true,
+      delayedClaim: "immediate",
+      ownTasks: ["FUC-A-TOOL", "FUC-A-LATER", "FUC-AT-A-END"],
+    },
+    {
+      work: "tool",
+      chain: true,
+      delayedClaim: "hedge",
+      ownTasks: ["FUC-A-TOOL", "FUC-A-LATER", "FUC-AT-A-END"],
+    },
     { work: "bracket", chain: true, ownTasks: ["FUC-A-BRACKET", "FUC-AT-A-END"] },
     { work: "non-chain tool", chain: false, ownTasks: ["FUC-A-TOOL", "FUC-AT-A-END"] },
     {
@@ -352,8 +364,8 @@ describe("continuation coordination while a follow-up runs on the child", () => 
       ownTasks: ["FUC-A-TOOL", "FUC-AT-A-END"],
     },
   ])(
-    "dispatches only finished run A's $work work while follow-up B runs, and B's on B's completion",
-    async ({ work, chain, ownTasks }) => {
+    "dispatches only finished run A's $work work ($delayedClaim delayed claim) while follow-up B runs, and B's on B's completion",
+    async ({ work, chain, delayedClaim, ownTasks }) => {
       const followUpTasks = ["FUC-B-TOOL", "FUC-AFTER-A-END"];
       const spawnA = await spawnSubagentDirect(
         {
@@ -373,16 +385,21 @@ describe("continuation coordination while a follow-up runs on the child", () => 
       const runA = spawnA.runId as string;
       const runAStartedAt = getSubagentRunByRunId(runA)?.execution.startedAt ?? Date.now();
 
+      const realNow = Date.now.bind(Date);
+      let queueNow = realNow();
+      const dispatchClock =
+        work === "tool" ? vi.spyOn(Date, "now").mockImplementation(() => queueNow) : undefined;
+
       // During run A: its own tool work, then an ownerless row queued exactly at A's end.
       if (ownTasks.includes("FUC-A-TOOL")) {
         await queueDelegate(childSessionKey, runA, "FUC-A-TOOL");
       }
-      if (ownTasks.includes("FUC-A-LATER")) {
-        // Not due at A's completion: the dispatch hedge owns it.
-        await queueDelegate(childSessionKey, runA, "FUC-A-LATER", 3);
-      }
+      const later = ownTasks.includes("FUC-A-LATER")
+        ? await queueDelegate(childSessionKey, runA, "FUC-A-LATER", 3)
+        : undefined;
       const atEnd = await queueDelegate(childSessionKey, undefined, "FUC-AT-A-END");
       const runAEndedAt = atEnd.createdAt;
+      queueNow = runAEndedAt + 26;
 
       // Follow-up B runs on the child after A ended and queues its own work.
       await waitFor(() => Date.now() > runAEndedAt);
@@ -418,6 +435,14 @@ describe("continuation coordination while a follow-up runs on the child", () => 
       }
       followUp.childSessionId = (await loadSessionEntryByKey(childSessionKey))?.sessionId;
       expect(followUp.childSessionId).toBeTruthy();
+      const laterDelayMs = later ? custodyStateForTest(later).delayMs : 0;
+      if (typeof laterDelayMs !== "number") {
+        throw new Error("Expected a numeric delay for the queued delegate");
+      }
+      const laterDueAt = later ? later.createdAt + laterDelayMs : 0;
+      if (delayedClaim === "immediate") {
+        dispatchClock!.mockImplementation(() => Math.max(realNow(), laterDueAt + 1));
+      }
       await endRun({
         runId: runA,
         sessionKey: childSessionKey,
@@ -425,7 +450,22 @@ describe("continuation coordination while a follow-up runs on the child", () => 
         endedAt: runAEndedAt,
         text: work === "bracket" ? "A done [[CONTINUE_DELEGATE: FUC-A-BRACKET]]" : "A done",
       });
-      await waitFor(() => ownTasks.every((task) => dispatchesOf(task) > 0), 15_000);
+      const initialTasks =
+        delayedClaim === "hedge" ? ownTasks.filter((task) => task !== "FUC-A-LATER") : ownTasks;
+      await waitFor(() => initialTasks.every((task) => dispatchesOf(task) > 0), 15_000);
+      await waitFor(() => getActiveGatewayRootWorkCount() === 0);
+      if (delayedClaim === "hedge") {
+        const queued = await delegateRow(childSessionKey, "FUC-A-LATER");
+        expect(queued.record.status).toBe("queued");
+        expect(queued.state).toMatchObject({ inheritedSilent: true, inheritedWake: true });
+        expect(dispatchesOf("FUC-A-LATER")).toBe(0);
+        expect(await followUpRows()).toEqual(followUpRowsBeforeA);
+        for (const task of followUpTasks) {
+          expect(dispatchesOf(task), task).toBe(0);
+        }
+        dispatchClock!.mockImplementation(() => Math.max(realNow(), laterDueAt + 1));
+        await waitFor(() => dispatchesOf("FUC-A-LATER") > 0, 15_000);
+      }
       await waitFor(() => getActiveGatewayRootWorkCount() === 0);
 
       for (const task of ownTasks) {
@@ -440,9 +480,12 @@ describe("continuation coordination while a follow-up runs on the child", () => 
         ).toBeGreaterThan(runAEndedAt);
       }
       if (work === "tool") {
-        expect((await delegateRow(childSessionKey, "FUC-A-LATER")).state).toMatchObject({
-          inheritedSilent: true,
-          inheritedWake: true,
+        const admitted = delegateRunsOf("FUC-A-LATER");
+        expect(admitted).toHaveLength(1);
+        expect(getSubagentRunByRunId(admitted[0]!.runId)).toMatchObject({
+          silentAnnounce: true,
+          wakeOnReturn: true,
+          requesterTurnRunId: runA,
         });
       }
       if (work === "unpersisted chain-cost tool") {
