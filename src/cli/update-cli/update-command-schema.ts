@@ -176,6 +176,7 @@ export async function previewUpdateCommand(params: {
     // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
     // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
     const releaseConversion =
+      !params.malformedConfig &&
       !owned &&
       (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
@@ -217,6 +218,8 @@ export async function previewUpdateCommand(params: {
           "Make the openclaw command and Gateway forward to the managed release launcher",
         );
       }
+    } else if (params.malformedConfig && target.updateInstallKind === "package") {
+      actions.push("Determine the package update plan after repairing the configuration");
     } else if (currentRelease) {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,

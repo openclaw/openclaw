@@ -395,6 +395,7 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
     { initialized: false, json: true },
     { initialized: true, json: false },
     { initialized: true, json: true },
+    { initialized: true, json: false, channel: "stable" },
     { initialized: true, json: true, channel: "stable" },
   ])(
     "keeps malformed previews artifact-free (DB=$initialized, JSON=$json, channel=$channel)",
