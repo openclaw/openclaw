@@ -97,6 +97,20 @@ function loadRecoverySessionEntry(
 
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-accessor.js")>()),
+  captureSessionRecipientAuthority: async (
+    ...args: Parameters<
+      typeof import("../../config/sessions/session-accessor.js").captureSessionRecipientAuthority
+    >
+  ) => {
+    const actual = await vi.importActual<
+      typeof import("../../config/sessions/session-accessor.js")
+    >("../../config/sessions/session-accessor.js");
+    const authority = await actual.captureSessionRecipientAuthority(...args);
+    const [{ sessionKey, storePath = "" }, options] = args;
+    return options?.includeNoticeTarget
+      ? withMockedOwnerlessOccurrence(authority, loadRecoverySessionEntry(storePath, sessionKey))
+      : authority;
+  },
   loadSessionEntry: ({ sessionKey, storePath }: { sessionKey: string; storePath: string }) =>
     loadRecoverySessionEntry(storePath, sessionKey),
   updateSessionEntry: async (
@@ -195,6 +209,7 @@ import { CONTINUATION_SPAWN_INTERRUPTED_NOTICE_TAG } from "./custody/spawn-inter
 import { armDelegateDispatchHedge } from "./delegate-dispatch-hedge.js";
 import { recoverPendingContinuationDelegates } from "./delegate-dispatch-recovery.js";
 import { dispatchToolDelegates, resetDelegateDispatchHedgesForTests } from "./delegate-dispatch.js";
+import { withMockedOwnerlessOccurrence } from "./delegate-dispatch.test-support.js";
 import {
   annotateQueuedDelegatesChainTokensFold,
   enqueuePendingDelegate,

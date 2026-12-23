@@ -16,6 +16,7 @@ import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { getDeliveryQueueEntryStatus } from "../infra/delivery-queue-sqlite.test-support.js";
 import {
   enqueueClaimedSessionDelivery,
+  enqueueSessionDelivery,
   loadPendingSessionDelivery,
   markSessionDeliverySettlement,
 } from "../infra/session-delivery-queue-storage.js";
@@ -45,6 +46,44 @@ afterEach(() => {
 });
 
 describe("registered correlated completion recovery custody", () => {
+  it("reports an undrained held interruption during Gateway startup", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      resetGatewayWorkAdmission();
+      const cfg = { agents: { defaults: { heartbeat: { every: "0m" } } } };
+      setRuntimeConfigSnapshot(cfg);
+      const clock = createGatewaySchedulerClock(Date.now());
+      const scheduler = createTestGatewayScheduler(clock.clock);
+      const context = captureOpenClawStateWorkerContext();
+      await enqueueSessionDelivery(
+        {
+          kind: "systemEvent",
+          sessionKey: "agent:main:source",
+          text: "private notice",
+          awaitPromptAdoption: true,
+          idempotencyKey: "continuation-spawn-interrupted:queue-entry:startup-held",
+        },
+        context,
+      );
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const services = activateGatewayScheduledServices({
+        scheduler,
+        minimalTestGateway: false,
+        cfgAtStart: cfg,
+        deps: {},
+        sessionDeliveryRecoveryMaxEnqueuedAt: Date.now(),
+        log: { ...log, child: () => log },
+      });
+      try {
+        await clock.advanceBy(1_250);
+        await services.stopDeliveryRecovery();
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("1 held interruption"));
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain("private notice");
+      } finally {
+        await services.stopScheduledServices();
+        await scheduler.stop();
+      }
+    });
+  });
   it.for([
     { change: "none", outcome: "moved-to-failed" },
     { change: "default", outcome: "recovered" },

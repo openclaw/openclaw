@@ -4,6 +4,7 @@
 // obligation clear, and a post-compaction release commits with its handoff.
 import { upsertBoundDeliveryQueueEntryInDatabase } from "../../../infra/delivery-queue-sqlite-bound.js";
 import { getDeliveryQueueEntryOwnersInDatabase } from "../../../infra/delivery-queue-sqlite.kernel.js";
+import { holdPendingSessionNoticeInDatabase } from "../../../infra/session-delivery-queue.held.worker.js";
 import { SESSION_DELIVERY_QUEUE_NAME } from "../../../infra/session-delivery-queue.records.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
 import {
@@ -41,7 +42,9 @@ function readQueueEntryStatus(
     [SESSION_DELIVERY_QUEUE_NAME],
     entryId,
   ).get(SESSION_DELIVERY_QUEUE_NAME)?.status;
-  return status === "pending" || status === "completed" || status === "failed" ? status : "unknown";
+  return status === "pending" || status === "completed" || status === "failed" || status === "held"
+    ? status
+    : "unknown";
 }
 
 function assertSessionQueueEntry(entry: ContinuationNoticeSettlementInput["notice"]): void {
@@ -76,14 +79,19 @@ export function settleContinuationNoticeInDatabase(
   if ("invalid" in plan) {
     return { outcome: "not_owed", recordId: input.recordId };
   }
-  upsertBoundDeliveryQueueEntryInDatabase(input.notice, database);
+  const inserted = upsertBoundDeliveryQueueEntryInDatabase(input.notice, database);
   const entryId = input.notice.row.id;
+  const held = input.notice.row.status === "held";
+  if (!inserted && held) {
+    holdPendingSessionNoticeInDatabase(database, entryId, input.now);
+  }
   const facts = writePlanned(database.db, [plan]);
   return {
     outcome: "settled",
     record: plan.next,
     entryId,
-    entryStatus: readQueueEntryStatus(database, entryId),
+    inserted,
+    entryStatus: inserted ? (held ? "held" : "pending") : readQueueEntryStatus(database, entryId),
     ...facts,
   };
 }

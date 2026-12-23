@@ -13,17 +13,19 @@ import {
   settleManagedSystemEventsAfterTurnAdoption,
   type PreparedManagedSystemEventDelivery,
 } from "./session-system-event-adoption.js";
+import { getReplySystemEventContext } from "./system-event-session-key.js";
 
 type ManagedDeliveryTurnLifecycle = {
   lifecycle: TurnAdoptionLifecycle | undefined;
   /** Call once the immediate run returns: restores unless adopted or handed off. */
-  restoreIfNotHandedOff: () => void;
+  restoreIfNotHandedOff: () => void | Promise<void>;
 };
 
 function composeManagedDeliveryTurnLifecycle(params: {
   deliveries: ReadonlyMap<string, PreparedManagedSystemEventDelivery>;
   original: TurnAdoptionLifecycle | undefined;
   getPersistedMessage: () => unknown;
+  guarded: boolean;
 }): ManagedDeliveryTurnLifecycle {
   const { deliveries, original } = params;
   if (deliveries.size === 0) {
@@ -43,6 +45,20 @@ function composeManagedDeliveryTurnLifecycle(params: {
   let adopted = false;
   let handedOff = false;
   let restored = false;
+  let awaitingPersistedInput = false;
+  let receiptSettlement: Promise<void> | undefined;
+  const settlePersistedInput = () => {
+    if (awaitingPersistedInput && !receiptSettlement) {
+      const persistedMessage = params.getPersistedMessage();
+      if (persistedMessage) {
+        receiptSettlement = settleManagedSystemEventsAfterTurnAdoption({
+          deliveries: deliveries.values(),
+          persistedMessage,
+        });
+      }
+    }
+    return receiptSettlement;
+  };
   const restore = () => {
     if (adopted || restored) {
       endHolds();
@@ -61,13 +77,21 @@ function composeManagedDeliveryTurnLifecycle(params: {
     onAdopted: async () => {
       adopted = true;
       try {
+        const persistedMessage = params.getPersistedMessage();
+        if (params.guarded && !persistedMessage) {
+          await original?.onAdopted?.();
+          awaitingPersistedInput = true;
+          return;
+        }
         await settleManagedSystemEventsAfterTurnAdoption({
           deliveries: deliveries.values(),
-          persistedMessage: params.getPersistedMessage(),
+          persistedMessage,
           onTurnAdopted: original?.onAdopted,
         });
       } finally {
-        endHolds();
+        if (!awaitingPersistedInput) {
+          endHolds();
+        }
       }
     },
     onDeferred: () => {
@@ -82,16 +106,30 @@ function composeManagedDeliveryTurnLifecycle(params: {
       return original?.onAbandoned?.();
     },
     onSettled: () => {
-      restore();
-      return original?.onSettled?.();
+      const finish = () => {
+        restore();
+        return original?.onSettled?.();
+      };
+      const settlement = settlePersistedInput();
+      return settlement
+        ? settlement.then(finish, async (error: unknown) => {
+            await finish();
+            throw error;
+          })
+        : finish();
     },
   };
   return {
     lifecycle,
     restoreIfNotHandedOff: () => {
       if (!handedOff) {
+        const settlement = settlePersistedInput();
+        if (settlement) {
+          return settlement.finally(restore);
+        }
         restore();
       }
+      return undefined;
     },
   };
 }
@@ -107,11 +145,13 @@ function resolveContinuationTurnInput(
   sessionDeliveryAckIds?: readonly string[];
   inputDeliveries?: InternalGetReplyOptions["continuationInputDeliveries"];
 } {
+  const proposed = opts?.internalEventExecution ? opts.continuationInputDeliveries : undefined;
+  const inputDeliveries = getReplySystemEventContext(opts)?.requireDelivery
+    ? proposed?.filter(({ deliveryId }) => deliveries.has(deliveryId))
+    : proposed;
   return {
     ...(deliveries.size > 0 ? { sessionDeliveryAckIds: [...deliveries.keys()] } : {}),
-    ...(opts?.internalEventExecution && opts.continuationInputDeliveries?.length
-      ? { inputDeliveries: opts.continuationInputDeliveries }
-      : {}),
+    ...(inputDeliveries?.length ? { inputDeliveries } : {}),
   };
 }
 
@@ -134,6 +174,7 @@ function bindManagedDeliveryReplyTurn(params: {
     deliveries: params.deliveries,
     original: opts?.turnAdoptionLifecycle,
     getPersistedMessage: params.getPersistedMessage,
+    guarded: getReplySystemEventContext(opts)?.requireDelivery === true,
   });
   return {
     lifecycle: turn.lifecycle,
@@ -147,7 +188,7 @@ function bindManagedDeliveryReplyTurn(params: {
       try {
         return await execute();
       } finally {
-        turn.restoreIfNotHandedOff();
+        await turn.restoreIfNotHandedOff();
       }
     },
   };

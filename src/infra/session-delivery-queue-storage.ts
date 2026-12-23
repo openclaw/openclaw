@@ -182,25 +182,30 @@ function executeSessionDelivery<Key extends keyof SessionDeliveryWorkerOperation
 function prepareEntry(
   entry: QueuedSessionDelivery,
   mode: "insert" | "update",
+  status?: "held",
 ): ReturnType<typeof bindDeliveryQueueEntry> {
   return bindDeliveryQueueEntry({
     queueName: SESSION_DELIVERY_QUEUE_NAME,
     entry,
+    status,
     ...(mode === "insert" ? { insertOnly: true } : { updatePendingOnly: true }),
   });
 }
 
-async function failInvalidSessionDelivery(
-  params: SessionDeliveryWorkerOperations["sessionDelivery.failInvalid"]["input"] & {
-    context: OpenClawStateWorkerContext;
-  },
+async function settleUnreadableSessionDelivery(
+  decoded: Exclude<ReturnType<typeof decodeStoredSessionDeliveryResult>, { status: "loaded" }>,
+  context: OpenClawStateWorkerContext,
 ): Promise<void> {
-  await executeSessionDelivery(params.context, {
+  if (decoded.status === "unproved-notice") {
+    await holdSessionDeliveryNotice(decoded.entry.id, context, decoded.entryJson);
+    return;
+  }
+  await executeSessionDelivery(context, {
     type: "sessionDelivery.failInvalid",
     input: {
-      entry: params.entry,
-      error: params.error,
-      entryJson: params.entryJson,
+      entry: decoded.entry,
+      error: decoded.error,
+      entryJson: decoded.entryJson,
     },
   });
 }
@@ -397,6 +402,7 @@ export async function enqueueSessionDelivery(
  */
 type SessionDeliveryEnqueueResult = {
   id: string;
+  inserted: boolean;
   /** `completed` means a tombstone settled this key; no new work was created. */
   status: "pending" | "completed" | "unknown";
 };
@@ -409,9 +415,10 @@ type SessionDeliveryEnqueueResult = {
 export function prepareSessionDeliveryEnqueue(
   params: QueuedSessionDeliveryPayload,
   now = Date.now(),
+  status?: "held",
 ): { id: string; bound: ReturnType<typeof bindDeliveryQueueEntry> } {
   const entry = prepareSessionDeliveryEntry(params, now);
-  return { id: entry.id, bound: prepareEntry(entry, "insert") };
+  return { id: entry.id, bound: prepareEntry(entry, "insert", status) };
 }
 
 /** Upstream's prepareSessionDelivery plus continuation traceparent and storage normalization. */
@@ -434,13 +441,13 @@ export async function enqueueSessionDeliveryWithStatus(
   context: OpenClawStateWorkerContext,
 ): Promise<SessionDeliveryEnqueueResult> {
   const entry = prepareSessionDeliveryEntry(params);
-  const { status: current } = await publishSessionDelivery(
+  const { status: current, inserted } = await publishSessionDelivery(
     entry,
     "sessionDelivery.enqueue",
     context,
   );
   const status = current === "completed" || current === "pending" ? current : "unknown";
-  return { id: entry.id, status };
+  return { id: entry.id, status, inserted };
 }
 
 /**
@@ -668,6 +675,35 @@ export async function failSessionDelivery(
   });
 }
 
+export function holdSessionDeliveryNotice(
+  id: string,
+  context: OpenClawStateWorkerContext,
+  expectedEntryJson?: string,
+): Promise<void> {
+  const assertCurrent = () => context.admission.assertCurrent();
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "sessionDelivery.holdNotice",
+        input: { id, expectedEntryJson },
+      }),
+    {
+      assertCurrent,
+      createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [
+        context.admission.databasePath,
+      ]),
+    },
+  );
+}
+
+export function countHeldSessionNotices(context: OpenClawStateWorkerContext): Promise<number> {
+  return executeSessionDelivery(context, {
+    type: "sessionDelivery.countHeldNotices",
+    input: undefined,
+  });
+}
+
 /** Load one pending session delivery by durable id. */
 export async function loadPendingSessionDelivery(
   id: string,
@@ -682,8 +718,8 @@ export async function loadPendingSessionDelivery(
     return null;
   }
   const decoded = decodeStoredSessionDeliveryResult(result);
-  if (decoded.status === "invalid") {
-    await failInvalidSessionDelivery({ ...decoded, context });
+  if (decoded.status !== "loaded") {
+    await settleUnreadableSessionDelivery(decoded, context);
     context.admission.assertCurrent();
     return null;
   }
@@ -702,8 +738,8 @@ export async function loadPendingSessionDeliveries(
   const entries: QueuedSessionDelivery[] = [];
   for (const result of results) {
     const decoded = decodeStoredSessionDeliveryResult(result);
-    if (decoded.status === "invalid") {
-      await failInvalidSessionDelivery({ ...decoded, context });
+    if (decoded.status !== "loaded") {
+      await settleUnreadableSessionDelivery(decoded, context);
       continue;
     }
     entries.push(decoded.entry);

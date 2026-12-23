@@ -24,6 +24,7 @@ import type {
   QuestionClientAuthorization,
   QuestionSessionAccess,
 } from "./question-session-access.types.js";
+import type { GatewayClient } from "./server-methods/client-types.js";
 
 const QUESTION_RESOLVED_ENTRY_GRACE_MS = 15_000;
 
@@ -60,6 +61,7 @@ type QuestionManagerRequest = {
     | ((event: QuestionResolvedEvent, observation: QuestionObservation) => void)
     | ((event: QuestionResolvedEvent, observation: QuestionObservation) => Promise<void>);
   authorizeClient?: QuestionClientAuthorization;
+  bindAnswerer?: (client: GatewayClient | null) => void;
   sessionAccess?: QuestionSessionAccess;
   isRequesterActive?: () => boolean;
   requesterLifetime?: { signal?: AbortSignal; release: () => void };
@@ -77,6 +79,7 @@ type QuestionEntry = {
   waiters: Set<Waiter>;
   onResolved?: QuestionManagerRequest["onResolved"];
   authorizeClient?: QuestionClientAuthorization;
+  bindAnswerer?: QuestionManagerRequest["bindAnswerer"];
   sessionAccess?: QuestionSessionAccess;
   isRequesterActive?: () => boolean;
   requesterLifetime?: QuestionManagerRequest["requesterLifetime"];
@@ -198,6 +201,7 @@ export class QuestionManager {
       onResolved: params.onResolved,
       sessionAccess: params.sessionAccess,
       authorizeClient: params.authorizeClient,
+      bindAnswerer: params.bindAnswerer,
       isRequesterActive: params.isRequesterActive,
       requesterLifetime: params.requesterLifetime,
       requesterRun: params.requesterRun,
@@ -367,10 +371,11 @@ export class QuestionManager {
     id: string,
     answers: QuestionAnswers,
     resolvedBy?: string,
-    options?: { commit?: () => void; resolutionId?: string },
+    options?: { commit?: () => void; resolutionId?: string; client?: GatewayClient | null },
   ): QuestionResolveResult {
     const entry = this.requirePendingEntry(id);
     const canonical = this.validateAnswers(entry.record.questions, answers);
+    entry.bindAnswerer?.(options?.client ?? null);
     options?.commit?.();
     entry.resolutionId = options?.resolutionId;
     entry.record = {
@@ -387,10 +392,15 @@ export class QuestionManager {
     id: string,
     answers: QuestionAnswers,
     resolvedBy: string | undefined,
-    options: { commit: (assertCurrent: () => void) => Promise<void>; resolutionId?: string },
+    options: {
+      commit: (assertCurrent: () => void) => Promise<void>;
+      resolutionId?: string;
+      client?: GatewayClient | null;
+    },
   ): Promise<QuestionResolveResult> {
     const entry = this.requirePendingEntry(id);
     const canonical = this.validateAnswers(entry.record.questions, answers);
+    entry.bindAnswerer?.(options.client ?? null);
     entry.committing = true;
     const assertCurrent = () => {
       const active = entry.isRequesterActive?.();

@@ -138,6 +138,20 @@ function loadRecoverySessionEntry(
 
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-accessor.js")>()),
+  captureSessionRecipientAuthority: async (
+    ...args: Parameters<
+      typeof import("../../config/sessions/session-accessor.js").captureSessionRecipientAuthority
+    >
+  ) => {
+    const actual = await vi.importActual<
+      typeof import("../../config/sessions/session-accessor.js")
+    >("../../config/sessions/session-accessor.js");
+    const authority = await actual.captureSessionRecipientAuthority(...args);
+    const [{ sessionKey, storePath = "" }, options] = args;
+    return options?.includeNoticeTarget
+      ? withMockedOwnerlessOccurrence(authority, loadRecoverySessionEntry(storePath, sessionKey))
+      : authority;
+  },
   loadSessionEntry: ({ sessionKey, storePath }: { sessionKey: string; storePath: string }) =>
     loadRecoverySessionEntry(storePath, sessionKey),
   updateSessionEntry: async (
@@ -235,6 +249,7 @@ import {
 import { CONTINUATION_SPAWN_INTERRUPTED_NOTICE_TAG } from "./custody/spawn-interrupted-notice.js";
 import { recoverPendingContinuationDelegates } from "./delegate-dispatch-recovery.js";
 import { resetDelegateDispatchHedgesForTests } from "./delegate-dispatch.js";
+import { withMockedOwnerlessOccurrence } from "./delegate-dispatch.test-support.js";
 import {
   annotateQueuedDelegatesChainTokensFold,
   enqueuePendingDelegate,
@@ -284,7 +299,7 @@ async function claimAsCrashedDispatch(
   const current = await readRecord(record.recordId);
   const store = loadSessionStoreForRecoveryMock("/tmp/sessions.json");
   const ownerEntry = store[current.ownerSessionKey] as
-    | { sessionId?: string; lifecycleRevision?: string }
+    | { sessionId?: string; lifecycleRevision?: string; owner?: unknown }
     | undefined;
   const sessionId = ownerEntry?.sessionId ?? `sess-${current.recordId}`;
   const lifecycleRevision = ownerEntry?.lifecycleRevision ?? `rev-${sessionId}`;
@@ -301,7 +316,11 @@ async function claimAsCrashedDispatch(
     now,
     stateJson: JSON.stringify({
       ...JSON.parse(current.stateJson),
-      claimedRequesterOccurrence: { sessionId, lifecycleRevision },
+      claimedRequesterOccurrence: {
+        sessionId,
+        lifecycleRevision,
+        ...(ownerEntry?.owner ? {} : { ownerAbsent: true }),
+      },
     }),
   });
   if (claimed.outcome !== "claimed") {

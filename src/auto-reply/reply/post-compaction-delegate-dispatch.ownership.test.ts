@@ -29,6 +29,14 @@ import {
 import type { FollowupRun } from "./queue/types.js";
 
 const mainThreadOwnerRead = vi.hoisted(() => ({ refuse: false }));
+const authorityCapture = vi.hoisted(() => ({ refuse: false }));
+const scheduleSessionDeliveryMock = vi.hoisted(() => vi.fn());
+
+// mock-isolation: Delivery timers are recorded without arming the process-wide scheduler.
+vi.mock("../../infra/session-delivery-queue-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/session-delivery-queue-runtime.js")>()),
+  scheduleSessionDelivery: scheduleSessionDeliveryMock,
+}));
 const workerOwnerRead = vi.hoisted(() => ({
   refuse: false,
   during: undefined as (() => void) | undefined,
@@ -61,6 +69,14 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
       }
       return actual.loadSessionEntry(...args);
     },
+    captureSessionRecipientAuthority: async (
+      ...args: Parameters<typeof actual.captureSessionRecipientAuthority>
+    ) => {
+      if (authorityCapture.refuse) {
+        throw new Error("session authority read failed");
+      }
+      return await actual.captureSessionRecipientAuthority(...args);
+    },
   };
 });
 
@@ -81,6 +97,8 @@ useContinuationCustodyTestState();
 
 afterEach(() => {
   mainThreadOwnerRead.refuse = false;
+  authorityCapture.refuse = false;
+  scheduleSessionDeliveryMock.mockReset();
   workerOwnerRead.refuse = false;
   workerOwnerRead.during = undefined;
 });
@@ -265,6 +283,8 @@ describe("post-compaction delegate cancellation ownership", () => {
       name: "SessionDeliveryDeferredError",
     });
     workerOwnerRead.refuse = false;
+    authorityCapture.refuse = true;
+    scheduleSessionDeliveryMock.mockClear();
     await enqueueQueueEntryInterruptedNotice({ entry });
     const notices = (await loadPendingSessionDeliveries(captureContinuationQueueContext())).filter(
       (pending) => pending.kind === "systemEvent",
@@ -273,6 +293,9 @@ describe("post-compaction delegate cancellation ownership", () => {
     expect(notices[0]).toMatchObject({
       expectedRequesterOccurrence: { sessionId: "session", ownerAbsent: true },
     });
+    expect(scheduleSessionDeliveryMock.mock.calls.map(([entryId]) => entryId)).toEqual([
+      notices[0]?.id,
+    ]);
   });
 
   it("queues a delegate by its lifecycle revision when the owner is unreadable", async () => {

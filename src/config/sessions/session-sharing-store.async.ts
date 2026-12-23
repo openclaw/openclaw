@@ -622,24 +622,17 @@ export function recordSessionParticipantInWorker(
   );
 }
 
-/**
- * The refusal a capture gives a memory-owned (incognito) session, decided by the same owner capture
- * and without capturing: an election whose recipients bind later still needs a requester that has a
- * recipient-authority owner.
- */
-export function assertSessionRecipientAuthorityOwner(scope: SessionAccessScope): void {
-  if (captureSessionActorStorageOwner(scope, { assertCurrent() {}, authorize() {} })) {
-    throw new Error(MEMORY_RECIPIENT_AUTHORITY_REFUSAL);
-  }
-}
-
 /** Insert-if-absent recipient authority through the canonical agent database writer. */
 export async function captureSessionRecipientAuthority(
   scope: SessionAccessScope,
+  options?: { includeNoticeTarget: true },
 ): Promise<SessionRecipientAuthority> {
   return await runSessionCollaborationWrite(
     scope,
-    { type: "authority.capture", input: { scope } },
+    {
+      type: "authority.capture",
+      input: { scope, ...(options?.includeNoticeTarget ? { noticeTarget: true } : {}) },
+    },
     (authority) => authority,
   );
 }

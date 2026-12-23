@@ -142,7 +142,7 @@ export async function recoverPendingProducedSessionDeliveries(params: {
   maxEnqueuedAt?: number;
   resolveGatewayContext?: import("./server-methods/types.js").GatewayContextResolver;
 }) {
-  await recoverPendingSessionDeliveries({
+  return await recoverPendingSessionDeliveries({
     queueContext: params.queueContext,
     deliver: (entry, { queueContext }) =>
       deliverQueuedSessionDelivery({ ...params, entry, queueContext }),

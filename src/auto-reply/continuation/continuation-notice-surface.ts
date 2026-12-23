@@ -4,7 +4,12 @@
 // The row owns delivery; the in-memory event is only the fast path and carries
 // the row's ack id, so the row settles only once a prompt adopts it and a
 // restart before that replays the row instead of losing the notice.
+import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { withCurrentSessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-current.js";
+import type { SessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-types.js";
 import type { scheduleSessionDelivery } from "../../infra/session-delivery-queue-runtime.js";
+import { holdSessionDeliveryNotice } from "../../infra/session-delivery-queue-storage.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -48,12 +53,25 @@ export async function surfaceDurableContinuationNotice(
     reason: string;
     queueContext?: OpenClawStateWorkerContext;
     stateDir?: string;
+    interruption?: { authority?: SessionRecipientAuthority; inserted: boolean };
+    /** Binds a notice for a session proven ownerless; adoption refuses it once that changes. */
+    ownerlessAuthority?: SessionRecipientAuthority;
   },
   deps: ContinuationNoticeSurfaceDeps = defaultContinuationNoticeSurfaceDeps,
 ): Promise<boolean> {
-  if (params.entryStatus === "completed") {
+  if (
+    params.entryStatus === "completed" ||
+    (params.interruption && params.entryStatus !== "pending")
+  ) {
     return false;
   }
+  if (params.interruption && !params.interruption.inserted) {
+    await scheduleCommittedContinuationNotice(params.entryId, params, deps);
+    return false;
+  }
+  const authority = params.interruption?.authority ?? params.ownerlessAuthority;
+  const target = authority?.noticeTarget;
+  const ownerAgentId = target?.agentId ?? params.ownerAgentId;
   const fastPath = {
     sessionKey: params.sessionKey,
     trusted: true,
@@ -61,14 +79,54 @@ export async function surfaceDurableContinuationNotice(
     // Prompt preparation is not adoption: settle only once the prepared turn is
     // durably adopted, so an admission failure or crash replays the notice.
     sessionDeliveryAwaitsTurnAdoption: true,
+    ...(authority ? { recipientAuthority: authority } : {}),
     ...(params.stateDir ? { sessionDeliveryAckStateDir: params.stateDir } : {}),
   };
   try {
-    deps.enqueueSystemEvent(
-      params.text,
-      params.ownerAgentId ? withSystemEventOwner(fastPath, params.ownerAgentId) : fastPath,
-    );
+    const enqueue = () =>
+      deps.enqueueSystemEvent(
+        params.text,
+        ownerAgentId ? withSystemEventOwner(fastPath, ownerAgentId) : fastPath,
+      );
+    if (params.interruption) {
+      const current =
+        authority &&
+        target &&
+        target.sessionKey === params.sessionKey &&
+        (await withCurrentSessionRecipientAuthority(
+          [
+            {
+              scope: {
+                agentId: target.agentId,
+                sessionKey: params.sessionKey,
+                storePath: resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+                  agentId: target.agentId,
+                }),
+              },
+              authority,
+            },
+          ],
+          ([allowed]) => {
+            if (allowed) {
+              enqueue();
+            }
+            return allowed;
+          },
+        ));
+      if (!current) {
+        await holdSessionDeliveryNotice(
+          params.entryId,
+          params.queueContext ?? captureOpenClawStateWorkerContext(),
+        );
+        return false;
+      }
+    } else {
+      enqueue();
+    }
   } catch (err) {
+    if (params.interruption) {
+      throw err;
+    }
     // The row is already committed and owns delivery; losing only the fast
     // path must not fail the turn or dispatch that settled it.
     log.warn(
@@ -80,7 +138,7 @@ export async function surfaceDurableContinuationNotice(
   await scheduleCommittedContinuationNotice(params.entryId, params, deps);
   deps.requestContinuationWake({
     sessionKey: params.sessionKey,
-    ...(params.ownerAgentId ? { agentId: params.ownerAgentId } : {}),
+    ...(ownerAgentId ? { agentId: ownerAgentId } : {}),
     reason: params.reason,
     deliveryIds: [params.entryId],
   });

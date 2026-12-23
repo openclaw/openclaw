@@ -76,8 +76,9 @@ export function replaceSessionOwnerInTransaction(
     }
   }
   const previousRow = getExactSessionEntryQueries(database.db).row(sessionKey);
+  const recordedOwner = previousRow && readSqliteSessionOwner(previousRow)?.actor;
   const previousOwner =
-    (previousRow && readSqliteSessionOwner(previousRow)?.actor) ??
+    recordedOwner ??
     (previousRow?.created_actor_type
       ? { type: previousRow.created_actor_type, id: previousRow.created_actor_id ?? undefined }
       : undefined);
@@ -87,7 +88,9 @@ export function replaceSessionOwnerInTransaction(
       ? { type: previousRow.created_actor_type, id: previousRow.created_actor_id ?? undefined }
       : undefined);
   const ownerChanged =
-    previousOwner?.type !== nextOwner?.type || previousOwner?.id !== nextOwner?.id;
+    previousOwner?.type !== nextOwner?.type ||
+    previousOwner?.id !== nextOwner?.id ||
+    Boolean(recordedOwner && !owner);
 
   let updated: { current_session_id: string; metadata_json: string } | undefined;
   const writeGeneration = trackSessionEntryCacheWrite(database, () =>

@@ -54,6 +54,7 @@ import {
   readCustodyRecordForTest,
   useContinuationCustodyTestState,
 } from "./custody/custody.test-support.js";
+import { decodeDelegateStateJson } from "./delegate-flow-state.js";
 import { createDelegateRecord } from "./delegate-flow-store.js";
 import {
   claimStagedPostCompactionDelegates,
@@ -164,6 +165,40 @@ afterEach(() => {
 });
 
 describe("delegate store — continuation custody", () => {
+  it.each(["selected", "pending"] as const)(
+    "decodes a %s delegate that an e8a8cb11 build saved with its requester evidence",
+    (selection) => {
+      const authority = { state: "bound", epoch: "0195f1e0-1234-4abc-8def-0123456789ab" };
+      const interruptionRequester = {
+        ...authority,
+        noticeTarget: {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          storePath: "/state/agents/main/agent/openclaw-agent.sqlite",
+          ownerType: "human",
+          ownerId: "owner",
+        },
+        noticeOccurrence: { sessionId: "session-1", lifecycleRevision: "revision-1" },
+      };
+      const recipientAuthorityBinding =
+        selection === "selected"
+          ? {
+              version: 1,
+              selection,
+              recipients: [{ sessionKey: "agent:main:main", authority }],
+              interruptionRequester,
+            }
+          : { version: 1, selection, fanoutMode: "tree", interruptionRequester };
+      expect(
+        decodeDelegateStateJson({
+          kind: "continuation_delegate",
+          task: "saved before the upgrade",
+          recipientAuthorityBinding,
+        }),
+      ).toMatchObject({ task: "saved before the upgrade", recipientAuthorityBinding });
+    },
+  );
+
   it("enqueues and consumes a pending delegate", async () => {
     await enqueuePendingDelegate("session-1", { task: "check CI" });
 

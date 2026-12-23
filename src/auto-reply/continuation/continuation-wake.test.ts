@@ -6,7 +6,7 @@
 // Only the model decision (runEmbeddedAgent) is synthetic.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   admitModelTurn,
@@ -28,13 +28,21 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { readSessionHistoryPageInWorker } from "../../config/sessions/session-history-worker-runtime.js";
 import { captureSessionRecipientAuthority } from "../../config/sessions/session-sharing-store.async.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { recoverPendingProducedSessionDeliveries } from "../../gateway/server-restart-sentinel.js";
+import {
+  deliverQueuedSessionDelivery,
+  recoverPendingProducedSessionDeliveries,
+} from "../../gateway/server-restart-sentinel.js";
 import {
   resetContinuationTracer,
   setContinuationTracer,
   type StartSpanOptions,
 } from "../../infra/continuation-tracer.js";
-import { loadPendingSessionDelivery } from "../../infra/session-delivery-queue-storage.js";
+import { pruneDeliveryQueueTombstoneAges } from "../../infra/delivery-queue-sqlite-bound.js";
+import {
+  enqueueSessionDelivery,
+  loadPendingSessionDeliveries,
+  loadPendingSessionDelivery,
+} from "../../infra/session-delivery-queue-storage.js";
 import { isDeliveryAdoptionClaimed } from "../../infra/system-event-delivery-claims.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
@@ -71,6 +79,10 @@ import {
   resetContinuationWakesForTest,
   settleContinuationWakesForTest,
 } from "./continuation-wake.js";
+import {
+  continuationRecipientAuthorityMap,
+  createContinuationRecipientAuthorityBinding,
+} from "./recipient-authority-binding.js";
 import { enqueueContinuationReturnDeliveries } from "./targeting.js";
 
 // mock-isolation: Synthetic model decisions; admission, queue, handoff and durable rows stay real.
@@ -146,6 +158,102 @@ await Promise.all([
 
 const AGENT_ID = "main";
 const ROUTE = { channel: "telegram", to: "-100001", accountId: "default" };
+
+it.each(["unbound", "matching legacy field", "mismatching legacy field"])(
+  "keeps the original interruption open through recovery and receipt expiry (%s)",
+  async (kind) => {
+    await withWakeFixture("held-interruption", async ({ sessionKey, prompts }) => {
+      answerTurns(prompts, "NO_REPLY");
+      const queueContext = captureOpenClawStateWorkerContext();
+      const text = "unfinished work";
+      const owner = { type: "human" as const, id: "original" };
+      assignSessionOwner({ agentId: AGENT_ID, sessionKey }, { owner, assignedBy: owner });
+      const binding = await createContinuationRecipientAuthorityBinding({
+        requesterSessionKey: sessionKey,
+      });
+      const authority = expectDefined(binding.interruptionRequester, "bound requester");
+      const occurrence = expectDefined(authority.noticeOccurrence, "elected occurrence");
+      const id = await enqueueSessionDelivery(
+        {
+          kind: "systemEvent",
+          sessionKey,
+          text,
+          awaitPromptAdoption: true,
+          idempotencyKey: "continuation-spawn-interrupted:queue-entry:older",
+          ...(kind === "unbound"
+            ? {}
+            : {
+                agentId: AGENT_ID,
+                recipientAuthority: authority,
+                expectedRequesterOccurrence:
+                  kind === "matching legacy field"
+                    ? occurrence
+                    : {
+                        ...occurrence,
+                        lifecycleRevision: "different",
+                      },
+              }),
+        },
+        queueContext,
+      );
+      const recover = () =>
+        recoverPendingProducedSessionDeliveries({
+          deps: {} as never,
+          queueContext,
+          log: { info() {}, warn() {}, error() {} },
+        });
+      const { db } = openOpenClawStateDatabase();
+      const row = () =>
+        db
+          .prepare(
+            "SELECT status, session_key, entry_json FROM delivery_queue_entries WHERE queue_name = 'session' AND id = ?",
+          )
+          .get(id);
+      const original = row()?.entry_json;
+      if (kind === "matching legacy field") {
+        const entry = expectDefined(
+          await loadPendingSessionDelivery(id, queueContext),
+          "legacy notice",
+        );
+        const { enqueueQueueEntryInterruptedNotice } =
+          await import("../reply/post-compaction-delegate-acceptance.js");
+        await enqueueQueueEntryInterruptedNotice({
+          queueContext,
+          entry: {
+            kind: "postCompactionDelegate",
+            id: "older",
+            sessionKey,
+            task: text,
+            sourceSessionId: occurrence.sessionId,
+            sourceLifecycleRevision: occurrence.lifecycleRevision,
+            recipientAuthorityBinding: binding,
+            createdAt: 1,
+            enqueuedAt: 1,
+            retryCount: 0,
+          },
+        });
+        expect(peekSystemEventEntries(resolveSystemEventQueueKey(sessionKey, AGENT_ID))).toEqual(
+          [],
+        );
+        await expect(
+          deliverQueuedSessionDelivery({ deps: {}, queueContext, entry }),
+        ).rejects.toMatchObject({
+          name: "SessionDeliveryDeferredError",
+          heldByOwner: true,
+        });
+      }
+      await recover();
+      pruneDeliveryQueueTombstoneAges(db, Date.now() + 31 * 86400000);
+      const retained = row();
+      expect(retained).toMatchObject({ status: "held", session_key: sessionKey });
+      expect(retained?.entry_json).toBe(original);
+      expect(JSON.parse(String(retained?.entry_json))).toMatchObject({ text, id });
+      await expect(recover()).resolves.toMatchObject({ recovered: 0, failed: 0, held: 1 });
+      await settleContinuationWakesForTest();
+      expect(prompts).toEqual([]);
+    });
+  },
+);
 
 afterEach(() => {
   failingAcks.clear();
@@ -334,6 +442,226 @@ function operatorMessage(sessionKey: string): MsgContext {
   };
 }
 
+it.for([
+  "compact",
+  "reset",
+  "handover",
+  "delete-recreate",
+  "revoke-before-adopt",
+  "reset-before-adopt",
+  "delete-before-adopt",
+] as const)(
+  "admits an elected interruption only to its bound recipient across %s",
+  async (schedule, { signal }) => {
+    await withWakeFixture(`interruption-${schedule}`, async ({ sessionKey, sendText }) => {
+      const { getRuntimeConfig } = await import("../../config/config.js");
+      const { enqueuePendingDelegate, consumePendingDelegates } =
+        await import("./delegate-store.js");
+      const { terminalizeInterruptedDelegateClaim } =
+        await import("./delegate-spawn-interrupted.js");
+      const { acceptCompactionSuccessor } =
+        await import("../../agents/embedded-agent-runner/compaction-successor.js");
+      const { prepareFormattedSystemEvents } = await import("../reply/session-system-events.js");
+      const { resolveFinalSystemEventAdoption } =
+        await import("../reply/session-system-event-adoption.js");
+      const ctx = captureOpenClawStateWorkerContext();
+      const cfg = getRuntimeConfig();
+      const scope = {
+        agentId: AGENT_ID,
+        sessionKey,
+        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: AGENT_ID }),
+      };
+      const setOwner = (id: string) =>
+        assignSessionOwner(scope, {
+          owner: { type: "human", id },
+          assignedBy: { type: "human", id: "operator" },
+        });
+      setOwner("original");
+      const readRecipient = () =>
+        captureSessionRecipientAuthority(scope, { includeNoticeTarget: true });
+      const originalRecipient = await readRecipient();
+      const task = `interrupted-${schedule}-payload`;
+      const inputs: boolean[] = [];
+      runEmbeddedAgentMock.mockImplementation(async (p) => {
+        await admitWokenTurn(p);
+        inputs.push([p.prompt, p.currentInboundContext?.text].some((v) => v?.includes(task)));
+        return silentTerminal();
+      });
+      await enqueuePendingDelegate(sessionKey, { task });
+      const [claim] = await consumePendingDelegates(sessionKey);
+      expect(await terminalizeInterruptedDelegateClaim(expectDefined(claim, "elected claim"))).toBe(
+        true,
+      );
+      resetContinuationWakesForTest();
+      const notice = (await loadPendingSessionDeliveries(ctx)).find(
+        (r) => r.kind === "systemEvent" && r.text.includes(task),
+      );
+      expect(notice).toMatchObject({
+        recipientAuthority: { noticeTarget: { ownerId: "original", sessionKey } },
+      });
+      const old = expectDefined(await readSessionEntryInWorker(scope), "original occurrence");
+      const prepared = schedule.endsWith("-before-adopt")
+        ? await prepareFormattedSystemEvents({
+            ...scope,
+            cfg,
+            isMainSession: false,
+            isNewSession: false,
+          })
+        : undefined;
+      if (prepared) {
+        expect(prepared.managedDeliveries.map((d) => d.id)).toContain(notice?.id);
+      } else {
+        resetSystemEventsForTest();
+      }
+      if (schedule === "compact") {
+        const successor = await acceptCompactionSuccessor({
+          currentTarget: { ...scope, sessionId: old.sessionId },
+          expectedEntry: {
+            sessionId: old.sessionId,
+            lifecycleRevision: old.lifecycleRevision,
+            activeWriterRunId: undefined,
+          },
+          assertActive() {},
+          config: cfg,
+          result: {
+            ok: true,
+            compacted: true,
+            result: { sessionId: "compacted", tokensBefore: 100, tokensAfter: 40 },
+          },
+        });
+        expect(successor.entry.sessionId).not.toBe(old.sessionId);
+        expect(successor.entry.lifecycleRevision).toBe(old.lifecycleRevision);
+      } else if (schedule === "delete-recreate" || schedule === "delete-before-adopt") {
+        await deleteSessionEntryLifecycle({
+          ...scope,
+          archiveTranscript: false,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        });
+        await replaceSessionEntry(scope, {
+          sessionId: old.sessionId,
+          lifecycleRevision: old.lifecycleRevision,
+          updatedAt: Date.now(),
+        });
+        setOwner(schedule === "delete-before-adopt" ? "original" : "replacement");
+      } else if (schedule === "reset" || schedule === "reset-before-adopt") {
+        const { performGatewaySessionReset } =
+          await import("../../gateway/session-reset-service.js");
+        const reset = await performGatewaySessionReset({
+          key: sessionKey,
+          agentId: AGENT_ID,
+          reason: "reset",
+          commandSource: "gateway:sessions.reset",
+          operatorRoleActor: { kind: "system" },
+          workerPlacementContext: {},
+        });
+        expect(reset).toMatchObject({ ok: true, entry: { sessionId: old.sessionId } });
+        const next = expectDefined(await readSessionEntryInWorker(scope), "reset occurrence");
+        expect(next.lifecycleRevision).not.toBe(old.lifecycleRevision);
+      } else {
+        setOwner("replacement");
+      }
+      if (schedule === "compact" || schedule === "reset" || schedule === "reset-before-adopt") {
+        const currentRecipient = await readRecipient();
+        expect(currentRecipient.noticeTarget).toEqual(originalRecipient.noticeTarget);
+        expect(currentRecipient.epoch).toBe(originalRecipient.epoch);
+      }
+      if (prepared) {
+        const onAdopted = vi.fn();
+        const verdict = await resolveFinalSystemEventAdoption({ prepared: [prepared], onAdopted });
+        expect(onAdopted).not.toHaveBeenCalled();
+        expect(verdict.kind).toBe("settle-stale");
+        if (verdict.kind !== "settle-stale") {
+          throw new Error("Missing refusal");
+        }
+        await verdict.settle();
+        const refused = await resolveFinalSystemEventAdoption({ prepared: [prepared] });
+        expect(refused).toMatchObject({ kind: "adopted", blocks: [] });
+      }
+      const recover = () =>
+        recoverPendingProducedSessionDeliveries({ deps: {}, queueContext: ctx });
+      await recover();
+      await withinTest(settleContinuationWakesForTest(), signal);
+      await recover();
+      await withinTest(settleContinuationWakesForTest(), signal);
+      const final = await recover();
+      expect(inputs, `remaining held notices: ${final.held}`).toEqual(
+        schedule === "compact" ? [true] : [],
+      );
+      if (schedule !== "compact") {
+        expect(final).toMatchObject({ held: 1, recovered: 0 });
+        expect(JSON.stringify(await readStoredUserRows(sessionKey))).not.toContain(task);
+        expect(sendText).not.toHaveBeenCalled();
+      }
+    });
+  },
+);
+
+it("a mixed protected notice preserves ordinary return budget and consumption", async ({
+  signal,
+}) => {
+  await withWakeFixture("mixed-notice-return", async ({ sessionKey, prompts }) => {
+    const scope = { agentId: AGENT_ID, sessionKey };
+    const actor = { type: "human" as const, id: "original" };
+    assignSessionOwner(scope, { owner: actor, assignedBy: actor });
+    const { enqueuePendingDelegate, consumePendingDelegates } = await import("./delegate-store.js");
+    const { terminalizeInterruptedDelegateClaim } = await import("./delegate-spawn-interrupted.js");
+    runEmbeddedAgentMock.mockImplementation(async (params) => {
+      prompts.push([params.prompt, params.currentInboundContext?.text].filter(Boolean).join("\n"));
+      await admitWokenTurn(params);
+      return silentTerminal();
+    });
+    await enqueuePendingDelegate(sessionKey, { task: "mixed-notice-payload" });
+    const [claim] = await consumePendingDelegates(sessionKey);
+    expect(await terminalizeInterruptedDelegateClaim(expectDefined(claim, "claim"))).toBe(true);
+    resetContinuationWakesForTest();
+    const ctx = captureOpenClawStateWorkerContext();
+    const notice = expectDefined(
+      (await loadPendingSessionDeliveries(ctx)).find(
+        (r) => r.kind === "systemEvent" && r.text.includes("mixed-notice-payload"),
+      ),
+      "notice",
+    );
+    const row = await produceReturn(sessionKey, "mixed-return-payload");
+    resetContinuationWakesForTest();
+    requestContinuationWake({
+      ...scope,
+      reason: "continuation-delegate-spawn-interrupted",
+      deliveryIds: [notice.id],
+    });
+    requestContinuationWake({
+      ...scope,
+      reason: "delegate-return",
+      parentRunId: "child-run:mixed-return-payload",
+      deliveryIds: [row],
+    });
+    await withinTest(settleContinuationWakesForTest(), signal);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("mixed-notice-payload");
+    expect(prompts[0]).toContain("mixed-return-payload");
+    expect.soft(await rowPending(row)).toBe(false);
+    expect(await rowPending(notice.id)).toBe(false);
+    const entry = await readSessionEntryInWorker(scope);
+    const rows = await readStoredUserRows(sessionKey);
+    expect
+      .soft(entry)
+      .toMatchObject({ continuationChainCount: 2, continuationChainId: "chain-before-wake" });
+    expect
+      .soft(consumptionOf(rows, row))
+      .toEqual({ state: "consumed", runIds: [expectDefined(consumingRunIds()[0], "run")] });
+    expect(rows.find((input) => input.provenance?.sourceTool === "continuation")).toMatchObject({
+      provenance: { runId: "child-run:mixed-return-payload" },
+      __openclaw: {
+        inputDeliveries: [{ deliveryId: row, sourceRunId: "child-run:mixed-return-payload" }],
+      },
+    });
+    resetContinuationWakesForTest();
+    resetSystemEventsForTest();
+    await recoverPendingProducedSessionDeliveries({ deps: {}, queueContext: ctx });
+    await withinTest(settleContinuationWakesForTest(), signal);
+    expect.soft(prompts).toHaveLength(1);
+  });
+});
+
 /** The session's user rows as sessions.get returns them: its unprojected stored-transcript read. */
 async function readStoredUserRows(sessionKey: string): Promise<StoredUserRow[]> {
   const entry = await readSessionEntryInWorker({ agentId: AGENT_ID, sessionKey });
@@ -491,6 +819,13 @@ it("coalesces several pending returns into one turn without merging their rows",
     const second = await produceReturn(sessionKey, "delegate two finished");
     const queued = peekSystemEventEntries(resolveSystemEventQueueKey(sessionKey, AGENT_ID));
     expect(queued.map((event) => event.sessionDeliveryAckId)).toEqual([first, second]);
+    requestContinuationWake({
+      sessionKey,
+      agentId: AGENT_ID,
+      reason: "delegate-return",
+      parentRunId: "child-run:delegate one finished",
+      deliveryIds: [first],
+    });
 
     await withinTest(settleContinuationWakesForTest(), signal);
 
@@ -502,6 +837,7 @@ it("coalesces several pending returns into one turn without merging their rows",
     // openclaw#1504: the wake's provenance names only the last delegate; each row names its own.
     const rows = await readStoredUserRows(sessionKey);
     expect(rows).toHaveLength(1);
+    expect(rows[0]?.provenance?.runId).toBe("child-run:delegate one finished");
     expect(rows[0]?.["__openclaw"]).toMatchObject({
       inputDeliveries: [
         { deliveryId: first, sourceRunId: "child-run:delegate one finished" },
@@ -1110,6 +1446,177 @@ it("C13_item1_handover_A_to_B_deferred_wake_never_borrows_B_preserves_A_and_leav
     expect(authorityA.recoveryPrincipalId).toBe("owner-A");
   });
 });
+
+it.each([
+  ["with no target", undefined],
+  ["targeting its own session", "self"],
+] as const)(
+  "delivers the return of a new delegation %s to a session that has an owner",
+  async (_label, target) => {
+    await withWakeFixture(
+      `owned-return-${target ?? "default"}`,
+      async ({ sessionKey, prompts }) => {
+        answerTurns(prompts, "Handled the owned return.");
+        assignSessionOwner(
+          { agentId: AGENT_ID, sessionKey },
+          {
+            owner: { type: "human", id: "owner-A" },
+            assignedBy: { type: "human", id: "owner-A" },
+            assignedAt: Date.now(),
+          },
+        );
+        const binding = await createContinuationRecipientAuthorityBinding({
+          requesterSessionKey: sessionKey,
+          ...(target ? { targetSessionKey: sessionKey } : {}),
+        });
+        expect(binding).toEqual({
+          version: 1,
+          selection: "selected",
+          recipients: [
+            {
+              sessionKey,
+              authority: {
+                state: "bound",
+                epoch: expect.any(String),
+                recoveryPrincipalId: "owner-A",
+              },
+            },
+          ],
+          interruptionRequester: expect.objectContaining({
+            noticeTarget: expect.objectContaining({ ownerId: "owner-A" }),
+          }),
+        });
+
+        const row = await produceReturn(sessionKey, "owned return proof", {
+          recipientAuthorities: continuationRecipientAuthorityMap(binding, [sessionKey]),
+        });
+        await settleContinuationWakesForTest();
+
+        expect(prompts.join("\n")).toContain("owned return proof");
+        expect(ackedRows.has(row)).toBe(true);
+      },
+    );
+  },
+);
+
+type OwnerlessNoticeCase = {
+  change: string;
+  prepare?: (sessionKey: string) => void;
+  mutate?: (sessionKey: string) => void | Promise<void>;
+  delivered: boolean;
+};
+
+describe.each(["fast path", "durable replay"] as const)(
+  "an ownerless session's interruption notice on the %s",
+  (route) => {
+    it.each<OwnerlessNoticeCase>([
+      { change: "stays as it was", delivered: true },
+      {
+        change: "has a recorded creator",
+        prepare: (sessionKey: string) => {
+          openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+            .db.prepare(
+              "UPDATE session_nodes SET created_actor_type = 'human', created_actor_id = 'creator' WHERE session_key = ?",
+            )
+            .run(sessionKey);
+        },
+        delivered: true,
+      },
+      {
+        change: "gains an owner before the prompt adopts it",
+        mutate: (sessionKey: string) => {
+          assignSessionOwner(
+            { agentId: AGENT_ID, sessionKey },
+            {
+              owner: { type: "human", id: "next-owner" },
+              assignedBy: { type: "human", id: "next-owner" },
+            },
+          );
+        },
+        delivered: false,
+      },
+      {
+        change: "is replaced before the prompt adopts it",
+        mutate: async (sessionKey: string) => {
+          await replaceSessionEntry(
+            { agentId: AGENT_ID, sessionKey },
+            {
+              sessionId: "replacement",
+              lifecycleRevision: "replacement",
+              permissionMode: "full",
+              delivery: normalizeSessionDeliveryState({ context: ROUTE }),
+              updatedAt: Date.now(),
+            },
+          );
+        },
+        delivered: false,
+      },
+    ])("when the session $change", async ({ prepare, mutate, delivered }) => {
+      const label = `ownerless-notice-${route === "fast path" ? "fast" : "replay"}`;
+      await withWakeFixture(label, async ({ sessionKey, prompts }) => {
+        answerTurns(prompts, "NO_REPLY");
+        prepare?.(sessionKey);
+        const queueContext = captureOpenClawStateWorkerContext();
+        const text = "ownerless unfinished work";
+        if (route === "fast path") {
+          const { enqueueQueueEntryInterruptedNotice } =
+            await import("../reply/post-compaction-delegate-acceptance.js");
+          await enqueueQueueEntryInterruptedNotice({
+            queueContext,
+            entry: {
+              kind: "postCompactionDelegate",
+              id: "ownerless-entry",
+              sessionKey,
+              task: text,
+              sourceSessionId: `session-${label}`,
+              sourceLifecycleRevision: "original",
+              sourceOwnerAbsent: true,
+              createdAt: 1,
+              enqueuedAt: 1,
+              retryCount: 0,
+            },
+          });
+        } else {
+          await enqueueSessionDelivery(
+            {
+              kind: "systemEvent",
+              sessionKey,
+              text,
+              awaitPromptAdoption: true,
+              idempotencyKey: "continuation-spawn-interrupted:queue-entry:ownerless-entry",
+              expectedRequesterOccurrence: {
+                sessionId: `session-${label}`,
+                lifecycleRevision: "original",
+                ownerAbsent: true,
+              },
+            },
+            queueContext,
+          );
+          await recoverPendingProducedSessionDeliveries({
+            deps: {} as never,
+            queueContext,
+            log: { info() {}, warn() {}, error() {} },
+          });
+        }
+        expect(
+          peekSystemEventEntries(resolveSystemEventQueueKey(sessionKey, AGENT_ID)),
+        ).toHaveLength(1);
+
+        await mutate?.(sessionKey);
+        await settleContinuationWakesForTest();
+
+        const { db } = openOpenClawStateDatabase();
+        const held = db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM delivery_queue_entries WHERE queue_name = 'session' AND status = 'held'",
+          )
+          .get();
+        expect(prompts.join("\n").includes(text)).toBe(delivered);
+        expect(held).toEqual({ count: delivered ? 0 : 1 });
+      });
+    });
+  },
+);
 
 it("C13_item1_legacy_f9fcd3a5_entry_without_recoveryPrincipalId_parses_and_stays_HELD_unacknowledged", async ({
   signal,

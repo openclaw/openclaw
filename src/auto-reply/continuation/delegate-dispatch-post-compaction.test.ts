@@ -235,6 +235,9 @@ function expectInterruptedNoticeEvent(sessionKey: string): string {
     trusted: true,
     sessionDeliveryAckId: expect.any(String),
     sessionDeliveryAwaitsTurnAdoption: true,
+    recipientAuthority: expect.objectContaining({
+      ownerlessOccurrence: expect.objectContaining({ sessionId: expect.any(String) }),
+    }),
   });
   return text;
 }

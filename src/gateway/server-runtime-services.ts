@@ -480,7 +480,7 @@ function startPendingSessionDeliveryRuntime(params: {
             onSettled: settleQueuedSessionDelivery,
           });
           try {
-            await runDelivery(() =>
+            const summary = await runDelivery(() =>
               recoverPendingProducedSessionDeliveries({
                 deps: params.deps,
                 queueContext,
@@ -489,6 +489,11 @@ function startPendingSessionDeliveryRuntime(params: {
                 resolveGatewayContext: params.resolveGatewayContext,
               }),
             );
+            if (summary?.held) {
+              logRecovery.warn(
+                `Session delivery drain blocked: ${summary.held} held interruption ${summary.held === 1 ? "notice" : "notices"}. Use /continuations drain before cutover.`,
+              );
+            }
           } finally {
             if (!signal.aborted) {
               await schedulePendingSessionDeliveries();

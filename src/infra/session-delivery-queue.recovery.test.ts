@@ -30,7 +30,10 @@ import {
   SessionDeliveryRetryChargedError,
   SessionDeliverySafeRetryError,
 } from "./session-delivery-queue.records.js";
-import { readSessionQueueRow } from "./session-delivery-queue.storage.test-support.js";
+import {
+  readSessionQueueRow,
+  readSessionQueueStatus,
+} from "./session-delivery-queue.storage.test-support.js";
 
 type QueueContext = NonNullable<Parameters<typeof enqueueSessionDelivery>[1]>;
 type AgentTurn = Extract<Parameters<typeof enqueueSessionDelivery>[0], { kind: "agentTurn" }>;
@@ -434,6 +437,53 @@ describe("session-delivery queue recovery", () => {
       });
     },
   );
+
+  describe.each([
+    { envelope: "unbound", binding: {} },
+    {
+      envelope: "occurrence-bound",
+      binding: { expectedRequesterOccurrence: { sessionId: "s1", lifecycleRevision: "r1" } },
+    },
+  ])("an older build's $envelope interruption notice", ({ binding }) => {
+    it.each([
+      {
+        left: "acknowledged before its settlement finished",
+        saved: () => ({ settlementOutcome: "recovered" as const, acknowledgedAt: Date.now() }),
+        status: "completed",
+        recovered: 1,
+      },
+      { left: "never delivered", saved: () => ({}), status: "held", recovered: 0 },
+      {
+        left: "marked failed",
+        saved: () => ({ settlementOutcome: "moved-to-failed" as const }),
+        status: "held",
+        recovered: 0,
+      },
+    ])("$left ends $status without delivery", async ({ saved, status, recovered }) => {
+      await withSessionDeliveryQueue(async (stateDir, context) => {
+        const q = queueFixture(context, stateDir);
+        const id = await enqueueSessionDelivery(
+          {
+            kind: "systemEvent",
+            sessionKey: "agent:main:main",
+            text: "unfinished work",
+            awaitPromptAdoption: true,
+            idempotencyKey: "continuation-spawn-interrupted:record:older",
+            ...binding,
+          },
+          context,
+        );
+        q.seed({ ...(await q.first()), ...saved() });
+        const deliver = vi.fn(async () => undefined);
+
+        expect(await q.recover({ deliver })).toMatchObject({ recovered, failed: 0 });
+
+        expect(deliver).not.toHaveBeenCalled();
+        expect(readSessionQueueStatus(stateDir, id)).toBe(status);
+        expect(await q.pending()).toStrictEqual([]);
+      });
+    });
+  });
 
   it.each([
     { budget: undefined, count: 2, spacing: RECOVERY_REPLAY_SPACING_MS, recovered: 2 },

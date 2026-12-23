@@ -2,8 +2,10 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { captureSessionRecipientAuthority } from "../../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { readSessionEntryWithOwnerAbsenceInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import type {
@@ -19,28 +21,36 @@ type OccurrenceState = {
 };
 
 /** Capture and delivery must read the same row, so an unscoped key resolves its agent here for both. */
-export async function loadRequesterSessionEntryInWorker(
+function resolveRequesterEntryScope(
   sessionKey: string,
   ownerAgentId: string | undefined,
-  assertCurrent: () => void,
   env?: NodeJS.ProcessEnv,
-): Promise<RequesterOccurrenceEntry | undefined> {
+): RequesterEntryScope {
   const config = getRuntimeConfig();
   const agentId = resolveSessionAgentId({
     sessionKey,
     config,
     agentId: parseAgentSessionKey(sessionKey) ? undefined : ownerAgentId,
   });
-  return await readRequesterOccurrenceEntryInWorker(
-    {
+  return {
+    agentId,
+    ...(env ? { env } : {}),
+    sessionKey,
+    storePath: resolveSessionStorePathCore(config.session?.store, {
       agentId,
       ...(env ? { env } : {}),
-      sessionKey,
-      storePath: resolveSessionStorePathCore(config.session?.store, {
-        agentId,
-        ...(env ? { env } : {}),
-      }),
-    },
+    }),
+  };
+}
+
+export async function loadRequesterSessionEntryInWorker(
+  sessionKey: string,
+  ownerAgentId: string | undefined,
+  assertCurrent: () => void,
+  env?: NodeJS.ProcessEnv,
+): Promise<RequesterOccurrenceEntry | undefined> {
+  return await readRequesterOccurrenceEntryInWorker(
+    resolveRequesterEntryScope(sessionKey, ownerAgentId, env),
     assertCurrent,
   );
 }
@@ -103,6 +113,34 @@ export function matchesRequesterOccurrence(
   }
   return isSameSessionOccurrence(
     { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
+    occurrence,
+  );
+}
+
+/**
+ * Bind an ownerless notice to the session it was written for, so every delivery boundary up to
+ * prompt adoption refuses it once that session gains an owner or is replaced.
+ */
+export async function captureOwnerlessRequesterAuthority(
+  scope: RequesterEntryScope,
+  occurrence: RequesterOccurrence,
+): Promise<SessionRecipientAuthority | undefined> {
+  const { epoch, ownerlessOccurrence } = await captureSessionRecipientAuthority(scope, {
+    includeNoticeTarget: true,
+  });
+  return ownerlessOccurrence && isSameSessionOccurrence(ownerlessOccurrence, occurrence)
+    ? { state: "bound", epoch, ownerlessOccurrence }
+    : undefined;
+}
+
+export async function captureOwnerlessNoticeAuthority(
+  sessionKey: string,
+  ownerAgentId: string | undefined,
+  occurrence: RequesterOccurrence,
+  env?: NodeJS.ProcessEnv,
+): Promise<SessionRecipientAuthority | undefined> {
+  return await captureOwnerlessRequesterAuthority(
+    resolveRequesterEntryScope(sessionKey, ownerAgentId, env),
     occurrence,
   );
 }

@@ -1,6 +1,31 @@
 // Continuation (karmaterminal): /continuations cancel is the explicit "stop the search"
 // (karmaterminal/openclaw#1271). Real command handler and real custody.
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { assignSessionOwner, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { captureSessionRecipientAuthority } from "../../config/sessions/session-sharing-store.async.js";
+import { approveHeldNotice } from "../../gateway/held-notice-approval.js";
+import { QuestionManager } from "../../gateway/question-manager.js";
+import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import { createQuestionHandlers } from "../../gateway/server-methods/question.js";
+import { createSecretStoreWriteService } from "../../gateway/server-methods/secrets.js";
+import type { GatewayClient, RespondFn } from "../../gateway/server-methods/types.js";
+import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { recoverPendingProducedSessionDeliveries } from "../../gateway/server-restart-sentinel.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
+import {
+  enqueueSessionDelivery,
+  loadPendingSessionDeliveries,
+} from "../../infra/session-delivery-queue-storage.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  openOpenClawStateDatabase,
+} from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import {
   readCustodyRecordForTest,
   useContinuationCustodyTestState,
@@ -17,6 +42,460 @@ import { baseCommandTestConfig, buildCommandTestParams } from "./commands.test-h
 useContinuationCustodyTestState();
 
 const sessionKey = "agent:main:main";
+
+async function heldFixture() {
+  const queueContext = captureOpenClawStateWorkerContext();
+  const destination = "agent:main:reviewed";
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: destination },
+    { sessionId: "reviewed", lifecycleRevision: "r1", updatedAt: 1 },
+  );
+  const owner = { type: "human" as const, id: "receiver" };
+  assignSessionOwner({ agentId: "main", sessionKey: destination }, { owner, assignedBy: owner });
+  const content = "private interruption";
+  const enqueue = (label: string) =>
+    enqueueSessionDelivery(
+      {
+        kind: "systemEvent",
+        sessionKey,
+        text: content,
+        awaitPromptAdoption: true,
+        idempotencyKey: `continuation-spawn-interrupted:queue-entry:${label}`,
+      },
+      queueContext,
+    );
+  const [first, second] = await Promise.all([enqueue("first"), enqueue("second")]);
+  const db = openOpenClawStateDatabase().db;
+  const unrecognized = db
+    .prepare(
+      `UPDATE delivery_queue_entries SET entry_json = json_set(entry_json, '$.recipientAuthority', json(?))
+     WHERE queue_name = 'session' AND id = ? RETURNING entry_json`,
+    )
+    .get(JSON.stringify({ state: "unrecognized" }), second);
+  expect(typeof unrecognized?.entry_json).toBe("string");
+  const recover = () =>
+    recoverPendingProducedSessionDeliveries({
+      deps: {} as never,
+      queueContext,
+      log: { info() {}, warn() {}, error() {} },
+    });
+  await expect(recover()).resolves.toMatchObject({ held: 2, recovered: 0 });
+  return {
+    queueContext,
+    destination,
+    owner,
+    content,
+    first,
+    second,
+    db,
+    unrecognized,
+    ...heldCommandHarness(),
+  };
+}
+
+function heldCommandHarness() {
+  const scheduler = createTestGatewayScheduler();
+  const manager = new QuestionManager(scheduler);
+  onTestFinished(async () => {
+    manager.close();
+    await manager.drain();
+    await scheduler.stop();
+  });
+  const broadcast = vi.fn();
+  const gateway = createDirectChatContext({
+    questionManager: manager,
+    broadcast,
+    getRuntimeConfig: () => baseCommandTestConfig,
+  });
+  const handlers = createQuestionHandlers(
+    manager,
+    createSecretStoreWriteService({ reloadSecrets: async () => ({ warningCount: 0 }) }),
+    scheduler,
+  );
+  const reviewer = createOperatorClient({ profileId: "reviewer", scopes: ["operator.admin"] });
+  const questionRpc = async (
+    method: "question.get" | "question.resolve",
+    params: Record<string, unknown>,
+    client: GatewayClient,
+  ) => {
+    const respond = vi.fn<RespondFn>();
+    await handlers[method]!({
+      context: gateway,
+      req: { type: "req", id: "held-question", method, params },
+      params,
+      client,
+      respond,
+      isWebchatConnect: () => false,
+    });
+    return respond.mock.calls[0]?.[0];
+  };
+  const answer = (id: string, label: string, client = reviewer) =>
+    questionRpc("question.resolve", { id, answers: { answers: { held_notice: [label] } } }, client);
+  let current = true;
+  async function command(body: string, scopes: string[], connected = true) {
+    const params = buildCommandTestParams(`/continuations ${body}`, baseCommandTestConfig);
+    params.command.senderIsOwner = true;
+    bindCommandOwnerAuthority(params.ctx, {
+      isCurrent: () => current,
+      operatorAuthority: createTestOperatorAuthority({ profileId: "reviewer", scopes }),
+    });
+    return (
+      (
+        await withPluginRuntimeGatewayContextResolver(
+          () => (connected ? gateway : undefined),
+          () => handleContinuationsCommand(params, true),
+        )
+      )?.reply?.text ?? ""
+    );
+  }
+  const waitQuestion = async (prior: Set<string>) =>
+    vi.waitFor(
+      () => {
+        const question = manager.list().find((q) => !prior.has(q.id) && q.status === "pending");
+        if (!question) {
+          throw new Error("Awaiting the scoped approval.");
+        }
+        return question;
+      },
+      { timeout: 8000 },
+    );
+  const begin = async (body: string) => {
+    const prior = new Set(manager.list().map((q) => q.id));
+    const pending = command(body, ["operator.admin"]);
+    const question = await waitQuestion(prior);
+    return { pending, question, prior };
+  };
+  return {
+    manager,
+    gateway,
+    reviewer,
+    answer,
+    questionRpc,
+    command,
+    begin,
+    waitQuestion,
+    setCurrent: (value: boolean) => {
+      current = value;
+    },
+  };
+}
+
+it("confines human approval to its original item, action and audience while authority remains current", async () => {
+  const {
+    first,
+    second,
+    destination,
+    content,
+    db,
+    queueContext,
+    gateway,
+    reviewer,
+    manager,
+    waitQuestion,
+    command,
+    answer,
+  } = await heldFixture();
+  for (const body of [
+    "held",
+    "drain",
+    `audit ${first}`,
+    `inspect ${first}`,
+    `release ${first} ${destination}`,
+    `drop ${first}`,
+  ]) {
+    expect(await command(body, ["operator.write"])).toContain("administrator is required");
+  }
+  const admin = ["operator.admin"];
+  expect(await command(`drop ${second}`, admin, false)).toContain("requires confirmation");
+  expect(await command("drain", admin)).toContain("2 held");
+  const list = await command("held", admin);
+  expect(list).toContain(first);
+  expect(list).toContain(second);
+  expect(list).not.toContain(content);
+  expect(await command(`inspect ${first}`, admin)).not.toContain(content);
+  expect(await command(`release ${first}`, admin)).toContain("destination");
+  const audience = await captureSessionRecipientAuthority(
+    { agentId: "main", sessionKey: destination },
+    { includeNoticeTarget: true },
+  );
+  const intended = {
+    id: first,
+    sourceSessionKey: sessionKey,
+    actor: "reviewer",
+    action: "release" as const,
+    destination: audience,
+  };
+  const digest = sha256Hex(
+    String(
+      db
+        .prepare(
+          "SELECT entry_json FROM delivery_queue_entries WHERE queue_name='session' AND id=?",
+        )
+        .get(first)?.entry_json,
+    ),
+  );
+  const getGrant = async () => {
+    const beforeGrant = new Set(manager.list().map((q) => q.id));
+    const granting = approveHeldNotice({
+      command: intended,
+      digest,
+      databasePath: queueContext.admission.databasePath,
+      agentId: "main",
+      gateway,
+      assertCurrent: queueContext.admission.assertCurrent,
+    });
+    const scoped = await waitQuestion(beforeGrant);
+    expect(await answer(scoped.id, "Approve once")).toBe(true);
+    const grant = await granting;
+    if (!grant) {
+      throw new Error("Expected an independently approved grant");
+    }
+    return grant;
+  };
+  const grant = await getGrant();
+  for (const changed of [
+    { ...intended, id: second },
+    { id: first, sourceSessionKey: sessionKey, actor: "reviewer", action: "drop" as const },
+    { ...intended, destination: { ...audience, epoch: "00000000-0000-4000-8000-000000000001" } },
+  ]) {
+    await expect(
+      runOpenClawStateWorkerOperation(
+        queueContext,
+        (scope) =>
+          scope.execute({
+            type: "sessionDelivery.decideHeld",
+            input: changed,
+          }),
+        grant,
+      ),
+    ).rejects.toThrow("does not authorize");
+  }
+  reviewer.invalidated = true;
+  await expect(
+    runOpenClawStateWorkerOperation(
+      queueContext,
+      (scope) =>
+        scope.execute({
+          type: "sessionDelivery.decideHeld",
+          input: intended,
+        }),
+      grant,
+    ),
+  ).rejects.toThrow();
+  reviewer.invalidated = false;
+  await expect(
+    runOpenClawStateWorkerOperation(
+      queueContext,
+      (scope) =>
+        scope.execute({
+          type: "sessionDelivery.decideHeld",
+          input: intended,
+        }),
+      grant,
+    ),
+  ).rejects.toThrow();
+  expect(await command("drain", admin)).toContain("2 held");
+  const fresh = await getGrant();
+  const submit = () =>
+    runOpenClawStateWorkerOperation(
+      queueContext,
+      (scope) =>
+        scope.execute({
+          type: "sessionDelivery.decideHeld",
+          input: intended,
+        }),
+      fresh,
+    );
+  const firstDecision = await submit();
+  if (firstDecision.status !== "decided") {
+    throw new Error("Expected an atomic disposition");
+  }
+  await expect(submit()).resolves.toEqual({
+    status: "already_decided",
+    decision: firstDecision.decision,
+  });
+  expect(await loadPendingSessionDeliveries(queueContext)).toHaveLength(1);
+});
+
+it("requires an admitted admin and records one item- and destination-specific decision per held notice", async () => {
+  const {
+    first,
+    second,
+    destination,
+    owner,
+    content,
+    unrecognized,
+    manager,
+    waitQuestion,
+    command,
+    begin,
+    answer,
+    questionRpc,
+    setCurrent,
+  } = await heldFixture();
+  let db = openOpenClawStateDatabase().db;
+  const admin = ["operator.admin"];
+  const review = await begin(`release ${first} ${destination}`);
+  const prompt = review.question.questions[0]?.question;
+  expect(prompt).toContain(first);
+  expect(prompt).toContain(`Action: release`);
+  expect(prompt).toContain(`Destination: ${JSON.stringify(destination)}`);
+  expect(prompt).toContain(`Audience: ${JSON.stringify(owner)}`);
+  expect(
+    await answer(
+      review.question.id,
+      "Approve once",
+      createOperatorClient({ profileId: "other", scopes: admin }),
+    ),
+  ).toBe(false);
+  expect(
+    await answer(
+      review.question.id,
+      "Approve once",
+      createOperatorClient({ profileId: "reviewer", scopes: ["operator.write"] }),
+    ),
+  ).toBe(false);
+  expect(await answer(review.question.id, "Approve once")).toBe(true);
+  expect(await review.pending).toContain("decision recorded");
+  expect(await command(`release ${first} ${destination}`, admin)).toContain("already has");
+  expect(await command(`drop ${first}`, admin)).toContain("already has");
+  const audit = await begin(`audit ${second}`);
+  expect(await answer(audit.question.id, "Approve once")).toBe(true);
+  audit.prior.add(audit.question.id);
+  const receipt = await waitQuestion(audit.prior);
+  expect(receipt.sessionKey).toBeUndefined();
+  expect(receipt.questions[0]?.question).toContain(sha256Hex(String(unrecognized?.entry_json)));
+  expect(receipt.questions[0]?.question).not.toContain(sessionKey);
+  expect(receipt.questions[0]?.question).not.toContain(content);
+  expect(
+    await questionRpc(
+      "question.get",
+      { id: receipt.id },
+      createOperatorClient({ profileId: "other", scopes: admin }),
+    ),
+  ).toBe(false);
+  expect(
+    await questionRpc(
+      "question.get",
+      { id: receipt.id },
+      createOperatorClient({ profileId: "reviewer", scopes: ["operator.write"] }),
+    ),
+  ).toBe(false);
+  expect(await answer(receipt.id, "Done")).toBe(true);
+  expect(await audit.pending).not.toContain(sha256Hex(String(unrecognized?.entry_json)));
+  expect(await command("drain", admin)).toContain("1 held");
+  const tamper = await begin(`drop ${second}`);
+  db.prepare(
+    "UPDATE delivery_queue_entries SET entry_json=entry_json || ' ' WHERE queue_name='session' AND id=?",
+  ).run(second);
+  expect(await answer(tamper.question.id, "Approve once")).toBe(true);
+  expect(await tamper.pending).toContain("changed since approval");
+  db.prepare(
+    "UPDATE delivery_queue_entries SET entry_json=? WHERE queue_name='session' AND id=?",
+  ).run(String(unrecognized?.entry_json), second);
+  const revoked = await begin(`drop ${second}`);
+  setCurrent(false);
+  expect(await answer(revoked.question.id, "Approve once")).toBe(false);
+  setCurrent(true);
+  if (manager.get(revoked.question.id)?.status === "pending") {
+    manager.cancel(revoked.question.id, "test-cancel");
+  }
+  await Promise.allSettled([revoked.pending]);
+  expect(await command("drain", admin)).toContain("1 held");
+  const drop = await begin(`drop ${second}`);
+  expect(await answer(drop.question.id, "Approve once")).toBe(true);
+  expect(await drop.pending).toContain("decision recorded");
+  await closeOpenClawStateDatabaseAsync();
+  db = openOpenClawStateDatabase().db;
+  expect(await command(`drop ${second}`, admin)).toContain("already has");
+  expect(await command(`release ${second} ${destination}`, admin)).toContain("already has");
+  expect(await loadPendingSessionDeliveries(captureOpenClawStateWorkerContext())).toMatchObject([
+    {
+      sessionKey: destination,
+      text: content,
+      recipientAuthority: { noticeTarget: { ownerId: owner.id, sessionKey: destination } },
+    },
+  ]);
+  for (const [id, action] of [
+    [first, "release"],
+    [second, "drop"],
+  ] as const) {
+    const row = db
+      .prepare(
+        "SELECT entry_json FROM delivery_queue_entries WHERE queue_name='session' AND id=? AND status='notice_disposed'",
+      )
+      .get(id);
+    const audited = JSON.parse(String(row?.entry_json));
+    expect(audited.decision).toMatchObject({
+      entryId: id,
+      action,
+      role: "operator.admin",
+      actor: "reviewer",
+      approvalId: action === "drop" ? drop.question.id : review.question.id,
+      originalSha256: sha256Hex(audited.originalEntryJson),
+    });
+    expect(JSON.parse(audited.originalEntryJson)).toMatchObject({ id, sessionKey, text: content });
+    if (id === second) {
+      expect(audited.originalEntryJson).toBe(unrecognized?.entry_json);
+    }
+    expect(await command(`inspect ${id}`, admin)).not.toContain(content);
+  }
+  const disposedAudit = await begin(`audit ${second}`);
+  expect(await answer(disposedAudit.question.id, "Approve once")).toBe(true);
+  disposedAudit.prior.add(disposedAudit.question.id);
+  const archived = await waitQuestion(disposedAudit.prior);
+  expect(archived.questions[0]?.question).toContain("ADMIN drop");
+  expect(archived.questions[0]?.question).toContain(sha256Hex(String(unrecognized?.entry_json)));
+  expect(await answer(archived.id, "Done")).toBe(true);
+  await disposedAudit.pending;
+  db.prepare(
+    "UPDATE delivery_queue_entries SET entry_json=json_set(entry_json,'$.originalEntryJson','{}') WHERE queue_name='session' AND id=?",
+  ).run(second);
+  const corrupt = await begin(`audit ${second}`);
+  expect(await answer(corrupt.question.id, "Approve once")).toBe(true);
+  expect(await corrupt.pending).toContain("No verified integrity receipt");
+});
+
+it("transfers one unproved record into attended custody before the drain can clear", async () => {
+  const { command, begin, answer } = heldCommandHarness();
+  const { getDelegateRecord, updateDelegateRecord } =
+    await import("../continuation/delegate-flow-store.js");
+  const { recoverPendingContinuationDelegates } =
+    await import("../continuation/delegate-dispatch-recovery.js");
+  const task = "private record-backed obligation";
+  const elected = await enqueuePendingDelegate(sessionKey, { task });
+  const current = await getDelegateRecord(elected.recordId);
+  if (!current) {
+    throw new Error("Missing delegate election");
+  }
+  expect(
+    (
+      await updateDelegateRecord({
+        record: current,
+        changes: { claimedRequesterOccurrence: null, persistedChainState: null },
+        patch: {
+          status: "failed",
+          failureReason: "spawn-interrupted",
+          terminalNoticePending: "delegate-spawn-interrupted",
+        },
+      })
+    ).applied,
+  ).toBe(true);
+  const admin = ["operator.admin"];
+  expect(await command("drain", admin)).toContain("1 unpublished");
+  await recoverPendingContinuationDelegates();
+  await recoverPendingContinuationDelegates();
+  const id = sha256Hex(`continuation-spawn-interrupted:record:${elected.recordId}`);
+  const listing = await command("held", admin);
+  expect(listing).toContain(id);
+  expect(listing).not.toContain(task);
+  expect(await command("drain", admin)).toContain("0 pending, 1 held, 0 unpublished");
+  expect(await command(`inspect ${id}`, admin)).not.toContain(task);
+  const cancel = await begin(`drop ${id}`);
+  expect(await answer(cancel.question.id, "Approve once")).toBe(true);
+  expect(await cancel.pending).toContain("decision recorded");
+  expect(await command("drain", admin)).toContain("drain clear");
+});
 
 async function electWork(reason: string): Promise<string> {
   const now = Date.now();
@@ -220,7 +699,6 @@ it("does not report a spawn-interrupted delegate whose notice was already delive
 });
 
 it("C13_item6_part5_adoptedWithoutReceipt_routes_through_canonical_claim_owner_and_blocks_before_ack", async () => {
-  const { vi } = await import("vitest");
   const { openOpenClawAgentDatabase } = await import("../../state/openclaw-agent-db.js");
   const { runWithContinuationTurnContext } =
     await import("../../state/continuation-turn-context-store.js");

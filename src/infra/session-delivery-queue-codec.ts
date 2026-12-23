@@ -593,6 +593,7 @@ type InvalidSessionDelivery = {
 
 type DecodedSessionDelivery =
   | { status: "loaded"; entry: QueuedSessionDelivery }
+  | { status: "unproved-notice"; entry: InvalidSessionDelivery; entryJson: string }
   | { status: "invalid"; entry: InvalidSessionDelivery; error: string; entryJson: string };
 
 // `entryJson` carries the persisted text unchanged so the dead-letter write can
@@ -623,6 +624,18 @@ function decodeLoadedSessionDelivery(
   if (payloadKind !== "postCompactionDelegate") {
     const parsed = QueuedGenericDeliverySchema.safeParse(result.entry);
     if (!parsed.success) {
+      if (
+        payloadKind === "systemEvent" &&
+        typeof item.idempotencyKey === "string" &&
+        item.idempotencyKey.startsWith("continuation-spawn-interrupted:") &&
+        QueuedPlainSystemEventSchema.safeParse({
+          ...item,
+          recipientAuthority: undefined,
+          expectedRequesterOccurrence: undefined,
+        }).success
+      ) {
+        return { status: "unproved-notice", entry: result.entry, entryJson: result.entryJson };
+      }
       return invalidSessionDelivery(result.entry, INVALID_GENERIC_DELIVERY_SHAPE, result.entryJson);
     }
     // SAFETY: parsed.success above confirms result.entry structurally matches QueuedSessionDelivery.

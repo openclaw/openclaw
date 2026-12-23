@@ -176,6 +176,7 @@ export type SessionEventOptions = {
   assertAcceptanceCurrent?: () => void;
   onAdopted?: (admitted?: SessionEventAdoptedBinding) => void | Promise<void>;
   occurrences?: readonly SystemEvent[];
+  guardedNoticeSelection?: readonly SystemEvent[];
   scheduledAutomation?: ScheduledSessionAutomation;
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;

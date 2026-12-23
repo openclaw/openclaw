@@ -2,6 +2,7 @@
 // delegates (RFC docs/design/continue-work-signal-v2.md §4.4, §5.4.4): the
 // entry's attempt keys, the one interrupted notice for an unproven attempt,
 // and the exactly-once chain charge for a child the registry already admitted.
+import type { SessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveContinuationTraceparent } from "../../infra/continuation-tracer.js";
 import { generateChainId } from "../../infra/secure-random.js";
@@ -16,11 +17,15 @@ import {
   parseContinuationChildRunId,
 } from "../../shared/continuation-run-key.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
-import { surfaceDurableContinuationNotice } from "../continuation/continuation-notice-surface.js";
+import {
+  scheduleCommittedContinuationNotice,
+  surfaceDurableContinuationNotice,
+} from "../continuation/continuation-notice-surface.js";
 import { buildContinuationSpawnInterruptedNotice } from "../continuation/custody/spawn-interrupted-notice.js";
 import type { DelegateAdmissionEvidence } from "../continuation/delegate-dispatch-accepted-children.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import {
+  captureOwnerlessNoticeAuthority,
   loadRequesterSessionEntryInWorker,
   matchesRequesterOccurrence,
 } from "../continuation/requester-occurrence.js";
@@ -40,76 +45,86 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
   queueContext?: OpenClawStateWorkerContext;
 }): Promise<void> {
   const { sourceSessionId, sourceLifecycleRevision, sourceOwnerAbsent } = params.entry;
-  if (!sourceSessionId || (!sourceLifecycleRevision && !sourceOwnerAbsent)) {
-    log.warn(
-      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because no requester occurrence was captured`,
-    );
-    return;
-  }
-  const occurrence: RequesterOccurrence = {
-    sessionId: sourceSessionId,
-    ...(sourceLifecycleRevision ? { lifecycleRevision: sourceLifecycleRevision } : {}),
-    ...(sourceOwnerAbsent ? { ownerAbsent: true as const } : {}),
-  };
+  const recipientAuthority = params.entry.recipientAuthorityBinding?.interruptionRequester;
   const queueContext = params.queueContext ?? captureContinuationQueueContext();
-  const occurrenceMatches = async (): Promise<boolean> =>
+  const ownerless: RequesterOccurrence | undefined =
+    !recipientAuthority && sourceSessionId && sourceOwnerAbsent
+      ? {
+          sessionId: sourceSessionId,
+          ...(sourceLifecycleRevision ? { lifecycleRevision: sourceLifecycleRevision } : {}),
+          ownerAbsent: true,
+        }
+      : undefined;
+  const requesterEnv = { ...process.env, ...queueContext.environment };
+  const ownerlessRequesterMatches = async (): Promise<boolean> =>
+    ownerless !== undefined &&
     matchesRequesterOccurrence(
       await loadRequesterSessionEntryInWorker(
         params.entry.sessionKey,
         undefined,
         () => queueContext.admission.assertCurrent(),
-        { ...process.env, ...queueContext.environment },
+        requesterEnv,
       ),
-      occurrence,
+      ownerless,
     );
-  const warnHeld = () =>
-    log.warn(
-      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because requester occurrence changed`,
-    );
-  let current: boolean;
+  let ownerlessCurrent: boolean;
   try {
-    current = await occurrenceMatches();
+    ownerlessCurrent = await ownerlessRequesterMatches();
   } catch (error) {
-    // Unavailable evidence is not a changed owner: the entry stays pending for the next drain.
     throw new SessionDeliveryDeferredError(
       `requester occurrence is unreadable for entry ${params.entry.id}: ${String(error)}`,
     );
-  }
-  if (!current) {
-    warnHeld();
-    return;
   }
   const notice = buildContinuationSpawnInterruptedNotice({
     sessionKey: params.entry.sessionKey,
     source: { kind: "queue-entry", entryId: params.entry.id },
     task: params.entry.task,
-    expectedRequesterOccurrence: occurrence,
+    recipientAuthority,
+    expectedRequesterOccurrence: ownerlessCurrent ? ownerless : undefined,
   });
-  // Insert-if-absent under the entry-derived key: a redelivery after a crash
-  // between this insert and the entry's settlement resolves to the same row.
-  // The session row lives in the agent database, so it can change between the read above and
-  // this commit. The notice carries its occurrence: the recheck below and durable delivery
-  // both hold it then.
   const enqueued = await enqueueSessionDeliveryWithStatus(notice, queueContext);
-  try {
-    if (!(await occurrenceMatches())) {
-      warnHeld();
+  if (notice.expectedRequesterOccurrence) {
+    let ownerlessAuthority: SessionRecipientAuthority | undefined;
+    try {
+      ownerlessAuthority =
+        ownerless && enqueued.status === "pending"
+          ? await captureOwnerlessNoticeAuthority(
+              params.entry.sessionKey,
+              undefined,
+              ownerless,
+              requesterEnv,
+            )
+          : undefined;
+    } catch (error) {
+      log.warn(
+        `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} requester occurrence is unreadable; leaving the notice to durable delivery: ${String(error)}`,
+      );
+    }
+    if (!ownerlessAuthority) {
+      if (enqueued.status === "pending") {
+        await scheduleCommittedContinuationNotice(enqueued.id, { queueContext });
+      }
       return;
     }
-  } catch (error) {
-    // The notice is durable by now; only the immediate surface is skipped.
-    log.warn(
-      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} requester occurrence is unreadable; leaving the notice to durable delivery: ${String(error)}`,
-    );
-    return;
-  }
-  if (notice.kind === "systemEvent" && enqueued.status !== "unknown") {
     await surfaceDurableContinuationNotice({
       entryId: enqueued.id,
       entryStatus: enqueued.status,
       sessionKey: params.entry.sessionKey,
       text: notice.text,
       reason: "continuation-delegate-spawn-interrupted",
+      ownerlessAuthority,
+      ...(params.queueContext ? { queueContext: params.queueContext } : {}),
+    });
+    return;
+  }
+  if (enqueued.status !== "unknown") {
+    await surfaceDurableContinuationNotice({
+      entryId: enqueued.id,
+      entryStatus: enqueued.status,
+      sessionKey: params.entry.sessionKey,
+      text: notice.text,
+      reason: "continuation-delegate-spawn-interrupted",
+      interruption: { authority: notice.recipientAuthority, inserted: enqueued.inserted },
       ...(params.queueContext ? { queueContext: params.queueContext } : {}),
     });
   }

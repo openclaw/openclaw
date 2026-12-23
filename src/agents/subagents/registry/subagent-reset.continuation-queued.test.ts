@@ -34,6 +34,7 @@ import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionDeleteHandlers } from "../../../gateway/server-methods/sessions-delete.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
+import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import {
   childKey,
@@ -125,6 +126,21 @@ const SETTLE_MS = 8_000;
 const WAITING = "waiting for external continuation";
 const readRecord = async (recordId: string) =>
   (await listContinuationRecords({ recordIds: [recordId] }))[0];
+async function expectHeldRecordNotice(recordId: string, task: string) {
+  const source = await readRecord(recordId);
+  expect(source?.status).toBe("failed");
+  expect(source?.terminalNoticePending).toBeUndefined();
+  const rows = openOpenClawStateDatabase()
+    .db.prepare(
+      "SELECT entry_json FROM delivery_queue_entries WHERE queue_name='session' AND session_key=? AND status='held'",
+    )
+    .all(parentKey);
+  expect(rows).toHaveLength(1);
+  expect(JSON.parse(String(rows[0]?.entry_json))).toMatchObject({
+    idempotencyKey: `continuation-spawn-interrupted:record:${recordId}`,
+    text: expect.stringContaining(task),
+  });
+}
 /** When the wake was claimed for its turn: the durable release time, not the double's clock. */
 const releasedAt = async (recordId: string) => {
   const record = await readRecord(recordId);
@@ -465,10 +481,7 @@ it("an owed interrupted notice from a pre-reset occurrence is never delivered to
   );
   expect(notices).toHaveLength(0);
   // Row 1: obligation is preserved (not dropped) and inspectable via /continuations without content.
-  expect(await readRecord(delegate.recordId)).toMatchObject({
-    status: "failed",
-    terminalNoticePending: "delegate-spawn-interrupted",
-  });
+  await expectHeldRecordNotice(delegate.recordId, secretTask);
   const { handleContinuationsCommand } =
     await import("../../../auto-reply/reply/commands-continuations.js");
   const { baseCommandTestConfig, buildCommandTestParams } =
@@ -483,7 +496,7 @@ it("an owed interrupted notice from a pre-reset occurrence is never delivered to
   expect(listing).not.toContain(secretTask);
 });
 
-it("an owed interrupted notice with no captured occurrence is held without clearing terminalNoticePending or exposing task text (1a)", async () => {
+it("an owed interrupted notice with no captured occurrence is held intact without exposing task text (1a)", async () => {
   const { claimContinuationSpawnAttempt, updateContinuationRecords } =
     await import("../../../auto-reply/continuation/custody/custody-store.js");
   const { peekSystemEventEntries } = await import("../../../infra/system-events.js");
@@ -527,10 +540,7 @@ it("an owed interrupted notice with no captured occurrence is held without clear
     entry.text.includes("delegate-spawn-interrupted"),
   );
   expect(notices).toHaveLength(0);
-  expect(await readRecord(delegate.recordId)).toMatchObject({
-    status: "failed",
-    terminalNoticePending: "delegate-spawn-interrupted",
-  });
+  await expectHeldRecordNotice(delegate.recordId, secretTask);
   const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
   cmdParams.sessionKey = parentKey;
   cmdParams.agentId = "main";
@@ -855,7 +865,6 @@ it("a requester occurrence swap racing notice settlement rolls back the transact
     sessionKey: parentKey,
     source: { kind: "record", recordId: delegate.recordId, childRunIds: [] },
     task: "racing-settlement-task",
-    expectedRequesterOccurrence: { sessionId: "parent-race-r1", lifecycleRevision: "rev-race-1" },
   });
   const { bound } = prepareSessionDeliveryEnqueue(notice, Date.now());
 

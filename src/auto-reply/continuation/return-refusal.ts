@@ -7,6 +7,7 @@
 // with a stable reason. A kept continue_work wake is refused the same way
 // (work-recipient-authority.ts) and reported on the same line shape.
 import {
+  holdSessionDeliveryNotice,
   loadPendingSessionDelivery,
   moveSessionDeliveryToFailed,
 } from "../../infra/session-delivery-queue-storage.js";
@@ -56,6 +57,13 @@ export async function refuseContinuationReturnDelivery(
 ): Promise<void> {
   const entry = await loadPendingSessionDelivery(deliveryId, context);
   if (!entry) {
+    return;
+  }
+  if (
+    entry.kind === "systemEvent" &&
+    entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:")
+  ) {
+    await holdSessionDeliveryNotice(deliveryId, context);
     return;
   }
   // One write from the pending row to its receipt, with no settlement marked first: if it is lost,
