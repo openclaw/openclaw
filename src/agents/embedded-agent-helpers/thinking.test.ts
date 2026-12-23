@@ -285,6 +285,54 @@ describe("pickFallbackThinkingLevel", () => {
     },
   );
 
+  it("compares each literal disabled effort separately from an omitted field", () => {
+    for (const offered of ["off", "none"]) {
+      for (const first of ["off", "none"]) {
+        for (const included of [false, true]) {
+          const supportedReasoningEfforts = included ? [offered, "low"] : ["low"];
+          const result = pickFallbackThinkingLevel({
+            model: {
+              api: "openai-completions",
+              provider: "example",
+              id: "scalar",
+              reasoning: true,
+              thinkingLevelMap: { low: first, off: offered },
+              compat: { supportedReasoningEfforts },
+            },
+            message: `Unsupported reasoning_effort. Supported values are: ${offered}.`,
+            attempted: new Set(["low"]),
+            canRetry: (level) => level === "off" || level === "low",
+          });
+          expect(result).toBe(included && offered !== first ? "off" : undefined);
+        }
+      }
+    }
+  });
+
+  it.each([true, false])(
+    "compares a template's enabled retries with explicit choice %s",
+    (thinkingExplicit) => {
+      const result = pickFallbackThinkingLevel({
+        model: {
+          api: "openai-completions",
+          provider: "example",
+          id: "template",
+          reasoning: true,
+          thinkingLevelMap: { high: "tier2", low: "tier1" },
+          compat: {
+            thinkingFormat: "qwen-chat-template",
+            supportedReasoningEfforts: ["tier1", "tier2"],
+          },
+        },
+        message: "Unsupported reasoning_effort. Supported values are: tier1.",
+        attempted: new Set(["high"]),
+        canRetry: (level) => level === "high" || level === "low",
+        thinkingExplicit,
+      });
+      expect(result).toBe(thinkingExplicit ? "low" : undefined);
+    },
+  );
+
   it("matches a mandatory effort against the endpoint's request mapping", () => {
     const model = {
       api: "openai-completions",

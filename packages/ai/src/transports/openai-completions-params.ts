@@ -529,7 +529,8 @@ export function buildOpenAICompletionsRequest(
   }
   const isOpenRouter = compat.thinkingFormat === "openrouter";
   const usesBinaryOpenRouterThinking =
-    isOpenRouter && resolveOpenAICompletionsSwitchOnly(model, compat.thinkingFormat) === "always";
+    isOpenRouter &&
+    resolveOpenAICompletionsSwitchOnly(model, { format: compat.thinkingFormat }) === "always";
   const simpleReasoning = options?.reasoning;
   const requestedEffort =
     policy.mode === "direct"
@@ -634,7 +635,11 @@ export function buildOpenAICompletionsRequest(
       allowScalarEffort = false;
     } else if (compat.thinkingFormat === "qwen-chat-template") {
       const chatTemplateReasoningEffort =
-        enabled && thinkingExplicit && model.compat?.supportedReasoningEfforts?.length
+        enabled &&
+        resolveOpenAICompletionsSwitchOnly(model, {
+          format: compat.thinkingFormat,
+          thinkingExplicit,
+        }) !== "always"
           ? effort
           : undefined;
       params.chat_template_kwargs = {

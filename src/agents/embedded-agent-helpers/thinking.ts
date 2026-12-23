@@ -22,6 +22,7 @@ import { isUnsupportedReasoningEffortParameterError } from "../failover/message-
 export function pickFallbackThinkingLevel(params: {
   message?: string;
   responseApi?: string;
+  thinkingExplicit?: boolean;
   model?: Parameters<typeof resolveOpenAIRequestReasoning>[0];
   attempted: Set<ThinkLevel>;
   canRetry?: (level: ThinkLevel) => boolean;
@@ -60,7 +61,9 @@ export function pickFallbackThinkingLevel(params: {
   const selected = api ? params.model : undefined;
   const model = api && selected && api !== selected.api ? { ...selected, api } : selected;
   const switchOnly =
-    api === "openai-completions" && model && resolveOpenAICompletionsSwitchOnly(model);
+    api === "openai-completions" &&
+    model &&
+    resolveOpenAICompletionsSwitchOnly(model, { thinkingExplicit: params.thinkingExplicit });
   const binary = switchOnly === "always";
   const wireEffort = (level: ThinkLevel) => {
     if (!model || !isProviderThinkLevel(level)) {
@@ -70,13 +73,10 @@ export function pickFallbackThinkingLevel(params: {
     // applies the model's own mapping. Retry comparisons need both steps.
     const option = resolveAgentReasoningOption(model, mapThinkingLevel(level));
     const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, option);
-    if (thinkingEnabled === false) {
-      // A scalar request can explicitly send "none" after a failed request
-      // omitted effort. Both actions are identical on a disabled switch.
-      return !switchOnly && effort === "none" ? "none" : "off";
-    }
-    if (thinkingEnabled === undefined) {
-      return undefined;
+    if (!thinkingEnabled) {
+      // Omission, "off" and "none" are three different scalar requests.
+      // A disabled boolean switch has only one representation.
+      return switchOnly && thinkingEnabled === false ? "off" : effort;
     }
     if (binary) {
       return "on";
@@ -122,8 +122,9 @@ export function pickFallbackThinkingLevel(params: {
       const matches = candidates.filter(
         ({ level, effort }) =>
           !attempted.has(effort) &&
-          (effort === value ||
-            (value === "off" && effort === "none") ||
+          (effort === entry ||
+            (value === "off" &&
+              ((switchOnly && effort === "off") || (level === "off" && effort === undefined))) ||
             (binary && effort === "on" && level === value)),
       );
       const preferred = binary && value === "on" ? "low" : value;

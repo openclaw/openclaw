@@ -278,6 +278,7 @@ export async function handleEmbeddedPromptFailure(input: {
       ? undefined
       : pickFallbackThinkingLevel({
           message: errorText,
+          thinkingExplicit: runInput.runParams.thinkingExplicit,
           attempted: runtime.attemptedThinking,
           model: runtime.effectiveModel,
           canRetry: runtime.canRetryThinkingLevel,

@@ -25,13 +25,15 @@ export type OpenAIRequestReasoningEffort = ModelThinkingLevel | "none";
 // enabled. Neither sends a scalar alongside a disabled switch.
 export function resolveOpenAICompletionsSwitchOnly(
   model: Pick<Model, "provider" | "id" | "reasoning"> & { compat?: unknown; baseUrl?: string },
-  resolvedFormat?: string,
+  options: { format?: string; thinkingExplicit?: boolean } = {},
 ): "always" | "when-off" | undefined {
   const settings = asOptionalObjectRecord(model.compat);
   const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
-  const format = resolvedFormat ?? settings?.thinkingFormat;
+  const format = options.format ?? settings?.thinkingFormat;
   if (format === "qwen" || format === "qwen-chat-template") {
-    return format === "qwen" || !efforts?.length ? "always" : "when-off";
+    return format === "qwen" || options.thinkingExplicit === false || !efforts?.length
+      ? "always"
+      : "when-off";
   }
   if (format && format !== "together") {
     return format === "openrouter" && efforts?.length === 0 ? "always" : undefined;
