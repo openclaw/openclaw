@@ -1421,6 +1421,26 @@ class Monitor {
     ) {
       this.submissions.observeTurn(readString(params, "threadId") ?? "", params.turn);
     }
+    const nativeNotification = readCodexNativeSubagentNotification(notification);
+    const receiptTurn = readString(params, "turnId");
+    const receiptParent =
+      nativeNotification.receipts.length && threadId ? this.parentStates.get(threadId) : undefined;
+    const arrivalOwner = receiptParent && nativeParentCompletionOwner(receiptParent, receiptTurn);
+    const waitCallId =
+      !replay &&
+      notification.method === "item/completed" &&
+      isJsonObject(params?.item) &&
+      params.item.tool === "wait"
+        ? readString(params.item, "id")
+        : undefined;
+    const receiptGroup =
+      receiptParent && receiptTurn
+        ? arrivalOwner?.captureNativeWaitDecisions?.(
+            receiptParent.parentThreadId,
+            receiptTurn,
+            waitCallId,
+          )
+        : undefined;
     if (
       notification.method === "rawResponseItem/completed" &&
       params &&
@@ -1473,26 +1493,22 @@ class Monitor {
       return;
     }
     const childState = threadId && !pendingNativeTurn ? this.currentChild(threadId) : undefined;
-    const nativeNotification = readCodexNativeSubagentNotification(notification);
-    const receiptTurn = readString(params, "turnId");
     const recipient = parent && nativeParentCompletionOwner(parent, receiptTurn);
-    const stage = recipient?.captureNativeWaitDecisions;
-    if (parent && recipient && receiptTurn) {
-      const waitCallId =
-        !replay &&
-        notification.method === "item/completed" &&
-        isJsonObject(params?.item) &&
-        params.item.tool === "wait"
-          ? readString(params.item, "id")
-          : undefined;
+    if (
+      parent &&
+      recipient &&
+      receiptTurn &&
+      (!nativeNotification.receipts.length ||
+        (parent === receiptParent && recipient === arrivalOwner))
+    ) {
       observeCodexNativeSubagentDeliveryReceipts({
         state: parent,
         notification: nativeNotification,
         explicitWait: waitCallId !== undefined,
         captureWaits:
-          stage &&
+          receiptGroup &&
           ((tracker, refresh) =>
-            stage(parent.parentThreadId, receiptTurn, waitCallId, tracker, () => {
+            receiptGroup(tracker, () => {
               if (
                 this.isCurrentParent(parent) &&
                 parent.turnIds.has(receiptTurn) &&

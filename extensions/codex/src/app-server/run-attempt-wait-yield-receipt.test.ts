@@ -33,9 +33,10 @@ function receiptFixture(h: Harness, initial = true) {
     callId?: string,
     canSettleEarly?: (id: string) => boolean,
   ) {
+    const bind = h.stageReceipt(scope.threadId, scope.turnId, callId);
     const ids = receipts.observe(parsed, canSettleEarly, {
       explicitWait: callId !== undefined,
-      group: h.stageReceipt(scope.threadId, scope.turnId, callId, receipts, () => {
+      group: bind?.(receipts, () => {
         for (const runId of receipts.refresh()) {
           consume(runId);
         }

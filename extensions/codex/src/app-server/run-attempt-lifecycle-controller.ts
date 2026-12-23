@@ -87,8 +87,6 @@ export function createCodexAttemptLifecycleController(
     threadId,
     turnId,
     waitCallId,
-    tracker,
-    refresh,
   ) => {
     if (threadId !== resources.state.thread.threadId || turnId !== turnRuntime.turnIdRef.current) {
       return undefined;
@@ -96,17 +94,22 @@ export function createCodexAttemptLifecycleController(
     const response = modelResponse;
     const previous = waitCallId ? pairedWaits.get(waitCallId) : undefined;
     if (previous?.threadId === threadId && previous.turnId === turnId) {
-      return { open: false, waits: [previous.decision] };
+      return () => ({ open: false, waits: [previous.decision] });
     }
     if (!response || response.threadId !== threadId || response.turnId !== turnId) {
       return undefined;
     }
     const wait = waitCallId ? response.calls.get(waitCallId)?.wait : undefined;
     const group = waitCallId ? (wait ? { open: false, waits: [wait] } : undefined) : response.group;
-    if (group?.open || group?.waits.some((w) => w.state === "pending")) {
-      (response.refreshers ??= new Map()).set(tracker, refresh);
+    if (!group) {
+      return undefined;
     }
-    return group;
+    return (tracker, refresh) => {
+      if (group.open || group.waits.some((w) => w.state === "pending")) {
+        (response.refreshers ??= new Map()).set(tracker, refresh);
+      }
+      return group;
+    };
   };
   const finishWaits = (
     response: ModelResponse,

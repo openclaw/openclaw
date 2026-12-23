@@ -101,9 +101,9 @@ export type CaptureNativeWaitDecisions = (
   threadId: string,
   turnId: string,
   waitCallId: string | undefined,
-  tracker: CodexNativeSubagentDeliveryReceipts,
-  refresh: () => void,
-) => NativeWaitGroup | undefined;
+) =>
+  | ((tracker: CodexNativeSubagentDeliveryReceipts, refresh: () => void) => NativeWaitGroup)
+  | undefined;
 
 export type ParentOwner = {
   requestCustody?: NativeRequestCustody;
