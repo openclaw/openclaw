@@ -60,6 +60,7 @@ const COMPACT_FILL_RELEASE_MS = 2_000;
 
 type OlderRead = {
   controller: AbortController;
+  background: boolean;
   waiters?: PromiseWithResolvers<boolean>;
   finished: PromiseWithResolvers<boolean>;
   released: boolean;
@@ -291,10 +292,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.#historyViewportFillAttempted = true;
     }
     this.historyReaderIntent = false;
-    if (compact) {
+    if (readerIntent) {
+      this.showEarlier();
+    } else if (compact) {
       void this.loadOlderMessages(false, true, background);
     } else {
-      void this.loadOlderMessages(readerIntent);
+      void this.loadOlderMessages(false);
     }
     return !background;
   }
@@ -373,7 +376,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     this.evaluateHistoryEdge();
   }
 
-  protected readonly searchEarlier = () => this.loadOlderMessages(false);
+  protected readonly searchEarlier = () => {
+    if (this.#activeOlder) {
+      this.#activeOlder.background = false;
+    }
+    return this.loadOlderMessages(false);
+  };
 
   protected readonly showEarlier = () => {
     const messageId = this.routeMessageId;
@@ -391,7 +399,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         return;
       }
     }
-    void this.loadOlderMessages();
+    void this.loadOlderMessages(true);
   };
 
   protected loadOlderMessagesForNavigation(): Promise<boolean> {
@@ -420,6 +428,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const read: OlderRead = {
       controller: new AbortController(),
+      background,
       finished: Promise.withResolvers<boolean>(),
       released: false,
     };
@@ -472,7 +481,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
               }
               read.released = true;
               history.loadingOlder = false;
-              if (read.waiters && !background) {
+              if (read.waiters && !read.background) {
                 waitError = { message: t("chat.historyRequestTimedOut"), retryMessage: true };
                 history.olderError = waitError;
                 read.waiters.resolve(false);

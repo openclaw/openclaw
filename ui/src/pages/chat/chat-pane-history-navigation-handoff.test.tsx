@@ -141,6 +141,76 @@ it("follows an upward successor when the deep link itself starts the retired sta
   }
 });
 
+it("retries a pending link on upward intent after the old read has settled", async () => {
+  const first = Promise.withResolvers<ChatHistoryResult>();
+  const request = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(page([nativeHistoryMessage(101), nativeHistoryMessage(102)], "next"))
+    .mockResolvedValueOnce(page([target]));
+  const { pane, state, open, checkTarget } = navigationPane(request);
+  state.currentSessionId = "current";
+  try {
+    const loading = pane.loadOlderMessages();
+    const navigation = open();
+    await vi.dynamicImportSettled();
+    checkTarget(true);
+    await loadChatHistory(state, { deferBranches: true });
+    first.resolve(page([nativeHistoryMessage(2)]));
+    expect(await loading).toBe(false);
+    await navigation;
+    expect(pane.history.olderError?.retryMessage).toBe(true);
+    expect(new URL(window.location.href).searchParams.get("message")).toBe(targetId);
+    pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
+    await vi.dynamicImportSettled();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls[2]?.[1]).toMatchObject({ cursor: "next" });
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 101, 102]);
+    checkTarget(false);
+  } finally {
+    first.resolve(page([]));
+    pane.resetOlderMessagesViewport();
+  }
+});
+
+it("releases a search joining a slow compact opening without canceling its page", async () => {
+  vi.useFakeTimers();
+  const opening = Promise.withResolvers<ChatHistoryResult>();
+  const fill = Promise.withResolvers<ChatHistoryResult>();
+  const request = vi.fn().mockReturnValueOnce(opening.promise).mockReturnValueOnce(fill.promise);
+  const { pane, state, thread, runtime } = navigationPane(request);
+  try {
+    state.currentSessionId = null;
+    state.chatMessages = [];
+    const load = loadChatHistory(state, { startup: true, deferBranches: true });
+    await vi.advanceTimersByTimeAsync(2_400);
+    opening.resolve(page([nativeHistoryMessage(3), nativeHistoryMessage(4)], "older-2"));
+    await load;
+    vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+    Object.defineProperty(thread, "scrollHeight", { value: thread.clientHeight });
+    expect(pane.evaluateHistoryEdge(true)).toBe(false);
+    const settled = vi.fn();
+    const search =
+      runtime.render().sessionChat!.historyPagination!.onSearchEarlier!().then(settled);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pane.history.loadingOlder).toBe(false);
+    expect(request.mock.calls[1]?.[2].signal.aborted).toBe(false);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+    await search;
+    fill.resolve(page([target]));
+    await vi.dynamicImportSettled();
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 3, 4]);
+    expect(pane.history.olderError).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    opening.resolve(page([]));
+    fill.resolve(page([]));
+    pane.resetOlderMessagesViewport();
+  }
+});
+
 it.each(["retry", "wait", "late navigation"] as const)(
   "handles a deep link at compact soft release: %s",
   async (action) => {
