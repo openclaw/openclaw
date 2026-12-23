@@ -39,7 +39,7 @@ import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
@@ -241,7 +241,7 @@ async function refreshAfterCredentialMutation(
     return undefined;
   } catch (error) {
     log.warn(`credential change saved but auth refresh failed: ${formatForLog(error)}`);
-    return `Model auth changes were saved, but the Gateway could not refresh them. Run \`${formatCliCommand("openclaw gateway restart")}\` to apply the saved changes.`;
+    return `Model auth changes were saved, but the Gateway could not refresh them. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply the saved changes.`;
   }
 }
 

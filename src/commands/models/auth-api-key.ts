@@ -21,7 +21,7 @@ import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
   captureBillingRoutesBeforeAuthStoreWrite,
   reportCommittedBillingRouteChanges,
@@ -259,7 +259,7 @@ export async function saveModelProviderApiKey(params: {
   });
   const warning =
     configChanged && !(application.claimed && (await application.result) === "applied")
-      ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatCliCommand("openclaw gateway restart")}\` to apply them.`
+      ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
   return {
     profileId,

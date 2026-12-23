@@ -41,7 +41,7 @@ it.each([
           appliedConfigHash: appliedHash,
         });
       }
-      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
       vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       await modelsAuthActivateCommand({ profileId: "replacement", agent: "main" }, runtime);
       const output = runtime.log.mock.calls.flat().join("\n");
@@ -51,7 +51,7 @@ it.each([
       } else {
         expect(output).not.toContain("Saved sign-in activated");
         expect(output).toContain("verified and saved");
-        expect(output).toContain("`openclaw --profile work gateway restart`");
+        expect(output).toContain("`openclaw --profile default gateway restart`");
       }
     } finally {
       await state.cleanup();

@@ -13,7 +13,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../cli/command-format.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import {
   attachRuntimeConfigWriteApplication,
@@ -302,7 +302,7 @@ export async function removeModelAuthCredentials(params: {
     throw new Error("Saved credentials could not be removed. Wait a moment and retry.");
   }
   if (configChanged && !(application.claimed && (await application.result) === "applied")) {
-    return `Credentials were removed, but the Gateway has not confirmed applying the change. Run \`${formatCliCommand("openclaw gateway restart")}\` to apply it.`;
+    return `Credentials were removed, but the Gateway has not confirmed applying the change. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply it.`;
   }
   return undefined;
 }

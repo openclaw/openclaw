@@ -116,7 +116,7 @@ async function dispatchAuthLogout(
   }
   expect(payload).toHaveProperty(
     "warning",
-    "Credentials were removed, but the Gateway has not confirmed applying the change. Run `openclaw --profile work gateway restart` to apply it.",
+    "Credentials were removed, but the Gateway has not confirmed applying the change. Run `openclaw --profile default gateway restart` to apply it.",
   );
 }
 
@@ -377,7 +377,7 @@ describe("models auth logout", () => {
         order: { openai: allProfiles ? [otherId] : [keyId, otherId] },
       });
       expect(liveConfig().models?.providers?.openai?.apiKey).toBe(otherId);
-      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
       vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       await dispatchAuthLogout(liveConfig(), allProfiles ? { profileIds: [otherId] } : selection);
       expect(liveConfig().auth).toEqual({

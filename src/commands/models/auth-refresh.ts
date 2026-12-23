@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
   callGateway,
   GatewayLocalBackendSharedAuthUnavailableError,
@@ -93,7 +93,7 @@ export async function refreshRunningGatewayAuthState(
   }
   runtime.error(
     localTarget === true
-      ? `Warning: Model auth changes were saved, but the ${gatewayConnected ? "running" : "local"} Gateway could not refresh them. Run \`${formatCliCommand("openclaw gateway restart")}\` to apply the saved changes.`
+      ? `Warning: Model auth changes were saved, but the ${gatewayConnected ? "running" : "local"} Gateway could not refresh them. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply the saved changes.`
       : "Warning: Model auth changes were saved, but the configured Gateway could not be identified or refreshed. Apply the auth change on the Gateway host, or restart it there.",
   );
   return gatewayConnected ? "gateway-rejected" : "gateway-unreachable";

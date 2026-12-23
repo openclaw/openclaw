@@ -435,11 +435,11 @@ it("keeps restart guidance when legacy status refresh fails", async () => {
       throw new Error("legacy refresh failed");
     },
   );
-  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   await expectRefresh(
     "gateway-rejected",
-    "Warning: Model auth changes were saved, but the running Gateway could not refresh them. Run `openclaw --profile work gateway restart` to apply the saved changes.",
+    "Warning: Model auth changes were saved, but the running Gateway could not refresh them. Run `openclaw --profile default gateway restart` to apply the saved changes.",
   );
   expect(gatewayMocks.callGateway).toHaveBeenCalledTimes(2);
   expect(gatewayMocks.callGateway).toHaveBeenLastCalledWith(
