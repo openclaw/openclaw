@@ -19,6 +19,7 @@ import { readLatestAssistantTextByIdentity } from "openclaw/plugin-sdk/session-t
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { discordInboundEventDelivery } from "../inbound-event-delivery.js";
 import type { RequestClient } from "../internal/discord.js";
+import { getGateway } from "./gateway-registry.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { createDiscordDraftPreviewController } from "./message-handler.draft-preview.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
@@ -115,7 +116,11 @@ export function createDiscordMessageReplyRuntime(params: {
   let typingFeedback: ReturnType<typeof createTypingCallbacks> | undefined;
   const getTypingFeedback = () =>
     (typingFeedback ??= createTypingCallbacks({
-      start: () => sendTyping({ rest: params.feedbackRest, channelId: deliverChannelId }),
+      start: async () => {
+        if (getGateway(accountId)) {
+          await sendTyping({ rest: params.feedbackRest, channelId: deliverChannelId });
+        }
+      },
       onStartError: (error) => {
         logTypingFailure({ log: logVerbose, channel: "discord", target: deliverChannelId, error });
       },

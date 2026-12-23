@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/reply-payload-testing";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
+import { registerGateway } from "./gateway-registry.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 
@@ -418,6 +419,7 @@ export function registerDiscordProcessTestLifecycle() {
     sendMocks.removeReactionDiscord.mockClear();
     typingMocks.sendTyping.mockClear();
     typingMocks.sendTyping.mockResolvedValue(undefined);
+    registerGateway("default", {} as never);
     discordTargetMocks.resolveDiscordTargetChannelId.mockClear();
     deliverDiscordReply.mockClear();
     createDiscordDraftStream.mockClear();

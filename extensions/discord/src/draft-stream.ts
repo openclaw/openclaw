@@ -22,6 +22,7 @@ export function createDiscordDraftStream(params: {
   throttleMs?: number;
   minInitialChars?: number;
   suppressEmbeds?: boolean;
+  isPaused?: () => boolean;
   log?: (message: string) => void;
   warn?: (message: string) => void;
 }) {
@@ -97,6 +98,9 @@ export function createDiscordDraftStream(params: {
       lastSentText = trimmed;
       return true;
     } catch (err) {
+      if (params.isPaused?.()) {
+        return false;
+      }
       streamState.stopped = true;
       params.warn?.(`discord stream preview failed: ${formatErrorMessage(err)}`);
       return false;
@@ -108,7 +112,15 @@ export function createDiscordDraftStream(params: {
     coalesceInFlight: true,
     state: streamState,
     sendOrEditStreamMessage: (update) =>
-      withDiscordRequestAuthority(update.assertCurrent, () => sendOrEditStreamMessage(update)),
+      withDiscordRequestAuthority(
+        () => {
+          if (params.isPaused?.()) {
+            throw new Error("Discord account is stopped. Start it to resume previews.");
+          }
+          update.assertCurrent?.();
+        },
+        () => sendOrEditStreamMessage(update),
+      ),
     emptyValue: { text: "", complete: false },
     isEmpty: (value) => !value.text,
     readMessageId: () => streamMessage,

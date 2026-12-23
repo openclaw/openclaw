@@ -28,6 +28,7 @@ import {
   withDiscordRequestAuthority,
 } from "../internal/request-authority.js";
 import { DISCORD_TEXT_CHUNK_LIMIT } from "../outbound-payload.js";
+import { getGateway } from "./gateway-registry.js";
 
 type DraftReplyReference = {
   peek: () => string | undefined;
@@ -82,6 +83,7 @@ export function createDiscordDraftPreviewController(params: {
       minInitialChars: discordStreamMode === "progress" ? 0 : 30,
       suppressEmbeds: params.discordConfig?.suppressEmbeds ?? true,
       throttleMs: 1200,
+      isPaused: () => !getGateway(params.accountId),
       log: params.log,
       warn: params.log,
     });
