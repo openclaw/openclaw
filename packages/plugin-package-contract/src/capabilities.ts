@@ -38,6 +38,10 @@ const families = PLUGIN_MANIFEST_CONTRACT_KEYS.map((key) => ({
   slug: key.replace(/Providers$/u, "").replace(/[A-Z]/gu, (letter) => "-" + letter.toLowerCase()),
 })).toSorted((left, right) => left.slug.localeCompare(right.slug, "en"));
 
+export function isPluginCapabilityDefinition(key: unknown, slug: unknown): slug is string {
+  return families.some((family) => family.key === key && family.slug === slug);
+}
+
 export function parsePluginCapabilities(value: string | null | undefined): string[] {
   const requested = new Set(value?.split(",").map((slug) => slug.trim()));
   return families.filter(({ slug }) => requested.has(slug)).map(({ slug }) => slug);

@@ -10,7 +10,11 @@ import type {
   PluginDiscoveryCategory,
   PluginInstallTrust,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
+import {
+  declaredPluginCapabilities,
+  isPluginCapabilityDefinition,
+  parsePluginCapabilities,
+} from "../../packages/plugin-package-contract/src/capabilities.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
 import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
@@ -39,6 +43,7 @@ import {
   readClawHubPluginReleaseFacts,
   type ClawHubPluginSecurity,
 } from "./clawhub-plugin-release.js";
+import { createStaleWhileRevalidateCache } from "./stale-while-revalidate-cache.js";
 
 type ClawHubAppConnection = {
   app: { slug: string; name: string; iconUrl?: string };
@@ -210,13 +215,15 @@ function parseCatalogPackage(
     family,
     isOfficial: readOptionalBoolean(value, "isOfficial", context) === true,
     categories: readClawHubStringArrayField(value, "categories", context) ?? [],
-    ...(value.contracts != null
-      ? {
-          capabilities: declaredPluginCapabilities(
-            parseClawHubPluginCapabilities({ contracts: value.contracts }).contracts,
-          ),
-        }
-      : {}),
+    ...(value.capabilities != null
+      ? { capabilities: readClawHubStringArrayField(value, "capabilities", context) }
+      : value.contracts != null
+        ? {
+            capabilities: declaredPluginCapabilities(
+              parseClawHubPluginCapabilities({ contracts: value.contracts }).contracts,
+            ),
+          }
+        : {}),
     ...display,
     ...(iconUrl ? { iconUrl } : {}),
     ...(verificationTier ? { verificationTier } : {}),
@@ -457,24 +464,105 @@ function readAppConnections(response: Record<string, unknown>): ClawHubConnectio
   return evidence;
 }
 
-export async function fetchClawHubPluginCatalog(
-  params: ClawHubReadOptions & {
-    query?: string;
-    searchSource?: "openclaw-control-ui";
-    intent?: "all" | "trending" | "official" | "featured";
-    officialOnly?: boolean;
-    category?: string;
-    capabilities?: string;
-    cursor?: string;
-    limit?: number;
-  },
-): Promise<
-  ClawHubConnectionEvidence & {
-    items: ClawHubPluginCatalogEntry[];
-    categories?: ClawHubPluginCategory[];
-    nextCursor?: string;
+type CatalogReadParams = ClawHubReadOptions & {
+  query?: string;
+  searchSource?: "openclaw-control-ui";
+  intent?: "all" | "trending" | "official" | "featured";
+  officialOnly?: boolean;
+  category?: string;
+  capabilities?: string;
+  cursor?: string;
+  limit?: number;
+};
+type CatalogReadResult = ClawHubConnectionEvidence & {
+  items: ClawHubPluginCatalogEntry[];
+  categories?: ClawHubPluginCategory[];
+  nextCursor?: string;
+};
+
+const capabilityVocabularies = createStaleWhileRevalidateCache<ReadonlySet<string>>({
+  maxEntries: 16,
+  ttlMs: 300_000,
+  errorTtlMs: () => 30_000,
+});
+const MAX_CAPABILITY_PAGES_PER_READ = 8;
+
+async function registryFiltersCapabilities(
+  baseUrl: string,
+  requested: readonly string[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const { value } = await capabilityVocabularies.read(
+      baseUrl,
+      async () => {
+        const response = await fetchClawHubJson<unknown>({
+          baseUrl,
+          path: "/api/v1/plugins/capabilities",
+          skipAuth: true,
+          retryTransientReads: false,
+          timeoutMs: 4000,
+        });
+        if (!isRecord(response) || !Array.isArray(response.capabilities)) {
+          throw new Error("Malformed ClawHub plugin capability vocabulary.");
+        }
+        return new Set(
+          response.capabilities.flatMap((entry) =>
+            isRecord(entry) && isPluginCapabilityDefinition(entry.contractKey, entry.slug)
+              ? [entry.slug]
+              : [],
+          ),
+        );
+      },
+      { allowStale: false, signal },
+    );
+    return requested.every((slug) => value.has(slug));
+  } catch {
+    signal?.throwIfAborted();
+    return false;
   }
-> {
+}
+
+export async function fetchClawHubPluginCatalog(
+  params: CatalogReadParams,
+): Promise<CatalogReadResult> {
+  const requested = parsePluginCapabilities(params.capabilities);
+  if (!requested.length) {
+    return fetchClawHubPluginCatalogPage({ ...params, capabilities: undefined });
+  }
+  const baseUrl = resolveClawHubBaseUrl(params.baseUrl);
+  const capabilities = requested.join(",");
+  const visited = new Set<string>();
+  let cursor = params.cursor;
+  for (let page = 1; ; page++) {
+    if (cursor) {
+      visited.add(cursor);
+    }
+    const { items, nextCursor, ...facts } = await fetchClawHubPluginCatalogPage({
+      ...params,
+      baseUrl,
+      capabilities,
+      cursor,
+    });
+    const verifiedRegistry =
+      items.some((item) => item.capabilities === undefined) &&
+      (await registryFiltersCapabilities(baseUrl, requested, params.signal));
+    const matches = items.filter(({ capabilities: declared }) =>
+      declared === undefined
+        ? verifiedRegistry
+        : requested.every((slug) => declared.includes(slug)),
+    );
+    const next = nextCursor && !visited.has(nextCursor) ? nextCursor : undefined;
+    if (matches.length || !next || page >= MAX_CAPABILITY_PAGES_PER_READ) {
+      return { ...facts, items: matches, ...(next ? { nextCursor: next } : {}) };
+    }
+    cursor = next;
+  }
+}
+
+async function fetchClawHubPluginCatalogPage(
+  params: CatalogReadParams,
+): Promise<CatalogReadResult> {
   const query = params.query?.trim();
   const shared = {
     baseUrl: params.baseUrl,

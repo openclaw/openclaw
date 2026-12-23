@@ -370,6 +370,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
               intent,
               category: params.category,
               capabilities: capabilities.join(",") || undefined,
+              ...(signal ? { signal } : {}),
               cursor: params.cursor,
               limit: params.pageSize ?? 20,
             });

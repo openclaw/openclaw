@@ -518,16 +518,22 @@ function CatalogContinuation(props: CatalogResultsState): JSX.Element {
           when={ready() && props.hasCurrentResult && !props.remoteError && props.result?.nextCursor}
           keyed
         >
-          {(cursor) => (
-            <CatalogPageSentinel
-              initialCount={props.reads.more ? undefined : props.listed.length}
-              onLoadMore={() => {
-                if (cursor === props.result?.nextCursor) {
-                  props.onLoadMore();
-                }
-              }}
-            />
-          )}
+          {(cursor) =>
+            props.manualContinuation ? (
+              <button type="button" class="btn btn--sm" onClick={() => props.onLoadMore()}>
+                {t("chat.messages.showMore")}
+              </button>
+            ) : (
+              <CatalogPageSentinel
+                initialCount={props.reads.more ? undefined : props.listed.length}
+                onLoadMore={() => {
+                  if (cursor === props.result?.nextCursor) {
+                    props.onLoadMore();
+                  }
+                }}
+              />
+            )
+          }
         </Show>
       </Errored>
     </Loading>

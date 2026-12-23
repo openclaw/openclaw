@@ -24,6 +24,7 @@ export type PluginDiscoveryState = PluginDiscoverySelection & {
   featured: readonly PluginDiscoveryEntry[];
   trending: readonly PluginDiscoveryEntry[];
   loadMoreError: string | null;
+  manualContinuation?: boolean;
   query: string;
   readonly reads: {
     browse: Promise<PageReadResult> | null;
@@ -166,6 +167,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
           ? { nextCursor: page.nextCursor }
           : {}),
       };
+      state.manualContinuation = Boolean(
+        page.selection.capabilities && !page.items.length && page.nextCursor,
+      );
       state.loadMoreError = page.remoteError ?? null;
     },
     onError: (error) => {
@@ -198,6 +202,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       items: page.overview && previews ? previews.items : page.items,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
+    state.manualContinuation = Boolean(
+      page.selection.capabilities && !page.items.length && page.nextCursor,
+    );
     resultSelection = page.selection;
     state.remoteError = page.remoteError ?? null;
     if (page.overview) {

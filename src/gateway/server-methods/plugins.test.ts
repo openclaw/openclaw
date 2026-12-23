@@ -670,7 +670,7 @@ describe("plugin management Gateway handlers", () => {
     expect(managementMocks.list).not.toHaveBeenCalled();
   });
 
-  it("keeps server-filtered summaries and requires every capability when declarations are available", async () => {
+  it("joins filtered ClawHub summaries with bundled matches from local declarations", async () => {
     const capabilities = ["web-fetch", "web-search"];
     inventory([
       { ...memoryBundle, capabilities, enabled: false },
@@ -680,7 +680,6 @@ describe("plugin management Gateway handlers", () => {
     catalogMocks.browse.mockResolvedValue({
       items: [
         { ...remote, capabilities },
-        { ...remote, packageName: "search-only", capabilities: ["web-search"] },
         { ...remote, packageName: "server-filtered", displayName: "Published Reader" },
       ],
     });
