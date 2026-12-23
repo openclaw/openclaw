@@ -16,7 +16,7 @@ import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
-import { resolveGlobalManager } from "./shared.js";
+import * as shared from "./shared.js";
 import * as databaseContext from "./update-command-database-context.js";
 import {
   expectFreshStatePreserved,
@@ -120,6 +120,24 @@ describe("update command admission with fresh state", () => {
     expect(fs.existsSync(resolvePrefix())).toBe(false);
   });
 
+  it("defers package update planning when configuration is malformed", async () => {
+    const configPath = process.env.OPENCLAW_CONFIG_PATH!;
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, "{ malformed\n");
+    vi.spyOn(shared, "assertGlobalUpdateOwner").mockResolvedValue(undefined);
+
+    await updateCommand({ dryRun: true, json: true });
+
+    expectJson({
+      actions: expect.arrayContaining([
+        "Determine the package update plan after repairing the configuration",
+      ]),
+      failures: expect.arrayContaining([expect.objectContaining({ reason: "invalid-config" })]),
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.readFileSync(configPath, "utf8")).toBe("{ malformed\n");
+  });
+
   it("previews an older stable without runtime state despite an inherited run", async () => {
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", inheritedRunIds[0]);
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
@@ -141,7 +159,7 @@ describe("update command admission with fresh state", () => {
       name: "openclaw",
       version: "2026.9.3",
     });
-    vi.mocked(resolveGlobalManager).mockRestore();
+    vi.mocked(shared.resolveGlobalManager).mockRestore();
     const npmPrefix = path.join(path.dirname(prefix), "npm");
     vi.stubEnv("npm_config_prefix", npmPrefix);
     const frontend = path.join(

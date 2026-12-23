@@ -76,21 +76,28 @@ function validate(root: string, target: string, env = process.env) {
   return result;
 }
 
-it("reads a shared transition tree once and still rejects working tree edits", () => {
+it("reads the shared tree and staged flags once and still rejects working tree edits", () => {
   const { root, pathname } = resolvedFixture("merge");
   const head = git(root, "rev-parse", "HEAD");
   const trace = join(root, ".git", "transition.trace");
   const result = validate(root, head, { ...process.env, GIT_TRACE2_EVENT: trace });
   expect(result.status, result.stderr).toBe(0);
-  const listings = readFileSync(trace, "utf8")
+  const calls = readFileSync(trace, "utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
-    .filter(
-      (event) =>
-        event.event === "start" && event.argv?.includes("ls-tree") && event.argv.includes("-r"),
-    );
-  expect(listings).toHaveLength(1);
+    .flatMap((event) => (event.event === "start" && event.argv ? [event.argv] : []));
+  expect(calls.filter((args) => args.includes("ls-tree") && args.includes("-r"))).toHaveLength(1);
+  const indexReads = calls.filter(
+    (args) => args.includes("ls-files") && (args.includes("--stage") || args.includes("-v")),
+  );
+  expect(indexReads).toEqual([expect.arrayContaining(["--stage", "-v"])]);
+
+  git(root, "update-index", "--skip-worktree", pathname);
+  const hidden = validate(root, head);
+  expect(hidden.status).toBe(1);
+  expect(hidden.stderr).toContain("hidden or unsupported entries");
+  git(root, "update-index", "--no-skip-worktree", pathname);
 
   writeFileSync(join(root, pathname), "uncommitted user work\n");
   const dirty = validate(root, head);
@@ -139,6 +146,9 @@ it.each<Case>([
   expect(result.status, result.stdout + result.stderr).toBe(fault ? 1 : 0);
   if (fault && (renamed || operation === "rebase")) {
     expect(result.stderr).toContain(`Unowned transition resolve-undo entry "${pathname}"`);
+  }
+  if (fault === "assume unchanged") {
+    expect(result.stderr).toContain("hidden or unsupported entries");
   }
   if (fault && !renamed) {
     const dirty = ["working tree", "staged", "assume unchanged"].includes(fault);

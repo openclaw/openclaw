@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import * as authStoreRuntime from "../auth-profiles/store-runtime.js";
@@ -280,6 +285,51 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
     expect(runCandidate.mock.calls.map(([provider]) => provider)).toEqual(["openai", "anthropic"]);
     expect(result.model).toBe("claude-sonnet-4-6");
   });
+
+  it.each([
+    { category: "cyber", delivered: true },
+    { category: "cyber", delivered: false },
+    { category: "bio", delivered: true },
+    { category: "bio", delivered: false },
+  ])(
+    "hands read-only work to the fallback after a $category refusal (progress delivered: $delivered)",
+    async ({ category, delivered }) => {
+      runWithModelFallback.mockImplementation(runWithBackup);
+      registerAgentRunContext("cyber-test", {});
+      const context = getAgentRunContext("cyber-test");
+      if (!context) {
+        throw new Error("missing run context");
+      }
+      const continued: boolean[] = [];
+      const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model) => {
+        if (provider !== "openai") {
+          continued.push(context.transcriptContinuation !== undefined);
+          return makeResult({ provider, model });
+        }
+        context.transcriptContinuation = { unsettledTail: false };
+        const refused = makeRefusalResult(provider, model);
+        refused.meta.agentMeta!.providerRefusal = { provider, category };
+        refused.meta.providerRefusalHandoff = true;
+        return refused;
+      });
+      try {
+        const result = await runEntry(runCandidate, {
+          behavior: {
+            kind: "channel-delivery",
+            readDeliveryEvidence: () => ({
+              hasDirectlySentBlockReply: false,
+              hasBlockReplyPipelineOutput: delivered,
+              hasRetryBlockedDelivery: false,
+            }),
+          },
+        });
+        expect(result.model).toBe("claude-sonnet-4-6");
+        expect(continued).toEqual([delivered]);
+      } finally {
+        clearAgentRunContext("cyber-test");
+      }
+    },
+  );
 
   it("escalates the original model when the configured fallback fails", async () => {
     runWithModelFallback.mockImplementation(runWithBackup);

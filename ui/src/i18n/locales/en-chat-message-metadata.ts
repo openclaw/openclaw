@@ -44,6 +44,7 @@ const enChatMessageMetadata = {
       selectionActions: "Selection actions",
       askInSideChat: "Ask in side chat",
       addToHomeAgent: "Add to Home agent",
+      homeQuoteFailed: "Couldn’t add the quote to Home. Go back to the chat and copy the text.",
       askInNewSession: "Ask in new session",
       newSessionOption: "New session",
       addToChat: "Add to chat",

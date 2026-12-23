@@ -3,6 +3,7 @@ import {
   ErrorCodes,
   errorShape,
   validateNodeEventParams,
+  validateNodeUpdateStatus,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   captureNodePairingGeneration,
@@ -12,7 +13,9 @@ import {
 import { NODE_MCP_TOOLS_CALL_COMMAND } from "../../infra/node-commands.js";
 import { ApnsRegistrationPairingChangedError } from "../../infra/push-apns-store.errors.js";
 import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-observation.js";
+import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "../events.js";
 import { pairingBindingForSession } from "../node-registry-pairing.js";
+import { setNodeUpdateStatus } from "../node-registry-private.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
@@ -100,6 +103,21 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
             nodeSession.commands.includes(NODE_MCP_TOOLS_CALL_COMMAND),
         );
         respond(true, result, undefined);
+        return;
+      }
+      if (p.event === "node.update.status") {
+        const status = safeParseJson(payloadJSON ?? "");
+        let handled = false;
+        if (validateNodeUpdateStatus(status) && (await isEventConnectionCurrent())) {
+          handled = true;
+          setNodeUpdateStatus(context.nodeRegistry, nodeId, status);
+          context.broadcast(
+            GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
+            { nodeId },
+            { dropIfSlow: true },
+          );
+        }
+        respond(true, { ok: true, event: p.event, handled }, undefined);
         return;
       }
       if (p.event === "worker.processes.changed") {

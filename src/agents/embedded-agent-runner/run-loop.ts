@@ -13,6 +13,7 @@ import {
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
+import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
@@ -170,6 +171,20 @@ export async function runPreparedEmbeddedLoop(
   const terminalRetryState = createEmbeddedRunTerminalRetryState(
     params.toolBindings?.knowledge_scribe,
   );
+  if (
+    terminalRetryState.completionCheck &&
+    params.toolBindings?.knowledge_scribe === "conversations" &&
+    sessionKey
+  ) {
+    const work = params.modelWorkState ?? refresh.providerRetries;
+    work.conversationScribe ??= ConversationScribeWork.fromPrompt(
+      sessionKey,
+      params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
+      config?.agents?.defaults?.userTimezone,
+    );
+    work.conversationScribe?.resumeAfterRefresh();
+    terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
+  }
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
@@ -713,14 +728,13 @@ export async function runPreparedEmbeddedLoop(
           ...(terminalRetryState.completionCheck?.unfinishedPlan
             ? { unfinishedPlanSaved: true as const }
             : {}),
-          ...(terminalPrepared.finalAssistantMessageRawText === undefined
-            ? {}
-            : {
-                meta: {
-                  ...result.meta,
-                  finalAssistantMessageRawText: terminalPrepared.finalAssistantMessageRawText,
-                },
-              }),
+          meta: {
+            ...result.meta,
+            ...(terminalPrepared.finalAssistantMessageRawText === undefined
+              ? {}
+              : { finalAssistantMessageRawText: terminalPrepared.finalAssistantMessageRawText }),
+            ...(recovery.providerRefusalHandoff ? { providerRefusalHandoff: true as const } : {}),
+          },
         });
       }
     }

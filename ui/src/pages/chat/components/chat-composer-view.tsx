@@ -341,6 +341,15 @@ export function renderChatComposerView(
       }}
     </Show>
   );
+  const activityPills = (
+    <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
+      {(activities) => (
+        <ChatLazyBoundary>
+          <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />
+        </ChatLazyBoundary>
+      )}
+    </Show>
+  );
   const fallbackStatus = createMemo(() => renderFallbackIndicatorSolid(props.fallbackStatus));
   return (
     <div
@@ -356,6 +365,7 @@ export function renderChatComposerView(
     >
       {lifecycle}
       <div class="agent-chat__composer-float" ref={[elementRef(props.onComposerFloatRef)]}>
+        {props.mobileComposer ? null : activityPills}
         <div class="chat-footer__context" ref={(element) => (state.composerContext = element)}>
           {props.footerContent}
           <ComposerTaskSlot
@@ -462,13 +472,7 @@ export function renderChatComposerView(
             }}
           </Show>
         </div>
-        <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
-          {(activities) => (
-            <ChatLazyBoundary>
-              <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />
-            </ChatLazyBoundary>
-          )}
-        </Show>
+        {props.mobileComposer ? activityPills : null}
         {props.mobileApprovalContent}
       </div>
       <Show when={props.mobileComposer}>
