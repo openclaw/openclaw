@@ -249,7 +249,13 @@ it.each([
         code: "update-schema-bump-unfenced",
         updaterVersion,
         databases: [
-          { kind, path: target, foundVersion: supported - 1, supportedVersion: supported },
+          {
+            kind,
+            path: target,
+            foundVersion:
+              kind === "state" ? supported - 1 : AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+            supportedVersion: supported,
+          },
         ],
         commands: [
           "openclaw gateway stop",

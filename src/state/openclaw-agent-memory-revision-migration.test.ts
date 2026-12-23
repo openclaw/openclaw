@@ -3,6 +3,10 @@ import { expect, it } from "vitest";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { assertOpenClawMigrationWitnessPreserved as assertWitnessPreserved } from "./openclaw-migration-witness.js";
 import {
+  AGENT_CONTINUATION_BACKUP_TABLES,
+  declareAgentContinuationBackupTablesForTest,
+} from "./schema-migration-backup-tables.test-support.js";
+import {
   agentWitness as captureWitness,
   migrationFixture,
   row,
@@ -15,13 +19,13 @@ const predecessor = 30;
 // creates its table, so a migration from 30 reaches it too.
 const target = OPENCLAW_AGENT_SCHEMA_VERSION;
 const scope = [
+  ...AGENT_CONTINUATION_BACKUP_TABLES,
   "agent_tool_usage",
   "memory_index_chunks",
   "memory_index_sources",
   "schema_meta",
   "session_creation_operations",
   "session_members",
-  "session_nodes",
   "session_pending_inputs",
   "session_recipient_authority",
   "session_transcript_active_event_facts",
@@ -29,7 +33,7 @@ const scope = [
   "trajectory_archive_runs",
   "trajectory_archive_state",
   "transcript_events",
-];
+].toSorted();
 
 const withFixture = migrationFixture({ seed, predecessor, target, scope, admission: true });
 
@@ -101,6 +105,7 @@ it.each(["commit", "rollback"] as const)(
 );
 
 it("restores historical triggers while retaining later unrelated writes and statistics", async () => {
+  declareAgentContinuationBackupTablesForTest();
   await withFixture(
     "memory-revision-restore.sqlite",
     async ({ database, restore }) => {
