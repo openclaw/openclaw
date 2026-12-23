@@ -456,7 +456,16 @@ export async function runCliFallbackCandidate(
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
-            beforePrompt: scheduledNoticePrompt(params.runId),
+            beforePrompt:
+              scheduledNoticePrompt(params.runId) ??
+              (turn.followupRun.run.scheduledAutomation &&
+              params.cliExecutionProvider === "claude-cli"
+                ? async () => {
+                    params.runAbortSignal?.throwIfAborted();
+                    assertSettlementCurrent();
+                    turn.followupRun.run.internalEventExecution?.onStarted(params.runId);
+                  }
+                : undefined),
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:
