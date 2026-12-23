@@ -1,10 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.js";
 import {
   createUpdateRun,
@@ -13,6 +15,7 @@ import {
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import type { AgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
@@ -470,6 +473,8 @@ const {
   scheduleRestartSentinelWake,
   settleQueuedSessionDelivery,
 } = await import("./server-restart-sentinel.js");
+const { withAgentDatabasePreparationContext } =
+  await import("../state/agent-database-preparation-context.js");
 const { resetGatewayWorkAdmission } = await import("../process/gateway-work-admission.js");
 
 function deliverGeneratedMedia(overrides: Parameters<typeof createGeneratedMediaDeliveryEntry>[0]) {
@@ -658,6 +663,105 @@ describe("scheduleRestartSentinelWake", () => {
       expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
     },
   );
+
+  describe("while the session's agent database is still being prepared", () => {
+    function startPendingWake() {
+      const ready = createDeferred();
+      const waiting = createDeferred();
+      const waitingFor: string[] = [];
+      let prepared = false;
+      const stop = new AbortController();
+      mocks.deliveryContextFromSession.mockReturnValue({ channel: "webchat" });
+      mocks.loadSessionEntryAsync.mockImplementation(async (key) => {
+        if (!prepared) {
+          throw new Error("agent database has not completed startup inspection");
+        }
+        return sessionFixture(key, { sessionId: key, updatedAt: 0 });
+      });
+      const owner: AgentDatabasePreparation = {
+        hasPendingAgents: true,
+        registerInputRecovery: () => {},
+        isAgentInputRecoveryPending: () => false,
+        waitForAgentPreparation: (agentId, options) => {
+          waitingFor.push(agentId);
+          waiting.resolve();
+          return racePromiseWithAbortSignal(ready.promise, options?.signal);
+        },
+      };
+      const wake = withAgentDatabasePreparationContext(
+        () => owner,
+        () => scheduleRestartSentinelWake({ scheduler, signal: stop.signal, deps: {} }),
+      );
+      return {
+        wake,
+        waitingFor,
+        untilWaiting: () => Promise.race([waiting.promise, wake]),
+        stop,
+        finishPreparation: () => {
+          prepared = true;
+          ready.resolve();
+        },
+      };
+    }
+
+    it.each(["originating session", "system session", "acknowledged update"] as const)(
+      "delivers one confirmation once preparation finishes (%s)",
+      async (kind) => {
+        const sessionKey = kind === "system session" ? undefined : "agent:alpha:main";
+        const run =
+          kind === "acknowledged update"
+            ? createUpdateRun({ trigger: "chat", origin: { sessionKey } })
+            : undefined;
+        if (run) {
+          recordUpdateRunStep(run.runId, {
+            step: "notice:ack",
+            status: "completed",
+            endedAtMs: 1,
+          });
+        }
+        mocks.readRestartSentinel.mockResolvedValue(
+          sentinelFixture({
+            kind: run ? "update" : "restart",
+            status: "ok",
+            ts: 123,
+            ...(sessionKey ? { sessionKey } : {}),
+            ...(run ? { stats: { mode: "npm", runId: run.runId } } : {}),
+          }),
+        );
+        const pending = startPendingWake();
+        await pending.untilWaiting();
+        expect(pending.waitingFor).toHaveLength(1);
+        if (sessionKey) {
+          expect(pending.waitingFor).toEqual(["alpha"]);
+        }
+        expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+        expect(mocks.clearSentinel).not.toHaveBeenCalled();
+
+        pending.finishPreparation();
+        await pending.wake;
+
+        expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionKey: sessionKey ?? "agent:ops:main" }),
+        );
+        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+      },
+    );
+
+    it("keeps the confirmation when the Gateway stops first", async () => {
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({ kind: "restart", status: "ok", ts: 123, sessionKey: "agent:alpha:main" }),
+      );
+      const pending = startPendingWake();
+      await pending.untilWaiting();
+      expect(pending.waitingFor).toEqual(["alpha"]);
+
+      pending.stop.abort(new Error("Gateway stopped"));
+      await pending.wake;
+
+      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      expect(mocks.clearSentinel).not.toHaveBeenCalled();
+    });
+  });
 
   it("records a non-owner update without delivery or a diagnostic wake", async () => {
     const sessionKey = "agent:main:whatsapp:direct:+15550002";
