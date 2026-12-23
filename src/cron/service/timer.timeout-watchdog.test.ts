@@ -13,6 +13,7 @@ import {
 } from "../active-jobs.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronRecoveryFailureDetail } from "../isolated-agent/run-finalize.js";
+import { cronRunStorageStatus } from "../run-history-detail.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
@@ -747,6 +748,12 @@ it.each(["setup", "replacement"] as const)(
         expect(
           cronFailureDetailLines(undefined, (await run).failureNotificationDetail)[0],
         ).toContain("took too long");
+        expect(cronRunStorageStatus({ status: "error", error: (await run).error })).toBe(
+          "timed_out",
+        );
+        expect(
+          cronFailureDetailLines(undefined, (await run).failureNotificationDetail)[1],
+        ).toContain("automatic retry");
       }
       expect(prepare).toHaveBeenCalledOnce();
     } finally {

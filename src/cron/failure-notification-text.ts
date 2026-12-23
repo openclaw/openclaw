@@ -106,7 +106,7 @@ export function cronFailureDetailLines(
       failureNotificationDetail.timedOut
         ? "The agent could not start because the Gateway took too long to finish reloading."
         : "The agent could not start because the Gateway reload failed.",
-      "Check Automation history for a later successful run. Once the Gateway is ready, use Run now only if the work is still needed.",
+      "Check Automation history before using Run now. If an automatic retry is pending, wait for it. Running manually does not cancel the retry and can repeat the work.",
     ];
   }
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";

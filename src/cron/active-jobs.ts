@@ -6,6 +6,7 @@ import {
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import type { ReplyOperationObservation } from "../sessions/reply-operation-state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { CRON_REPLACEMENT_EDITED } from "./execution-error-constants.js";
 
 type CronActiveJobState = {
   activeJobs: Map<string, CronActiveJobMarker>;
@@ -383,10 +384,7 @@ export function parkedCronReceipts(storeKey: string): string[] {
 export function cancelEditedCronWait(jobId: string, storeKey: string) {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker?.storeKey === storeKey && marker.replacementWait) {
-    requestCronActiveJobMarkerCancellation(
-      marker,
-      "Cron job edited while waiting for Gateway reload.",
-    );
+    requestCronActiveJobMarkerCancellation(marker, CRON_REPLACEMENT_EDITED);
   }
 }
 

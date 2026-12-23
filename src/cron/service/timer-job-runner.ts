@@ -14,6 +14,7 @@ import {
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import { CRON_REPLACEMENT_TIMEOUT } from "../execution-error-constants.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
@@ -442,7 +443,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       if (!runAbortController.signal.aborted) {
         interrupted.resolve(timedOut ? "replacement-timeout" : "replacement-failed");
         runAbortController.abort(
-          new Error(`cron: Gateway runtime replacement ${timedOut ? "timed out" : "failed"}`),
+          new Error(
+            timedOut ? CRON_REPLACEMENT_TIMEOUT : "cron: Gateway runtime replacement failed",
+          ),
         );
       }
     });
@@ -463,11 +466,24 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
-      waitForReplacement: (pending) => {
-        const waiting = waitForReplacement(pending);
-        return opts?.withReleasedSlot
-          ? opts.withReleasedSlot(waiting, runAbortController.signal, watchdog?.noteReplacementWait)
-          : waiting;
+      waitForReplacement: async (pending, signal) => {
+        const onAbort = () => cancelRun(signal?.reason);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (signal?.aborted) {
+          onAbort();
+        }
+        try {
+          const waiting = waitForReplacement(pending);
+          await (opts?.withReleasedSlot
+            ? opts.withReleasedSlot(
+                waiting,
+                runAbortController.signal,
+                watchdog?.noteReplacementWait,
+              )
+            : waiting);
+        } finally {
+          signal?.removeEventListener("abort", onAbort);
+        }
       },
       onReplyCommitted:
         job.schedule.kind === "at" && job.payload.kind === "systemEvent"

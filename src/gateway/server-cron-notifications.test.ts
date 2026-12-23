@@ -224,6 +224,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       notice: false,
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    {
+      name: "reload failure",
+      status: "error",
+      failureNotificationDetail: { kind: "runtime-replacement", timedOut: false },
+      notice: true,
+    },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
@@ -256,7 +262,13 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
-            payloads: [{ text: expect.stringContaining("did not start") }],
+            payloads: [
+              {
+                text: expect.stringContaining(
+                  "failureNotificationDetail" in admission ? "automatic retry" : "did not start",
+                ),
+              },
+            ],
           }),
         );
       }

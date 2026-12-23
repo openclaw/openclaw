@@ -17,6 +17,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { cronFailureDetailLines } from "../cron/failure-notification-text.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -29,6 +30,7 @@ import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
+  CronFailureNotificationDetail,
   CronJob,
   CronWebhookDeliveryOutcome,
 } from "../cron/types.js";
@@ -661,6 +663,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
+  failureNotificationDetail?: CronFailureNotificationDetail;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -702,6 +705,10 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         throw new Error("Automation owner conversation is unavailable");
       }
       const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
+      const detail =
+        params.failureNotificationDetail?.kind === "runtime-replacement"
+          ? cronFailureDetailLines(undefined, params.failureNotificationDetail).join(" ")
+          : `${reason} Check automation history, resolve the cause, then run it again.`;
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
@@ -710,9 +717,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         conversation: { sessionKey },
         payloads: [
           {
-            text: redactSensitiveText(
-              `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
-            ),
+            text: redactSensitiveText(`Automation "${job.name}" did not start: ${detail}`),
           },
         ],
         deliveryAttemptFence: null,

@@ -1,5 +1,8 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import type { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -71,7 +74,7 @@ async function takeRunSlot(
     signal.aborted || (state.lifecycleGeneration !== pending.generation && !state.handedOver);
   let parkProvider = wait.parkProvider;
   const expectedRevision = wait.replacement ? resolveCronReplacementRevision(run.job) : undefined;
-  const settle = async (parkForReplacement = false) => {
+  const reconcile = async (parkForReplacement: boolean) => {
     const { job, runSlot, stale } = await runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({
         type: "cron.reconcileRunSlot",
@@ -94,6 +97,24 @@ async function takeRunSlot(
       void state.op.then(() => wakeCronRunQueues(state));
     }
     return stale ? "stale" : runSlot;
+  };
+  const settle = async (park = false) => {
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      try {
+        return await reconcile(park);
+      } catch (error) {
+        if (
+          !wait.replacement ||
+          attempt >= 2 ||
+          !isSqliteLockError(error) ||
+          hasSqliteWorkerOutcomeUnknown(error)
+        ) {
+          throw error;
+        }
+        await delay(50 * (attempt + 1), undefined, { signal });
+      }
+    }
   };
   if (wait.replacement) {
     const { pending: replacement } = wait.replacement;

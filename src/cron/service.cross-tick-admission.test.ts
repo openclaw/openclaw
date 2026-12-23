@@ -382,7 +382,9 @@ it.each([
   ["changed work", { payload: { kind: "agentTurn", message: "different" } }, 0],
   ["disabled", { enabled: false }, 0],
   ["removed", undefined, 0],
-] as const)("settles a parked one-shot once after a %s edit", async (_, patch, calls) => {
+  ["reset", undefined, 0],
+] as const)("settles a parked one-shot once after a %s edit", async (action, patch, calls) => {
+  const session = new AbortController();
   const nowMs = Date.now();
   const job = dueJob("once", nowMs);
   const store = await seedJobs([job]);
@@ -392,7 +394,7 @@ it.each([
     storePath: store.storePath,
     nowMs: () => nowMs,
     runIsolatedAgentJob: async ({ waitForReplacement }) => {
-      await waitForReplacement?.(replacement.promise);
+      await waitForReplacement?.(replacement.promise, session.signal);
       execute();
       return { status: "ok" };
     },
@@ -404,7 +406,9 @@ it.each([
         (await loadCronStore(store.storePath)).jobs[0]?.state.runSlotWaitReceiptId,
       ).toBeTruthy(),
     );
-    if (patch) {
+    if (action === "reset") {
+      session.abort(new Error("Session reset"));
+    } else if (patch) {
       await update(state, job.id, patch);
     } else {
       await remove(state, job.id);
@@ -415,6 +419,9 @@ it.each([
     stop(state);
   }
   expect(execute).toHaveBeenCalledTimes(calls);
+  if (action === "reset") {
+    expect((await loadCronStore(store.storePath)).jobs[0]?.enabled).toBe(false);
+  }
 });
 
 it("lends replacement slots to a command and re-admits fired jobs without repeating conditions", async () => {
