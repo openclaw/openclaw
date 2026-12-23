@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,6 +17,7 @@ import {
 import { readSessionMessagesAsync } from "../gateway/session-transcript-readers.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../gateway/session-utils-store-worker.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-vars.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 
 const enabled = isLiveTestEnabled() && process.env.OPENCLAW_LIVE_SESSION_EVENT_WAKE === "1";
 const describeLive = enabled ? describe : describe.skip;
@@ -40,7 +41,14 @@ async function readMessages(config: OpenClawConfig, sessionKey: string): Promise
 }
 
 function messagesWithRole(messages: unknown[], role: string): string {
-  return JSON.stringify(messages.filter((message) => asOptionalRecord(message)?.role === role));
+  return messages
+    .map(asOptionalRecord)
+    .filter((message) => message?.role === role)
+    .map(
+      (message) =>
+        extractTextFromChatContent(message?.content, { normalizeText: (text) => text }) ?? "",
+    )
+    .join("\n");
 }
 
 async function sendChatTurn(client: GatewayClient, sessionKey: string, message: string) {
@@ -113,7 +121,8 @@ describeLive("session event wake through a live Gateway", () => {
       const sessionKey = `agent:main:dashboard:${randomUUID()}`;
       const siblingSessionKey = `agent:main:dashboard:${randomUUID()}`;
       const mainSessionKey = "agent:main:main";
-      const nonce = randomBytes(8).toString("hex").toUpperCase();
+      // Short decimal groups are easier to copy verbatim than an unbroken hex string.
+      const nonce = `${randomInt(100, 1000)}-${randomInt(100, 1000)}`;
       const startedReply = `STARTED-${nonce}`;
       const completionReply = `${exitCode === 0 ? "COMPLETION" : "WATCHER-FAILED"}-${nonce}`;
       const followupReply = busySibling ? `${completionReply} | code ${exitCode}` : completionReply;
@@ -220,7 +229,9 @@ describeLive("session event wake through a live Gateway", () => {
           "started",
         );
         const foregroundMessages = await readMessages(config, sessionKey);
-        expect(messagesWithRole(foregroundMessages, "assistant")).toContain(startedReply);
+        const foregroundFinal = asOptionalRecord(foregroundMessages.at(-1));
+        expect(foregroundFinal?.role).toBe("assistant");
+        expect(extractTextFromChatContent(foregroundFinal?.content)).toBe(startedReply);
         expect(messagesWithRole(foregroundMessages, "assistant")).not.toContain(completionReply);
         await expect(fs.access(path.join(workspace, "completion-completed"))).rejects.toThrow();
 
