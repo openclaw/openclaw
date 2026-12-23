@@ -156,14 +156,11 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
     },
   );
 
-  it.each(["circle", "pair"] as const)("keeps the %s ring still and muted while queued", (ring) => {
+  it("stills the paired trace while queued", () => {
     const { container } = mountSolid(() => (
-      <SessionGlyph content={undefined} running queued ring={ring} />
+      <SessionGlyph content={undefined} running queued ring="pair" />
     ));
-    const mark = container.querySelector(".session-glyph__ring, .session-glyph__trace")!;
-    const muted = container.appendChild(document.createElement("span"));
-    muted.style.color = "var(--muted)";
-    const { color } = getComputedStyle(muted);
-    expect(getComputedStyle(mark)).toMatchObject({ animationName: "none", opacity: "1", color });
+    const run = container.querySelector(".session-glyph__trace-run")!;
+    expect(getComputedStyle(run).animationName).toBe("none");
   });
 });

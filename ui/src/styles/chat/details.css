@@ -409,6 +409,7 @@ openclaw-chat-details[hidden],
 }
 .chat-details__agent-avatar[data-status="running"]::after {
   background: var(--info);
+  animation: chat-details-pulse 1.6s ease-in-out infinite;
 }
 .chat-details__agent-avatar[data-status="waiting"]::after {
   background: var(--warn);
@@ -466,6 +467,7 @@ openclaw-chat-details[hidden],
   }
   &[data-state="running"] {
     background: var(--info);
+    animation: run-breathe 4.8s ease-in-out infinite;
   }
 }
 .chat-details__process,
@@ -499,6 +501,17 @@ button.chat-details__process:is(:hover, :focus-visible) {
 .chat-details .chat-details__more:is(:hover, :focus-visible) {
   background: none;
   color: var(--text);
+}
+@keyframes chat-details-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-details__agent-avatar[data-status="running"]::after,
+  .chat-details__tally-segment[data-state="running"] {
+    animation: none;
+  }
 }
 .chat-details .chat-prs {
   display: grid;

@@ -520,7 +520,8 @@
   height: 14px;
   margin-inline-end: 1px;
   background: var(--muted-strong);
-  mask: var(--ring-mask-small) center / 100% 100% no-repeat;
+  mask: var(--spinner-mask-small) center / 100% 100% no-repeat;
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .session-row__error {
@@ -892,6 +893,10 @@ a.worktree-row__owner:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .session-row__spinner {
+    animation: none;
+  }
+
   .session-skeleton {
     animation: none;
   }

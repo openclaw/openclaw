@@ -60,20 +60,26 @@ Opt-in decorative motion that should vanish entirely belongs inside `@media (pre
 
 ## Active Work
 
-Work can run for minutes, so its marks must cost almost nothing while nobody touches the page.
+Work can run for hours, so its marks must cost almost nothing. Rings breathe with `run-breathe`, and `.text-shimmer` shows a label in `--text`, without motion. `ui/src/lib/run-animation-sync.ts` moves every endless work animation on one shared 400ms beat, because a running CSS animation wakes the browser on every screen refresh, even while nothing changes. Add the keyframe name of a new one to its list, and make its duration and delays multiples of 400ms. Loading spinners (`btn-spinner-spin`) are for short waits only.
 
-- **Ring:** a full circle, or the outline around a shared session's avatars, that breathes with `run-breathe`. `components.css` owns the keyframe and the list of marks that use it. The fade moves in steps of 200ms and rests between them. All rings share one phase, so ten rings share the redraws of one. Do not set a duration per surface. A queued ring is still and `--muted`.
-- **Label:** `.text-shimmer` shows the text in `--text`, without motion. Apply it conditionally from the state that means work is active.
-- **Claw:** one snap every 2.4s, in three poses held for whole 200ms steps while the ring fades, so both share their redraws.
-- **Dots and activity pills:** animated in steps too. Dots start whole steps apart, so they change together.
-
-Write an endless animation with `steps()` for every part that moves, with steps of 200ms or longer that start on a multiple of 200ms. `ui/src/lib/run-animation-sync.ts` then moves it from one shared timer, only when its look changes. Left to CSS, even a stepped animation wakes the browser on every display refresh, 120 times a second on many laptops.
-
-Loading spinners (`btn-spinner-spin`) are for short waits only. Animate `opacity` or `transform`, never `background-position` or `stroke-dashoffset`: those restyle and repaint on every frame.
+---
 
 ## Shimmer
 
-`.skeleton`, for content that has not loaded, is the only shimmer. `base.css` owns its `shimmer` keyframe and tokens: `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50%. Surfaces may set `--skeleton-base` to fit their background. With `prefers-reduced-motion` or `forced-colors` it is a static block with the highlight parked offscreen.
+`base.css` owns the only shimmer. Do not add keyframes, gradients, or per-surface durations.
+
+| Family      | Use                                          | Keyframe  | Tokens                                                                                                                       |
+| ----------- | -------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Placeholder | `.skeleton`, for content that has not loaded | `shimmer` | `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50% |
+
+Surfaces may set `--skeleton-base` to fit their background. Everything else is shared.
+
+| Mode                     | `.skeleton`                              |
+| ------------------------ | ---------------------------------------- |
+| `prefers-reduced-motion` | Static block, highlight parked offscreen |
+| `forced-colors`          | Static block, highlight parked offscreen |
+
+It animates `transform` only. Apply `.text-shimmer` conditionally from the state that means work is active.
 
 ---
 
@@ -82,7 +88,7 @@ Loading spinners (`btn-spinner-spin`) are for short waits only. Animate `opacity
 | Name                   | File              | Duration                        | Purpose                                                                                          |
 | ---------------------- | ----------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `shimmer`              | `base.css`        | `--skeleton-duration`, infinite | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts` |
-| `run-breathe`          | `components.css`  | 4.8s, infinite                  | Active-work rings; stepped opacity, locked by `ui/src/styles/spinner-art.browser.test.ts`        |
+| `run-breathe`          | `components.css`  | 4.8s, infinite                  | Active-work rings; opacity, moved by `ui/src/lib/run-animation-sync.ts`                          |
 | Composer border/shadow | `chat/layout.css` | 100ms (`--duration-fast`)       | Focus ring on input area                                                                         |
 | Workboard card glass   | `workboard.css`   | —                               | Static (no animation)                                                                            |
 | Dreams diary reveal    | `dreams.css`      | 1.4s, cubic-bezier              | Entry reveal keyframe with blur-to-clear effect                                                  |

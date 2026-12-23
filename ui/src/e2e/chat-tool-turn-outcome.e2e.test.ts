@@ -458,7 +458,7 @@ suite.define(() => {
     await context.close();
   });
 
-  it("brightens a running purpose and headline only until each call settles", async () => {
+  it("shimmers a running purpose and headline only until each call settles", async () => {
     const { context, page, gateway } = await openChat([
       narration("Ready for the purpose wave proof.", Date.now()),
     ]);
@@ -496,32 +496,32 @@ suite.define(() => {
       });
       await emit(++seq, "item", item);
     };
-    const liveLabels = () =>
+    const shimmering = () =>
       page.evaluate(() =>
         [...document.querySelectorAll(".text-shimmer")].map((element) => element.textContent),
       );
 
     await progress("first", "Search sessions for release notes", "running");
-    await expect.poll(liveLabels).toEqual(["Search sessions for release notes"]);
+    await expect.poll(shimmering).toEqual(["Search sessions for release notes"]);
 
     await progress("first", "Search sessions for release notes", "completed");
-    await expect.poll(liveLabels).toEqual([]);
+    await expect.poll(shimmering).toEqual([]);
 
     await progress("second", "Read the matching notes", "running");
     await page.locator(".chat-activity-group__label--running").waitFor();
     await expect
       .poll(() => page.locator(".chat-activity-group__label--running").textContent())
       .toBe("Read the matching notes");
-    await expect.poll(liveLabels).toEqual(["Read the matching notes"]);
+    await expect.poll(shimmering).toEqual(["Read the matching notes"]);
     await page.locator(".chat-activity-group__summary").click();
-    await expect.poll(liveLabels).toEqual(["Read the matching notes"]);
+    await expect.poll(shimmering).toEqual(["Read the matching notes"]);
 
     await progress("second", "Read the matching notes", "completed");
-    await expect.poll(liveLabels).toEqual([]);
+    await expect.poll(shimmering).toEqual([]);
     await context.close();
   });
 
-  it("stops highlighting the active tool on failure and keeps diagnostics behind disclosure", async () => {
+  it("stops the active tool wave on failure and keeps diagnostics behind disclosure", async () => {
     const { context, page, gateway } = await openChat([
       narration("Ready for the running tool wave proof.", Date.now()),
     ]);
@@ -561,16 +561,13 @@ suite.define(() => {
     await page.locator('.chat-activity-group__summary[aria-expanded="false"]').click();
     const runningRow = page.locator(".chat-tool-row--running");
     await runningRow.waitFor();
-    const running = await runningRow.locator(".chat-tool-row__cmd").evaluate((node) => {
-      const probe = node.ownerDocument.createElement("span");
-      probe.style.color = "var(--text)";
-      node.ownerDocument.body.append(probe);
-      const text = getComputedStyle(probe).color;
-      probe.remove();
-      const style = getComputedStyle(node);
-      return { still: style.animationName, bright: style.webkitTextFillColor === text };
-    });
-    expect(running).toEqual({ still: "none", bright: true });
+    const bright = await runningRow
+      .locator(".chat-tool-row__cmd")
+      .evaluate(
+        (node) =>
+          getComputedStyle(node).webkitTextFillColor === getComputedStyle(document.body).color,
+      );
+    expect(bright).toBe(true);
     await captureToolActivityProof(page, "tool-row-running-text-wave");
 
     await emit(3, "tool", {

@@ -299,11 +299,10 @@
   --radius: 10px;
 
   --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
-  --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
-  --ring-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle/></svg>");
-  --ring-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle/></svg>");
-  --ring-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle/></svg>");
+  --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle/></svg>");
+  --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle/></svg>");
   --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
+  --spinner-trace-stroke: 1.75px;
 
   --scrollbar-size: 12px;
   --scrollbar-size-compact: 8px;
@@ -410,8 +409,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --spinner-mask: var(--ring-mask);
-    --spinner-mask-small: var(--ring-mask-small);
+    --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle/></svg>");
     --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle/></svg>");
   }
 }

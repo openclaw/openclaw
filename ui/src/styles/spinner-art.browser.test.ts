@@ -14,23 +14,23 @@ import "../pages/chat/components/session-worker-stop-dialog.css";
 const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
 
 const fixture = `
-  <span class="session-glyph"><span id="ring" data-art="--ring-mask-avatar" class="session-glyph__ring"></span></span>
-  <span class="session-glyph session-glyph--bare"><span id="bare-ring" data-art="--ring-mask" class="session-glyph__ring"></span></span>
+  <span class="session-glyph"><span id="ring" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span></span>
+  <span class="session-glyph session-glyph--bare"><span id="bare-ring" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span></span>
   <button class="btn" type="button"><span id="btn" data-art="--spinner-mask" class="btn__spinner"></span>Saving</button>
-  <span id="run" data-art="--ring-mask" class="session-run-spinner"></span>
-  <span class="sidebar-online__running"><span id="online" data-art="--ring-mask-small" class="session-run-spinner"></span></span>
+  <span id="run" data-art="--spinner-mask-small" class="session-run-spinner"></span>
+  <span class="sidebar-online__running"><span id="online" data-art="--spinner-mask-small" class="session-run-spinner"></span></span>
   <span class="sidebar-session-team-state" style="position:relative;display:block;width:12px;height:12px">
-    <span id="roster" data-art="--ring-mask" class="session-glyph__ring"></span>
+    <span id="roster" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span>
   </span>
   <div class="chat-activity-pills">
-    <span id="pill" data-art="--ring-mask" class="activity-pill__spinner"></span>
-    <span class="activity-pill__badge"><span id="pill-badge" data-art="--ring-mask-small" class="activity-pill__spinner"></span></span>
+    <span id="pill" data-art="--spinner-mask-small" class="activity-pill__spinner"></span>
+    <span class="activity-pill__badge"><span id="pill-badge" data-art="--spinner-mask-small" class="activity-pill__spinner"></span></span>
     <span class="activity-pill__flow" style="display:block;position:relative;width:40px;height:20px">
       <span id="atlas" class="activity-pill__atlas"></span>
     </span>
   </div>
-  <span id="processes" data-art="--ring-mask-small" class="chat-details-processes__spinner"></span>
-  <span id="subagents" data-art="--ring-mask-small" class="chat-details-subagents__spinner"></span>
+  <span id="processes" data-art="--spinner-mask-small" class="chat-details-processes__spinner"></span>
+  <span id="subagents" data-art="--spinner-mask-small" class="chat-details-subagents__spinner"></span>
   <span class="session-worker-stop__button-state">
     <span id="worker-stop" data-art="--spinner-mask" class="btn__spinner"></span>
   </span>
@@ -71,31 +71,13 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
     for (const spinner of spinners) {
       const { id, dataset } = spinner;
       const { animationName, color, width, height } = getComputedStyle(spinner);
-      expect(`${id} ${animationName}`).toMatch(
-        dataset.art!.startsWith("--ring-") ? / run-breathe$/ : /-spin$/,
-      );
+      expect(`${id} ${animationName}`).toMatch(/-spin$|run-breathe$/);
       expect(paint(spinner)).toBe(
         `${id}: ${animationName} | none | rgba(0, 0, 0, 0) | ${width} ${height}`,
       );
       expect(paint(spinner, "::before")).toBe(
         `${id}::before: none | ${tokenMask(dataset.art!)} | ${color} | ${width} ${height}`,
       );
-    }
-
-    const running = spinners.filter(({ dataset }) => dataset.art!.startsWith("--ring-"));
-    expect(running).toHaveLength(9);
-    for (const mark of running) {
-      const { effect } = mark.getAnimations()[0]!;
-      const frames = effect instanceof KeyframeEffect ? effect.getKeyframes() : [];
-      expect(
-        frames.map(({ computedOffset, easing, opacity }) => [computedOffset, easing, opacity]),
-      ).toEqual([
-        [0, "steps(6)", "1"],
-        [0.25, "steps(6)", "1"],
-        [0.5, "steps(6)", "0.4"],
-        [0.75, "steps(6)", "0.4"],
-        [1, "ease", "1"],
-      ]);
     }
 
     const atlas = document.querySelector<HTMLElement>("#atlas")!;

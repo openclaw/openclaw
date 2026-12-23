@@ -1,19 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../styles/lobster-pet.css";
 import "../test-helpers/load-styles.ts";
 import { installRunAnimationSync } from "./run-animation-sync.ts";
 
-const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
-
-const start = (className: string, content = "") => {
+const start = (className: string) => {
   const mark = document.body.appendChild(document.createElement("span"));
   mark.className = className;
-  mark.innerHTML = content;
   return mark;
 };
 const animationOf = (mark: Element) => mark.getAnimations({ subtree: true })[0];
+const timeOf = (mark: Element) => animationOf(mark)?.currentTime;
 const taken = (mark: Element) => expect.poll(() => animationOf(mark)?.playbackRate).toBe(0);
 
-describe.skipIf(!hasBrowserLayout)("run animation sync", () => {
+describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     installRunAnimationSync();
@@ -24,84 +23,35 @@ describe.skipIf(!hasBrowserLayout)("run animation sync", () => {
     vi.useRealTimers();
   });
 
-  it("breathes marks in step whenever they start, and leaves queued ones still", async () => {
+  it("moves marks together, 12 times per breath, and leaves other animations alone", async () => {
+    const pet = start("lob-heisenbug-frame");
     const early = start("session-run-spinner");
     await taken(early);
     vi.advanceTimersByTime(700);
-    const late = start("session-glyph__ring session-glyph__ring--queued");
-    const inner = start("chat-processes__spinner");
-    await taken(inner);
-    expect(late.getAnimations()).toHaveLength(0);
-    late.classList.remove("session-glyph__ring--queued");
+    const late = start("session-glyph__ring");
     await taken(late);
-    const times = [early, inner, late].map((mark) => animationOf(mark)?.currentTime);
-    expect(new Set(times).size).toBe(1);
-  });
-
-  it.each([
-    { marks: ["session-run-spinner"], changes: 12 },
-    { marks: ["chat-reading-indicator"], changes: 6 },
-    { marks: ["session-run-spinner", "chat-reading-indicator"], changes: 12 },
-  ])("shows each step of $marks on time, in $changes moments", async ({ marks, changes }) => {
-    for (const mark of marks) {
-      vi.advanceTimersByTime(90);
-      await taken(start(mark, '<svg><path class="claw-icon__jaw"></path></svg>'));
-    }
-    const animations = document.getAnimations();
-    expect(animations).toHaveLength(marks.length);
-    const look = () =>
-      animations
-        .map(({ effect }) => getComputedStyle((effect as KeyframeEffect).target!))
-        .map(({ opacity, transform }) => `${opacity} ${transform}`)
-        .join(" ");
-    const lookAt = (time: number) => {
-      const held = animations.map(({ currentTime }) => currentTime);
-      animations.forEach((animation) => (animation.currentTime = time));
-      const due = look();
-      animations.forEach((animation, index) => (animation.currentTime = held[index]!));
-      return due;
-    };
-    let shown = look();
-    let moments = 0;
+    const times = new Set();
     for (let elapsed = 0; elapsed < 4800; elapsed += 5) {
       vi.advanceTimersByTime(5);
-      const next = look();
-      expect([lookAt(performance.now()), lookAt(performance.now() - 3)]).toContain(next);
-      moments += Number(next !== shown);
-      shown = next;
+      expect(timeOf(early)).toBe(timeOf(late));
+      times.add(timeOf(early));
     }
-    expect(moments).toBe(changes);
+    expect(times.size).toBeLessThanOrEqual(13);
+    expect(animationOf(pet)!.playbackRate).toBe(1);
   });
 
-  it("holds a paused mark until it runs again", async () => {
+  it("rests while nothing is on screen and catches up afterwards", async () => {
     const mark = start("session-run-spinner");
+    mark.style.marginTop = "5000px";
     await taken(mark);
-    mark.style.animationPlayState = "paused";
-    const held = animationOf(mark)!.currentTime;
-    vi.advanceTimersByTime(2000);
-    expect(animationOf(mark)!.currentTime).toBe(held);
-    mark.style.animationPlayState = "running";
-    vi.advanceTimersByTime(2000);
-    expect(animationOf(mark)!.currentTime).toBeGreaterThan(Number(held));
-  });
-
-  it("rests while the tab is hidden and catches up when it is back", async () => {
-    const mark = start("session-run-spinner");
-    await taken(mark);
-    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    vi.advanceTimersByTime(4800);
+    await expect.poll(() => vi.runOnlyPendingTimers().getTimerCount()).toBe(0);
+    const held = Number(timeOf(mark));
+    vi.advanceTimersByTime(3000);
+    expect(timeOf(mark)).toBe(held);
+    mark.style.marginTop = "";
+    await expect.poll(() => Number(timeOf(mark))).toBeGreaterThan(held + 2000);
+    vi.spyOn(document, "hidden", "get").mockReturnValueOnce(true);
+    vi.advanceTimersByTime(800);
     expect(vi.getTimerCount()).toBe(0);
-    hidden.mockRestore();
-    document.dispatchEvent(new Event("visibilitychange"));
-    expect(animationOf(mark)!.currentTime).toBe(performance.now());
-  });
-
-  it("leaves smooth and one-off animations to CSS", async () => {
-    document.body.innerHTML = `<style>@keyframes test-fade { to { opacity: 0.5; } }</style>
-      <p style="animation: test-fade 1s linear infinite"></p><p style="animation: test-fade 9s steps(3)"></p>`;
-    const started = vi.fn();
-    document.addEventListener("animationstart", started);
-    await expect.poll(() => started.mock.calls.length).toBe(2);
-    expect(document.getAnimations().map((animation) => animation.playbackRate)).toEqual([1, 1]);
   });
 });

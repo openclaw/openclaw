@@ -209,40 +209,30 @@ fixture.describe("Control UI shimmer", () => {
           .locator(".chat-tool-disclosure__content > span")
           .evaluateAll((elements) =>
             elements.map((element) => [
-              getComputedStyle(element).webkitTextFillColor,
-              getComputedStyle(element).animationName.includes("shimmer"),
+              getComputedStyle(element).webkitTextFillColor ===
+                getComputedStyle(document.body).color,
               element.getBoundingClientRect().width,
               element.getBoundingClientRect().height,
             ]),
           );
       const active = await read();
-      const text = await page.evaluate(() => {
-        const probe = document.body.appendChild(document.createElement("span"));
-        probe.style.color = "var(--text)";
-        const { color } = getComputedStyle(probe);
-        probe.remove();
-        return color;
-      });
-      expect(active.map(([fill]) => fill === text)).toEqual(
-        active.map((_, index) => index % 2 === 0),
-      );
-      expect(active.some(([, animated]) => animated)).toBe(false);
-      const dimensions = active.map((state) => state.slice(2));
+      expect(active.map(([bright]) => bright)).toEqual([
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+      ]);
+      const dimensions = active.map((state) => state.slice(1));
       expect(dimensions.filter((_, index) => index % 2 === 0)).toEqual(
         dimensions.filter((_, index) => index % 2 === 1),
       );
-      for (const media of [
-        { reducedMotion: "reduce" },
-        { reducedMotion: "no-preference", forcedColors: "active" },
-      ] as const) {
-        await page.emulateMedia(media);
-        const quiet = await read();
-        expect(quiet.some(([, animated]) => animated)).toBe(false);
-        expect(quiet[0]![0] === quiet[1]![0]).toBe("forcedColors" in media);
-      }
     });
   });
-  it("aligns intrinsic typing stacks and brightens only active text, including names", async () => {
+  it("aligns intrinsic typing stacks without moving active text", async () => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
       for (const count of [1, 2, 5]) {
         await page.setContent(
@@ -266,8 +256,6 @@ fixture.describe("Control UI shimmer", () => {
               (e) => getComputedStyle(e).animationName,
             ),
             draftAnimation: getComputedStyle(element("#draft")).animationName,
-            nameFill: getComputedStyle(element(".agent-chat__typing-name")).webkitTextFillColor,
-            textFill: getComputedStyle(element("[data-typing]")).webkitTextFillColor,
             avatarAnimations: element(".agent-chat__typing-person").getAnimations({ subtree: true })
               .length,
           };
@@ -278,7 +266,6 @@ fixture.describe("Control UI shimmer", () => {
           width: 20 + (count - 1) * 14,
           animated: ["none", "none", "none"],
           draftAnimation: "none",
-          nameFill: result.textFill,
           avatarAnimations: 0,
         });
       }

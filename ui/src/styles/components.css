@@ -339,7 +339,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 }
 
 .session-glyph__ring {
-  --spinner-art: var(--ring-mask-avatar);
+  --spinner-art: var(--spinner-mask-avatar);
   position: absolute;
   inset: -2px;
   color: var(--accent);
@@ -348,7 +348,6 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 }
 
 .session-glyph--bare .session-glyph__ring {
-  --spinner-art: var(--ring-mask);
   inset: 4px;
 }
 
@@ -359,15 +358,23 @@ openclaw-session-owner-chip .viewer-avatar__initials {
   width: 32px;
   height: 22px;
   overflow: hidden;
-  color: var(--accent);
   transform: translateZ(0);
   pointer-events: none;
 }
 
 .session-glyph__trace path {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75px;
+  stroke-width: var(--spinner-trace-stroke);
+}
+
+.session-glyph__trace-track {
+  stroke: var(--accent);
+  opacity: 0.2;
+}
+
+.session-glyph__trace-run {
+  stroke: var(--accent);
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .session-glyph__badge {
@@ -3282,8 +3289,6 @@ openclaw-tooltip:last-child > .refresh-button,
 .activity-pill__spinner::before,
 .chat-details-processes__spinner::before,
 .chat-details-subagents__spinner::before,
-.chat-processes__spinner::before,
-.subagents-desktop__spinner::before,
 .approval-page__spinner::before,
 .custodian__history-spinner::before,
 .device-pair-setup__spinner::before,
@@ -3300,7 +3305,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .session-run-spinner {
-  --spinner-art: var(--ring-mask);
+  --spinner-art: var(--spinner-mask-small);
   display: inline-block;
   width: 12px;
   height: 12px;
@@ -3309,25 +3314,15 @@ openclaw-tooltip:last-child > .refresh-button,
   border-radius: var(--radius-full);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .session-run-spinner,
-  .session-glyph__ring,
-  .session-glyph__trace,
-  .session-row__spinner,
-  .activity-pill__spinner,
-  .chat-details__agent-avatar[data-status="running"]::after,
-  .chat-details__tally-segment[data-state="running"],
-  .chat-details-processes__spinner,
-  .chat-details-subagents__spinner,
-  .chat-processes__spinner::before,
-  .subagents-desktop__spinner::before {
-    animation: run-breathe 4.8s infinite;
-  }
+.session-run-spinner,
+.session-glyph__ring {
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .session-glyph__ring--queued,
-.session-glyph__trace--queued {
+.session-glyph__trace--queued .session-glyph__trace-run {
   color: var(--muted);
+  stroke: var(--muted);
   animation: none;
 }
 
@@ -3355,7 +3350,8 @@ openclaw-tooltip:last-child > .refresh-button,
     color: CanvasText !important;
   }
 
-  .session-glyph__trace path {
+  .session-glyph__trace-track,
+  .session-glyph__trace-run {
     forced-color-adjust: none;
     stroke: CanvasText;
   }
@@ -3368,19 +3364,22 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 @keyframes run-breathe {
-  0%,
-  25% {
-    opacity: 1;
-    animation-timing-function: steps(6, end);
-  }
-
-  50%,
-  75% {
+  50% {
     opacity: 0.4;
-    animation-timing-function: steps(6, end);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-run-spinner,
+  .session-glyph__ring {
+    animation: none;
   }
 
-  100% {
+  .session-glyph__trace-run {
+    display: none;
+  }
+
+  .session-glyph__trace-track {
     opacity: 1;
   }
 }
@@ -3594,16 +3593,17 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes chatWorkingClawSnip {
   0%,
-  91.6667%,
+  16.6667%,
+  66.6667%,
   100% {
     transform: rotate(-10deg);
   }
 
-  58.3333% {
+  33.3333% {
     transform: rotate(-26deg);
   }
 
-  75% {
+  50% {
     transform: rotate(4deg);
   }
 }

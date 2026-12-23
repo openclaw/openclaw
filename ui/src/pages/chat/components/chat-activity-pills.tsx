@@ -643,7 +643,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
                         "--subagent-avatar-hue": fnv1aUtf16(agent().key) % 360,
                         "--avatar-bg": avatarColors(agent().key)[0],
                         "--avatar-ink": avatarColors(agent().key)[1],
-                        "--wave-delay": `${index() * 200}ms`,
+                        "--wave-delay": `${index() * 400}ms`,
                       }}
                     >
                       <ActivityGlyph name="bot" />

@@ -670,7 +670,8 @@
 @media (prefers-reduced-motion: reduce) {
   .session-progress-card--composer,
   .session-progress-card__summary,
-  .session-progress-card__summary-chevron {
+  .session-progress-card__summary-chevron,
+  .session-progress-card__summary-indicator > .session-run-spinner {
     animation: none;
     transition: none;
   }

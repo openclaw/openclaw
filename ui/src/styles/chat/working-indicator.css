@@ -29,7 +29,7 @@
 }
 
 .chat-reading-indicator--brand {
-  animation: chatWorkingDotPulse 1.2s steps(3, end) infinite;
+  animation: chatWorkingDotPulse 1.2s ease-in-out infinite;
 
   & openclaw-theme-brand-icon {
     width: 18px;
@@ -45,15 +45,15 @@
     height: 4px;
     border-radius: 50%;
     background: var(--accent);
-    animation: chatWorkingDotPulse 1.2s steps(3, end) infinite;
+    animation: chatWorkingDotPulse 1.2s ease-in-out infinite;
   }
 
   & > span:nth-child(2) {
-    animation-delay: 200ms;
+    animation-delay: 400ms;
   }
 
   & > span:nth-child(3) {
-    animation-delay: 400ms;
+    animation-delay: 800ms;
   }
 }
 
@@ -128,6 +128,7 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator svg {
   width: 18px;
   height: 18px;
+  overflow: visible;
   fill: currentColor;
   stroke: none;
 
@@ -135,7 +136,7 @@ button.chat-working-indicator__subagents {
     transform-box: view-box;
     transform-origin: 8.6px 11px;
     transform: rotate(-10deg);
-    animation: chatWorkingClawSnip var(--claw-cycle) steps(1, end) infinite;
+    animation: chatWorkingClawSnip var(--claw-cycle) ease-out infinite;
     will-change: transform;
   }
 }
@@ -277,7 +278,7 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator--omnom svg .claw-icon__jaw,
 .chat-reading-indicator--fakeout svg .claw-icon__jaw {
   animation:
-    chatWorkingClawSnip var(--claw-cycle) steps(1, end) infinite,
+    chatWorkingClawSnip var(--claw-cycle) ease-out infinite,
     var(--claw-surprise-jaw) var(--claw-surprise-duration, 1.2s) ease-out var(--claw-surprise-delay)
       var(--claw-surprise-count, 1);
 }
