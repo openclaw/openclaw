@@ -8,12 +8,14 @@ import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
+import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
   registerProviderPlugins,
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
+import "./ai-transport-runtime-host.js";
 import { prepareEmbeddedThinking } from "./embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
@@ -202,6 +204,101 @@ it.each([
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
     expect(session.thinkingLevel).toBe(sessionLevel);
+  },
+);
+
+const lowOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low"] };
+const disabledDefault = { reasoningEffortMap: { xhigh: "none" } };
+const explicitThinking = { type: "enabled", clear_thinking: false };
+
+it.each([
+  [
+    "zai",
+    "glm-5.4",
+    "off",
+    {},
+    { thinking: explicitThinking },
+    { thinking: explicitThinking },
+    undefined,
+  ],
+  ["zai", "glm-5.2", "high", lowOnly, { reasoning_effort: "low" }, {}, "low"],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    lowOnly,
+    { reasoning_effort: "max" },
+    { thinking: { type: "enabled" } },
+    undefined,
+  ],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    { supportsReasoningEffort: false },
+    { reasoning_effort: "low" },
+    { thinking: { type: "enabled" } },
+    undefined,
+  ],
+  ["qwen", "qwen3.8-flash", "low", disabledDefault, {}, { enable_thinking: true }, "low"],
+  [
+    "qwen-token-plan",
+    "qwen3.8-max",
+    "medium",
+    disabledDefault,
+    {},
+    { enable_thinking: true },
+    "medium",
+  ],
+  ["qwen", "qwen3.8-flash", undefined, disabledDefault, {}, { enable_thinking: false }, undefined],
+] as const)(
+  "resolves direct completion overrides for %s/%s at %s with %j and %j",
+  async (providerId, id, reasoning, compat, extraBody, expected, effort) => {
+    const plugin = requireRegisteredProvider(providers, providerId);
+    const model = attachModelProviderRuntimePluginHandle(
+      makeProviderModelFixture<"openai-completions">({
+        id,
+        api: "openai-completions",
+        provider: providerId,
+        baseUrl: "https://example.invalid/v1",
+        reasoning: true,
+        compat,
+      }),
+      { provider: providerId, modelId: id, plugin },
+    );
+    const config = { agents: { entries: { worker: { params: { extraBody } } } } };
+    const requests: Request[] = [];
+    const host = captureHost(requests, id);
+    const send = host.plugin.wrapSimpleCompletionStream({
+      provider: providerId,
+      config,
+      context: {
+        config,
+        agentId: "worker",
+        provider: providerId,
+        modelId: id,
+        model,
+        streamFn: (_model, context, options) =>
+          streamSimpleOpenAICompletions(model, context, options),
+      },
+    });
+    assert(send);
+    const response = await runWithAiTransportHost(host, () =>
+      send(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning },
+      ),
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const body: unknown = await requests[0]!.json();
+    expect(body).toMatchObject(expected);
+    if (effort === undefined) {
+      expect(body).not.toHaveProperty("reasoning_effort");
+    } else {
+      expect(body).toHaveProperty("reasoning_effort", effort);
+    }
   },
 );
 

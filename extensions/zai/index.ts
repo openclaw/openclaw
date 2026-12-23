@@ -1,5 +1,8 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
+import {
+  resolveOpenAIModelReasoningEfforts,
+  resolveOpenAIRequestReasoning,
+} from "openclaw/plugin-sdk/llm";
 import type {
   ProviderAuthContext,
   ProviderAuthResult,
@@ -60,6 +63,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
   const disableThinking = ctx.thinkingLevel === "off" && !reasoningEffort;
   const extraBody = ctx.extraParams?.extra_body ?? ctx.extraParams?.extraBody;
   const configuredThinking = isRecord(extraBody) ? extraBody.thinking : undefined;
+  const configuredEffort = isRecord(extraBody) ? extraBody.reasoning_effort : undefined;
 
   if (!disableThinking && !preserveThinking && !reasoningEffort) {
     return streamFn;
@@ -86,6 +90,15 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
     const effort =
       target &&
       (allowed.findLast((tier) => tiers.indexOf(tier) <= tiers.indexOf(target)) ?? allowed[0]);
+    // A proxy can explicitly accept a wire value outside the native ladder.
+    // Only honor it when both the account and the operator opted in.
+    const override =
+      typeof configuredEffort === "string" &&
+      configuredEffort !== "none" &&
+      configuredEffort !== "off" &&
+      resolveOpenAIModelReasoningEfforts({ compat: model.compat })?.includes(configuredEffort)
+        ? configuredEffort
+        : undefined;
     return streamWithPayloadPatch(
       streamFn,
       model,
@@ -128,8 +141,9 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         }
         if (reasoningEffort) {
           delete payload.enable_thinking;
-          if (effort) {
-            payload.reasoning_effort = effort;
+          const selected = override && payload.reasoning_effort === override ? override : effort;
+          if (selected) {
+            payload.reasoning_effort = selected;
             if (!keepThinking) {
               delete payload.thinking;
             }

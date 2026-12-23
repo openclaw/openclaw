@@ -60,11 +60,18 @@ function resolveQwenThinking(
   forceThinking: boolean,
   contract: QwenThinkingContract | undefined,
   format: QwenThinkingFormat,
+  defaultLevel?: QwenThinkingLevel,
 ) {
   const runtimeOptions = (options ?? {}) as { reasoningEffort?: unknown; reasoning?: unknown };
-  const raw = runtimeOptions.reasoningEffort ?? runtimeOptions.reasoning ?? thinkingLevel;
-  const level = normalizeQwenThinkingLevel(raw, thinkingLevel);
-  const enabled = forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+  // Keep a generated default out of the selected-level alias lookup when
+  // a direct completion explicitly requests a different effort.
+  const fallback = thinkingLevel ?? defaultLevel;
+  const level = normalizeQwenThinkingLevel(
+    runtimeOptions.reasoningEffort ?? runtimeOptions.reasoning,
+    fallback,
+  );
+  const enabled =
+    forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel: fallback, options });
   if (
     contract?.family === "qwen" &&
     (!format || format === "qwen" || format === "qwen-chat-template")
@@ -423,9 +430,10 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
   const forceThinking = useWireConstraints && isQwenTokenPlanThinkingOnlyModelId(ctx.modelId);
   if (useWireConstraints || isTokenPlanEffortContract(tokenPlanContract)) {
     const underlying = ctx.streamFn ?? streamSimple;
-    const thinkingLevel =
-      ctx.thinkingLevel ??
-      (useWireConstraints ? resolveQwenDefault(ctx.provider, ctx.modelId) : undefined);
+    const defaultLevel =
+      useWireConstraints && ctx.thinkingLevel === undefined
+        ? resolveQwenDefault(ctx.provider, ctx.modelId)
+        : undefined;
     const wireSourceApi = ctx.sourceApi;
     return (model, context, options) => {
       if (
@@ -436,11 +444,12 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
       }
       const selection = resolveQwenThinking(
         model,
-        thinkingLevel,
+        ctx.thinkingLevel,
         options,
         forceThinking,
         tokenPlanContract,
         thinkingFormat ?? readQwenThinkingFormatFromModel(model, wireSourceApi),
+        defaultLevel,
       );
       return underlying(model, context, {
         ...options,
