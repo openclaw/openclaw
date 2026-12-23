@@ -10,6 +10,7 @@ export function preparePluginThreadConfigForTest(
   scheduledRuntimeAuthority?: Parameters<
     typeof resolveCodexPluginThreadConfigStartupPolicy
   >[0]["scheduledRuntimeAuthority"],
+  hostedAppsEnabled?: boolean,
 ) {
   const prepare = prepareCodexPluginThreadConfigStartupProvider({
     startupPolicy: resolveCodexPluginThreadConfigStartupPolicy({
@@ -19,6 +20,7 @@ export function preparePluginThreadConfigForTest(
     }),
     appCacheKey,
     scheduledRuntimeAuthority,
+    hostedAppsEnabled,
   });
   if (!prepare) {
     throw new Error("Plugin configuration fixture must require a startup provider");

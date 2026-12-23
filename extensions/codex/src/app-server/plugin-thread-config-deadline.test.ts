@@ -17,6 +17,60 @@ import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-he
 import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 
 describe("Codex plugin thread config deadline", () => {
+  it("keeps grantless native plugin policy stable when hosted tools are absent", async () => {
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "plugin/installed") {
+        return pluginInstalled([pluginSummary("calendar", { installed: true, enabled: true })]);
+      }
+      if (method === "plugin/read") {
+        return pluginDetail("calendar", [appSummary("calendar-app")], {
+          mcpServers: ["calendar-mcp"],
+        });
+      }
+      if (method === "app/installed" || method === "app/read") {
+        expect(params).not.toHaveProperty("threadId");
+        return codexAppInventoryResponse(method, [appInfo("calendar-app", true)]);
+      }
+      if (method === "config/read") {
+        return { config: {}, layers: [] };
+      }
+      throw new Error(`unexpected request ${method}`);
+    });
+    const provider = preparePluginThreadConfigForTest(
+      codexPluginConfig({
+        plugins: {
+          calendar: curatedPlugin("calendar", {
+            read_only: true,
+            allow_destructive_actions: false,
+          }),
+        },
+      }),
+      "grantless-native-policy",
+      undefined,
+      false,
+    )({
+      requestTimeoutMs: 4_000,
+      signal: new AbortController().signal,
+      appCache: new CodexAppInventoryCache(),
+      metadataCache: new CodexPluginMetadataCache(),
+      client: { request },
+    });
+    const initial = await provider.build();
+    const resumed = await provider.build({ threadId: "apps-disabled-thread" });
+    expect(resumed.fingerprint).toBe(initial.fingerprint);
+    expect(initial.configPatch).toMatchObject({ "features.apps": false });
+    expect(initial.policyContext.apps["calendar-app"]).toEqual({
+      configKey: "calendar",
+      marketplaceName: "openai-curated",
+      pluginName: "calendar",
+      allowDestructiveActions: false,
+      allowOpenWorld: true,
+      destructiveApprovalMode: "deny",
+      mcpServerNames: ["calendar-mcp"],
+    });
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("mcpServerStatus/list");
+  });
+
   it("leaves time to admit installed plugins after a later search page times out", async () => {
     using now = vi.spyOn(performance, "now").mockReturnValue(0);
     const timeouts: number[] = [];

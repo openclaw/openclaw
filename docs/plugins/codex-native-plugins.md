@@ -153,6 +153,10 @@ broader limits.
   from a new authenticated turn in the intended account or recreates the automation.
 - **Jobs without recorded app access:** they run without Codex apps. Recreate or
   reauthorize the job from a new authenticated owner turn.
+- **Managed settings:** if Codex requirements, a managed file, or MDM requires
+  apps to stay enabled, a job without recorded app access stops before its turn
+  starts. Reauthorize the automation from a new authenticated owner turn, or ask
+  your administrator to allow apps to be disabled for that run.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 

@@ -345,6 +345,9 @@ export async function startCodexAttemptThread(params: {
               startupPolicy: pluginStartupPolicy,
               appCacheKey: pluginAppCacheKey,
               scheduledRuntimeAuthority: attemptParams.scheduledRuntimeAuthority,
+              hostedAppsEnabled:
+                attemptParams.trigger !== "cron" ||
+                Boolean(attemptParams.scheduledRuntimeAuthority),
             });
             let startupSandboxEnvironment: CodexSandboxExecEnvironment | undefined;
             let startupSandboxEnvironmentAcquired = false;

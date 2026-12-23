@@ -74,6 +74,7 @@ export type CodexPluginThreadConfig = {
 type BuildCodexPluginThreadConfigParams = {
   pluginConfig?: unknown;
   policy?: ResolvedCodexPluginsPolicy;
+  hostedAppsEnabled?: boolean;
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
   threadId?: string;
@@ -94,10 +95,12 @@ export function shouldBuildCodexPluginThreadConfig(pluginConfig?: unknown): bool
 export function buildCodexPluginThreadConfigInputFingerprint(params: {
   policy: ResolvedCodexPluginsPolicy;
   appCacheKey?: string;
+  hostedAppsEnabled?: boolean;
 }): string {
   const { policy } = params;
   return fingerprintCodexPolicy({
     version: CODEX_PLUGIN_THREAD_CONFIG_INPUT_FINGERPRINT_VERSION,
+    ...(params.hostedAppsEnabled === false ? { hostedAppsEnabled: false } : {}),
     ...(policy.enabled && policy.pluginPolicies.some((plugin) => plugin.enabled && plugin.readOnly)
       ? { readOnlyToolIdentity: "mcp-resource" }
       : {}),
@@ -115,6 +118,7 @@ export function buildCodexPluginThreadConfigInputFingerprint(params: {
 export function buildCodexPluginThreadConfigTimeoutFallback(params: {
   policy: ResolvedCodexPluginsPolicy;
   appCacheKey: string;
+  hostedAppsEnabled?: boolean;
   message: string;
 }): CodexPluginThreadConfig {
   const inputFingerprint = buildCodexPluginThreadConfigInputFingerprint(params);
@@ -136,6 +140,7 @@ export async function buildCodexPluginThreadConfig(
   const inputFingerprint = buildCodexPluginThreadConfigInputFingerprint({
     policy,
     appCacheKey: params.appCacheKey,
+    hostedAppsEnabled: params.hostedAppsEnabled,
   });
   if (!policy.enabled) {
     return finishPluginThreadConfig({
@@ -231,7 +236,7 @@ export async function buildCodexPluginThreadConfig(
   }
 
   const accountAppsResult: Awaited<ReturnType<typeof readCodexThreadAdmissibleAccountApps>> =
-    policy.allowAllPlugins
+    policy.allowAllPlugins && params.hostedAppsEnabled !== false
       ? await readCodexThreadAdmissibleAccountApps(params, appCache)
       : { apps: [] };
   let appAdmissionConfig: Promise<CodexPluginThreadAppAdmissionConfig> | undefined;
@@ -321,7 +326,8 @@ export async function buildCodexPluginThreadConfig(
       }
       provisionalAppIds.add(app.id);
       const readOnlyPolicy =
-        record.policy.readOnly || policyApps[app.id]?.readOnlyTools !== undefined
+        params.hostedAppsEnabled !== false &&
+        (record.policy.readOnly || policyApps[app.id]?.readOnlyTools !== undefined)
           ? {
               readOnlyTools: buildCodexAppReadOnlyTools(
                 admissionConfig.config,
@@ -375,6 +381,30 @@ export async function buildCodexPluginThreadConfig(
     };
   }
 
+  if (params.hostedAppsEnabled === false) {
+    const nativePluginApps = Object.fromEntries(
+      Object.entries(policyApps).filter(
+        ([, app]) => app.source !== "account" && app.mcpServerNames.length > 0,
+      ),
+    );
+    return finishPluginThreadConfig({
+      enabled: true,
+      inputFingerprint,
+      configPatch: buildDisabledAppsConfigPatch(),
+      policyContext: buildPluginAppPolicyContext(
+        nativePluginApps,
+        Object.fromEntries(
+          Object.entries(pluginAppIds)
+            .map(
+              ([key, ids]) =>
+                [key, ids.filter((id) => Object.hasOwn(nativePluginApps, id))] as const,
+            )
+            .filter(([, ids]) => ids.length > 0),
+        ),
+      ),
+      diagnostics,
+    });
+  }
   const configPatch =
     Object.keys(policyApps).length === 0
       ? buildDisabledAppsConfigPatch()

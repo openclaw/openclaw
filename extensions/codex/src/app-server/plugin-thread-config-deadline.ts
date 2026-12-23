@@ -157,6 +157,7 @@ async function buildCodexPluginThreadConfigWithinDeadline(
     return buildCodexPluginThreadConfigTimeoutFallback({
       policy: buildParams.policy,
       appCacheKey: buildParams.appCacheKey,
+      hostedAppsEnabled: buildParams.hostedAppsEnabled,
       message: `Codex plugin discovery exceeded its ${timeoutMs} ms startup budget; plugin apps were disabled for this turn.`,
     });
   }
@@ -166,6 +167,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
   startupPolicy: ReturnType<typeof resolveCodexPluginThreadConfigStartupPolicy>;
   appCacheKey: string;
   scheduledRuntimeAuthority?: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"];
+  hostedAppsEnabled?: boolean;
 }) {
   const { startupPolicy, appCacheKey } = prepared;
   const policy = startupPolicy.resolvedPluginPolicy;
@@ -174,7 +176,11 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
   }
   const { pluginThreadConfigPluginConfig: pluginConfig, enabledPluginConfigKeys } = startupPolicy;
   const inputFingerprint = buildScheduledCodexAppAuthorityInputFingerprint(
-    buildCodexPluginThreadConfigInputFingerprint({ policy, appCacheKey }),
+    buildCodexPluginThreadConfigInputFingerprint({
+      policy,
+      appCacheKey,
+      hostedAppsEnabled: prepared.hostedAppsEnabled,
+    }),
     prepared.scheduledRuntimeAuthority,
   );
   return (params: {
@@ -193,7 +199,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
       requiresCurrentPolicyCheck: Boolean(policy.enabled || params.scheduledRuntimeAuthority),
       inputFingerprint,
       enabledPluginConfigKeys,
-      accountAppRecoveryEnabled: policy.allowAllPlugins,
+      accountAppRecoveryEnabled: prepared.hostedAppsEnabled !== false && policy.allowAllPlugins,
       recoverablePluginConfigKeys: resolveRecoverableCodexPluginConfigKeys({
         policy,
         metadataCache,
@@ -206,7 +212,8 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
           pluginConfig,
           policy,
           appCacheKey,
-          threadId: buildOptions?.threadId,
+          hostedAppsEnabled: prepared.hostedAppsEnabled,
+          threadId: prepared.hostedAppsEnabled === false ? undefined : buildOptions?.threadId,
           appCache: appCache ?? defaultCodexAppInventoryCache,
           metadataCache,
           failClosedOnTimeout: Boolean(params.scheduledRuntimeAuthority),
