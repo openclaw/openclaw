@@ -26,6 +26,8 @@ export type MemoryArtifactProvenance = {
 
 export type MemoryArtifactQuarantineScope = "hash" | "path";
 export type MemoryArtifactProvenanceObservation = MemoryArtifactProvenance & {
+  historyPath?: string;
+  historyCreatedAt?: number;
   quarantineMatchScope?: MemoryArtifactQuarantineScope;
   observationSequence?: number;
 };
@@ -65,6 +67,7 @@ type StoredMemoryArtifactResourceIdentity = {
   version: 1;
   id: string;
   hostRoot?: string | null;
+  previousHostRoots?: string[];
 };
 
 function openMemoryArtifactResourceIdentities() {
@@ -119,10 +122,16 @@ export async function retainMemoryArtifactResourceIdentity(
     if (stored && hostRoot !== undefined) {
       await preserveMemoryArtifactResourceMappingQuarantine(resourceId, stored.hostRoot);
     }
+    const previousHostRoots = new Set(stored?.previousHostRoots ?? []);
+    if (stored?.hostRoot) {
+      previousHostRoots.add(stored.hostRoot);
+    }
     const result = await store.compareAndApply(key, observation.comparison, {
       operation: "update",
       action: "set",
-      value,
+      value: previousHostRoots.size
+        ? { ...value, previousHostRoots: [...previousHostRoots] }
+        : value,
     });
     if (result.status !== "conflict") {
       return;
@@ -137,6 +146,30 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
 ) {
   const store = openMemoryArtifactProvenanceStore(resourceId);
   const workspaceKey = resourceWorkspaceKey("", resourceId);
+  // Imported aliases have no physical path of their own. Pin their original projection
+  // before the identity CAS; retries must not move an already pinned alias.
+  if (previousHostRoot) {
+    const markers = openResourceInitializationMarkers();
+    for (const entry of await markers.entriesInKeyRange({
+      keyStartInclusive: `${workspaceKey}:`,
+      keyEndExclusive: `${workspaceKey};`,
+      limit: Number.MAX_SAFE_INTEGER,
+      order: "asc",
+    })) {
+      let marker = await markers.observe(entry.key);
+      while (marker.value?.version === 1 && !marker.value.historyHostRoot) {
+        const result = await markers.compareAndApply(entry.key, marker.comparison, {
+          operation: "update",
+          action: "set",
+          value: { ...marker.value, historyHostRoot: previousHostRoot },
+        });
+        if (result.status !== "conflict") {
+          break;
+        }
+        marker = result.current;
+      }
+    }
+  }
   for (const entry of await store.entries()) {
     let observation = await store.observe(entry.key);
     for (;;) {
@@ -153,12 +186,19 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
           )
         : -1;
       const observationSequence = await allocateMemoryArtifactObservationSequence();
+      // The V1 protection follows the resource; the historical write does not.
+      const pinned = (record: MemoryArtifactProvenanceObservation) => ({
+        ...(previousHostRoot && !record.historyPath
+          ? { historyPath: path.join(previousHostRoot, current.relativePath) }
+          : {}),
+        observationSequence,
+      });
       const ownCurrent =
         !current.ownProvenanceAbsent &&
         isMemoryArtifactObservationCurrent(current, recoverySequence);
       const inheritedQuarantines = current.inheritedQuarantines
         ?.filter((record) => isMemoryArtifactObservationCurrent(record, recoverySequence))
-        .map((record) => Object.assign({}, record, { observationSequence }));
+        .map((record) => Object.assign({}, record, pinned(record)));
       const previous = current.pendingWrite?.previous;
       const {
         ownProvenanceAbsent: _absent,
@@ -168,7 +208,8 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
       } = current;
       const value: StoredMemoryArtifactProvenance = {
         ...base,
-        observationSequence,
+        ...pinned(base),
+        historyCreatedAt: base.historyCreatedAt ?? entry.createdAt,
         ...(!ownCurrent ? { ownProvenanceAbsent: true } : {}),
         ...(inheritedQuarantines?.length ? { inheritedQuarantines } : {}),
         ...(current.pendingWrite
@@ -176,7 +217,7 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
               pendingWrite: {
                 beforeHash: current.pendingWrite.beforeHash,
                 ...(previous && isMemoryArtifactObservationCurrent(previous, recoverySequence)
-                  ? { previous: { ...previous, observationSequence } }
+                  ? { previous: { ...previous, ...pinned(previous) } }
                   : {}),
               },
             }
@@ -419,7 +460,7 @@ export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
 }
 
 function openResourceInitializationMarkers() {
-  return createCorePluginStateKeyedStore<{ version: 1 }>({
+  return createCorePluginStateKeyedStore<{ version: 1; historyHostRoot?: string }>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
     namespace: "workspace-resources",
     maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
@@ -776,6 +817,7 @@ export function toMemoryArtifactProvenanceObservation(
 ): MemoryArtifactProvenanceObservation {
   return {
     ...toPublicProvenance(stored),
+    ...(stored.historyPath ? { historyPath: stored.historyPath } : {}),
     ...(stored.quarantineMatchScope ? { quarantineMatchScope: stored.quarantineMatchScope } : {}),
     ...(stored.observationSequence !== undefined
       ? { observationSequence: stored.observationSequence }

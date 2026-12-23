@@ -110,6 +110,14 @@ function bindWorkspace(access: Partial<AgentWorkspaceAccess> = {}) {
 }
 
 describe("host-owned workspace access", () => {
+  it("starts a declared node read immediately without V1 admission", async () => {
+    const host = provider({ memoryResource: { version: 1, id: randomUUID() } });
+    bindWorkspace(host);
+    const pending = workspace().bridge.readFile({ filePath: "AGENTS.md" });
+    expect(host.bridge.readFile).toHaveBeenCalledOnce();
+    await expect(pending).resolves.toEqual(Buffer.from("remote"));
+  });
+
   it.each(["before", "after"])("preserves publication when revoked %s commit", async (when) => {
     const unexpected = async () => {
       throw new Error("Unexpected Memory operation");

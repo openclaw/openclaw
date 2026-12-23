@@ -567,6 +567,22 @@ it.each(["replace", "retire"] as const)(
         id,
         hostRoot: oldRoot,
       });
+      await admitAgentWorkspaceMemoryResource(id);
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual(
+        history,
+      );
+      if (mode === "replace") {
+        await store(`workspace-resource-${resourceKey}`).register(
+          key(resourceKey, "memory/new.md"),
+          row(resourceKey, "memory/new.md", "after-remap"),
+        );
+        expect(
+          await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }),
+        ).toEqual([
+          ...history,
+          { relativePath: "memory/new.md", provenance: observation("after-remap") },
+        ]);
+      }
     }),
 );
 
