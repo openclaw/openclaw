@@ -699,7 +699,6 @@ it("does not report a spawn-interrupted delegate whose notice was already delive
 });
 
 it("C13_item6_part5_adoptedWithoutReceipt_routes_through_canonical_claim_owner_and_blocks_before_ack", async () => {
-  const { vi } = await import("vitest");
   const { openOpenClawAgentDatabase } = await import("../../state/openclaw-agent-db.js");
   const { runWithContinuationTurnContext } =
     await import("../../state/continuation-turn-context-store.js");

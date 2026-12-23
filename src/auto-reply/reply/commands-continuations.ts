@@ -102,7 +102,6 @@ async function listLiveElections(
       (record) => record.failureReason === "spawn-interrupted" && !record.terminalNoticePending,
     )
   ) {
-    const { captureContinuationQueueContext } = await import("../continuation/queue-context.js");
     const { runOpenClawStateWorkerOperation } =
       await import("../../state/openclaw-state-worker-store.js");
     const held = await runOpenClawStateWorkerOperation(captureContinuationQueueContext(), (scope) =>

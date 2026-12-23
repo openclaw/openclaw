@@ -33,7 +33,7 @@ the blocked wake; only then can it address the proven successor head.
 
 **Interrupted notices after an upgrade.** A new interruption notice follows its verified recipient through ordinary same-owner compaction. There is **no parity claimed for pre-upgrade unbound notices**. They remain open with their payload and source session intact, including after receipt maintenance and restart. A held notice does not count as a drained queue.
 
-An interrupted notice with the retired `expectedRequesterOccurrence` field is also held, even if it matches the current session. New interruption notices do not write this field.
+An interrupted notice that names only a requester occurrence (`expectedRequesterOccurrence`) is also held, even if it matches the current session. The one exception is a requester that was proven to have no owner: its notice carries that occurrence with `ownerAbsent`, and is delivered while the same session still has no owner. If the session changed or gained an owner, the notice is held.
 
 **Moving the agent database.** If a state-directory move or store override changes the agent database's canonical absolute path, pending interruption notices bound to the old path stay held. Copying the database does not authorize delivery at the new path, even for the same owner. Drain them before moving, or use the administrator commands below to release or drop them explicitly. A hostname change alone is not a change of database path.
 
