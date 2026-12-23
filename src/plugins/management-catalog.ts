@@ -14,6 +14,7 @@ import { isExactRegistryVersion, parseRegistryNpmSpec } from "../infra/npm-regis
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import {
   isInstalledClawHubBundle,
+  matchesInstalledClawHubRelease,
   readInstalledClawHubPresentation,
 } from "./clawhub-release-presentation.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
@@ -583,19 +584,17 @@ function resolveLegacyInstalledClawHubRelease(params: {
   manifest?: PluginManifestRecord;
   installRecord?: PluginInstallRecord;
 }) {
-  const { record, manifest, installRecord } = params;
+  const { installRecord } = params;
   const version = installRecord?.version;
   const packageName = installRecord?.clawhubPackage;
   if (
-    !isInstalledClawHubBundle(params) ||
+    !matchesInstalledClawHubRelease(params) ||
     installRecord?.clawhubReleasePresentation ||
     installRecord?.clawhubFamily === "code-plugin" ||
     !installRecord?.clawhubUrl ||
     !packageName ||
     !version ||
-    !isExactRegistryVersion(version) ||
-    (manifest?.version && manifest.version !== version) ||
-    (record.packageVersion && record.packageVersion !== version)
+    !isExactRegistryVersion(version)
   ) {
     return undefined;
   }

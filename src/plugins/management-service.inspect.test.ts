@@ -235,10 +235,10 @@ describe("managed plugin inspection", () => {
         clawhubPackage: id,
         version,
         installPath: "/tmp/maps",
+        clawhubBundleManifestVersion: manifestVersion,
         clawhubReleasePresentation: {
           packageName: id,
           version,
-          manifestVersion,
           displayName: "Published Maps",
         },
       },

@@ -265,6 +265,38 @@ it("binds a release to the registry version even when its bundle declares an old
   });
 });
 
+it.each(["missing", "offline"])(
+  "keeps a published override current when presentation is %s",
+  async (scenario) => {
+    await withPluginState("clawhub-override-no-display", async (state) => {
+      const { config } = await prepareBundle(state);
+      const version = "1.2.5";
+      await mockRelease(bundleEntries("1.2.3"), version, { officialBundle: true });
+      if (scenario === "offline") {
+        vi.mocked(packages.fetchClawHubPackageVersion).mockRejectedValue(new Error("offline"));
+      }
+      const updated = await updateNpmInstalledPlugins({
+        config,
+        onCapabilityConsent: acceptCapabilities,
+      });
+      const installs = parsePluginInstallRecordMap(
+        JSON.parse(serializePluginInstallRecordMap(updated.config.plugins?.installs ?? {})),
+      );
+      expect(installs?.demo?.version).toBe(version);
+      expect(installs?.demo?.clawhubReleasePresentation).toBeUndefined();
+      for (let i = 0; i < 2; i++) {
+        const check = await updateNpmInstalledPlugins({
+          config: { plugins: { installs } },
+          dryRun: true,
+        });
+        expect(check.outcomes).toMatchObject([
+          { status: "unchanged", currentVersion: version, nextVersion: version },
+        ]);
+      }
+    });
+  },
+);
+
 it("upgrades a manifest-only bundle from its selected local version", async () => {
   await withPluginState("clawhub-upgrade-bundle", async (state) => {
     const { config, installPath, release } = await prepareBundle(state, "1.2.5");

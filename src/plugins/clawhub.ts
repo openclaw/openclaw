@@ -916,14 +916,12 @@ export async function installPluginFromClawHub(
         clawhubPackage: canonicalPackageName,
         clawhubFamily,
         clawhubChannel: pkg.channel,
-        ...(presentation
-          ? {
-              clawhubReleasePresentation:
-                manifestVersion && manifestVersion !== resolvedVersion
-                  ? { ...presentation, manifestVersion }
-                  : presentation,
-            }
+        ...(clawhubFamily === "bundle-plugin" &&
+        manifestVersion &&
+        manifestVersion !== resolvedVersion
+          ? { clawhubBundleManifestVersion: manifestVersion }
           : {}),
+        ...(presentation ? { clawhubReleasePresentation: presentation } : {}),
         version: resolvedVersion,
         integrity: archive.integrity,
         resolvedAt: new Date().toISOString(),

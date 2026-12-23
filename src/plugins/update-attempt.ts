@@ -192,15 +192,14 @@ export async function buildPluginUpdateVersionOutcome(
   npmProbeVersion?: string,
 ): Promise<PluginUpdateOutcome> {
   const { record, result, nextVersion } = params;
-  const release = record.clawhubReleasePresentation;
   const currentVersion =
     record.source === "clawhub" &&
     record.clawhubFamily === "bundle-plugin" &&
-    release?.manifestVersion &&
-    release.manifestVersion === params.currentVersion &&
-    release.packageName === record.clawhubPackage &&
-    release.version === record.version
-      ? release.version
+    record.clawhubPackage &&
+    record.version &&
+    record.clawhubBundleManifestVersion &&
+    record.clawhubBundleManifestVersion === params.currentVersion
+      ? record.version
       : params.currentVersion;
   const currentLabel = currentVersion ?? "unknown";
   const nextCommit = record.source === "git" && "git" in result ? result.git.commit : undefined;

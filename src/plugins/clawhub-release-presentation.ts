@@ -68,20 +68,30 @@ export function isInstalledClawHubBundle({
   );
 }
 
+export function matchesInstalledClawHubRelease(params: InstalledPresentationInput): boolean {
+  const { installRecord, record, manifest } = params;
+  const version = installRecord?.version;
+  const embedded = installRecord?.clawhubBundleManifestVersion ?? version;
+  return Boolean(
+    version &&
+    isInstalledClawHubBundle(params) &&
+    (!record.packageVersion ||
+      record.packageVersion === version ||
+      record.packageVersion === embedded) &&
+    (!manifest?.version || manifest.version === embedded),
+  );
+}
+
 export function readInstalledClawHubPresentation(
   params: InstalledPresentationInput,
 ): ClawHubReleasePresentation | undefined {
-  const { installRecord, record, manifest } = params;
+  const { installRecord } = params;
   const release = installRecord?.clawhubReleasePresentation;
   if (
     !release ||
-    !isInstalledClawHubBundle(params) ||
+    !matchesInstalledClawHubRelease(params) ||
     installRecord.clawhubPackage !== release.packageName ||
-    installRecord.version !== release.version ||
-    (record.packageVersion &&
-      record.packageVersion !== release.version &&
-      record.packageVersion !== release.manifestVersion) ||
-    (manifest?.version && manifest.version !== (release.manifestVersion ?? release.version))
+    installRecord.version !== release.version
   ) {
     return undefined;
   }
