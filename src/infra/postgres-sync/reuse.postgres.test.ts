@@ -357,27 +357,44 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
 
-  it("names backends after their store family unless the connection string names them", () => {
-    const unnamed = new URL(connection!);
-    unnamed.searchParams.delete("application_name");
-    const named = new URL(unnamed);
-    named.searchParams.set("application_name", randomUUID());
+  it("renames only unnamed connections when reusing a backend across stores", () => {
+    const stateName = `openclaw:state:${process.pid}`;
+    const agentName = `openclaw:agent:${process.pid}`;
     const name = (db: PostgresSyncConnection) =>
       get(db, "SELECT current_setting('application_name') AS name")!.name;
-    for (const [index, dsn] of [unnamed, named].entries()) {
-      const expected = (family: string) =>
-        dsn === named
-          ? named.searchParams.get("application_name")
-          : `openclaw:${family}:${process.pid}`;
+    for (const [index, configured] of [undefined, randomUUID(), stateName].entries()) {
+      const dsn = new URL(connection!);
+      dsn.searchParams.delete("fallback_application_name");
+      if (configured) {
+        dsn.searchParams.set("application_name", configured);
+      } else {
+        dsn.searchParams.delete("application_name");
+      }
+      const operator = configured || process.env.PGAPPNAME;
       const options = { reuse: true, statementTimeoutMs: 54_321 + index };
       const state = open(dsn.href, schema, { ...options, family: "state" });
       const backend = pid(state);
-      expect(name(state)).toBe(expected("state"));
+      expect(name(state)).toBe(operator || stateName);
       close(state);
       const agent = open(dsn.href, "public", { ...options, family: "agent" });
       expect(pid(agent)).toBe(backend);
-      expect(name(agent)).toBe(expected("agent"));
+      expect(name(agent)).toBe(operator || agentName);
     }
+  });
+
+  it("does not reclaim a custom name that matches the next store", () => {
+    const options = { reuse: true, statementTimeoutMs: 54_324 };
+    const state = open(connection!, schema, { ...options, family: "state" });
+    const backend = pid(state);
+    const custom = `openclaw:agent:${process.pid}`;
+    run(() => state.prepare("SELECT set_config('application_name', ?, false)").get(custom));
+    close(state);
+    const agent = open(connection!, "public", { ...options, family: "agent" });
+    expect(pid(agent)).toBe(backend);
+    close(agent);
+    const reopened = open(connection!, schema, { ...options, family: "state" });
+    expect(pid(reopened)).toBe(backend);
+    expect(get(reopened, "SHOW application_name")).toEqual({ application_name: custom });
   });
 
   it("lets maintenance statements outlive the runtime statement limit and client cutoff", () => {
