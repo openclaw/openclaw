@@ -13711,9 +13711,10 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "qa_lab_runtime_parity_release_checks",
     );
 
+    const label = "blacksmith-2vcpu-ubuntu-2404";
+    expect(laneJob["runs-on"]).not.toContain("boat");
     for (const runnerBackend of ["", "blacksmith", "github", "hybrid", "runson", "boat"] as const) {
       for (const releaseRunnerGroup of ["", "release-runners"]) {
-        const label = runnerBackend === "boat" ? "boat" : "blacksmith-2vcpu-ubuntu-2404";
         expect(
           evaluateWorkflowRunner(laneJob["runs-on"], { runnerBackend, releaseRunnerGroup }),
         ).toEqual(releaseRunnerGroup ? { group: releaseRunnerGroup, labels: label } : label);
