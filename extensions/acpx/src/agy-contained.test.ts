@@ -151,13 +151,17 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
     ).rejects.toMatchObject({
       userMessage: expect.stringContaining("1.5.24 is older than 1.5.25"),
+      scope: undefined,
     });
   });
 
   it("refuses a configured antigravity command", async () => {
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: ["custom-agy"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining("not a configured") });
+    ).rejects.toMatchObject({
+      userMessage: expect.stringContaining("not a configured"),
+      scope: "harness",
+    });
   });
 });
 
