@@ -4,6 +4,7 @@ import {
   captureGatewayToolCallerAssertion,
   withoutGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import {
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
@@ -190,7 +191,9 @@ export async function withInProcessGatewayDispatch<T>(
     return method === "agent"
       ? await runWithoutOwnedSessionTranscriptWrites(() =>
           runOutsideOperatorToolGatewayAuthority(() =>
-            withoutGatewayToolCallerIdentity(() => run(resolved)),
+            withoutGatewayToolCallerIdentity(() =>
+              runWithoutSessionActorStorage(() => run(resolved)),
+            ),
           ),
         )
       : await run(resolved);
