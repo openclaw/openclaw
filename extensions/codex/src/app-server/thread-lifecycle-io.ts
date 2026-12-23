@@ -9,6 +9,7 @@ import {
 import { usesManagedCodexThreadUnloading } from "./auth-start-options.js";
 import { recordCodexThreadForkSettings } from "./client-fork-settings.js";
 import { hasCodexAppServerSiblingThreadWork } from "./client-runtime.js";
+import { createCodexPersistentThreadPolicy } from "./client-thread-owner.js";
 import { CodexAppServerRpcError, isCodexAppServerOverloadError } from "./client.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import { attestCodexThreadToolSurface } from "./plugin-thread-attestation.js";
@@ -386,6 +387,7 @@ export async function resumeExistingCodexThread(
         },
         params,
       ),
+      liveThreadEphemeralPolicy: createCodexPersistentThreadPolicy(params.refreshableInstructions),
       preparedOpenClawBaseInstructions: context.resolveOpenClawBaseInstructions(promptBinding),
       lifecycle: {
         action: "resumed",

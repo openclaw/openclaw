@@ -5,7 +5,10 @@ import {
 } from "./attempt-client-cleanup.js";
 import { resolveCodexAppServerLocalHomeDir } from "./auth-start-options.js";
 import { recordCodexThreadForkSettings } from "./client-fork-settings.js";
-import { createCodexEphemeralThreadPolicy } from "./client-thread-owner.js";
+import {
+  createCodexEphemeralThreadPolicy,
+  createCodexPersistentThreadPolicy,
+} from "./client-thread-owner.js";
 import { CodexAppServerRpcError } from "./client.js";
 import { seedCodexHistory } from "./context-engine-history.js";
 import {
@@ -303,7 +306,7 @@ export async function startFreshCodexThread(
           },
           context.effectiveConfig.config,
         )
-      : undefined,
+      : createCodexPersistentThreadPolicy(params.refreshableInstructions),
     // Transient starts do not own the persisted binding, so their native
     // subscriptions must be released instead of entering the warm cache.
     ...(!preserveExistingBinding

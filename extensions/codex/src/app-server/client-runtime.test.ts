@@ -152,9 +152,17 @@ it("retains ephemeral policy and history beyond persistent idle and capacity lim
     ephemeralPolicy,
   );
   for (let i = 0; i <= EXPECTED_MAX_IDLE_LIVE_THREADS; i++) {
-    await retainCodexAppServerLiveThread(client, `persistent-${i}`, release);
+    await retainCodexAppServerLiveThread(
+      client,
+      `persistent-${i}`,
+      release,
+      "persistent-config",
+      null,
+      { refreshableInstructions: "skills", nativeRefreshableInstructions: "skills" },
+    );
   }
   await vi.advanceTimersByTimeAsync(EXPECTED_LIVE_THREAD_IDLE_TIMEOUT_MS + 1);
+  expect(release).toHaveBeenCalledTimes(EXPECTED_MAX_IDLE_LIVE_THREADS + 1);
   const ownership = await consumeCodexAppServerLiveThread(client, "ephemeral");
   expect(ownership).toMatchObject({ configFingerprint: "creation-config", ephemeralPolicy });
   expect(release.mock.calls.some(([threadId]) => threadId === "ephemeral")).toBe(false);

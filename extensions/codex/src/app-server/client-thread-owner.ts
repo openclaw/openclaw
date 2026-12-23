@@ -54,6 +54,16 @@ export type CodexEphemeralThreadPolicy = {
   nativeRefreshableInstructions?: string;
 };
 
+export function isEphemeralThreadPolicy(policy: CodexEphemeralThreadPolicy | undefined): boolean {
+  return policy?.developerInstructions !== undefined;
+}
+
+export function createCodexPersistentThreadPolicy(
+  refreshableInstructions: string | undefined,
+): CodexEphemeralThreadPolicy {
+  return { refreshableInstructions, nativeRefreshableInstructions: refreshableInstructions };
+}
+
 export type RetainedLiveThread = {
   ownerToken?: ThreadOwnerToken;
   configFingerprint?: string;
@@ -149,7 +159,7 @@ export function hasSiblingThreadWork(
   }
   // Ephemeral history exists only on this process, even after its turn settles.
   for (const [retainedThreadId, retained] of runtime.retainedThreads) {
-    if (retainedThreadId !== threadId && retained.ephemeralPolicy !== undefined) {
+    if (retainedThreadId !== threadId && isEphemeralThreadPolicy(retained.ephemeralPolicy)) {
       return true;
     }
   }

@@ -70,7 +70,7 @@ export function fingerprintCodexThreadConfig(
     modelProvider?: string | null;
     preserveNativeModel?: boolean;
   },
-  inference?: CodexThreadFingerprintInference,
+  inference?: CodexThreadFingerprintInference & { refreshableInstructions?: string },
 ): string {
   let { modelProvider, requestedModelProvider } = initialRequest;
   if (selection) {
@@ -96,13 +96,29 @@ export function fingerprintCodexThreadConfig(
       // so changing one still requires recreating the native thread.
       permissions: initialRequest.permissions ?? null,
       baseInstructions: initialRequest.baseInstructions ?? null,
-      developerInstructions: initialRequest.developerInstructions ?? null,
+      developerInstructions:
+        withoutRefreshableSection(
+          initialRequest.developerInstructions,
+          inference?.refreshableInstructions,
+        ) ?? null,
       config: resolveCodexThreadFingerprintConfig(
         isJsonObject(initialRequest.config) ? initialRequest.config : {},
         inference,
       ),
     }),
   );
+}
+
+function withoutRefreshableSection(
+  developerInstructions: JsonValue | undefined,
+  refreshableInstructions: string | undefined,
+): JsonValue | undefined {
+  const section = `\n\n${refreshableInstructions}\n</thread_policy>`;
+  return typeof developerInstructions === "string" &&
+    refreshableInstructions?.trim() &&
+    developerInstructions.endsWith(section)
+    ? `${developerInstructions.slice(0, -section.length)}\n</thread_policy>`
+    : developerInstructions;
 }
 
 /** Exact creation-time identity for a restricted native thread. Persist only its hash. */
