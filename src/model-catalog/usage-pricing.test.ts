@@ -236,7 +236,6 @@ describe("usage-pricing", () => {
     });
     try {
       await nextTurn();
-      // Reproduce a late read after a committed write if the read bypasses its owner queue.
       if (writeStarted) {
         await writing;
       }

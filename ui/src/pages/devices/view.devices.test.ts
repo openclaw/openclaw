@@ -13,6 +13,7 @@ import {
   renderDevicesInto,
   getDevicesSection as getSection,
   getDeviceSettingsRow as getSettingsRow,
+  openDeviceDisclosures,
 } from "../../test-helpers/devices-view.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 
@@ -249,6 +250,7 @@ describe("devices pending rendering", () => {
           pendingRequestId: "node-req-1",
           pendingDeclaredCaps: ["screen"],
           pendingDeclaredCommands: ["screen.snapshot"],
+          pendingDeclaredPermissions: { screenRecording: true, accessibility: true, camera: false },
         },
       ],
       onNodeApprove: (requestId) => approvals.push(requestId),
@@ -260,6 +262,8 @@ describe("devices pending rendering", () => {
     const row = getSettingsRow(section, "clawmac");
     expect(row.textContent).toContain("Screen");
     expect(row.textContent).toContain("screen.snapshot");
+    expect(row.textContent).toContain("Permissionsaccessibility, screenRecording");
+    expect(row.textContent).not.toContain("camera");
     findButton(row, "Approve").click();
     findButton(row, "Reject").click();
     expect(approvals).toEqual(["node-req-1"]);
@@ -295,7 +299,6 @@ describe("devices inventory rendering", () => {
   it.each(["gateway", "node:studio"])(
     "opens the recorded %s desktop environment in a focus window",
     async (environmentId) => {
-      // Settings routes hide the docked panel, so the row must open the standalone window.
       vi.mocked(openDesktopFocus).mockClear();
       const container = renderDevicesContainer({
         basePath: "/ui",
@@ -326,7 +329,6 @@ describe("devices inventory rendering", () => {
     });
     const row = getSettingsRow(container, "Studio");
     expect(row.querySelector(".device-entry__desktop")).toBeNull();
-    // Reads on a phone too, where a title would never show.
     expect(row.textContent).toContain("Desktop sharing");
     expect(row.textContent).toContain("pending desktop access request");
     expect(row.querySelector(".device-entry__facts")?.textContent).toContain("desktop.stream");
@@ -366,6 +368,36 @@ describe("devices inventory rendering", () => {
     expect(dups?.textContent).toContain("1 older pairing");
     expect(dups?.textContent).toContain("mac-old");
     expect(findButton(section, "Clean up 1 stale")).toBeInstanceOf(HTMLButtonElement);
+  });
+
+  it("keeps actions with each connected device when same-name rows reorder", () => {
+    const kitchen = {
+      deviceId: "kitchen",
+      displayName: "iPad",
+      connected: true,
+      lastSeenAtMs: 2_000,
+    };
+    const studio = { ...kitchen, deviceId: "studio" };
+    const edited: string[] = [];
+    const snapshot = (lastSeenAtMs: number) =>
+      createDevicesViewProps({
+        devicesList: { pending: [], paired: [kitchen, { ...studio, lastSeenAtMs }] },
+        onDeviceRename: (device) => edited.push(device.id),
+      });
+    const container = renderDevicesContainer(snapshot(1_000), false);
+    const inventory = getInventorySection(container);
+    const rows = () =>
+      Array.from(inventory.querySelectorAll<HTMLDetailsElement>("details[data-device-id]"));
+    expect(rows().map((row) => row.dataset.deviceId)).toEqual(["kitchen", "studio"]);
+    openDeviceDisclosures(inventory);
+    const studioEdit = action(expectDefined(rows()[1], "Studio iPad"), "editAlias");
+    renderDevicesInto(container, snapshot(3_000), false);
+    expect(rows().map((row) => row.dataset.deviceId)).toEqual(["studio", "kitchen"]);
+    expect(action(expectDefined(rows()[0], "Studio iPad"), "editAlias")).toBe(studioEdit);
+    for (const row of rows()) {
+      action(row, "editAlias").click();
+    }
+    expect(edited).toEqual(["studio", "kitchen"]);
   });
 
   it("routes Remove through the existing inventory removal request", () => {
@@ -558,13 +590,12 @@ describe("devices inventory rendering", () => {
         .find((element) => element.textContent?.trim() === "Device software missing")
         ?.getAttribute("title"),
     ).toBe(missingDetail);
-    // A title never shows on a phone, so the open row says it too.
     expect(missing?.querySelector(".device-entry__facts")?.textContent).toContain(missingDetail);
   });
 
-  it("shows device and Gateway version drift", () => {
+  it("shows version differences without promising a matching release", () => {
     const container = renderDevicesContainer({
-      gatewayVersion: "2026.7.2",
+      gatewayVersion: "2026.12.16",
       basePath: "",
       nodes: [
         {
@@ -580,7 +611,7 @@ describe("devices inventory rendering", () => {
           nodeId: "node-current",
           displayName: "Current Mac",
           version: "19.5",
-          coreVersion: "2026.7.2",
+          coreVersion: "2026.12.16",
           uiVersion: "19.5",
           connected: true,
           paired: true,
@@ -589,8 +620,16 @@ describe("devices inventory rendering", () => {
           nodeId: "node-newer",
           displayName: "Newer Mac",
           version: "19.6",
-          coreVersion: "2026.8.1",
+          coreVersion: "2027.1.1",
           uiVersion: "19.6",
+          connected: true,
+          paired: true,
+        },
+        {
+          nodeId: "windows-hub",
+          displayName: "Windows Hub",
+          platform: "windows",
+          version: "2026.12.8",
           connected: true,
           paired: true,
         },
@@ -608,15 +647,16 @@ describe("devices inventory rendering", () => {
       getInventorySection(container).querySelectorAll<HTMLElement>("[title]"),
     ).filter((element) => element.textContent?.trim() === "Version drift");
 
-    expect(driftStatuses).toHaveLength(3);
+    expect(driftStatuses).toHaveLength(4);
     expect(
       driftStatuses
         .map((status) => status.getAttribute("title"))
         .toSorted((left, right) => (left ?? "").localeCompare(right ?? "")),
     ).toEqual([
-      "Device 2026.6.10; Gateway 2026.7.2. Update the older version to match.",
-      "Device 2026.6.11; Gateway 2026.7.2. Update the older version to match.",
-      "Device 2026.8.1; Gateway 2026.7.2. Update the older version to match.",
+      "Device 2026.12.8; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2026.6.10; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2026.6.11; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2027.1.1; Gateway 2026.12.16. A matching release may not be available.",
     ]);
   });
 
@@ -653,7 +693,6 @@ describe("devices inventory rendering", () => {
       "Couldn’t load device capacity. Try again.",
     );
     expect(row.querySelectorAll(".device-resource .session-context-meter--stale")).toHaveLength(3);
-    // Stale numbers say so once, and never count as live pressure on the closed row.
     expect(row.querySelectorAll(".device-resource__note")).toHaveLength(1);
     expect(row.querySelector(".device-resource__note")?.textContent).toContain("27d ago");
     expect(row.querySelectorAll(".capacity-meter-pips__pip--filled")).toHaveLength(0);
@@ -708,7 +747,6 @@ describe("devices inventory rendering", () => {
 
     const facts = expectDefined(section.querySelector(".device-entry__facts"), "device facts");
     expect(facts.querySelector("dd[title='device-1']")?.textContent).toContain("device-1");
-    // Tokens carry their role and scopes, so neither repeats as its own fact.
     expect(Array.from(facts.querySelectorAll("dt"), (label) => label.textContent)).not.toContain(
       "Scopes",
     );
@@ -724,7 +762,6 @@ describe("devices inventory rendering", () => {
     expect(revoked?.querySelector("details")?.textContent).toContain("node");
     expect(revoked?.querySelectorAll("button")).toHaveLength(1);
     findButton(section, "Rotate").click();
-    // The rotate callback carries the row label, so the outcome dialog can name it.
     expect(rotations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);
     findButton(section, "Revoke").click();
     expect(revocations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);
@@ -857,33 +894,73 @@ describe("devices access gating", () => {
   });
 });
 
-it("shows an actionable old-node background Stop warning", () => {
-  const container = renderDevicesContainer({
-    nodes: [
-      {
-        nodeId: "old",
-        displayName: "Old node",
-        connected: true,
-        paired: true,
-        sessionHost: true,
-        workerHost: { requesterProcessStop: false },
-      },
-      {
-        nodeId: "new",
-        displayName: "New node",
-        connected: true,
-        paired: true,
-        sessionHost: true,
-        workerHost: { requesterProcessStop: true },
-      },
-    ],
-  });
-  const rows = Array.from(getInventorySection(container).querySelectorAll(".device-entry"));
-  const old = rows.find((row) => row.textContent?.includes("Old node"));
-  const current = rows.find((row) => row.textContent?.includes("New node"));
-  expect(old?.textContent).toContain("Background Stop limited");
-  expect(old?.querySelector(".device-entry__facts")?.textContent).toContain(
-    "openclaw node restart",
+it("shows command stop recovery only in the expanded row, with steps for the reported client", () => {
+  const incapable = [
+    {
+      name: "CLI device",
+      clientId: "node-host",
+      instructions: /openclaw update.*openclaw node restart.*openclaw node run/u,
+      docs: "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+    },
+    {
+      name: "Mac app device",
+      clientId: "openclaw-macos",
+      instructions: /Check for Updates.*Reopen/u,
+      docs: "https://docs.openclaw.ai/platforms/macos#updates",
+    },
+    {
+      name: "Unknown device",
+      clientId: undefined,
+      instructions: /Update OpenClaw on this device, then reconnect it/u,
+      docs: "https://docs.openclaw.ai/install/updating",
+    },
+  ];
+  const container = renderDevicesContainer(
+    {
+      nodes: [
+        ...incapable.map(({ name, clientId }) => ({
+          nodeId: name,
+          displayName: name,
+          clientId,
+          platform: "darwin",
+          connected: true,
+          paired: true,
+          sessionHost: true,
+          workerHost: { requesterProcessStop: false },
+        })),
+        {
+          nodeId: "new",
+          displayName: "New node",
+          connected: true,
+          paired: true,
+          sessionHost: true,
+          workerHost: { requesterProcessStop: true },
+        },
+      ],
+    },
+    false,
   );
-  expect(current?.textContent).not.toContain("Background Stop limited");
+  const inventory = getInventorySection(container);
+  const badge = "Can’t confirm command stops";
+  const detail =
+    "If someone loses access, this device can’t confirm that their background commands have stopped.";
+  for (const { name } of incapable) {
+    const row = getSettingsRow(inventory, name);
+    const warning = row.querySelector("summary .device-entry__alerts [title]");
+    expect(warning?.textContent).toContain(badge);
+    expect(warning?.getAttribute("title")).toBe(detail);
+    expect(row.querySelector(".device-entry__facts")).toBeNull();
+  }
+
+  openDeviceDisclosures(inventory);
+  for (const { name, instructions, docs } of incapable) {
+    const facts = getSettingsRow(inventory, name).querySelector(".device-entry__facts");
+    const warning = Array.from(facts?.querySelectorAll("dt") ?? []).find(
+      (label) => label.textContent === badge,
+    )?.nextElementSibling;
+    expect(warning?.textContent).toContain(detail);
+    expect(warning?.textContent).toMatch(instructions);
+    expect(warning?.querySelector("a")?.getAttribute("href")).toBe(docs);
+  }
+  expect(getSettingsRow(inventory, "New node").textContent).not.toContain(badge);
 });

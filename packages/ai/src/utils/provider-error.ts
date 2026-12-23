@@ -1,4 +1,5 @@
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
@@ -6,10 +7,8 @@ import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redac
 
 const MAX_ERROR_BODY_LENGTH = 4000;
 
-/** Host-owned local process failure, not a retryable connection to a remote provider. */
 export const LOCAL_SERVICE_ERROR_CODE = "local_service_failed";
 
-/** Diagnostics accept provider classification labels, not arbitrary error prose or objects. */
 export function readTransportDiagnosticLabel(value: unknown): string | number | undefined {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : undefined;
@@ -44,7 +43,44 @@ function readProviderErrorField(
     : undefined;
 }
 
-function readCauseCode(error: Record<string, unknown>): string | undefined {
+function isGenericTransportCode(code: string | undefined): boolean {
+  return !code || /^(?:40[13]|ERR_BAD_REQUEST|ERR_BAD_RESPONSE)$/.test(code);
+}
+
+function specificDiagnosticCode(record?: Record<string, unknown>) {
+  const status = record?.status ?? record?.statusCode;
+  if (typeof status === "number" && status !== 401 && status !== 403) {
+    return Number.isInteger(status) && status >= 400 && status < 600 ? status : "provider_error";
+  }
+  const code = readProviderErrorField(record, "code");
+  if (!isGenericTransportCode(code)) {
+    return code;
+  }
+  const nested = readProviderErrorField(asOptionalRecord(record?.error), "code");
+  return isGenericTransportCode(nested) ? undefined : nested;
+}
+
+function readGatewayMessage(message?: string) {
+  if (!message?.endsWith("}")) {
+    return undefined;
+  }
+  const start = message.indexOf("{");
+  if (start < 0) {
+    return undefined;
+  }
+  const prefix = message.slice(0, start).trim();
+  if (
+    prefix &&
+    !/^(?:(?:HTTP )?40[13]|(?:[a-z][\w-]* ){0,2}API error (?:(?:HTTP )?40[13]|\(40[13]\))):?$/i.test(
+      prefix,
+    )
+  ) {
+    return undefined;
+  }
+  return safeParseJsonRecord(message.slice(start));
+}
+
+function readCauseCode(error: Record<string, unknown>, specificOnly = false): string | undefined {
   const seen = new Set<Record<string, unknown>>();
   for (
     let cause = asOptionalRecord(error.cause);
@@ -53,7 +89,7 @@ function readCauseCode(error: Record<string, unknown>): string | undefined {
   ) {
     seen.add(cause);
     const code = readProviderErrorField(cause, "code");
-    if (code) {
+    if (code && (!specificOnly || !isGenericTransportCode(code))) {
       return code;
     }
   }
@@ -89,7 +125,6 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   );
   const bodyValue =
     error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
-  // Redact complete structured data before clipping its message/body projections.
   const body = stringifyField(bodyValue);
   const originalMessage =
     (typeof snapshot === "string" ? snapshot : undefined) ??
@@ -111,12 +146,44 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   if (rawMetadata && !errorMessage.includes(rawMetadata)) {
     errorMessage += `\n${rawMetadata}`;
   }
-  const errorCode =
+  const explicitCode =
     readProviderErrorField(error, "errorCode") ??
     readProviderErrorField(error, "code") ??
     readProviderErrorField(nestedError, "code") ??
-    (error ? readCauseCode(error) : undefined) ??
-    (status === undefined ? undefined : String(status));
+    (error?.cause ? readCauseCode(error) : undefined);
+  let errorCode = explicitCode ?? (status === undefined ? undefined : String(status));
+  if (
+    (status === undefined || status === 401 || status === 403) &&
+    isGenericTransportCode(explicitCode)
+  ) {
+    const record =
+      typeof bodyValue === "string" && body
+        ? safeParseJsonRecord(body)
+        : asOptionalRecord(bodyValue);
+    const message = readGatewayMessage(originalMessage);
+    const label = record?.error ?? message?.error;
+    if (label === "not_in_session" || label === "credential_not_found" || label === "no_service") {
+      const wrapped =
+        specificDiagnosticCode(error) ??
+        specificDiagnosticCode(nestedError) ??
+        (error?.cause ? readCauseCode(error, true) : undefined);
+      const conflict = wrapped ?? specificDiagnosticCode(record) ?? specificDiagnosticCode(message);
+      if (conflict === undefined) {
+        errorCode =
+          label === "not_in_session"
+            ? "gateway_provider_not_in_session"
+            : "gateway_credential_missing";
+      } else if (status === undefined && typeof conflict === "number") {
+        errorCode = String(conflict);
+        errorMessage = `${conflict}: ${errorMessage}`;
+      } else if (wrapped || (record && message)) {
+        errorCode =
+          conflict === "invalid_api_key" || conflict === "api_key_expired"
+            ? conflict
+            : "provider_error";
+      }
+    }
+  }
   const errorType =
     readProviderErrorField(error, "errorType") ??
     readProviderErrorField(error, "type") ??
@@ -130,19 +197,13 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   };
 }
 
-/** Projects one hostile provider throw into final, bounded assistant terminal fields. */
 export function projectProviderError(
   error: unknown,
   signal?: AbortSignal,
 ): ProviderErrorProjection {
   try {
-    // Diagnostic projection intentionally discards non-display response headers.
-    // Capture only the safe timing scalar before that lossy boundary, including
-    // RetryInfo that body truncation would cut off.
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
     let localSnapshot = projectDiagnosticValue(error);
-    // SDKs can wrap a host fetch in a generic connection error. The bounded
-    // snapshot has no cycles or getters; JSON from a provider cannot carry a Symbol.
     let localServiceFailure = false;
     for (
       let cause = asOptionalRecord(localSnapshot);
@@ -158,9 +219,7 @@ export function projectProviderError(
     let snapshot = localSnapshot;
     try {
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
-    } catch {
-      // Package projection is independently safe when embedding-host strengthening fails.
-    }
+    } catch {}
     const projection = buildProjection(snapshot, signal);
     if (localServiceFailure) {
       projection.errorCode = LOCAL_SERVICE_ERROR_CODE;
@@ -172,7 +231,6 @@ export function projectProviderError(
       if (Number.isSafeInteger(retryAfterMs)) {
         projection.retryAfterMs = retryAfterMs;
       } else {
-        // JSON cannot carry Infinity; null preserves the non-retryable timing floor.
         projection.retryAfterMs = null;
       }
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;

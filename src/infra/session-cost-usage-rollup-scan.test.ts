@@ -37,7 +37,6 @@ const scan = (
   });
 
 it("accounts for every linked turn while refreshing memory usage", async () => {
-  // Eight ordinary turns with real id/parent links: every turn is billed (72).
   const count = 8;
   const result = await scan(
     Array.from({ length: count }, (_row, index) =>
@@ -131,9 +130,6 @@ it("keeps tokens for missing cache-write rates, explicit zeros and mixed pricing
 });
 
 it("preserves rewind, side append and parentless navigation with canonical byte anchors", async () => {
-  // The real append path writes a side artifact without a parentId, so it hangs
-  // off the leaf that was active when it landed, and a later rewind chains its
-  // leaf control onto it. Billing therefore still reaches the displaced tip `b`.
   const events = [
     message(3, { id: "a", parentId: null }),
     message(5, { id: "b", parentId: "a" }),
@@ -147,12 +143,9 @@ it("preserves rewind, side append and parentless navigation with canonical byte 
     { type: "leaf", id: "rewind", parentId: "side", targetId: "a", billsDisplaced: true },
     message(7, { id: "c" }),
   ];
-  // The last raw event is outside the visible branch, but still owns the byte anchor.
   const tail = message(200, { id: "hidden", parentId: "c", appendMode: "side" });
   const json = [...events, tail].map((event) => JSON.stringify(event, null, 2));
   const result = await scan(json);
-  // Base reports 15 tokens for this history (rewind after a side append), so the
-  // one in-place transcript bills a, the displaced b and the new c.
   expect(result.parsedRecords).toBe(3);
   expect(Object.values(result.rollup.buckets)[0]!.totals).toMatchObject({
     input: 15,

@@ -23,6 +23,7 @@ import {
 import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
+  type SessionUsageRollupContribution,
 } from "./session-cost-usage-rollup.js";
 import { createEmptyCostUsageTotals as emptyTotals } from "./session-cost-usage-totals.js";
 import type {
@@ -44,10 +45,6 @@ function hashUsageCostCheckpointEvent(event: unknown): string {
   return sha256Base64Url(JSON.stringify(event));
 }
 
-/**
- * Token and cost totals of one parsed entry. An entry without a priced cost, or whose recorded
- * cost is only partial or unavailable, counts as missing.
- */
 export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals | undefined {
   if (!entry.usage) {
     return undefined;
@@ -56,9 +53,6 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
     ...emptyTotals(),
     ...computeUsageTokenTotals(entry.usage),
   };
-  if (entry.usage.cacheTelemetry?.state === "unavailable") {
-    usageTotals.cacheUnmeasuredInput = usageTotals.input;
-  }
   const cost = entry.costBreakdown;
   if (cost?.total !== undefined) {
     usageTotals.totalCost += cost.total;
@@ -86,22 +80,17 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
 
 export function createUsageRollupScan(params: UsageCostRollupScanInput & { appendOnly: boolean }) {
   const previous = params.appendOnly ? params.previous : undefined;
-  // This refresh exclusively owns the decoded body until its projection is published.
   const rollup = previous?.rollup ?? createSessionUsageRollupData();
   let countedRecords = 0;
   let parsedRecords = 0;
-  // Catalog prices are inputs only for turns without a recorded cost.
   let priced =
     previous !== undefined && previous.pricingFingerprint !== USAGE_COST_UNPRICED_FINGERPRINT;
   return {
-    /**
-     * `timing` carries the canonical navigation facts of a full scan: each reply's
-     * own user turn and the active path's continuation cursor. Omitted for a flat
-     * transcript or an appended tail, which measure in file order.
-     */
+    rollup,
     async addEntries(
       entries: Iterable<ParsedTranscriptEntry>,
       timing?: UsageRollupTiming,
+      sink?: (contribution: SessionUsageRollupContribution) => void,
     ): Promise<void> {
       let batch: ParsedTranscriptEntry[] = [];
       const flush = async () => {
@@ -116,7 +105,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
         for (const entry of batch) {
           const usageTotals = usageEntryTotals(entry);
           const timestamp = entry.timestamp?.getTime();
-          appendSessionUsageRollupContribution(rollup, {
+          const contribution: SessionUsageRollupContribution = {
             timestamp,
             role: entry.role,
             durationMs: entry.durationMs,
@@ -128,7 +117,8 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             usageTotals,
             navigated: timing !== undefined,
             userTimestamp: timing?.userTimestamps.get(entry),
-          });
+          };
+          appendSessionUsageRollupContribution(rollup, contribution, sink);
           countedRecords += entry.usage && timestamp ? 1 : 0;
           parsedRecords += entry.usage ? 1 : 0;
         }
@@ -144,7 +134,6 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
         await flush();
       }
       if (timing) {
-        // The cursor is a navigation fact, not a side effect of emission order.
         rollup.lastUserTimestamp = timing.activeUserTimestamp;
       }
     },
@@ -163,7 +152,6 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
   };
 }
 
-/** Memory snapshots are immutable; no post-scan source probe or database lease is needed. */
 export async function scanMemoryUsageCostRollup(params: {
   file: UsageCostTranscriptFile;
   events: Array<{ seq: number; eventJson: string }>;

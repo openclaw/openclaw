@@ -19,7 +19,7 @@ import {
 } from "../agents/subagents/requester-final-attachment.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import {
@@ -51,7 +51,7 @@ import {
 } from "./test-helpers.js";
 
 // mock-isolation: Declare a Claude CLI backend without loading the bundled Anthropic plugin;
-// runtime selection, admission and dispatch stay real, and the CLI process is never spawned.
+
 vi.mock("../plugins/cli-backends.runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/cli-backends.runtime.js")>();
   const backend = {
@@ -174,7 +174,6 @@ afterEach(async () => {
     clientVoiceSessionTesting.reset();
     testState.sessionStorePath = undefined;
     gatewayReplyMock.mockReset();
-    clearConfigCache();
   }
 });
 
@@ -210,8 +209,6 @@ async function createRunner(
   });
 }
 
-// The server realtime relay (runId prefix talk-realtime-relay-consult) and browser direct
-// consults share this runner; the browser tool-call RPC already goes through chat.send.
 async function consult(
   question: string,
   adoptCompletionClaims = false,
@@ -277,12 +274,10 @@ it("routes a child chat's voice consult through its parent's Claude CLI model wi
   });
   expect(run.prompt).toContain("CLI_QUESTION_771");
   expect(run.runId).toMatch(/^talk-realtime-relay-consult-/);
-  // Owner consults are not narrowed to a voice-specific allowlist.
   expect(run.toolsAllow).toBeUndefined();
 });
 
 it.each([
-  // Same as main for every provider: chat thinking does not change the voice consult level.
   { persisted: "low" as const, voice: undefined, expected: "high" },
   { persisted: undefined, voice: undefined, expected: "high" },
   { persisted: "low" as const, voice: "medium" as const, expected: "medium" },
@@ -481,8 +476,6 @@ it("routes a locked native Codex chat's consult to its pinned harness instead of
     model: "gpt-6.1-sol",
   });
   runEmbeddedAgent.mockImplementation(async () => answer("CODEX_ANSWER", "openai"));
-  // This fixture has no Codex plugin, so the typed-turn owner fails closed on the pinned
-  // harness. The point is the route: stock refuses with the model-selection lock instead.
   await expect(consult("CODEX_QUESTION_772: summarise the thread.")).rejects.toThrow(
     /Agent harness runtime "codex" is unavailable/,
   );
@@ -507,6 +500,7 @@ it.each([
           agentId: "main",
           workspaceDir: params.workspaceDir!,
           cwd: params.cwd ?? params.workspaceDir!,
+          agentDir: params.agentDir ?? "/agent",
         });
         const { fingerprint } = await policy.bindQuestions(
           { provider: "anthropic", model: params.model! },
@@ -550,11 +544,7 @@ it.each([
     await started.promise;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      // A plain CLI backend cannot inject. It must reject promptly, not deadlock
-      // the provider's steeringPromise and prevent delivery of the first answer.
       if (foreign) {
-        // The real CLI turn is signal-owned. An unrelated caller cannot borrow
-        // its public run ID, even while a guarded injectable backend is active.
         const result = await controlTalkAgentRun({
           sessionKey,
           text: "Foreign spoken request",

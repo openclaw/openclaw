@@ -75,9 +75,7 @@ it("retains project artwork while current labels and selection remain live", asy
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/fixture",
-    projectId: "",
     selectedRemoteProject: null,
-    projects,
     recents: [],
     projectQuery: "Sample",
   }));
@@ -92,7 +90,7 @@ it("retains project artwork while current labels and selection remain live", asy
   flush();
   expect(observer.takeRecords()).toHaveLength(0);
   projects[0]!.displayName = "Sample Project refreshed";
-  browser.selectProject({ kind: "local", id: "sample" });
+  browser.selectProject({ kind: "local", project: projects[0]! });
   changed();
   flush();
   expect(view.container.querySelector('[data-value="project:sample"]')).toBe(row);
@@ -164,7 +162,9 @@ it.each([
     expect(permissionGestures.map((event) => event?.type)).toEqual(["click"]);
     expect(enable).not.toHaveBeenCalled();
     await first;
-    expect(enable.mock.calls).toEqual(surface === "web" ? [[{ kind: "enable" }]] : []);
+    expect(enable.mock.calls).toEqual(
+      surface === "web" ? [[{ kind: "enable", origin: "composer" }]] : [],
+    );
 
     flow.setMessage("Start another conversation");
     await submitFromClick(flow, background);
@@ -271,7 +271,7 @@ it("preserves draft intent through failed defaults refresh and agent replacement
   fresh.reject(new Error("roster temporarily unavailable"));
   await read;
   await host.updateComplete;
-  await expectBlocked("Couldn’t refresh agent defaults. Reload to try again.");
+  await expectBlocked("Couldn’t load the agent list. Reload this page to try again.");
   read = agents.ensureList();
   retry.resolve({
     defaultId: "replacement",

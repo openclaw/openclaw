@@ -1,3 +1,5 @@
+import { calculateRetryBackoff } from "matrix-js-sdk/lib/http-api/index.js";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
@@ -108,6 +110,38 @@ describe("performMatrixRequest", () => {
     });
   });
 
+  it("ends SDK requests as AbortError once the client generation stops, so the SDK never retries them", async () => {
+    const { MatrixClient } = await import("../sdk.js");
+    let requestReceived!: () => void;
+    const received = new Promise<void>((resolve) => {
+      requestReceived = resolve;
+    });
+    // A homeserver that never answers, like a slow one during account startup.
+    await withServer(requestReceived, async (url) => {
+      const client = new MatrixClient(url, "fixture-token", {
+        encryption: false,
+        ssrfPolicy: { allowPrivateNetwork: true },
+      });
+      const inFlight = client
+        .getUserProfile("@fixture:example.org")
+        .catch((error: unknown) => error);
+      await received;
+      client.abortPendingRequests();
+      const afterStop = await client
+        .getUserProfile("@fixture:example.org")
+        .catch((error: unknown) => error);
+
+      // matrix-js-sdk retries connection errors for about 30 s, but not AbortError.
+      for (const error of [await inFlight, afterStop]) {
+        expect(error).toMatchObject({ name: "AbortError" });
+        expect(calculateRetryBackoff(error, 1, true)).toBe(-1);
+      }
+      // A request rejected before dispatch keeps its proven-unsent custody.
+      expect(afterStop).toBeInstanceOf(PlatformMessageNotDispatchedError);
+      await client.stopWithoutPersist();
+    });
+  });
+
   it("preserves an encoded nested proxy prefix through the real HTTP transport", async () => {
     await withJsonServer({ user_id: "@bot:example.org" }, async (url, requests) => {
       const result = await requestMatrix({
@@ -188,7 +222,6 @@ describe("performMatrixRequest", () => {
 
     await withServer(
       (_req, res) => {
-        // Flush headers without sending the declared oversized body.
         res.writeHead(200, { "content-length": String(overCapBytes) });
         res.write(Buffer.alloc(1));
       },
@@ -199,7 +232,6 @@ describe("performMatrixRequest", () => {
             endpoint: "/_matrix/media/v3/download/example/id",
             timeoutMs: 10_000,
             raw: true,
-            // intentionally omitting maxBytes — fix applies MATRIX_SDK_RESPONSE_MAX_BYTES as default
           }),
         ).rejects.toBeInstanceOf(MatrixMediaSizeLimitError);
       },
@@ -278,10 +310,9 @@ describe("createMatrixGuardedFetch", () => {
 });
 
 describe("matrix transport streaming OOM guard — real HTTP server without Content-Length", () => {
-  // No Content-Length: only the streaming byte cap can stop this response.
   it("rejects oversized streaming raw response before fully buffering 20 MiB (OOM guard)", async () => {
-    const CHUNK = Buffer.alloc(1024 * 1024, 0x61); // 1 MiB per chunk
-    const TOTAL_CHUNKS = 20; // 20 MiB total — above 16 MiB cap
+    const CHUNK = Buffer.alloc(1024 * 1024, 0x61);
+    const TOTAL_CHUNKS = 20;
     let chunksWritten = 0;
 
     await withServer(
@@ -321,11 +352,9 @@ describe("matrix transport streaming OOM guard — real HTTP server without Cont
             endpoint: "/_matrix/media/v3/download/example/id",
             timeoutMs: 30_000,
             raw: true,
-            maxBytes: 16 * 1024 * 1024, // 16 MiB cap — readResponseWithLimit enforces this
+            maxBytes: 16 * 1024 * 1024,
           }),
         ).rejects.toBeInstanceOf(MatrixMediaSizeLimitError);
-        // Mutation-control: bare response.arrayBuffer() would buffer all 20 MiB.
-        // readResponseWithLimit cancels the stream mid-flight so chunksWritten < TOTAL_CHUNKS.
         expect(chunksWritten).toBeLessThan(TOTAL_CHUNKS);
       },
     );

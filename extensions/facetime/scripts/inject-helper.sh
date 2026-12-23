@@ -114,11 +114,6 @@ cleanup_attach() {
     kill "${lldb_pid}" 2>/dev/null || true
   fi
   if [[ -e "${auth_sidecar}" ]]; then
-    # Objective-C +load finishes synchronously inside this dlopen. Reinjection
-    # always uses a new uniquely named dylib and sidecar, so this path is never
-    # reused after LLDB detaches and retaining the credential only adds risk.
-    # Unlink the directory entry without reopening it. The injected target can
-    # write this container and must not be able to redirect cleanup via symlink.
     /usr/bin/python3 -c \
       'import os, sys; p=sys.argv[1]; os.unlink(p) if os.path.lexists(p) else None' \
       "${auth_sidecar}" >/dev/null 2>&1 || true

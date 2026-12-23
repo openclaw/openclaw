@@ -32,7 +32,6 @@ const tempDirs = createTempDirTracker();
 const env = captureEnv(["OPENCLAW_STATE_DIR"]);
 const settle = settleSubagentRegistryPersistenceWork;
 beforeEach(() => {
-  // Failed resource cleanup retains the capture; retired directories only need removal retry.
   if (tempDirs.dirs.size > 0) {
     throw new Error("Previous completion replay fixture cleanup is incomplete");
   }
@@ -53,7 +52,6 @@ afterEach(async () => {
     }
   };
   await collect(settle);
-  // Preserve stores and their environment while detached delivery still owns them.
   if (getActiveGatewayRootWorkCount() === 0) {
     await collect(async () => {
       for (const dir of tempDirs.dirs) {
@@ -63,7 +61,6 @@ afterEach(async () => {
       subagentRuns.clear();
       stateDb.closeOpenClawStateDatabaseForTest();
       config.clearRuntimeConfigSnapshot();
-      // Keep failed removals tracked without retaining the retired fixture's environment.
       await collect(tempDirs.cleanup);
       env.restore();
     });

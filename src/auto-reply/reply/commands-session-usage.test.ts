@@ -35,7 +35,8 @@ vi.mock("../../agents/agent-scope.js", async () => {
   };
 });
 
-vi.mock("../../infra/session-cost-usage.js", () => ({
+vi.mock("../../infra/session-cost-usage.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/session-cost-usage.js")>()),
   loadSessionCostSummary: loadSessionCostSummaryMock,
   loadCostUsageSummary: loadCostUsageSummaryMock,
 }));
@@ -91,7 +92,7 @@ function setTarget(params: HandleCommandsParams, target: SessionEntry) {
   params.sessionStore = { [params.sessionKey]: target };
 }
 
-function buildCostTotals(overrides: Partial<CostUsageTotals> = {}): CostUsageTotals {
+function buildCostTotals(overrides: Partial<CostUsageTotals>): CostUsageTotals {
   return {
     input: 0,
     output: 0,

@@ -6,7 +6,6 @@ import nativeConfig from "./fixtures/native-plugin-config.json" with { type: "js
 
 describe("native Codex config contract", () => {
   it("admits the macOS catalog fixture without requiring supervision", () => {
-    // The Swift catalog test consumes these same bytes through its real config reader.
     expect(validateJsonSchemaValue({ schema: manifest.configSchema, value: nativeConfig }).ok).toBe(
       true,
     );

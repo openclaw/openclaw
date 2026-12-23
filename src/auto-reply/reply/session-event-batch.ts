@@ -1,8 +1,13 @@
-/** Producer occurrences that arrive while the session's previous one runs share its next turn. */
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import {
+  bindGatewayContextResolver,
+  getSharedGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
+import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
@@ -15,11 +20,14 @@ import type {
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
+  SessionEventTarget,
 } from "./session-event-contract.js";
 import {
   combineSessionEventTargetsForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
+
+type BatchMode = "shared" | "individual" | "retry";
 
 type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   options: SessionEventOptions & {
@@ -27,53 +35,49 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   };
   queueKey: string;
   retired: boolean;
+  mode: BatchMode;
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
-  batch?: { receipt: SessionEventReceipt; size: number; cancelled: Set<HeldOccurrence> };
+  batch?: SharedBatch;
 };
 
-/** One in-flight turn per session; occurrences arriving meanwhile wait for its settlement. */
+type SharedBatch = {
+  size: number;
+  cancelled: Set<HeldOccurrence>;
+  cancel?: () => boolean;
+  folded?: { head: HeldOccurrence; target: SessionEventTarget; settled: Deferred<boolean> };
+};
+
+type StoredRetry = (
+  target: SessionEventTarget,
+  bind: (cancel: () => boolean) => void,
+) => Promise<boolean>;
+
+type BatchReceipt = SessionEventReceipt & {
+  retryFolded?: (retry: StoredRetry) => Promise<boolean> | undefined;
+};
+
 const lanes = new Map<string, HeldOccurrence[]>();
 
-/**
- * Waiting occurrences already sat behind a whole turn. Exits spread about a second apart
- * often straddle its end (measured: 2 of 6 real-agent trials split), so give stragglers
- * this long to join. A first or lone occurrence never waits.
- */
 const BATCH_SETTLE_MS = 1_000;
 
-/**
- * Each exec result carries up to a 2,000-char tail. Occurrence text must stay byte-exact,
- * so bound the shared turn by membership: results past this budget start the next turn.
- */
 const BATCH_MAX_CHARS = 8_000;
 
-/**
- * Admit one producer occurrence. With no turn of this lane in flight it starts at once,
- * like enqueueSessionEventForHost. Otherwise it waits, and every compatible occurrence still
- * waiting shortly after that turn settles starts one shared turn.
- *
- * Accepted edges: waiting occurrences start after the in-flight turn settles, so a human
- * message queued in followup or collect mode meanwhile may run first; once a shared turn is
- * queued, one member's removal no longer edits its prompt.
- */
+function laneKey(agentId: string, sessionKey: string) {
+  return JSON.stringify([agentId, sessionKey]);
+}
+
 export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
-): SessionEventReceipt {
+  mode: BatchMode = "shared",
+): BatchReceipt {
   const target = options.expectedTarget;
-  // A cron run ends with its executor; a completion held here past that end would be refused.
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
     return enqueueSessionEventForHost(text, options);
   }
-  const key = JSON.stringify([options.agentId, options.sessionKey]);
-  const held = lanes.get(key);
-  if (!held) {
-    const receipt = enqueueSessionEventForHost(text, options);
-    track(key, [], receipt);
-    return receipt;
-  }
+  const key = laneKey(options.agentId, options.sessionKey);
   options.assertCurrent?.();
   target.assertCurrent?.();
   const { agentId, sessionKey, operatorAuthority } = prepareSessionEventInput(text, options);
@@ -85,44 +89,93 @@ export function enqueueBatchedSessionEventForHost(
     agentId,
     route: structuredClone(options.deliveryContext ?? target.deliveryContext),
     execRequestOwners: readExecRequestOwners(options),
-    // Queue retirement (restart, store replacement, Stop) settles a waiting occurrence.
-    cancel: () => ref.member && retire(key, ref.member),
+    cancel: () => {
+      const held = ref.member;
+      if (held?.batch) {
+        cancelBatchMember(key, held, held.batch);
+      } else if (held) {
+        retire(key, held);
+      }
+    },
   });
   const member: HeldOccurrence = {
     ...claim,
     options: { ...options, expectedTarget: target },
     queueKey: resolveSystemEventQueueKey(sessionKey, agentId),
     retired: false,
+    mode,
     settled: createDeferredCore(),
     accepted: createDeferredCore(),
   };
   try {
-    // The completed process may release its source; this occurrence keeps it until admission.
     member.releaseAuthority = operatorAuthority?.retain?.();
   } catch (error) {
     claim.ownership.cancel();
     throw error;
   }
   ref.member = member;
+  const held = lanes.get(key) ?? [];
   held.push(member);
+  if (!lanes.has(key)) {
+    lanes.set(key, held);
+    const flushed = new Promise<void>((resolve) => {
+      setTimeout(resolve, BATCH_SETTLE_MS);
+    }).then(() => startGroup(key, held));
+    void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
+  }
   return {
     id: claim.occurrenceId,
-    cancel: () => {
+    cancel: () =>
+      member.batch
+        ? cancelBatchMember(key, member, member.batch)
+        : !member.retired && claim.ownership.cancel(),
+    retryFolded: (retry) => {
       const batch = member.batch;
-      if (!batch) {
-        return !member.retired && claim.ownership.cancel();
+      const folded = batch?.folded;
+      if (!batch || !folded) {
+        return undefined;
       }
-      // A shared turn carries other results; retire it only when every member is removed.
-      batch.cancelled.add(member);
-      return batch.cancelled.size === batch.size && batch.receipt.cancel();
+      // Only the first row survives. Keep every removal callback alive through its retry.
+      if (folded.head === member) {
+        folded.settled.resolve(retry(folded.target, (cancel) => bindCancellation(batch, cancel)));
+      }
+      return folded.settled.promise;
     },
     settled: member.settled.promise,
     accepted: member.accepted.promise,
   };
 }
 
+function cancelBatchMember(key: string, member: HeldOccurrence, batch: SharedBatch) {
+  if ((member.retired && !batch.folded) || batch.cancelled.has(member)) {
+    return false;
+  }
+  batch.cancelled.add(member);
+  if (batch.cancelled.size < batch.size) {
+    return false;
+  }
+  if (batch.cancel) {
+    return batch.cancel();
+  }
+  if (batch.folded) {
+    return false;
+  }
+  for (const pending of batch.cancelled) {
+    pending.ownership.cancel();
+    retire(key, pending);
+  }
+  return true;
+}
+
+function bindCancellation(batch: SharedBatch, cancel: () => boolean) {
+  batch.cancel = cancel;
+  if (batch.cancelled.size === batch.size) {
+    cancel();
+  }
+}
+
 function retire(key: string, member: HeldOccurrence) {
-  if (member.retired || member.batch) {
+  if (member.retired || member.batch?.cancel) {
     return;
   }
   member.retired = true;
@@ -142,16 +195,18 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
       lanes.delete(key);
       return;
     }
-    setTimeout(() => flush(key, held), BATCH_SETTLE_MS).unref?.();
+    setTimeout(() => startGroup(key, held), BATCH_SETTLE_MS).unref?.();
   };
   void receipt.settled.then(next, next);
 }
 
 function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
+  // Only the first stored row can retry after a fold.
+  if (first.mode === "individual" || first.mode !== member.mode) {
+    return false;
+  }
   const owners = new Set(readExecRequestOwners(first.options));
   const memberOwners = readExecRequestOwners(member.options) ?? [];
-  // Stop retires every owner's shared turn, so only one request's occurrences share it.
-  // The shared turn names one launch run, so it carries only that run's commands.
   return (
     first.options.sourceRunId === member.options.sourceRunId &&
     first.options.execResultStored === member.options.execResultStored &&
@@ -162,7 +217,7 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   );
 }
 
-function flush(key: string, held: HeldOccurrence[]) {
+function startGroup(key: string, held: HeldOccurrence[]) {
   const first = held[0];
   if (!first) {
     lanes.delete(key);
@@ -188,8 +243,7 @@ function flush(key: string, held: HeldOccurrence[]) {
   held.splice(0, group.length);
   const occurrences = group.map((member) => member.occurrence);
   const text = occurrences.map((event) => event.text).join("\n");
-  // Fold only persisted results; the live occurrences own anything the store could not accept.
-  const owed = group.flatMap(({ options }): Owed[] =>
+  const storedResults = group.flatMap(({ options }): Owed[] =>
     options.execResultStored && options.sourceTurnId && options.expectedTarget.storePath
       ? [
           {
@@ -201,15 +255,23 @@ function flush(key: string, held: HeldOccurrence[]) {
         ]
       : [],
   );
-  const [head, ...others] = owed;
+  const [head, ...others] = storedResults;
   if (head && others.length > 0) {
-    // The fold makes the first row carry every result in one write. If it fails, no member is
-    // double-carried: the shared turn is refused and each member retries its own stored row.
+    // The write can absorb every sibling into the first row before its promise settles.
+    const batch = { size: group.length, cancelled: new Set<HeldOccurrence>() };
+    for (const member of group) {
+      member.batch = batch;
+    }
     void fold(head, others).then(
       () => startSharedTurn(key, held, group, target, occurrences, text),
       (error: unknown) => {
         for (const member of group) {
-          member.ownership.release();
+          if (batch.cancelled.has(member)) {
+            member.ownership.cancel();
+            retire(key, member);
+          } else {
+            member.ownership.release();
+          }
         }
         refuseSharedTurn(key, held, group, occurrences, error);
       },
@@ -226,9 +288,11 @@ function refuseSharedTurn(
   occurrences: HeldOccurrence["occurrence"][],
   error: unknown,
 ) {
-  // A rejected occurrence carries no producer contract; consume it.
   consumeSelectedSystemEventEntries(group[0]!.queueKey, occurrences);
   for (const member of group) {
+    if (member.retired) {
+      continue;
+    }
     member.retired = true;
     member.releaseAuthority?.();
     member.accepted.resolve({ ok: false, error: String(error) });
@@ -239,7 +303,7 @@ function refuseSharedTurn(
       error: String(error),
     });
   }
-  flush(key, held);
+  startGroup(key, held);
 }
 
 function startSharedTurn(
@@ -247,26 +311,52 @@ function startSharedTurn(
   held: HeldOccurrence[],
   group: HeldOccurrence[],
   target: HeldOccurrence["options"]["expectedTarget"],
-  occurrences: HeldOccurrence["occurrence"][],
+  queued: HeldOccurrence["occurrence"][],
   text: string,
 ) {
   const first = group[0]!;
+  let combined: HeldOccurrence["occurrence"] | undefined;
   for (const member of group) {
-    // Return custody to the queue so the shared turn claims the exact occurrences.
+    if (first.batch) {
+      combined ??= member.ownership.rekeyForBatch(text);
+    }
     member.ownership.release();
   }
+  if (group.every((member) => member.retired)) {
+    startGroup(key, held);
+    return;
+  }
+  if (first.batch) {
+    first.batch.folded = { head: first, target, settled: createDeferredCore() };
+    if (combined) {
+      // A stale removal for one command must not abort the combined turn.
+      consumeSelectedSystemEventEntries(first.queueKey, queued);
+    }
+  }
+  const occurrences = combined ? [combined] : queued;
   let receipt: SessionEventReceipt;
   try {
-    receipt = enqueueSessionEventForHost(text, {
-      ...first.options,
-      expectedTarget: target,
-      occurrences,
-    });
+    const resolveGatewayContext = getSharedGatewayContextResolver(
+      group.map((member) => member.options.expectedTarget),
+    );
+    if (first.batch) {
+      bindGatewayContextResolver(target, resolveGatewayContext);
+    }
+    receipt = withPluginRuntimeGatewayContextResolver(
+      resolveGatewayContext,
+      () =>
+        enqueueSessionEventForHost(text, { ...first.options, expectedTarget: target, occurrences }),
+      { inheritRequestScope: false },
+    );
   } catch (error) {
     refuseSharedTurn(key, held, group, occurrences, error);
     return;
   }
-  const batch = { receipt, size: group.length, cancelled: new Set<HeldOccurrence>() };
+  const batch: SharedBatch = first.batch ?? {
+    size: group.length,
+    cancelled: new Set<HeldOccurrence>(),
+  };
+  bindCancellation(batch, receipt.cancel);
   for (const member of group) {
     member.batch = batch;
     member.releaseAuthority?.();

@@ -132,7 +132,9 @@ suite.define(() => {
       await startUpdate(page);
       const dialog = updateDialog(page);
       await text(dialog, failureText).first().waitFor();
-      expect(await dialog.textContent()).toContain("openclaw update status");
+      const report = dialog.getByLabel("Update report");
+      expect(await report.textContent()).toContain("OpenClaw couldn’t complete the package update");
+      expect(await report.textContent()).not.toContain("Package install did not verify on disk.");
       expect(await dialog.textContent()).toContain("Package install did not verify on disk.");
       expect(await gateway.getRequests("update.run")).toHaveLength(1);
       expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
@@ -142,7 +144,11 @@ suite.define(() => {
       await page.locator("openclaw-config-page").waitFor();
       expect(await dialog.count()).toBe(0);
       expect(await page.locator(".sidebar-rail openclaw-sidebar-attention").count()).toBe(1);
-      await text(page.locator("openclaw-update-run-view"), failureText).first().waitFor();
+      await page
+        .locator(".updates-timeline > .updates-event .updates-event__title", {
+          hasText: "Couldn’t update to",
+        })
+        .waitFor();
       expect(pageErrors).toEqual([]);
     });
   });
@@ -234,7 +240,12 @@ suite.define(() => {
         const diagnostics = dialog.locator(".update-run-view__diagnostics");
         expect(await diagnostics.getAttribute("open")).toBeNull();
         await diagnostics.locator("summary").click();
-        await text(dialog.locator(".update-run-view__details"), expectedText).waitFor();
+        const output = dialog.locator(".update-run-view__details");
+        await output.waitFor({ state: "visible" });
+        expect(await output.textContent()).toBe(
+          `[verifying]\n${expectedText}\n\n[Recorded reason]\nversion-mismatch`,
+        );
+        expect(await dialog.getByLabel("Update report").textContent()).not.toContain(expectedText);
         expect(await dialog.locator('[data-oracle="version"]').getAttribute("data-state")).toBe(
           "fail",
         );

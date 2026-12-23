@@ -1,4 +1,3 @@
-// Backup test support provides temp config/state fixtures and mocked backup runtime helpers.
 import path from "node:path";
 import { Readable } from "node:stream";
 import { vi } from "vitest";

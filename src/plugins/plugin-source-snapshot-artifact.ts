@@ -89,12 +89,10 @@ function assertTokenIdentity(root: string, stat: fs.BigIntStats): string {
   return ownerIdentity(stat);
 }
 
-/** Logical closure facts exclude ephemeral capture paths and inode identities. */
 export function pluginSourceSnapshotClosureDigest(capture: PluginGenerationArtifact): string {
   return digestPluginSnapshotClosure(capture, (detail) => fail(capture.boundaryRoot, detail));
 }
 
-/** Publish completed immutable source before making its descriptor reachable from the index. */
 export async function stagePluginSourceSnapshot(params: {
   stateDir: string;
   capture: PluginGenerationArtifact;
@@ -235,7 +233,6 @@ export async function stagePluginSourceSnapshot(params: {
           assertSnapshotIdentities(descriptor, manifest, publishedPayload);
           token!();
           token = undefined;
-          // Windows cannot rename while admission retains the closed token's descriptor.
           retireSqliteDatabaseAdmissionForPath(path.join(stage, SQLITE_STAGING_TOKEN_FILES[0]));
           fs.renameSync(stage, root);
           descriptor.artifact.path = root;
@@ -282,7 +279,6 @@ function assertArtifactNamespace(artifactPath: string, parent: string) {
   }
 }
 
-/** Prepare host descriptor custody before this snapshot consumes the preparation worker. */
 export async function preparePluginSourceSnapshotAdmission(params: {
   stateDir: string;
   descriptor: PluginSourceSnapshotDescriptor;
@@ -491,7 +487,6 @@ function assertSnapshotIdentities(
   }
 }
 
-/** Reader custody lasts until every runtime instance derived from this source has released it. */
 export async function acquirePluginSourceSnapshot(params: {
   stateDir: string;
   descriptor: PluginSourceSnapshotDescriptor;
@@ -607,7 +602,6 @@ export async function acquirePluginSourceSnapshot(params: {
   }
 }
 
-/** Lifecycle owner supplies authoritative retired descriptors and current index reachability. */
 export async function collectPluginSourceSnapshots<
   Snapshot extends
     | PluginSourceSnapshotDescriptor

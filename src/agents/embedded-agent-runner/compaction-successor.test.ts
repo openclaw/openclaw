@@ -204,8 +204,6 @@ async function withAcceptanceFixture(
             );
           },
           writeLegacyArtifact: async () => {
-            // Named tagged-upgrade artifact contract: session_end may identify a
-            // still-existing legacy export, while live state remains canonical SQLite.
             const artifactDir = resolveSessionArtifactDirectory(target.storePath);
             const artifact = path.join(artifactDir, `${target.sessionId}.jsonl`);
             const events = await loadTranscriptEvents(target);

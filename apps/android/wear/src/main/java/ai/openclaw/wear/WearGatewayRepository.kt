@@ -93,6 +93,7 @@ internal data class WearSession(
   val agentId: String? = null,
   val modelRef: String? = null,
   val gatewayRoute: String? = null,
+  val phoneAgentIdAtNotificationOpen: String? = null,
 )
 
 internal data class WearSessionList(
@@ -102,9 +103,12 @@ internal data class WearSessionList(
   val eventStreamId: String? = null,
   val activeAgentId: String? = null,
   val selectedSessionValid: Boolean = false,
+  val selectedSessionAgentId: String? = null,
   val hasMore: Boolean = false,
   val nextOffset: Int? = null,
   val gatewayRoute: String? = null,
+  val activeSessionKey: String? = null,
+  val hasActiveSessionKey: Boolean = false,
 )
 
 internal data class WearModel(
@@ -160,6 +164,8 @@ internal data class WearTranscript(
   val eventStreamId: String? = null,
   val completedRunId: String? = null,
   val abortedRunId: String? = null,
+  val failedRunId: String? = null,
+  val resolvedInputRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -171,6 +177,7 @@ internal data class WearChatEvent(
   val streamText: String?,
   val streamTextComplete: Boolean,
   val message: WearChatMessage?,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearSendAttempt(
@@ -289,6 +296,9 @@ internal val WearProxyException.definitelyRejectedSend: Boolean
 internal val WearProxyException.cancelledInput: Boolean
   get() = code == "chat-input-cancelled"
 
+internal val WearProxyException.failedInput: Boolean
+  get() = code == "chat-input-failed"
+
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
 ) {
@@ -405,6 +415,7 @@ internal class WearGatewayRepository(
   suspend fun sessions(
     expectedNodeId: String? = null,
     selectedSession: WearSession? = null,
+    fromNotification: Boolean = false,
     expectedGatewayRoute: String? = null,
     capabilities: Set<WearProxyCapability> = emptySet(),
     limit: Int = 30,
@@ -426,6 +437,7 @@ internal class WearGatewayRepository(
         if (lookup != null) {
           put("selectedSessionKey", lookup.key)
           put("gatewayRoute", lookup.gatewayRoute)
+          if (fromNotification && WearProxyCapability.NotificationSessionSelectionLookup in capabilities) put("notification", true)
         }
       }
     val result = response.payload.asObject("sessions.list")
@@ -441,6 +453,13 @@ internal class WearGatewayRepository(
       phoneNodeId = response.sourceNodeId,
       activeAgentId = result.string("activeAgentId"),
       selectedSessionValid = lookup != null && lookup.gatewayRoute == gatewayRoute && result.boolean("selectedSessionValid") == true,
+      selectedSessionAgentId = result.string("selectedSessionAgentId"),
+      hasActiveSessionKey = "activeSessionKey" in result,
+      activeSessionKey =
+        result.string("activeSessionKey").takeIf {
+          WearProxyCapability.ScopedSessionSelectionLookup in capabilities &&
+            expectedGatewayRoute != null && expectedGatewayRoute == gatewayRoute && response.sourceNodeId == expectedNodeId
+        },
       hasMore = result.boolean("hasMore") ?: false,
       nextOffset = result.long("nextOffset")?.toInt(),
     )
@@ -482,6 +501,7 @@ internal class WearGatewayRepository(
     sessionKey: String,
     expectedNodeId: String,
     gatewayRoute: String? = null,
+    inputRunId: String? = null,
   ): WearTranscript {
     val response =
       request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = false) {
@@ -489,6 +509,7 @@ internal class WearGatewayRepository(
         put("sessionKey", sessionKey)
         put("limit", 20)
         put("maxChars", 2_000)
+        inputRunId?.let { put("inputRunId", it) }
       }
     val result = response.payload.asObject("chat.history")
     val inFlight = result["inFlightRun"] as? JsonObject
@@ -499,6 +520,8 @@ internal class WearGatewayRepository(
       activeText = inFlight?.string("text"),
       completedRunId = result.string("completedRunId"),
       abortedRunId = result.string("abortedRunId"),
+      failedRunId = result.string("failedRunId"),
+      resolvedInputRunId = result.string("resolvedInputRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,
@@ -600,6 +623,7 @@ internal fun parseWearChatEvent(payload: JsonElement?): WearChatEvent? {
     streamText = source.string("streamText"),
     streamTextComplete = source.boolean("streamTextComplete") ?: false,
     message = parseChatMessage(source["message"]),
+    gatewayRoute = source.string("gatewayRoute"),
   )
 }
 

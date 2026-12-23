@@ -10,11 +10,8 @@ import {
   resolveCoreToolProfilePolicy,
   resolveCoreToolProfiles,
 } from "./tool-catalog.js";
-import {
-  filterToolsByPolicy,
-  isToolAllowedByPolicies,
-  isToolAllowedByPolicyName,
-} from "./tool-policy-match.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
+import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 
 function expectAccess(
   tool: string,

@@ -105,8 +105,6 @@ export function AgentOverview(
     () =>
       identityDraft().emoji ?? params.agentIdentity?.emoji ?? params.agent.identity?.emoji ?? "",
   );
-  // Upload previews are local data URLs; persisted avatars live on a protected
-  // Gateway route and must resolve through the authenticated image lease.
   const persistedAvatarUrl = createMemo(() =>
     identityDraft().avatar ? null : resolveAgentAvatarUrl(params.agent, params.agentIdentity),
   );
@@ -157,7 +155,6 @@ export function AgentOverview(
     avatarOverlay.setParent(findOverlayParent(avatarTrigger));
     const anchor = createOverlayAnchor(avatarSurface, { sameRoot: true });
     anchor.update(avatarTrigger, "bottom-start");
-    // Retire the native overlay synchronously when upload authority is revoked.
     const unsubscribeConfig = applicationConfig?.subscribe((nextConfig) => {
       if (!nextConfig.uploadsEnabled) {
         avatarOverlay.request(false);

@@ -563,60 +563,38 @@ it("keeps loaded details visible and marks them stale after refresh failures", a
   }
 });
 
-it("counts embedded context once with an unverified native file", () => {
+it("counts embedded context once and preserves sorted cards and focus through expansion", () => {
   const contextWeight: NonNullable<UsageSessionEntry["contextWeight"]> = {
     source: "run",
     generatedAt: 0,
     systemPrompt: { chars: 1000, projectContextChars: 200, nonProjectContextChars: 800 },
-    skills: { promptChars: 200, entries: [{ name: "synthetic-skill", blockChars: 200 }] },
-    tools: {
-      listChars: 100,
-      schemaChars: 300,
-      entries: [{ name: "synthetic-tool", summaryChars: 100, schemaChars: 300 }],
-    },
-    injectedWorkspaceFiles: [contextFile("known.md", 200), contextFile("AGENTS.md", 900, true)],
-  };
-  const container = mount([], { contextWeight });
-  expect(text(container, ".context-total")).toContain("325");
-  expect(
-    texts(container, ".context-legend .legend-item").map((value) => value?.replaceAll(/\s+/g, " ")),
-  ).toEqual(["Sys ~125", "Skills ~50", "Tools ~100", "Files ~50"]);
-  const fileRows = container.querySelectorAll(
-    ".context-breakdown-card:last-child .context-breakdown-item",
-  );
-  expect(fileRows).toHaveLength(2);
-  expect(fileRows[1]?.textContent).toContain("AGENTS.md");
-  expect(fileRows[1]?.querySelector(".muted")?.textContent).toBe("unknown");
-});
-
-it("preserves context-category order, sorted cards, expansion, and callbacks", () => {
-  const contextWeight: NonNullable<UsageSessionEntry["contextWeight"]> = {
-    source: "run",
-    generatedAt: 0,
-    systemPrompt: { chars: 80, projectContextChars: 20, nonProjectContextChars: 60 },
     skills: {
-      promptChars: 100,
+      promptChars: 200,
       entries: Array.from({ length: 5 }, (_, index) => ({
         name: `skill-${index}`,
-        blockChars: (index + 1) * 10,
+        blockChars: (index + 2) * 10,
       })),
     },
     tools: {
-      listChars: 20,
-      schemaChars: 30,
+      listChars: 100,
+      schemaChars: 300,
       entries: [
-        { name: "smaller-tool", summaryChars: 4, schemaChars: 6 },
-        { name: "larger-tool", summaryChars: 8, schemaChars: 12 },
+        { name: "smaller-tool", summaryChars: 40, schemaChars: 100 },
+        { name: "larger-tool", summaryChars: 60, schemaChars: 200 },
       ],
     },
     injectedWorkspaceFiles: [
-      contextFile("small.md", 10),
-      contextFile("large.md", 30),
-      contextFile("AGENTS.md", 100, true),
+      contextFile("small.md", 50),
+      contextFile("large.md", 150),
+      contextFile("AGENTS.md", 900, true),
     ],
   };
   const onToggleContextExpanded = vi.fn();
   const container = mount([], { contextWeight, onToggleContextExpanded });
+  expect(text(container, ".context-total")).toContain("325");
+  expect(
+    texts(container, ".context-legend .legend-item").map((value) => value?.replaceAll(/\s+/g, " ")),
+  ).toEqual(["Sys ~125", "Skills ~50", "Tools ~100", "Files ~50"]);
   const categories = ["system", "skills", "tools", "files"];
 
   expect(

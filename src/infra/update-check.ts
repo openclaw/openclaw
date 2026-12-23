@@ -1,11 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
+import { withGitFetchQuarantine } from "./git-object-store-transport.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
+import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess } from "./path-existence.js";
 import {
@@ -28,7 +32,7 @@ import type { UpdateInstallKind } from "./update-install-kind.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import { describeUnavailableMacosSystemGit } from "./update-macos-git.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
-import { resolveServingNpmFrontend } from "./update-npm-frontend.js";
+import { resolveServingPackageFrontend } from "./update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "./update-preflight-details.js";
 import type { UpdateFetchFailure } from "./update-run-record.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
@@ -38,7 +42,6 @@ type PackageManager = "pnpm" | "bun" | "npm" | "unknown";
 type GitUpdateOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Reports settled local probes without changing updater failure or process-join semantics. */
   onGitProbeTimeout?: (timeoutMs: number) => void;
 };
 
@@ -96,6 +99,8 @@ type ExtendedStableResolutionResult =
       status: "resolved";
       selector: "extended-stable";
       version: string;
+      nodeEngine: string | null;
+      schemaVersions?: OpenClawSchemaVersions;
       packageSpec: string;
     }
   | {
@@ -153,8 +158,6 @@ export function resolveUpdateRegistryTarget(
   const packageSpecOverride = env.OPENCLAW_UPDATE_PACKAGE_SPEC?.trim();
   const registryOverride = env.NPM_CONFIG_REGISTRY?.trim() || env.npm_config_registry?.trim() || "";
 
-  // A matching package override plus a loopback registry is the explicit local
-  // integration-test seam. Production resolution remains pinned to public npm.
   if (packageSpecOverride === packageName && isLoopbackNpmRegistry(registryOverride)) {
     return { registryUrl: registryOverride, packageName };
   }
@@ -164,7 +167,6 @@ export function resolveUpdateRegistryTarget(
   };
 }
 
-/** Resolves the extended-stable selector and verifies its exact package manifest. */
 export async function resolveExtendedStablePackage(params: {
   installKind: "git" | "package" | "unknown";
   timeoutMs?: number;
@@ -186,7 +188,7 @@ export async function resolveExtendedStablePackage(params: {
     ...registryTarget,
   });
   params.signal?.throwIfAborted();
-  if (!selector.version) {
+  if (!selector.version || !isExactRegistryVersion(selector.version)) {
     return {
       status: "failed",
       reason: selector.error === "HTTP 404" ? "selector_missing" : "selector_query_failed",
@@ -208,6 +210,8 @@ export async function resolveExtendedStablePackage(params: {
     status: "resolved",
     selector: "extended-stable",
     version: selector.version,
+    nodeEngine: exact.nodeEngine,
+    ...(exact.schemaVersions ? { schemaVersions: exact.schemaVersions } : {}),
     packageSpec: `${registryTarget.packageName}@${selector.version}`,
   };
 }
@@ -227,7 +231,6 @@ export function formatGitInstallLabel(update: UpdateCheckResult): string | null 
   return parts.join(" · ");
 }
 
-/** Classify installation ownership without reading Git history or dependency state. */
 export async function resolveUpdateInstallKind(
   root: string | null,
   options: GitUpdateOptions = {},
@@ -243,7 +246,6 @@ async function resolveUpdateInstallOwnership(
   if (!root) {
     return { installKind: "unknown" };
   }
-  // On macOS even probing Git can launch the Command Line Tools installer.
   const installOwner = await readInstallOwner(root);
   options.signal?.throwIfAborted();
   if (installOwner) {
@@ -257,8 +259,6 @@ async function resolveUpdateInstallOwnership(
     }
     return { installKind: "immutable", immutable };
   }
-  // An exact checkout root needs a marker unless Git ownership is supplied
-  // explicitly. Avoid spawning Git for packages nested inside another checkout.
   const probeGit =
     process.env.GIT_DIR ||
     process.env.GIT_WORK_TREE ||
@@ -277,7 +277,6 @@ async function resolveUpdateInstallOwnership(
       : null;
   options.signal?.throwIfAborted();
   if (result?.termination === "timeout") {
-    // An expired probe does not establish that this root is a package installation.
     throw createGitCommandError("git rev-parse --show-toplevel", result);
   }
   const gitRoot = result?.code === 0 ? result.stdout.trim() : "";
@@ -289,7 +288,6 @@ async function resolveUpdateInstallOwnership(
   return { installKind: packageName === PUBLIC_NPM_PACKAGE_NAME ? "package" : "unknown" };
 }
 
-/** Read the install and local Git identity needed to select an update channel. */
 export async function resolveUpdateInstallIdentity(params: {
   root: string | null;
   timeoutMs?: number;
@@ -303,8 +301,6 @@ export async function resolveUpdateInstallIdentity(params: {
 }
 
 async function runUpdateGitCommand(root: string, args: string[], options: GitUpdateOptions) {
-  // Keep cancellation non-throwing until parallel probes join. Public discovery
-  // boundaries then raise the owner signal without leaving sibling Git processes behind.
   if (options.signal?.aborted) {
     return null;
   }
@@ -419,11 +415,11 @@ async function checkGitUpdateStatus(params: {
         (await readGit("config", "--get-all", `remote.${fetchTarget.remote}.fetch`))
           ?.split("\n")
           .filter((refspec) => refspec.startsWith("^")) ?? [];
-      // Select one source; Git retains configured destination/force policy. Explicit
-      // exclusions and FETCH_HEAD prevent an unfetched old ref from looking fresh.
-      const fetched = await runGit(
+      const fetchArgs = (...mode: string[]) => [
         "fetch",
+        ...mode,
         "--quiet",
+        "--no-auto-maintenance",
         "--no-tags",
         "--no-prune",
         "--no-prune-tags",
@@ -432,7 +428,25 @@ async function checkGitUpdateStatus(params: {
         fetchTarget.remote,
         fetchTarget.mergeRef,
         ...exclusions,
-      );
+      ];
+      const objects = await readGit("rev-parse", "--path-format=absolute", "--git-path", "objects");
+      const downloaded = objects
+        ? await withGitFetchQuarantine(objects, async (env) => {
+            const result = await executeGitCommand(root, fetchArgs("--dry-run"), {
+              timeoutMs,
+              signal: params.signal,
+              env,
+              operation: "update.inspect",
+              killProcessTree: true,
+              requireProcessTreeExtinction: true,
+            });
+            if (result.cleanup === "uncertain") {
+              throw new CommandProcessCleanupError();
+            }
+            return result;
+          }).catch(() => null)
+        : null;
+      const fetched = downloaded?.code === 0 ? await runGit(...fetchArgs()) : null;
       fetchedCommit =
         fetched?.code === 0 ? await readGit("rev-parse", "--verify", "FETCH_HEAD^{commit}") : null;
       fetchOk = fetched?.code === 0 && fetchedCommit !== null;
@@ -464,11 +478,7 @@ async function checkGitUpdateStatus(params: {
       ? await readGit("rev-list", "--left-right", "--count", `${sha}...${upstreamCommit}`)
       : null;
   if (counts && mergeBases && (await readGit("rev-parse", "--is-shallow-repository")) !== "false") {
-    // A shallow common ancestor can hide commits exposed by another merge parent.
-    // Exact counts require every exclusive commit to descend from every visible
-    // merge base. Hidden ancestry is then common and cannot change the difference.
     for (const mergeBase of mergeBases.split("\n")) {
-      // Use the argument-free form for compatibility with Git before 2.38.
       const ancestryCounts = await Promise.all(
         [
           [sha, upstreamCommit],
@@ -578,7 +588,15 @@ export async function resolveNpmChannelTag(
       signal: params.signal,
     });
     return resolved.status === "resolved"
-      ? { tag: resolved.selector, version: resolved.version }
+      ? {
+          tag: resolved.selector,
+          version: resolved.version,
+          metadata: {
+            version: resolved.version,
+            nodeEngine: resolved.nodeEngine,
+            schemaVersions: resolved.schemaVersions,
+          },
+        }
       : { tag: channelTag, version: null, reason: resolved.reason };
   }
   const fetchTag = (tag: string) =>
@@ -604,7 +622,7 @@ export async function checkUpdateStatus(params: {
   onGitProbeTimeout?: GitUpdateOptions["onGitProbeTimeout"];
   fetchGit?: boolean;
   useDetachedDevUpstream?: boolean;
-  gitSourceHint?: GitUpdateSourceHint | null;
+  resolveGitSourceHint?: () => Promise<GitUpdateSourceHint | null>;
   includeRegistry?: boolean;
   resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel;
 }): Promise<UpdateCheckResult> {
@@ -673,18 +691,21 @@ export async function checkUpdateStatus(params: {
         killProcessTree: true,
       });
     };
-    const frontend = await resolveServingNpmFrontend(root, timeoutMs, runCommand).catch(() => {
-      params.signal?.throwIfAborted();
-      return undefined;
-    });
-    packageManager = frontend
-      ? "npm"
-      : ((await detectGlobalInstallManagerForRoot(runCommand, root, timeoutMs)) ?? "unknown");
+    const servingFrontend = await resolveServingPackageFrontend(root, timeoutMs, runCommand).catch(
+      () => {
+        params.signal?.throwIfAborted();
+        return undefined;
+      },
+    );
+    packageManager =
+      servingFrontend?.manager ??
+      (await detectGlobalInstallManagerForRoot(runCommand, root, timeoutMs)) ??
+      "unknown";
   }
   params.signal?.throwIfAborted();
 
-  // Start all local Git reads together; only registry selection needs to wait
-  // for branch/tag identity, independently of worktree and remote freshness.
+  const gitSourceHint = isGit ? await params.resolveGitSourceHint?.() : undefined;
+  params.signal?.throwIfAborted();
   const identity = isGit
     ? readGitUpdateIdentity(root, {
         timeoutMs: params.timeoutMs ?? (params.fetchGit ? UPDATE_NETWORK_TIMEOUT_MS : 6000),
@@ -718,7 +739,7 @@ export async function checkUpdateStatus(params: {
           onGitProbeTimeout: params.onGitProbeTimeout,
           fetch: Boolean(params.fetchGit),
           useDetachedDevUpstream: params.useDetachedDevUpstream,
-          gitSourceHint: params.gitSourceHint,
+          gitSourceHint,
         })
       : Promise.resolve(undefined),
     checkDepsStatus({ root, manager: packageManager }),

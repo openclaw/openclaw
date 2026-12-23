@@ -1,10 +1,9 @@
-import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
-  resolveAgentRunFailureText,
+  resolveAgentRunFailure,
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import { assertCurrentSessionTranscriptHeader } from "../../../config/sessions/session-entry-codec.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
@@ -165,7 +164,6 @@ describe("handleEmbeddedPromptFailure", () => {
     expect(() => guard?.()).toThrow("not advertised");
   });
   it("keeps a stale session Access choice out of shared credential health", async () => {
-    // The same guard runs again before a request, after initial preparation.
     const attempt = {
       provider: "openai",
       modelId: "gpt-5",
@@ -425,91 +423,7 @@ describe("handleEmbeddedPromptFailure", () => {
     },
   );
 
-  it.each([false, true])(
-    "surfaces trusted checkpoint recovery without provider failover (altered message: %s)",
-    async (alteredMessage) => {
-      const promptError = new CompactionReplayRefreshRequiredError();
-      const recoveryText = promptError.message;
-      if (alteredMessage) {
-        promptError.message = "untrusted provider detail: rate limit exceeded";
-      }
-      const params = makeParams({ promptError, promptErrorSource: "precheck" });
-
-      const outcome = await handleEmbeddedPromptFailure(params);
-
-      expect(outcome).toMatchObject({
-        action: "complete",
-        result: {
-          payloads: [{ text: recoveryText, isError: true }],
-          meta: {
-            finalAssistantVisibleText: recoveryText,
-            finalAssistantRawText: recoveryText,
-            livenessState: "blocked",
-            error: { kind: "compaction_replay_refresh_required", message: recoveryText },
-          },
-        },
-      });
-      expect(recoveryText).toContain("/compact");
-      // oxlint-disable-next-line unicorn/prefer-structured-clone -- Verify JSON transport serialization, not an in-memory clone.
-      expect(JSON.parse(JSON.stringify(outcome))).toMatchObject({
-        result: { payloads: [{ text: recoveryText, isError: true }] },
-      });
-      expect(JSON.stringify(outcome)).not.toContain("untrusted provider detail");
-      expect(params.normalizedAttempt.setTerminalLifecycleMeta).toHaveBeenCalledWith({
-        replayInvalid: false,
-        livenessState: "blocked",
-      });
-      for (const callback of [
-        params.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
-        params.runInput.suspendForFailure,
-        params.failover.resolveAuthProfileFailureReason,
-        params.failover.advanceAuthProfile,
-        params.failover.maybeMarkAuthProfileFailure,
-      ]) {
-        expect(callback).not.toHaveBeenCalled();
-      }
-      expect(params.traceAttempts).toEqual([]);
-    },
-  );
-
-  it.each([
-    ["plain error", new Error(new CompactionReplayRefreshRequiredError().message), "precheck"],
-    [
-      "spoofed error name",
-      Object.assign(new Error(new CompactionReplayRefreshRequiredError().message), {
-        name: "CompactionReplayRefreshRequiredError",
-      }),
-      "precheck",
-    ],
-    [
-      "serialized error",
-      {
-        name: "CompactionReplayRefreshRequiredError",
-        message: new CompactionReplayRefreshRequiredError().message,
-      },
-      "precheck",
-    ],
-    ["provider error", new CompactionReplayRefreshRequiredError(), "prompt"],
-  ] satisfies Array<[string, unknown, Params["terminal"]["promptErrorSource"]]>)(
-    "does not trust %s as local checkpoint recovery",
-    async (_label, promptError, promptErrorSource) => {
-      const params = makeParams({
-        promptError,
-        promptErrorSource,
-        failover: { resolveAuthProfileFailureReason: vi.fn(() => null) },
-      });
-
-      await expect(handleEmbeddedPromptFailure(params)).rejects.toBeInstanceOf(Error);
-
-      expect(params.normalizedAttempt.setTerminalLifecycleMeta).not.toHaveBeenCalled();
-      expect(params.preparedRuntime.maybeRefreshRuntimeAuthForAuthError).toHaveBeenCalledOnce();
-    },
-  );
-
   it("never refreshes auth or retries a recorded CLI terminal stop, even with an auth-shaped reason", async () => {
-    // The stop message repeats the backend's own terminal_reason; a value like
-    // `unauthorized` reads as an auth failure to text classifiers, and a retry
-    // would replay tool effects the terminal-stop policy exists to protect.
     const promptError = new FailoverError(
       "Claude CLI ended the turn without a reply (terminal_reason: unauthorized, stop_reason: end_turn). " +
         "Tool actions may already have run; verify their effects before retrying.",
@@ -644,12 +558,12 @@ describe("handleEmbeddedPromptFailure", () => {
       });
       const reply = buildExternalRunFailureReply({ message: String(error), error });
       expect(
-        resolveAgentRunFailureText({
+        resolveAgentRunFailure({
           ...reply,
           replyExpectation: "optional",
           visibleReplyDelivered: false,
         }),
-      ).toBe(reply.text);
+      ).toEqual({ text: reply.text });
     },
   );
 });

@@ -26,7 +26,6 @@ it.each(workloads)(
       const backup = { repositoryPath, stateDir, databases: [database] };
       const initial = await createGitBackup(backup);
       withDatabase(database.path, (source) => source.exec("CREATE TABLE new_content (id INTEGER)"));
-      // Exercise real pruning as well as content staging; the pruned files have no size.
       const manifestPath = path.join(repositoryPath, "global", "manifest.json");
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
       manifest.tables.retired = { rows: 0, sha256: "0".repeat(64) };
@@ -36,7 +35,6 @@ it.each(workloads)(
       const lstat = fs.lstat;
       vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
         const stat = await lstat(...args);
-        // Model large serialized artifacts without allocating gigabytes on CI workers.
         if (String(args[0]).endsWith(`${path.sep}schema.sql`)) {
           Object.defineProperty(stat, "size", { value: bytes });
         }
@@ -44,8 +42,10 @@ it.each(workloads)(
       });
       const run = command.runCommandWithTimeout;
       vi.spyOn(command, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-        // Fixed external I/O latency: exercise the Git error boundary without a real sleep.
-        if (argv.includes("update-index") && typeof options !== "number") {
+        if (
+          (argv.includes("update-index") || argv.includes("reset")) &&
+          typeof options !== "number"
+        ) {
           const budget = options.timeoutMs ?? 0;
           if (budget < duration || budget > deadline) {
             return {
@@ -82,7 +82,6 @@ it.each(workloads)(
       const run = command.runCommandWithTimeout;
       vi.spyOn(command, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
         const result = await run(argv, options);
-        // Git's fixed metadata fixture reports a large schema blob at this ref.
         if (argv.includes("ls-tree")) {
           result.stdout = result.stdout.replace(
             /(100644 blob [a-f0-9]+ +)\d+(\tglobal\/schema.sql)/,

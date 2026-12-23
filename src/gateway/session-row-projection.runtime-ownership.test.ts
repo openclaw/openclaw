@@ -1,6 +1,8 @@
+import { channel } from "node:diagnostics_channel";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
+import * as ownership from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarness } from "../agents/harness/types.js";
 import { harnessRegistry } from "../agents/model-catalog-fixtures.test-support.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
@@ -17,6 +19,7 @@ import {
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   requestContext,
@@ -31,12 +34,8 @@ import {
 import { requestSessionRow } from "./session-row-projection.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 const nativeOwnership = (model: string, provider = "openai") => ({
   model: "native" as const,
@@ -114,6 +113,36 @@ function expectListed(respond: ReturnType<typeof vi.fn>, sessions: Record<string
   );
 }
 
+it("samples current session work after invalidation and stops reporting on disposal", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const agentId = "main";
+    const sessionKey = "agent:main:sample";
+    replaceSessionEntrySync({ agentId, sessionKey }, { sessionId: "sample", updatedAt: 1 });
+    const diagnostics = channel("openclaw.session.projection");
+    const sample = channel("openclaw.session.projection.sample");
+    const events: unknown[] = [];
+    const record = (event: unknown) => events.push(event);
+    diagnostics.subscribe(record);
+    using subscription = { [Symbol.dispose]: () => diagnostics.unsubscribe(record) };
+    void subscription;
+    const capture = () => {
+      events.length = 0;
+      sample.publish(undefined);
+      return events;
+    };
+    {
+      using projection = await createTestProjection({ cfg: defaultConfig, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      expect(capture()).toEqual([expect.objectContaining({ pending: false, dirty: 0 })]);
+      sessionChanges.emit({ agentId, sessionKey, factsInvalidated: true });
+      expect(capture()).toEqual([expect.objectContaining({ pending: true, dirty: 1 })]);
+      await projection.ensureMaterialized();
+      expect(capture()).toEqual([expect.objectContaining({ pending: false, dirty: 0 })]);
+    }
+    expect(capture()).toEqual([]);
+  });
+});
+
 it("rereads native model ownership after its harness plugin config changes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const key = "agent:main:harness:row-native:config";
@@ -169,11 +198,16 @@ it("keeps archived native sessions searchable after catalog replacement", async 
     );
     let nativeModel = "original-native";
     using native = nativeHarness(async () => nativeOwnership(nativeModel, "example"));
+    const reads = vi.spyOn(ownership, "readSessionRuntimeOwnershipAsync");
     using _ = holdForeground();
     using projection = await createTestProjection({
       cfg,
       getModelCatalog: async () => catalogFor(cfg, native, nativeModel),
     });
+    await projection.ensureMaterialized();
+    expect(new Set(reads.mock.calls.map(([query]) => query.sessionKey))).toEqual(
+      new Set([archivedKey]),
+    );
     const respond = vi.fn();
     const list = async (search?: string, archived: boolean | "all" = "all") => {
       respond.mockClear();
@@ -248,6 +282,12 @@ it.for(["change", "failure"] as const)(
       });
       changing = true;
       reads = 0;
+      const diagnostics = channel("openclaw.session.projection");
+      const events: unknown[] = [];
+      const record = (event: unknown) => events.push(event);
+      diagnostics.subscribe(record);
+      using subscription = { [Symbol.dispose]: () => diagnostics.unsubscribe(record) };
+      void subscription;
       sessionChanges.emit({ agentId: "main", sessionKey: key, factsInvalidated: true });
       const respond = vi.fn();
       const list = (id: string) =>
@@ -264,8 +304,10 @@ it.for(["change", "failure"] as const)(
       if (change === "failure") {
         await expect(request).rejects.toBe(failure);
         expect(respond).not.toHaveBeenCalled();
+        expect(events).toContainEqual({ ownershipReads: 1 });
       } else {
         await request;
+        expect(events).toContainEqual({ ownershipReads: 1 });
         const expectModels = (model: string) =>
           expectListed(respond, [{ sessionId: "changing", model }, { sessionId: "unaffected" }]);
         expectModels("gpt-5.5");

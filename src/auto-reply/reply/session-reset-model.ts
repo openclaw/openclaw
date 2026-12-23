@@ -14,7 +14,14 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { applyModelOverrideWithAuthProfileCompatibility } from "../../sessions/auth-profile-preservation.js";
 import { ModelSelectionLockedError } from "../../sessions/model-overrides.js";
+import {
+  projectChannelCommandText,
+  readChannelCommandSource,
+  sliceChannelCommandSource,
+  trimChannelCommandSource,
+} from "../command-source.js";
 import type { TemplateContext } from "../templating.js";
+import { createCommandSourceCleanup } from "./directive-parsing.js";
 import { isKnownModelSelectionProvider } from "./model-runtime-normalization.js";
 import {
   modelKey,
@@ -41,13 +48,18 @@ export async function applyResetModelOverride(params: {
   aliasIndex: ModelAliasIndex;
   modelCatalog?: ModelCatalogEntry[];
 }): Promise<void> {
-  const rawBody = normalizeOptionalString(params.bodyStripped);
+  const renderedBody = normalizeOptionalString(params.bodyStripped);
+  const source = readChannelCommandSource(params.sessionCtx);
+  const payloadSource =
+    renderedBody && source?.text.endsWith(renderedBody)
+      ? sliceChannelCommandSource(source, source.text.length - renderedBody.length)
+      : undefined;
+  const projectedPayload = payloadSource ? projectChannelCommandText(payloadSource) : undefined;
+  const rawBody = projectedPayload?.trim() ?? renderedBody;
   if (!rawBody) {
     return;
   }
 
-  // Only the leading one or two words can name a model; keep the prompt's own
-  // line breaks and indentation intact after them.
   const leading = /^(\S+)(?:\s+(\S+))?/.exec(rawBody);
   const [, first, second] = leading ?? [];
   if (!first) {
@@ -107,8 +119,6 @@ export async function applyResetModelOverride(params: {
       cfg: params.cfg,
       agentId: params.agentId,
     }).selection;
-    // Bare text needs a finite hint match; explicit refs and configured aliases
-    // use policy independently of inventory. Neither can invent a provider.
     return resolved &&
       (exact || allowedModelKeys.has(modelKey(resolved.provider, resolved.model))) &&
       isKnownModelSelectionProvider({ cfg: params.cfg, catalog, provider: resolved.provider })
@@ -119,8 +129,6 @@ export async function applyResetModelOverride(params: {
   let selection: ModelDirectiveSelection | undefined;
   let consumed = 1;
 
-  // `/new default` mirrors `/model default`: clear a pinned session model so
-  // the fresh session resolves the configured default.
   if (/^default$/i.test(first) && params.defaultModel) {
     selection = {
       provider: params.defaultProvider,
@@ -131,8 +139,6 @@ export async function applyResetModelOverride(params: {
   }
 
   if (!selection && providers.has(normalizeProviderId(first)) && second) {
-    // Inventory disambiguates `provider model prompt` from `provider prompt`.
-    // Uncataloged model ids remain explicit through provider/model syntax.
     const composite = `${normalizeProviderId(first)}/${second}`;
     selection = resolveSelection(composite);
     if (selection) {
@@ -148,11 +154,33 @@ export async function applyResetModelOverride(params: {
     return;
   }
 
-  const cleanedBody = rawBody.replace(consumed === 2 ? /^\S+\s+\S+/ : /^\S+/, "").trim();
-  params.sessionCtx.commandText = cleanedBody;
+  const consumedPattern = consumed === 2 ? /^\S+\s+\S+/ : /^\S+/;
+  let cleanedBody = rawBody.replace(consumedPattern, "").trim();
+  let commandBody = cleanedBody;
+  if (payloadSource && projectedPayload !== undefined) {
+    const cleanup = createCommandSourceCleanup(payloadSource);
+    cleanup.remove(
+      0,
+      projectedPayload.length -
+        projectedPayload.trimStart().length +
+        consumedPattern.exec(rawBody)![0].length,
+    );
+    const cleanedSource = trimChannelCommandSource(cleanup.finishSource());
+    cleanedBody = cleanedSource.text;
+    commandBody = projectChannelCommandText(cleanedSource).trimStart();
+    params.sessionCtx.ChannelContext = {
+      ...params.sessionCtx.ChannelContext,
+      chat: {
+        ...params.sessionCtx.ChannelContext?.chat,
+        commandSource: cleanedSource,
+        commandInvocationText: cleanedBody,
+      },
+    };
+  }
+  params.sessionCtx.commandText = commandBody;
   params.sessionCtx.agentText = cleanedBody;
   params.sessionCtx.BodyStripped = cleanedBody;
-  params.sessionCtx.BodyForCommands = cleanedBody;
+  params.sessionCtx.BodyForCommands = commandBody;
 
   const agentDir =
     params.agentDir ??

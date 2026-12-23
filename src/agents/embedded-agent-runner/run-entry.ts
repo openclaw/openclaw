@@ -1,4 +1,8 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -7,10 +11,12 @@ import {
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
+import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
@@ -21,10 +27,14 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
+import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
-import type {
-  FallbackAttempt,
-  ModelFallbackResultClassification,
+import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
+import {
+  isProviderRefusalFailoverCode,
+  PROVIDER_REFUSAL_FAILOVER_LABEL,
+  type FallbackAttempt,
+  type ModelFallbackResultClassification,
 } from "../model-fallback.types.js";
 import { isOperatorAccessProgramAllowed } from "../operator-access-program.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
@@ -32,7 +42,6 @@ import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-s
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
 import {
   resolveSessionPlacementRuntimeOverride,
-  sessionPlacementUsesWorkerInference,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
 import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
@@ -40,15 +49,25 @@ import {
   didEmbeddedCyberFailoverTargetCommitWork,
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isEmbeddedCyberFailoverTargetUsable,
+  isReplaySafeEmbeddedOpenAiCyberRefusal,
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
-import { persistModelFallbackTranscriptNotice } from "./model-fallback-transcript.js";
 import {
-  classifyEmbeddedAgentRunResultForModelFallback,
+  persistModelFallbackTranscriptNotice,
+  persistAccessProgramTranscriptNotice,
+  recordUltrafastFallbackNotice,
+} from "./model-fallback-transcript.js";
+import {
+  classifyEmbeddedRunnerResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
 } from "./result-fallback-classifier.js";
+import { observeCandidateGoalUsage } from "./run-entry-goal-usage.js";
 import { resolveRunEntryModelSelection } from "./run-entry-model-selection.js";
+import {
+  createRunEntryCandidatePlanner,
+  resolveRunEntryCandidateRoute,
+} from "./run-entry-runtime.js";
 import {
   buildRunEntryTerminal,
   canAdvanceContextEngineTurn,
@@ -73,7 +92,6 @@ type RunEntryCandidate<T> = {
   turnAttempt?: ContextEngineTurnAttemptFacts;
 };
 
-/** Runs one logical turn across model candidates and advances only the accepted winner. */
 export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
   params: EmbeddedAgentRunEntryParams<T>,
 ): Promise<EmbeddedAgentRunEntryResult<T>> {
@@ -100,8 +118,6 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
       },
       () => withAgentPromptProjects(() => runEmbeddedAgentEntryInternal(params)),
     );
-    // Placement and asynchronous terminal cleanup have finished. Only this
-    // accepted logical result may release children retained across candidates.
     await settleRequesterRun(requester, result.result, () => admission?.assertSourceCurrent());
     return result;
   } catch (error) {
@@ -115,6 +131,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const operatorAuthority = readPreparedRunOperatorAuthority(params.preparedRunAdmission);
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
+  const modelWorkState = { hasModelWork: false };
   const placementRuntime = await resolveSessionPlacementRuntimeOverride(params.identity);
   const assertCurrent = () => {
     params.abortSignal?.throwIfAborted();
@@ -122,12 +139,39 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
   };
   assertCurrent();
+  if (params.selection.sessionEntry?.liveModelSwitchPending) {
+    const { sessionEntry, provider, model, userLockedAuthProfileId } = params.selection;
+    const autoProfileId =
+      resolveCollapsedSessionAuthPinSource(sessionEntry) === "auto"
+        ? sessionEntry.authProfileOverride
+        : undefined;
+    await clearLiveModelSwitchPending({
+      cfg: params.selection.cfg,
+      sessionKey: params.identity.sessionKey,
+      agentId: params.identity.agentId,
+      defaultProvider: provider,
+      defaultModel: model,
+      expectedSelection: {
+        provider,
+        model,
+        agentRuntimeOverride: params.harness.resolveRuntimeOverride(provider, model),
+        authProfileId: userLockedAuthProfileId ?? autoProfileId,
+        authProfileIdSource: userLockedAuthProfileId ? "user" : "auto",
+      },
+    });
+  }
   const hookSelection = await resolveRunEntryModelSelection({
     ...params,
     workspaceDir: params.harness.workspaceDir,
     assertCurrent,
   });
   const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
+  const stickySessionFallback =
+    params.behavior.kind !== "maintenance" &&
+    !hookOwnsFallbacks &&
+    (!hookSelection ||
+      (hookSelection.provider === params.selection.provider &&
+        hookSelection.modelId === params.selection.model));
   const runSelection = params.modelResolve?.modelSelectionLocked
     ? { ...params.selection, fallbacksOverride: [] }
     : hookOwnsFallbacks && hookSelection
@@ -157,12 +201,48 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     if (params.selection.cfg.cloudWorkers?.requiredProfile) {
       return policy.runtime;
     }
+    if (
+      runContext?.transcriptContinuation &&
+      !requestedRuntime &&
+      !placementRuntime &&
+      !params.selection.pinnedHarnessId &&
+      policy.runtime === "codex" &&
+      policy.runtimeSource === "implicit" &&
+      !policy.forcedByEnvironment
+    ) {
+      return "openclaw";
+    }
     return requestedRuntime || !placementRuntime
       ? requestedRuntime
       : policy.runtimeSource === "implicit"
         ? placementRuntime
         : undefined;
   };
+  const resolveCandidateRoute = (
+    provider: string,
+    model: string,
+    sessionRuntimeOverride: string | undefined,
+    configuredAuthProfileId: string | undefined,
+  ) =>
+    resolveRunEntryCandidateRoute({
+      config: params.selection.cfg,
+      provider,
+      model,
+      agentId: params.identity.agentId,
+      authProfileId: params.harness.resolveAuthProfileId
+        ? params.harness.resolveAuthProfileId(provider, model, configuredAuthProfileId)
+        : configuredAuthProfileId,
+      sessionRuntimeOverride,
+      pinnedHarnessId: params.selection.pinnedHarnessId,
+    });
+  const planCandidate = createRunEntryCandidatePlanner({
+    cfg: params.selection.cfg,
+    requested: params.selection,
+    agentId: params.identity.agentId,
+    sessionKey: params.harness.sessionKey,
+    sessionEntry: params.selection.sessionEntry,
+    thinking: params.thinking,
+  });
   const clearObservedModel = () => {
     const event = {
       ...params.identity,
@@ -192,7 +272,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const assistantErrorTranscript = createAssistantErrorTranscript();
   let failed = true;
   let candidateIndex = 0;
-  const completedCandidates: Array<EmbeddedAgentMeta | undefined> = [];
+  const completedCandidates: (EmbeddedAgentMeta | undefined)[] = [];
+  const goalUsage = params.goalUsage ?? {};
   const committedSideEffect =
     params.behavior.kind === "command-rpc" ? params.behavior.hasCommittedSideEffect : undefined;
   const readChannelDeliveryEvidence =
@@ -225,11 +306,24 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : prepare());
     preparedHarnessRuntimes.add(key);
   };
-  // Result classification and thrown errors must honor the same live delivery custody.
   const canFallback = committedSideEffect
     ? () => !committedSideEffect()
     : readChannelDeliveryEvidence
-      ? () => {
+      ? ({ error }: { error?: unknown } = {}) => {
+          if (
+            error instanceof LiveSessionModelSwitchError &&
+            resolveCandidateRoute(
+              error.provider,
+              error.model,
+              error.agentRuntimeOverride,
+              error.authProfileId,
+            ).kind === "cli"
+          ) {
+            return false;
+          }
+          if (runContext?.transcriptContinuation) {
+            return true;
+          }
           const evidence = readChannelDeliveryEvidence();
           return (
             !evidence.hasDirectlySentBlockReply &&
@@ -240,10 +334,23 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
   let recordedFallbackTarget: string | undefined;
+  const candidateErrorTranscripts = new WeakMap<
+    EmbeddedAgentRunResult,
+    ReturnType<typeof assistantErrorTranscript.snapshot>
+  >();
   try {
     let capturedCyberRefusal:
-      | { provider: string; model: string; authProfileId?: string }
+      | {
+          provider: string;
+          model: string;
+          authProfileId?: string;
+          original?: {
+            result: T;
+            errorTranscript: ReturnType<typeof assistantErrorTranscript.snapshot>;
+          };
+        }
       | undefined;
+    const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
     const runFallbackSearch = async (
       selection: EmbeddedAgentRunEntryParams<T>["selection"],
       runOptions: {
@@ -261,14 +368,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...selection,
         ...params.identity,
         operatorAuthority,
-        // Only the first initial candidate receives a hook reroute; stickiness must not bypass it.
-        stickyRateLimitFallback:
-          params.behavior.kind !== "maintenance" &&
-          !hookOwnsFallbacks &&
-          (!hookSelection ||
-            (hookSelection.provider === params.selection.provider &&
-              hookSelection.modelId === params.selection.model)),
-        skipAuthProfileRuntime: await sessionPlacementUsesWorkerInference(params.identity),
+        stickyRefusalFallback: cyberFailover.mode === "auto",
+        stickySessionFallback,
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
         prepareCandidateChain: async (candidates) => {
@@ -283,24 +384,37 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 model: candidate.model,
                 ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
               });
-              const resolvedHost = params.harness.resolveContextEngineHost?.(
+              const route = resolveCandidateRoute(
                 candidate.provider,
                 candidate.model,
                 agentHarnessRuntimeOverride,
+                candidate.configuredFallbackProfileId,
               );
+              const backend =
+                route.kind === "cli"
+                  ? resolveCliBackendConfig(route.backend, params.selection.cfg, {
+                      agentId: params.identity.agentId,
+                    })
+                  : undefined;
               const host =
-                resolvedHost ??
-                (() => {
-                  const harness = selectAgentHarness({
-                    ...harnessContext(candidate.provider, candidate.model),
-                    agentHarnessRuntimeOverride,
-                  });
-                  return {
-                    id: `agent-harness:${harness.id}`,
-                    label: `agent harness "${harness.id}"`,
-                    capabilities: harness.contextEngineHostCapabilities ?? [],
-                  };
-                })();
+                route.kind === "cli"
+                  ? buildGenericCliContextEngineHostSupport({
+                      backendId: backend?.id ?? route.backend,
+                      ...(backend?.contextEngineHostCapabilities
+                        ? { capabilities: backend.contextEngineHostCapabilities }
+                        : {}),
+                    })
+                  : (() => {
+                      const harness = selectAgentHarness({
+                        ...harnessContext(candidate.provider, candidate.model),
+                        agentHarnessRuntimeOverride,
+                      });
+                      return {
+                        id: `agent-harness:${harness.id}`,
+                        label: `agent harness "${harness.id}"`,
+                        capabilities: harness.contextEngineHostCapabilities ?? [],
+                      };
+                    })();
               contextEngineLogicalTurnLease.selectForHost({
                 host,
                 operation: "agent-run",
@@ -331,22 +445,42 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }: {
                 latestResult: RunEntryCandidate<T>;
                 preferredResult: RunEntryCandidate<T>;
-              }) => ({
-                result: mergeEmbeddedAgentRunResultForModelFallbackExhaustion({
-                  latestResult: latestResult.result,
-                  preferredResult: preferredResult.result,
-                }) as T,
-                turnAttempt: latestResult.turnAttempt,
-              }),
+              }) => {
+                const preferredTranscript = candidateErrorTranscripts.get(preferredResult.result);
+                if (
+                  preferredTranscript &&
+                  preferredTranscript !== assistantErrorTranscript.snapshot()
+                ) {
+                  assistantErrorTranscript.restore(preferredTranscript);
+                }
+                return {
+                  result: mergeEmbeddedAgentRunResultForModelFallbackExhaustion({
+                    latestResult: latestResult.result,
+                    preferredResult: preferredResult.result,
+                  }) as T,
+                  turnAttempt: latestResult.turnAttempt,
+                };
+              },
             }),
-        ...(canFallback ? { canFallbackAfterError: canFallback } : {}),
+        canFallbackAfterError: ({ error }) => {
+          if (
+            error instanceof LiveSessionModelSwitchError &&
+            ((selection.sessionEntry?.spawnDepth ?? 0) > 0 ||
+              isSubagentSessionKey(params.identity.sessionKey))
+          ) {
+            return false;
+          }
+          return canFallback?.({ error }) ?? true;
+        },
         run: async (provider, model, options) => {
           assistantErrorTranscript.clear();
           if (!options) {
             throw new Error("Model fallback attempt is missing routing provenance");
           }
           const isFallbackRetry = runOptions.forceFallbackRetry === true || candidateIndex > 0;
-          // A hook-supplied chain owns subsequent candidates; legacy hooks may reroute each one.
+          const isRequestedRoute =
+            runOptions.captureCyberRefusal === true &&
+            options.modelRoutingProvenance.stage === "initial";
           const resolvedModelSelection = runOptions.forceFallbackRetry
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
@@ -360,7 +494,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             | { result: EmbeddedAgentRunResult; value: ModelFallbackResultClassification }
             | undefined;
           const classifyResult = (result: EmbeddedAgentRunResult) => {
-            // Custody can settle between classification and finalization; never cache its veto.
             if (canFallback?.() === false) {
               if (runOptions.captureCyberRefusal) {
                 capturedCyberRefusal = undefined;
@@ -381,87 +514,154 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               const classification =
                 params.behavior.kind === "maintenance"
                   ? undefined
-                  : classifyEmbeddedAgentRunResultForModelFallback({
+                  : classifyEmbeddedRunnerResultForModelFallback({
                       result,
                       provider: agentMeta?.provider ?? provider,
                       model: agentMeta?.model ?? model,
                       ...readChannelDeliveryEvidence?.(),
                     });
+              const refusalFailover =
+                classification &&
+                "code" in classification &&
+                isProviderRefusalFailoverCode(classification.code);
+              const accessProgram = agentMeta?.providerRefusal?.accessProgram;
+              const allowedClassification =
+                refusalFailover &&
+                (cyberFailover.mode === "off" ||
+                  accessProgram === "daybreak_blue" ||
+                  accessProgram === "daybreak_red")
+                  ? undefined
+                  : classification;
               const effectiveClassification =
                 params.behavior.kind === "followup-delivery"
-                  ? preserveFollowupResultForDelivery(classification)
-                  : classification;
+                  ? preserveFollowupResultForDelivery(allowedClassification)
+                  : allowedClassification;
               const cyberRefusal =
-                effectiveClassification &&
-                "code" in effectiveClassification &&
-                effectiveClassification.code === EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE;
-              if (runOptions.captureCyberRefusal) {
-                // Finalization can replace the result; only its current classification
-                // may authorize escalation. Its physical model includes hook routing;
-                // the fallback callback can still name the pre-hook candidate.
-                const refusal = agentMeta?.providerRefusal;
+                Boolean(effectiveClassification) &&
+                refusalFailover &&
+                isReplaySafeEmbeddedOpenAiCyberRefusal({
+                  provider: agentMeta?.provider ?? provider,
+                  result,
+                });
+              if (isRequestedRoute) {
                 capturedCyberRefusal =
-                  cyberRefusal &&
-                  agentMeta &&
-                  refusal?.accessProgram !== "daybreak_blue" &&
-                  refusal?.accessProgram !== "daybreak_red"
+                  cyberRefusal && agentMeta
                     ? {
                         provider: agentMeta.provider,
                         model: agentMeta.model,
-                        authProfileId: refusal?.authProfileId,
+                        authProfileId: agentMeta.providerRefusal?.authProfileId,
                       }
                     : undefined;
               }
-              classified = {
-                result,
-                value:
-                  runOptions.captureCyberRefusal && cyberRefusal
-                    ? undefined
-                    : effectiveClassification,
-              };
+              classified = { result, value: effectiveClassification };
             }
             return classified.value;
           };
-          let attempted: { provider?: string; model?: string } | undefined;
+          let attempted:
+            | {
+                provider?: string;
+                model?: string;
+                requestedFastMode?: FastMode;
+                cyberAccessProgramFallback?: EmbeddedAgentMeta["cyberAccessProgramFallback"];
+              }
+            | undefined;
           try {
-            const result = await params.runCandidate(provider, model, {
-              resolvedModelSelection,
-              modelFallbacksOverride: selection.fallbacksOverride,
-              agentHarnessRuntimeOverride: resolveCandidateRuntime(provider, model),
-              assistantErrorTranscript,
-              // The original OpenAI refusal proves this turn's credential already
-              // reached the provider. Keep a target-only entitlement rejection from
-              // poisoning shared auth health for ordinary OpenAI model selection.
-              ...(runOptions.forceFallbackRetry
-                ? {
-                    authProfileFailurePolicy: "local" as const,
-                    cyberAccessProgram: "daybreak_blue" as const,
-                    authProfileId: runOptions.authProfileId,
+            const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
+            const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
+            const route = resolveCandidateRoute(
+              provider,
+              model,
+              agentHarnessRuntimeOverride,
+              runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
+            );
+            let meteredWorkStarted = false;
+            const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
+            const result = await params
+              .runCandidate(provider, model, {
+                modelWorkState,
+                previousAttempts: options.previousAttempts,
+                observeMeteredPhase: (phase) => {
+                  if (phase === "assistant_output_started" || phase === "tool_execution_started") {
+                    modelWorkState.hasModelWork = true;
                   }
-                : {}),
-              classifyResult,
-              allowTransientCooldownProbe: options.allowTransientCooldownProbe,
-              isFinalFallbackAttempt: options.isFinalFallbackAttempt,
-              isFallbackRetry,
-              modelRoutingProvenance: runOptions.forceFallbackRetry
-                ? {
-                    ...options.modelRoutingProvenance,
-                    stage: "fallback",
-                    fallbackReason: "unknown",
+                  if (
+                    phase === "model_call_started" ||
+                    phase === "assistant_output_started" ||
+                    phase === "tool_execution_started"
+                  ) {
+                    meteredWorkStarted = true;
                   }
-                : options.modelRoutingProvenance,
-              contextEngineLogicalTurnLease,
-              onContextEngineTurnCandidate: (facts) => {
-                contextEngineTurnCandidate = facts;
-              },
+                },
+                resolvedModelSelection,
+                modelFallbacksOverride: selection.fallbacksOverride,
+                agentHarnessRuntimeOverride,
+                plan,
+                route,
+                assistantErrorTranscript,
+                ...(runOptions.forceFallbackRetry
+                  ? {
+                      authProfileFailurePolicy: "local" as const,
+                      cyberAccessProgram: "daybreak_blue" as const,
+                      authProfileId: runOptions.authProfileId,
+                    }
+                  : { authProfileId: options.configuredFallbackProfileId }),
+                classifyResult,
+                allowTransientCooldownProbe: options.allowTransientCooldownProbe,
+                releaseUnstartedProbe: options.releaseUnstartedProbe,
+                isFinalFallbackAttempt: options.isFinalFallbackAttempt,
+                isFallbackRetry,
+                modelRoutingProvenance: runOptions.forceFallbackRetry
+                  ? {
+                      ...options.modelRoutingProvenance,
+                      stage: "fallback",
+                      fallbackReason: "unknown",
+                    }
+                  : options.modelRoutingProvenance,
+                contextEngineLogicalTurnLease,
+                onContextEngineTurnCandidate: (facts) => {
+                  contextEngineTurnCandidate = facts;
+                },
+              })
+              .catch((error: unknown) => {
+                observeCandidateGoalUsage(goalUsage, { ...candidate, meteredWorkStarted, error });
+                throw error;
+              });
+            observeCandidateGoalUsage(goalUsage, {
+              ...candidate,
+              meta: result.meta,
+              meteredWorkStarted,
             });
-            // Classification may run repeatedly and the selected result can be replaced.
-            // Account physical work once, only after a candidate returns its usage.
+            if (params.thinking) {
+              const thinking = result.meta.requestShaping?.thinking ?? plan.thinkLevel;
+              const thinkingClamp = formatThinkingLevelClampNotice({
+                requested: plan.requestedThinkLevel,
+                effective: thinking,
+                provider: result.meta.agentMeta?.provider ?? provider,
+                model: result.meta.agentMeta?.model ?? model,
+              });
+              if (thinkingClamp) {
+                result.meta.requestShaping = {
+                  ...result.meta.requestShaping,
+                  thinking,
+                  thinkingClamp,
+                };
+              }
+            }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
             completedCandidates.push(result.meta.agentMeta);
+            const classification = classifyResult(result);
+            if (classification) {
+              candidateErrorTranscripts.set(result, assistantErrorTranscript.snapshot());
+            }
+            if (isRequestedRoute && capturedCyberRefusal) {
+              capturedCyberRefusal.original = {
+                result,
+                errorTranscript: assistantErrorTranscript.snapshot(),
+              };
+            }
             return {
               result,
-              classification: classifyResult(result),
+              classification,
               turnAttempt: contextEngineTurnCandidate,
             };
           } catch (error) {
@@ -475,10 +675,20 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } finally {
             clearObservedModel();
             if (attempted?.provider && attempted.model) {
+              if (attempted.cyberAccessProgramFallback) {
+                await persistAccessProgramTranscriptNotice(
+                  params,
+                  {
+                    ...attempted.cyberAccessProgramFallback,
+                    provider: attempted.provider,
+                    model: attempted.model,
+                  },
+                  assertCurrent,
+                );
+              }
               const actual = modelKey(attempted.provider, attempted.model);
               const route = options.modelRoutingProvenance;
               if (route.stage === "fallback" && !runOptions.forceFallbackRetry) {
-                // A skipped selection can be reported only when a hook could not have redirected it.
                 const from =
                   previousModel ??
                   (!hookSelection || hookOwnsFallbacks
@@ -496,7 +706,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       to: actual,
                       backup,
                       reason: route.fallbackReason,
+                      ...(route.fallbackAfterRefusal
+                        ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
+                        : {}),
                       position: ++transition,
+                      requestedFastMode: attempted.requestedFastMode,
                     },
                     assertCurrent,
                   )) &&
@@ -515,13 +729,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const originalFallbackResult = await runFallbackSearch(runSelection, {
       captureCyberRefusal: true,
     });
-    const originalErrorTranscript = assistantErrorTranscript.snapshot();
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
-    const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
+    if (
+      originalFallbackResult.outcome !== "exhausted" ||
+      originalFallbackResult.result.result.meta.aborted === true
+    ) {
+      capturedCyberRefusal = undefined;
+    }
     const target =
       capturedCyberRefusal && cyberFailover.mode === "auto" ? capturedCyberRefusal : null;
-    // Access denials must not cool down ordinary calls to this same model.
     const authProfileId =
       capturedCyberRefusal?.authProfileId ?? params.selection.userLockedAuthProfileId;
     const authScope = `cyber-blue:${authProfileId ?? ""}`;
@@ -546,11 +763,19 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           attempts,
           cooloffMs: cyberFailover.cooloffMs,
         });
+      const original = capturedCyberRefusal.original;
       const restoreOriginalRefusal = () => {
-        assistantErrorTranscript.restore(originalErrorTranscript);
+        if (original) {
+          assistantErrorTranscript.restore(original.errorTranscript);
+        }
         fallbackResult = {
           ...originalFallbackResult,
-          result: { ...originalFallbackResult.result, turnAttempt: undefined },
+          ...(original ? { provider: target.provider, model: target.model } : {}),
+          result: {
+            ...originalFallbackResult.result,
+            result: original?.result ?? originalFallbackResult.result.result,
+            turnAttempt: undefined,
+          },
         };
       };
       try {
@@ -572,7 +797,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           recordTargetUnavailable(targetFallbackResult.attempts);
         }
         const targetResult = targetFallbackResult.result.result;
-        // Retain cancellation or committed work even when the policy retry failed.
         if (
           usable ||
           targetResult.meta.aborted === true ||
@@ -580,13 +804,37 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           hasCommittedSideEffect?.() === true
         ) {
           policyEscalated = usable;
+          const selectedModel = modelKey(target.provider, target.model);
+          if (
+            usable &&
+            recordedFallbackTarget &&
+            recordedFallbackTarget !== selectedModel &&
+            (await persistModelFallbackTranscriptNotice(
+              params,
+              {
+                from: recordedFallbackTarget,
+                to: selectedModel,
+                restored: true,
+                position: 0,
+                requestedFastMode: targetResult.meta.agentMeta?.requestedFastMode,
+              },
+              assertCurrent,
+            ))
+          ) {
+            recordedFallbackTarget = selectedModel;
+          }
           fallbackResult = {
             ...targetFallbackResult,
             attempts: [
-              ...originalFallbackResult.attempts,
+              ...originalFallbackResult.attempts.filter(
+                (attempt) =>
+                  !isProviderRefusalFailoverCode(attempt.code) ||
+                  attempt.provider !== target.provider ||
+                  attempt.model !== target.model,
+              ),
               {
-                provider: capturedCyberRefusal.provider,
-                model: capturedCyberRefusal.model,
+                provider: target.provider,
+                model: target.model,
                 error: "OpenAI cyber policy refusal",
                 reason: "unknown",
                 code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
@@ -604,8 +852,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           sessionId: params.identity.sessionId,
           lane: params.identity.lane,
         });
-        // Only an ordinary provider failure with no committed work can restore the
-        // original refusal. Terminal stops and coordination failures must propagate.
         if (resolution.kind !== "failover" || hasCommittedSideEffect?.() === true) {
           throw error;
         }
@@ -638,6 +884,32 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } as T)
         : fallbackResult.result.result;
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
+    if (
+      stickySessionFallback &&
+      (candidateResult.meta.agentMeta?.providerRefusal ||
+        candidateResult.meta.error ||
+        candidateResult.meta.aborted === true)
+    ) {
+      forgetStickyRefusalFallback(params.identity.sessionId);
+    }
+    const servedMeta = candidateResult.meta.agentMeta;
+    const ultrafastFallback =
+      servedMeta?.ultrafastFallback && servedMeta.provider && servedMeta.model
+        ? {
+            model: modelKey(servedMeta.provider, servedMeta.model),
+            speed: servedMeta.ultrafastFallback,
+          }
+        : undefined;
+    if (
+      candidateResult.meta.aborted !== true &&
+      (ultrafastFallback || params.selection.sessionEntry?.ultrafastFallbackNotice)
+    ) {
+      candidateResult.meta.ultrafastFallbackNotice = await recordUltrafastFallbackNotice(
+        params,
+        ultrafastFallback,
+        assertCurrent,
+      );
+    }
     if (completedCandidates.length > 1 && candidateResult.meta.agentMeta) {
       const usage = createUsageAccumulator();
       const diagnosticUsage = createUsageAccumulator();
@@ -660,7 +932,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       };
     }
     const outcome = fallbackResult.outcome;
-    // A completed fallback search can still return a failed or interrupted run.
     const terminalOutcome = resolveRunEntryTerminalOutcome({
       result: candidateResult,
       fallbackExhausted: outcome === "exhausted",
@@ -733,7 +1004,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         });
       }
     };
-    return { ...fallbackResult, result, terminal, settleSessionOverride };
+    return { ...fallbackResult, ...goalUsage, result, terminal, settleSessionOverride };
   } finally {
     releaseRunEntryTurnState(params.identity.runId);
     try {

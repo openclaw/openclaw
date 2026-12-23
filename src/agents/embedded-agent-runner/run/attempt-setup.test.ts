@@ -193,7 +193,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
       getPrePromptMessageCount: () => 0,
       getPromptCache: () => undefined,
       getPromptCacheRetention: () => undefined,
-      getCompactionReplayEnabled: () => false,
       getServerToolClearingEnabled: () => false,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       getSystemPrompt: () => "",
@@ -303,7 +302,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
         getPrePromptMessageCount: () => 0,
         getPromptCache: () => undefined,
         getPromptCacheRetention: () => undefined,
-        getCompactionReplayEnabled: () => false,
         getServerToolClearingEnabled: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "",
@@ -317,7 +315,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
         if (!agent.transformContext) {
           throw new Error("expected installed history transform");
         }
-        // A later turn replays the persisted fact exactly as staging recorded it.
         const [replayed] = await agent.transformContext([
           describeMessage({
             path: params.imagePath,
@@ -368,7 +365,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
 
     const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
     const loaded = { images: [image], warnings: [] };
-    // Refused by the host allowlist itself, not by a missing file or a sandbox check.
     const refused = {
       images: [],
       warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],
@@ -496,6 +492,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
 describe("prepareEmbeddedSkills", () => {
   it.each([
     { label: "unrestricted", toolExecutionAllow: undefined, readable: true },
+    { label: "skill reads only", toolExecutionAllow: ["skills_read"], readable: true },
     { label: "read denied", toolExecutionAllow: ["skill_workshop"], readable: false },
   ])("prepares readable skills with $label execution", async ({ toolExecutionAllow, readable }) => {
     const agentWorkspace = await fs.realpath(tempDirs.make("openclaw-agent-skills-"));

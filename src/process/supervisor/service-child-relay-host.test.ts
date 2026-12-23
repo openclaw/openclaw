@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import * as childRuntime from "../../infra/child-runtime-viability.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { runCommandWithTimeout, type CommandOptions } from "../exec-runner.js";
+import { withCommandProcessScope } from "../exec-spawn.js";
+import { OOM_SCORE_WRAP_SCRIPT, OOM_SCORE_WRAP_SHELL } from "../linux-oom-score-spawn.js";
 import { closeOwnedStdioProcess } from "../owned-stdio.js";
+import { runWithSpawnBroker } from "../spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../spawn-broker/host.js";
 import * as childAdapter from "./adapters/child.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import { runWithProcessCleanupBudget } from "./cleanup-budget.js";
@@ -40,7 +47,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-// These fixtures model POSIX process-group receipts, not Linux subreaper certificates.
 async function createRelay(platform: "darwin" | "win32" = "darwin", retainLineage = false) {
   mockProcessPlatform(platform);
   return createRelayFixture(
@@ -162,8 +168,6 @@ it.each([
     await grantReached.promise;
     expect(released).toBe(false);
     if (rejected) {
-      // A refusal before launch cancels the waiting anchor, which owns no command and
-      // retires through its pre-spawn startup-error receipt rather than losing identity.
       await vi.waitFor(() =>
         expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"cancel"'))).toBe(
           true,
@@ -206,18 +210,57 @@ it.each([
   }
 });
 
+it.each([false, true])("settles scheduled argv on relay loss (granted=%s)", async (granted) => {
+  const stub = mockWritableRelay();
+  const onInputSubmitted = vi.fn();
+  const writes = vi.spyOn(stub.control, "write");
+  const starting = startRelay({ args: ["prompt"], input: "", onInputSubmitted });
+  const { start, emit } = relayPeer(stub);
+  if (granted) {
+    emit({ type: "prepared" });
+    await nextTurn();
+  }
+  const launched = writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'));
+  closeStub(stub);
+  await expect(starting).rejects.toThrow(/identity lost/);
+  expect(onInputSubmitted).toHaveBeenCalledTimes(granted ? 1 : 0);
+  expect(start.type).toBe("prepare");
+  expect(launched).toBe(granted);
+});
+
 it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () => {
   const stub = mockWritableRelay("linux");
-  const outcome = startRelay().catch((error: unknown) => error);
-  const { emit } = relayPeer(stub);
-  emit({ type: "startup-error", anchorPid: 1235, error: "spawn synthetic-command ENOENT" });
-  // A closing receipt without native extinction cannot certify cleanup.
+  const onInputSubmitted = vi.fn();
+  const outcome = childAdapter
+    .createChildAdapter({
+      argv: ["synthetic-command", "prompt"],
+      env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+      ownProcessTree: true,
+      input: "",
+      onInputSubmitted,
+    })
+    .then(({ ready }) => ready)
+    .catch((error: unknown) => error);
+  const { start, emit } = await vi.waitFor(() => relayPeer(stub));
+  emit({ type: "prepared" });
+  await nextTurn();
+  emit({
+    type: "startup-error",
+    anchorPid: 1235,
+    error: "spawn synthetic-command ENOENT",
+    errorDetails: { message: "spawn synthetic-command ENOENT", syscall: "spawn synthetic-command" },
+  });
   emit({ type: "closing", reason: "lineage-lost", descendantsReaped: undefined });
   stub.control.destroy();
   stub.lineage.end();
   stub.disconnectMock();
   stub.emitExit(1);
   const error = await outcome;
+  expect(start).toMatchObject({
+    command: OOM_SCORE_WRAP_SHELL,
+    args: ["-c", OOM_SCORE_WRAP_SCRIPT, "synthetic-command", "prompt"],
+  });
+  expect(onInputSubmitted).not.toHaveBeenCalled();
   expect(error).toBeInstanceOf(AggregateError);
   expect((error as AggregateError).message).toBe("spawn synthetic-command ENOENT");
   expect((error as AggregateError).errors).toEqual([
@@ -231,7 +274,9 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
 it("bounds a refused launch when the waiting anchor never answers its cancel", async () => {
   clock();
   const stub = mockWritableRelay();
+  const onInputSubmitted = vi.fn();
   const outcome = startRelay({
+    onInputSubmitted,
     initiateSpawn: () => {
       throw new Error("launch authority revoked");
     },
@@ -240,8 +285,7 @@ it("bounds a refused launch when the waiting anchor never answers its cancel", a
   relayPeer(stub).emit({ type: "prepared" });
   await nextTurn();
   await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
-  // Without the anchor's receipt the refusal cannot prove extinction, so cleanup stays fenced
-  // and its failure follows the refusal that caused it.
+  expect(onInputSubmitted).not.toHaveBeenCalled();
   expect(await outcome).toMatchObject({
     message: "launch authority revoked",
     errors: [
@@ -417,7 +461,6 @@ it.each(["fragmented", "completed"] as const)(
   },
 );
 
-// The shared event replay is covered by adapters/child.events.test.ts.
 it("publishes a confirmed cancellation exit and retains it for late subscribers", async () => {
   const f = await createRelay();
   const onExit = vi.fn();
@@ -681,6 +724,31 @@ it.each(["before", "after", "queued", "short"] as const)(
   },
 );
 
+it("bounds lineage EOF after the group KILL under a long shutdown budget", async () => {
+  const f = await createRelay("darwin", true);
+  clock();
+  const [outcomes, settled] = observeSettlement(
+    Promise.allSettled([f.adapter.wait(), f.adapter.waitForExtinction()]),
+  );
+  runWithProcessCleanupBudget({ deadline: 300_000, warn: vi.fn() }, () =>
+    f.adapter.kill("SIGTERM"),
+  );
+  f.completeRoot();
+  f.emit({ type: "closing", reason: "cancel" });
+  await nextTurn();
+  f.closeControl();
+  await nextTurn();
+  f.exitRelay();
+  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS - 1);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  const [, extinction] = await outcomes;
+  expect(extinction).toMatchObject({
+    status: "rejected",
+    reason: expect.objectContaining({ message: expect.stringContaining('"lineageEof":true') }),
+  });
+});
+
 it.each(["darwin", "linux", "uncertified"] as const)(
   "retires %s stdio owner only after certified channel closure",
   async (platform) => {
@@ -728,6 +796,64 @@ it.each(["darwin", "linux", "uncertified"] as const)(
   },
 );
 
+it.each(["silent", "draining", "stuck"] as const)(
+  "separates a %s native anchor from one still finishing forced cleanup",
+  async (mode) => {
+    const f = mockWritableRelay("linux");
+    const starting = startRelay();
+    const { emit } = relayPeer(f);
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    const adapter = await starting;
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const now = clock();
+    const advance = async (ms: number) => {
+      now.mockReturnValue(performance.now() + ms);
+      await vi.advanceTimersByTimeAsync(ms);
+      await nextTurn();
+    };
+    const [outcomes, settled] = observeSettlement(
+      Promise.allSettled([adapter.wait(), adapter.waitForExtinction()]),
+    );
+    runWithProcessCleanupBudget({ deadline: 13_000, warn: vi.fn() }, () => adapter.kill("SIGTERM"));
+    await advance(1_500);
+    if (mode !== "silent") {
+      emit({ type: "cancel-received" });
+    }
+    await advance(750);
+    const ownerKill = [-f.child.pid!, "SIGKILL"];
+    if (mode === "silent") {
+      expect(kill.mock.calls).toContainEqual(ownerKill);
+      const [, extinction] = await outcomes;
+      expect(extinction).toMatchObject({
+        reason: expect.objectContaining({
+          message: expect.stringContaining("did not answer forced cancellation"),
+        }),
+      });
+      return;
+    }
+    expect(settled).not.toHaveBeenCalled();
+    expect(kill.mock.calls).not.toContainEqual(ownerKill);
+    if (mode === "stuck") {
+      await advance(750);
+      expect(kill.mock.calls).toContainEqual(ownerKill);
+      expect((await outcomes).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      return;
+    }
+    emit({ type: "root-result", code: null, signal: "SIGKILL" });
+    f.stdout.end();
+    f.stderr.end();
+    f.lineage.end();
+    emit({ type: "closing", reason: "cancel", descendantsReaped: true });
+    await nextTurn();
+    f.control.destroy();
+    f.disconnectMock();
+    f.emitExit(0);
+    await advance(100);
+    expect((await outcomes).map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(kill.mock.calls).not.toContainEqual(ownerKill);
+  },
+);
+
 it.each(["kernel group", "output EOF"])(
   "settles every pending owner join at the hard deadline while waiting for %s",
   async (leg) => {
@@ -744,7 +870,6 @@ it.each(["kernel group", "output EOF"])(
     if (leg === "kernel group") {
       relay.groupProbe.mockReturnValue(true);
     }
-    // Adding the fixed grace at this fractional reading loses sub-millisecond precision.
     clock(3192.0055);
     emit({ type: "closing", reason: "lineage-closed" });
     await nextTurn();
@@ -769,7 +894,6 @@ it.each(["kernel group", "output EOF"])(
     expect(results[1 - pendingIndex]?.status).toBe("fulfilled");
     expect(stdout?.destroyed).toBe(true);
     expect(stderr?.destroyed).toBe(true);
-    // Late native/output callbacks cannot replace a rejected join or erase a completed fact.
     relay.endOutput();
     relay.lineage.end();
     relay.exitRelay();
@@ -841,8 +965,6 @@ it("cannot revive lost authority with a late closing receipt while output remain
   expect(await Promise.allSettled([adapter.wait(), adapter.waitForExtinction()])).toEqual(results);
 });
 
-// Bundle serialization/redaction belongs to diagnostic-stability-bundle.test.ts:
-// "preserves redacted shutdown causes and stacks through bundle readback".
 it.each(["lineage", "signal"] as const)(
   "retains payload-free owner evidence after %s failure",
   async (failure) => {
@@ -918,5 +1040,163 @@ it.each(["lineage", "signal"] as const)(
     for (const value of privateValues) {
       expect(error.message + error.cause.message).not.toContain(value);
     }
+  },
+);
+
+async function runRelayBackedChild(options: CommandOptions) {
+  const stub = mockWritableRelay("linux");
+  const spawned = createDeferredCore();
+  mocks.spawn.mockImplementationOnce(() => {
+    spawned.resolve();
+    return stub.child;
+  });
+  const launchGrant = createDeferredCore();
+  const sent: unknown[] = [];
+  const write = stub.control.write.bind(stub.control);
+  vi.spyOn(stub.control, "write").mockImplementation((...args) => {
+    const accepted = write(...args);
+    const frame: unknown = JSON.parse(String(args[0]));
+    sent.push(frame);
+    if (isRecord(frame) && frame.type === "launch") {
+      launchGrant.resolve();
+    }
+    return accepted;
+  });
+  const result = runCommandWithTimeout(["fixture-command"], {
+    killProcessTree: true,
+    hostBoundTree: "release-on-success",
+    ...options,
+  });
+  await awaitGateBeforeSettlement(spawned.promise, result, "command settled before spawn");
+  const peer = relayPeer(stub);
+  peer.emit({ type: "prepared" });
+  await awaitGateBeforeSettlement(
+    launchGrant.promise,
+    result,
+    "command settled before launch grant",
+  );
+  return { ...peer, stub, result, sent };
+}
+
+it("releases unused custody and reports a broker refusal before launch", async () => {
+  mockProcessPlatform("linux");
+  vi.spyOn(childRuntime, "assertChildRuntimeAvailable").mockImplementationOnce(() => {
+    throw new Error("Broker worker unavailable");
+  });
+  const broker = createSpawnBrokerHost();
+  onTestFinished(() => broker.close());
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const run = runWithSpawnBroker(broker, () =>
+    withCommandProcessScope(
+      () =>
+        runCommandWithTimeout(["fixture-command"], {
+          hostBoundTree: "require-extinction",
+          killProcessTree: true,
+        }),
+      undefined,
+      { reserve: () => reservation },
+    ),
+  );
+  await expect(run).rejects.toMatchObject({
+    code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+    message: "Spawn broker is unavailable",
+  });
+  expect(reservation.spawned).not.toHaveBeenCalled();
+  expect(reservation.settled).toHaveBeenCalledOnce();
+});
+
+it("retains custody if cancellation after launch cannot confirm extinction", async () => {
+  clock();
+  const controller = new AbortController();
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const run = withCommandProcessScope(
+    async () => {
+      const { result } = await runRelayBackedChild({
+        signal: controller.signal,
+        hostBoundTree: "require-extinction",
+      });
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS + 1);
+      await nextTurn();
+      return await result;
+    },
+    undefined,
+    { reserve: () => reservation },
+  );
+  await expect(run).rejects.toMatchObject({
+    code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
+  });
+  expect(reservation.spawned).toHaveBeenCalledOnce();
+  expect(reservation.settled).not.toHaveBeenCalled();
+});
+
+it.each(["exit", "timeout"] as const)(
+  "keeps the command %s and its output on relay cleanup failure",
+  async (mode) => {
+    clock();
+    const { emit, stub, result } = await runRelayBackedChild({ input: "input", timeoutMs: 1000 });
+    stub.stdout.write("original output");
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    if (mode === "exit") {
+      emit({ type: "root-result", code: 7, signal: null });
+      await vi.advanceTimersByTimeAsync(200);
+      stub.stdout.write("past the bounded drain");
+    } else {
+      await nextTurn();
+      await vi.advanceTimersByTimeAsync(1001);
+    }
+    emit({ type: "closing", reason: "cancel" });
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({
+      termination: mode,
+      code: mode === "exit" ? 7 : 124,
+      stdout: "original output",
+      cleanup: "uncertain",
+    });
+  },
+);
+
+it.each(["waiting", "native receipt", "group receipt"] as const)(
+  "escalates only a live command at its TERM deadline: %s",
+  async (mode) => {
+    clock();
+    if (mode === "group receipt") {
+      vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+    }
+    const controller = new AbortController();
+    const { start, emit, stub, result, sent } = await runRelayBackedChild({
+      signal: controller.signal,
+    });
+    expect(start.treeOwnership).toBe(mode === "group receipt" ? undefined : "linux-subreaper");
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    await nextTurn();
+    controller.abort();
+    const reaped = () => {
+      emit({ type: "root-result", code: null, signal: mode === "waiting" ? "SIGKILL" : "SIGTERM" });
+      stub.stdout.end();
+      stub.stderr.end();
+      emit({ type: "closing", reason: "cancel" });
+    };
+    if (mode !== "waiting") {
+      reaped();
+    }
+    const kill = expect.objectContaining({ type: "cancel", signal: "SIGKILL" });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(sent).not.toContainEqual(kill);
+    await vi.advanceTimersByTimeAsync(1);
+    if (mode === "waiting") {
+      expect(sent).toContainEqual(kill);
+      reaped();
+    } else {
+      expect(sent).not.toContainEqual(kill);
+    }
+    stub.lineage.end();
+    stub.control.push(null);
+    await nextTurn();
+    closeStub(stub);
+    expect(await result).toMatchObject({ cleanup: mode === "waiting" ? "forced" : "cooperative" });
   },
 );

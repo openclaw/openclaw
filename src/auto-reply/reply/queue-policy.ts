@@ -1,6 +1,5 @@
 export type FollowupQueueDisposition = "queue-cap" | "queue-cap-old" | "queue-cap-new";
 
-/** Resolves whether an active session should run or queue a new inbound turn. */
 export function resolveActiveRunQueueAction(params: {
   hasQueuedFollowups?: boolean;
   isActive: boolean;

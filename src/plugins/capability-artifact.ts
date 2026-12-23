@@ -86,13 +86,9 @@ function resolvePluginArtifactManifests(
       rootCanonicalPath: artifactRoot,
       boundaryLabel: "staged plugin artifact directory",
     });
-    // A file symlink uses its lexical parent's manifest, not the target file's parent.
     loadPaths.push(staged.absolutePath);
   }
-  // Explicit paths keep runtime precedence; ordinary package entries all use their root manifest.
   loadPaths.push(artifactRoot);
-  // Reading the prior declaration does not activate that package. Its plugin API
-  // may belong to the host we just replaced; the staged replacement must still run here.
   const discoveryOptions = {
     env,
     deduplicate: true,
@@ -117,7 +113,6 @@ function resolvePluginArtifactManifests(
     installRecords: {},
     inspectingPreviousArtifact: context.inspectingPreviousArtifact,
     discovery: {
-      // Only physical package entries inherit managed ownership, including configured overrides.
       candidates: discovery.candidates.filter((candidate) =>
         packageSources.has(safeRealpathSync(candidate.source) ?? candidate.source),
       ),
@@ -139,8 +134,6 @@ export function inspectPluginCapabilityArtifact(
   env: NodeJS.ProcessEnv = process.env,
   context: PluginArtifactInspectionContext = {},
 ) {
-  // Consent inspects the current artifact, including after an approval callback yields.
-  // Runtime or earlier review facts must never authorize replacement bytes.
   return withPluginCache(createPluginCache(), () => {
     const manifests = resolvePluginArtifactManifests(rootDir, env, context);
     return {
@@ -160,7 +153,6 @@ export function inspectPluginCapabilityArtifact(
   });
 }
 
-/** Read only validated manifest surfaces belonging to the actual artifact on disk. */
 export function resolvePluginArtifactDeclaredSurface(
   rootDir: string,
   env: NodeJS.ProcessEnv = process.env,

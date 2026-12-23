@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import "../../../styles/components.css";
 import {
   handleMarkdownCodeBlockClick,
   renderMarkdownCodeBlock,
@@ -88,6 +89,15 @@ it("updates changed text without replacing other blocks or panes and retires clo
   expect(CSS.highlights.has(CHAT_SEARCH_HIGHLIGHT)).toBe(false);
 });
 
+it("targets the whole rendered phrase when an earlier copy is hidden", () => {
+  const block = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => block.remove());
+  block.innerHTML = "<p hidden>Deployment ready</p><p><b>Deployment</b> ready</p>";
+  const match = compileTranscriptSearch("Deployment ready").highlightMatcher!.firstMatch(block);
+  expect(match?.range.toString()).toBe("Deployment ready");
+  expect(match?.range.getBoundingClientRect().height).toBeGreaterThan(0);
+});
+
 it("reveals a matching code block inside closed sections without expanding summary-only hits", async () => {
   const root = document.body.appendChild(document.createElement("section"));
   root.addEventListener("click", handleMarkdownCodeBlockClick);
@@ -115,6 +125,41 @@ it("reveals a matching code block inside closed sections without expanding summa
     false,
   ]);
   expect(block.querySelector(".code-block-wrapper")!.classList).toContain("is-expanded");
+});
+
+it("reveals JSON matches in the other view without switching a view that already matches", async () => {
+  const root = document.body.appendChild(document.createElement("section"));
+  root.addEventListener("click", handleMarkdownCodeBlockClick);
+  const search = watchSearch(root);
+  const block = root.appendChild(document.createElement("div"));
+  block.className = "chat-text";
+  block.innerHTML = renderMarkdownCodeBlock(
+    '{"deployment":{"checks":{"status":"ready"}}}',
+    "json",
+    { codeBlockInteraction: "interactive" },
+  );
+  const release = registerChatSearchTextBlock(block);
+  onTestFinished(() => {
+    search.close();
+    release();
+    root.remove();
+  });
+  const selectedView = () =>
+    block.querySelector<HTMLButtonElement>(".code-block-json-mode[aria-pressed='true']")!.dataset
+      .jsonMode;
+  for (const [query, view] of [
+    ["ready", "tree"],
+    ['"status":"ready"', "raw"],
+    ["ready", "raw"],
+    ['"status": "ready"', "tree"],
+  ] as const) {
+    search.setQuery(compileTranscriptSearch(query));
+    await nextFrame();
+    expect(selectedView()).toBe(view);
+    const match = compileTranscriptSearch(query).highlightMatcher!.firstMatch(block)!;
+    expect(match.range.toString()).toBe(query);
+    expect(match.range.getBoundingClientRect().height).toBeGreaterThan(0);
+  }
 });
 
 it("cancels a queued text refresh when a query changes and search closes before the frame", async () => {

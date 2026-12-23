@@ -1,4 +1,5 @@
 import type { Message } from "grammy/types";
+import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
 import {
   defineStableChannelIngressIdentity,
   type ChannelIngressEventInput,
@@ -8,14 +9,15 @@ import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-au
 import type { DmPolicy, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAllowFrom, type NormalizedAllowFrom } from "./bot-access.js";
 import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
+import { getTelegramTextParts } from "./bot/body-helpers.js";
 import { isTelegramCommandsAllowFromConfigured } from "./bot/helpers.js";
+import { renderTelegramCommandSource } from "./bot/inbound-text-entities.js";
 import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_CHANNEL_ID = "telegram";
 
 const telegramIngressIdentity = defineStableChannelIngressIdentity({
   key: "telegram-user-id",
-  // Bot API from.id is authenticated by bot-token polling or secret-validated webhooks.
   authentication: "verified",
   normalize: (value) => {
     const normalized = normalizeAllowFrom([value]);
@@ -43,10 +45,16 @@ export function telegramAllowEntries(allow: NormalizedAllowFrom): string[] {
 }
 
 export function resolveTelegramNativeCommandBody(params: {
-  msg: Pick<Message, "text" | "entities">;
+  msg: Pick<Message, "text" | "entities" | "forward_origin"> & {
+    chat?: Pick<Message["chat"], "type">;
+  };
   nativeCommandNames?: ReadonlyMap<string, string>;
   botUsername?: string;
 }): string | undefined {
+  // A forwarded command is someone else's text, never the sender's native command.
+  if (params.msg.forward_origin) {
+    return undefined;
+  }
   const entity = params.msg.entities?.find(
     (entry) => entry.type === "bot_command" && entry.offset === 0,
   );
@@ -54,12 +62,42 @@ export function resolveTelegramNativeCommandBody(params: {
   if (!entity || !text) {
     return undefined;
   }
+  const botUsername = params.botUsername?.toLowerCase();
   const [name, target] = text.slice(1, entity.length).toLowerCase().split("@");
-  if (!name || (target && target !== params.botUsername?.toLowerCase())) {
+  if (!name || (target && target !== botUsername)) {
     return undefined;
   }
   const commandName = params.nativeCommandNames?.get(name);
-  return commandName ? `/${commandName}${text.slice(entity.length)}` : undefined;
+  if (!commandName) {
+    return undefined;
+  }
+  const trailingMention =
+    botUsername && (params.msg.chat?.type === "group" || params.msg.chat?.type === "supergroup")
+      ? params.msg.entities?.find(
+          (entry) =>
+            entry.type === "mention" &&
+            entry.offset >= entity.length &&
+            text.slice(entry.offset, entry.offset + entry.length).toLowerCase() ===
+              `@${botUsername}` &&
+            !text.slice(entry.offset + entry.length).trim(),
+        )
+      : undefined;
+  return `/${commandName}${text.slice(entity.length, trailingMention?.offset)}`;
+}
+
+export function resolveTelegramCommandText(
+  params: Parameters<typeof resolveTelegramNativeCommandBody>[0] & {
+    msg: Parameters<typeof getTelegramTextParts>[0];
+  },
+): string {
+  const nativeCommandBody = resolveTelegramNativeCommandBody(params);
+  if (nativeCommandBody !== undefined) {
+    return nativeCommandBody;
+  }
+  const { text, entities, commandSource } = getTelegramTextParts(params.msg);
+  return projectChannelCommandText(
+    renderTelegramCommandSource(text, entities, commandSource?.ranges),
+  );
 }
 
 export function telegramConversation(params: {
@@ -74,11 +112,6 @@ export function telegramConversation(params: {
   };
 }
 
-/**
- * Binds a sender the Telegram gate already admitted (a button press, poll answer or continued
- * plugin command) to the turn it starts, so the host attaches their linked profile. Conversation
- * facts match what the message context builds for the same chat and thread.
- */
 export function createTelegramAdmittedSenderIngress(params: {
   accountId: string;
   cfg: OpenClawConfig;

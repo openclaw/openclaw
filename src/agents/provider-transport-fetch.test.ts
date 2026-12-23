@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { Stream } from "openai/streaming";
 import type { Model } from "openclaw/plugin-sdk/llm";
@@ -7,6 +8,8 @@ import { prepareModelRequestBody } from "../../packages/ai/src/transports/model-
 import { withinTest } from "../../test/helpers/promise.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { SsrFBlockedError } from "../infra/net/ssrf.js";
+import { withModelTransportContext } from "../llm/model-transport-context.js";
+import { createProviderRateLimitRequest } from "../llm/provider-rate-limit.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
@@ -24,6 +27,7 @@ import {
   resolveProviderRequestPolicyConfigMock,
   shouldUseEnvHttpProxyForUrlMock,
 } from "./provider-transport-fetch.test-harness.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const model = makeProviderModelFixture<"openai-responses">({
@@ -103,8 +107,67 @@ async function parseSse(response: Response) {
   return items;
 }
 
+function observeResendFloor(apiKey: string, retryAfterMs: number) {
+  createProviderRateLimitRequest(model, { apiKey }).observe?.(
+    makeAgentAssistantMessage({
+      content: [],
+      stopReason: "error",
+      errorMessage: "Rate limit reached in organization on tokens per minute (TPM).",
+      retryAfterMs,
+    }),
+  );
+}
+
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
+
+  it.each([
+    { limit: "retry-cap", maxRetryDelayMs: 50_000, timeoutMs: undefined, fetchTimeout: undefined },
+    { limit: "SDK-timeout", maxRetryDelayMs: 0, timeoutMs: 30_000, fetchTimeout: undefined },
+    {
+      limit: "transport-timeout",
+      maxRetryDelayMs: 120_000,
+      timeoutMs: undefined,
+      fetchTimeout: 10_000,
+    },
+  ])(
+    "sends as before when the shared floor exceeds the $limit",
+    async ({ limit, maxRetryDelayMs, timeoutMs, fetchTimeout }) => {
+      const apiKey = "fixture-" + limit;
+      observeResendFloor(apiKey, 55_000);
+      const onRateLimitWait = vi.fn(() => () => {});
+      const send = buildGuardedModelFetch(model, fetchTimeout);
+      const response = await withModelTransportContext(
+        { requestId: limit, maxRetryDelayMs, timeoutMs, onRateLimitWait },
+        () =>
+          send(model.baseUrl + "/responses", { headers: { authorization: "Bearer " + apiKey } }),
+      );
+      expect(await response.text()).toBe("ok");
+      expect(fetchWithSsrFGuardMock).toHaveBeenCalledOnce();
+      expect(onRateLimitWait).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not send when cancelled during a permitted shared wait", async () => {
+    const apiKey = "fixture-cancel";
+    observeResendFloor(apiKey, 90_000);
+    const controller = new AbortController();
+    const stopped = vi.fn();
+    const pending = withModelTransportContext(
+      {
+        requestId: "cancel",
+        maxRetryDelayMs: 120_000,
+        onRateLimitWait: () => {
+          controller.abort(new Error("resend cancelled"));
+          return stopped;
+        },
+      },
+      () => request({ signal: controller.signal, headers: { authorization: "Bearer " + apiKey } }),
+    );
+    await expect(pending).rejects.toThrow("resend cancelled");
+    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    expect(stopped).toHaveBeenCalledOnce();
+  });
 
   it.each([
     ["arbitrary loopback proxy", "http://127.0.0.1:7799", undefined],
@@ -304,7 +367,6 @@ describe("buildGuardedModelFetch", () => {
       const source = mockStream(["d", "ata", ': {"ok": true}\n\n'], contentType, { open: true });
       let response: Response;
       try {
-        // Returning before close proves sniffing does not wait for the open stream's EOF.
         response = await request(streaming);
         expect(response.headers.get("content-type")).toContain("text/event-stream");
       } finally {
@@ -338,7 +400,6 @@ describe("buildGuardedModelFetch", () => {
           error: {
             type: `invalid_request_error: ${credential}`,
             code: credential,
-            // The credential straddles the formatter's message cutoff.
             message: `Unsupported thinking field; ${"x".repeat(180)}${credential}\n${"x".repeat(800)}`,
           },
           request: { messages: [{ content: "unrelated prompt content" }] },
@@ -400,6 +461,48 @@ describe("buildGuardedModelFetch", () => {
     },
   );
 
+  it.each(["passthrough", "observe", "sanitize"])(
+    "stops upstream reads while the SSE consumer pauses (%s)",
+    async (mode) => {
+      const event = "data: 1\n\n";
+      const chunk = new TextEncoder().encode(event);
+      const count = 16;
+      let pulls = 0;
+      const source = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            controller.enqueue(chunk);
+            if (++pulls === count) {
+              controller.close();
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const release = mockResponse(
+        new Response(source, { headers: { "content-type": "text/event-stream" } }),
+      );
+      const response = await request(streaming, model, {
+        sanitizeSse: mode === "sanitize",
+        onSseComment: mode === "observe" ? vi.fn() : undefined,
+      });
+      const decoder = new TextDecoder();
+      let body = "";
+      for await (const bytes of response.body!) {
+        if (!body) {
+          await nextTurn();
+          const paused = pulls;
+          expect(paused).toBeLessThan(count);
+          await nextTurn();
+          expect(pulls).toBe(paused);
+        }
+        body += decoder.decode(bytes);
+      }
+      expect(body).toBe(event.repeat(count));
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+
   it("accepts a large batch of small SSE events followed by a large split event", async () => {
     const count = 5_000;
     const refreshTimeout = vi.fn();
@@ -450,7 +553,6 @@ describe("buildGuardedModelFetch", () => {
       const response = await request();
       expect(response.status).toBe(429);
       expect(response.headers.get("x-should-retry")).toBe("false");
-      // Resolving cleanup only afterward detects a response-body/cleanup deadlock.
       expect((await response.text()).length).toBe(64 * 1024);
       expect(release).toHaveBeenCalledOnce();
     } finally {
@@ -572,7 +674,6 @@ describe("buildGuardedModelFetch headers", () => {
       const credential = "gemini&scope=two+#%";
       const encoded = "gemini%26scope%3Dtwo%2B%23%25";
       const sentinel = mintSecretSentinel(credential, { label: "gemini-query" });
-      // Egress must refresh registry membership even after the mint-time entry disappears.
       resetSecretRedactionRegistryForTest();
       const payload = { error: { message: `Upstream rejected ${credential}; encoded ${encoded}` } };
       mockResponse(Response.json(payload, { status: 400 }));
@@ -649,7 +750,6 @@ describe("buildGuardedModelFetch SSE readability", () => {
         '🦞: not a comment\nevent: ping\n\ndata: {"ok": true}\n\n',
       ];
       const bytes = new TextEncoder().encode(chunks.join(""));
-      // Split the BOM and multibyte text as well as CRLF across network chunks.
       mockStream(
         Array.from(bytes, (_, index) => bytes.subarray(index, index + 1)),
         "text/event-stream",
@@ -674,7 +774,6 @@ describe("buildGuardedModelFetch SSE readability", () => {
       }
       expect(onSseComment).toHaveBeenCalledTimes(3);
       if (mode !== "sanitized") {
-        // The observer forwards bytes; UTF-8 decoding belongs to the SDK consumer.
         expect(decode).not.toHaveBeenCalled();
       }
     },
@@ -684,7 +783,7 @@ describe("buildGuardedModelFetch SSE readability", () => {
     {
       name: "mixed chunked framing and multiline data, excluding blank keepalives",
       chunks: [
-        "event: ping\ndata\ndata:\ndata: \t\uFEFF\u00A0\n\nData: ignored\n data: ignored\ndatabase: ignored\n\n",
+        "event: ping\ndata\ndata:\ndata: \t\uFEFF\u00A0\n\nData: ignored\n data: ignored\ndatabase: ignored\nignored\u2028data: ignored\u2029data: ignored\n\n",
         'data: {"ok"',
         ": true}\n",
         "\n",

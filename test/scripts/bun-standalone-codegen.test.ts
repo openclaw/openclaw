@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStandaloneCodegenTransform } from "../../scripts/lib/bun-standalone-codegen.mjs";
@@ -173,6 +173,49 @@ export const dynamic = (source) => compileFunction(source, []);`;
     } else {
       expect(() => vm.runInNewContext(`'use strict'; ${result.contents}`, { Error })).toThrow();
     }
+  });
+
+  it.each([false, true])(
+    "keeps LinkeDOM style access while avoiding Bun AOT's computed self getter crash (%s)",
+    async (aot) => {
+      const filename = fileURLToPath(import.meta.resolve("linkedom/worker"));
+      const source = fs.readFileSync(filename, "utf8");
+      const { contents } = createStandaloneCodegenTransform({
+        programs: [],
+        parse,
+        aot,
+        programModule: undefined,
+      }).transform({ filename, contents: source });
+      expect(/get\s*\[PRIVATE\]/.test(contents)).toBe(!aot);
+
+      const copy = path.join(dirs.make("standalone-linkedom-"), "worker.mjs");
+      fs.writeFileSync(copy, contents);
+      const { parseHTML } = await import(pathToFileURL(copy).href);
+      const { document } = parseHTML('<p style="color: red">text</p>');
+      const { style } = document.querySelector("p");
+      style.setProperty("margin", "1px");
+      style.removeProperty("color");
+      expect(style.getPropertyValue("margin")).toBe("1px");
+      expect([...style]).toEqual(["margin"]);
+      expect(document.querySelector("p").outerHTML).toBe('<p style="margin:1px">text</p>');
+    },
+  );
+
+  it("installs rewritten self getters before static fields read them", () => {
+    const { contents } = createStandaloneCodegenTransform({
+      programs: [],
+      parse,
+      aot: true,
+      programModule: undefined,
+    }).transform({
+      filename: "singleton.mjs",
+      contents: `const SELF = Symbol("self");
+class Singleton { static instance = new Singleton(); self = this[SELF]; get [SELF]() { return this; } }`,
+    });
+    expect(contents).not.toContain("get [SELF]");
+    expect(vm.runInNewContext(`${contents}; Singleton.instance.self === Singleton.instance`)).toBe(
+      true,
+    );
   });
 
   it("only disables TypeBox acceleration in AOT mode", () => {

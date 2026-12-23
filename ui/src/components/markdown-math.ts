@@ -3,6 +3,7 @@ import type { MarkdownIt, StateBlock, StateInline } from "markdown-it";
 import { isMarkdownFenceOpener } from "../../../packages/markdown-core/src/fences.js";
 import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import { isInsideCode as isInsideSpan } from "../../../packages/markdown-core/src/reasoning-tag-syntax.js";
+import { escapeHtml } from "../../../src/shared/html-escape.js";
 
 export const MAX_MATH_SCAN = 4096;
 const MAX_MATH_EXPRESSIONS = 200;
@@ -25,20 +26,13 @@ function renderMath(
 ): string {
   const displayMode = closer !== "\\)";
   const opener = closer === "\\]" ? "\\[" : displayMode ? "$$" : "\\(";
-  const literal = escapeMathFallback(opener + source + closer);
+  const literal = escapeHtml(opener + source + closer);
   if (budget.rendered >= MAX_MATH_EXPRESSIONS) {
     return literal;
   }
   budget.rendered += 1;
-  // HTML caches retain this leaf, not a load-state-dependent literal snapshot.
-  // Every Markdown surface gets the same connected lifecycle without a host directive.
-  // Not every browser makes horizontal overflow containers keyboard-focusable.
   const tabIndex = displayMode ? ' tabindex="0"' : "";
   return `<openclaw-markdown-math data-display="${displayMode}"${tabIndex}>${literal}</openclaw-markdown-math>`;
-}
-
-function escapeMathFallback(source: string): string {
-  return source.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
 }
 
 export function findUnescapedMathDelimiter(source: string, needle: string, start: number): number {
@@ -58,7 +52,6 @@ export function findUnescapedMathDelimiter(source: string, needle: string, start
   return -1;
 }
 
-// Inline states own one source string; reuse its ranges across delimiter probes.
 const inlineRanges = new WeakMap<
   StateInline,
   { urls: Array<[number, number]>; code?: Array<[number, number]> }
@@ -71,8 +64,6 @@ function parseDisplayMath(state: StateBlock, startLine: number, endLine: number,
   if (!closer) {
     return false;
   }
-  // Bound the complete block search, not each line independently: repeated
-  // unmatched openers must not rescan the entire remaining document.
   const scanEnd = afterOpen + MAX_MATH_SCAN;
   let content = "";
   for (let lineIndex = startLine; lineIndex < endLine; lineIndex += 1) {
@@ -149,7 +140,6 @@ function parseInlineMath(state: StateInline, silent: boolean): boolean {
     return false;
   }
   if (silent && latex.includes("]")) {
-    // Link-label lookahead must see its closing bracket before tokenizing the label.
     let braces = 0;
     let brackets = 0;
     let groupedLabelEnd = false;
@@ -185,6 +175,10 @@ function parseInlineMath(state: StateInline, silent: boolean): boolean {
   if (silent) {
     return true;
   }
+  if (closer === "\\]" && state.linkLevel > 0) {
+    state.pending += `[${state.md.utils.unescapeAll(latex)}]`;
+    return true;
+  }
   const token = state.push("math_inline", "span", 0);
   token.content = latex;
   token.markup = closer;
@@ -195,7 +189,7 @@ export function installMarkdownMath(markdownParser: MarkdownIt) {
   markdownParser.core.ruler.before("normalize", "math_budget", (state) => {
     state.env.mathBudget ??= { rendered: 0 };
   });
-  markdownParser.block.ruler.before("paragraph", "math_block", parseDisplayMath, {
+  markdownParser.block.ruler.before("lheading", "math_block", parseDisplayMath, {
     alt: ["paragraph"],
   });
   markdownParser.inline.ruler.before("escape", "math_inline", parseInlineMath);

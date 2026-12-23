@@ -8,8 +8,6 @@ import type {
   Usage,
 } from "./types.js";
 
-// Pricing is a model snapshot. Weak keys release the sorted schedule with its owner;
-// a config/catalog reload supplies a new schedule rather than mutating active tiers.
 const sortedPricingTiers = new WeakMap<RawPricingTier[], PricingTier[]>();
 
 const finiteOrZero = (value: number | undefined): number =>
@@ -87,12 +85,9 @@ function selectPricingRates(cost: RawModelCostConfig, promptTokens: number): Mod
   const matched = sorted.find(
     (tier) => promptTokens >= tier.range[0] && promptTokens < tier.range[1],
   );
-  // Preserve whole-request pricing for gaps and overflow: nearest lower tier,
-  // otherwise the first tier. Never blend the buckets across tiers.
   return matched ?? sorted.findLast((tier) => promptTokens >= tier.range[0]) ?? sorted[0] ?? cost;
 }
 
-/** Price one model call, selecting its tier before billing the separate token buckets. */
 export function calculateUsageCost(
   usage: Partial<
     Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "cacheTelemetry">
@@ -134,7 +129,6 @@ export function calculateUsageCost(
   return cost;
 }
 
-/** Provider-reported token counts for one embedding request. */
 export type EmbeddingUsage = {
   promptTokens: number;
   totalTokens: number;
@@ -147,7 +141,6 @@ export function extractEmbeddingUsage(payload: unknown): EmbeddingUsage | undefi
   if (promptTokens === undefined && totalTokens === undefined) {
     return undefined;
   }
-  // Embeddings bill input tokens only; providers may report just one of these fields.
   return {
     promptTokens: promptTokens ?? totalTokens ?? 0,
     totalTokens: totalTokens ?? promptTokens ?? 0,

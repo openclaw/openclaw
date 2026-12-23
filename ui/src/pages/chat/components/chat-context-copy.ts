@@ -19,7 +19,6 @@ export function usesNativeContextMenu(path: EventTarget[]): boolean {
   );
 }
 
-/** Read the clicked content's existing copy payload, never sibling content or playback blobs. */
 export function resolveChatContextCopy(target: Element): { label: string; text: string } | null {
   const codeBlock = target.closest(".code-block-wrapper");
   const codeCopy = codeBlock?.querySelector<HTMLElement>(".code-block-copy");
@@ -35,7 +34,9 @@ export function resolveChatContextCopy(target: Element): { label: string; text: 
   if (table instanceof HTMLTableElement) {
     return { label: t("common.copyTable"), text: markdownTableCopyText(table) };
   }
-  const attachment = target.closest(".chat-assistant-attachment-card, .chat-attachment-file");
+  const attachment = target.closest(
+    ".chat-assistant-attachment-card, .chat-attachment-file, .chat-video-preview__content",
+  );
   if (attachment) {
     const copy = readAttachmentContextCopy(attachment);
     if (copy?.href) {

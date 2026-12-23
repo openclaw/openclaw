@@ -1,4 +1,3 @@
-// Process-boundary proof that the hard-exit watchdog survives main-thread starvation.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,6 +39,8 @@ function runWatchdogChild(blockMain: boolean) {
       // Reaching beforeExit proves the cancelled worker no longer retains process liveness.
       writeSync(1, "cancelled-watchdog-released-liveness\\n");
       process.env.NODE_OPTIONS = ${JSON.stringify(`--import=data:text/javascript,${encodeURIComponent(delayedBootstrap(blockMain ? 1_000 : 5_000))}`)};
+      const monotonic = process.hrtime.bigint.bind(process.hrtime);
+      process.hrtime.bigint = () => monotonic() + 3_600_000_000_000n;
       armShutdownHardExitWatchdog({
         delayMs: 1_000,
         describePending: () => "shutdown.sidecar.database-admission",

@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { createTestRuntime, pathSetCommand, stderrText, stdoutText } from "./cli.test-support.js";
 
 describe("openclaw path set YAML byte fidelity", () => {
@@ -56,4 +57,35 @@ describe("openclaw path set YAML byte fidelity", () => {
       }
     },
   );
+  it.each([
+    { style: "|-", eol: "\n" },
+    { style: ">-", eol: "\n" },
+    { style: "|-", eol: "\r\n" },
+    { style: ">-", eol: "\r\n" },
+  ])("clears a commented $style scalar with $eol line endings", async ({ style, eol }) => {
+    const filePath = join(tempDirs.make("oc-path-empty-yaml-"), "workflow.yaml");
+    const before = [
+      "steps:",
+      `  - id: ${style} # keep this comment`,
+      "      old",
+      "other: untouched",
+      "",
+    ].join(eol);
+    writeFileSync(filePath, before);
+    const runtime = createTestRuntime();
+    await pathSetCommand(
+      "oc://workflow.yaml/steps/$last/id",
+      "",
+      { file: filePath, json: true },
+      runtime,
+    );
+    expect(runtime.exitCode).toBe(0);
+    const after = readFileSync(filePath, "utf8");
+    expect(parseYaml(after)).toEqual({ steps: [{ id: "" }], other: "untouched" });
+    expect(after).toContain("# keep this comment");
+    expect(after.endsWith(`other: untouched${eol}`)).toBe(true);
+    if (eol === "\r\n") {
+      expect(after.replaceAll("\r\n", "")).not.toContain("\n");
+    }
+  });
 });

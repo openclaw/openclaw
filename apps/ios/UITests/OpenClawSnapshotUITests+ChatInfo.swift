@@ -1,6 +1,25 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testSavedChatHeaderTrailingAreaOpensContext() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "chat-info-hit-region"),
+            appearance: "light",
+            additionalArguments: [
+                "--openclaw-chat-info-fixture", "--openclaw-chat-switch-fixture",
+                "--openclaw-chat-session", "agent:main:launch-plan",
+            ])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["OPENCLAW_SWITCH_B_LATEST"].waitForExistence(timeout: 8))
+        let identity = app.buttons["chat-agent-identity"]
+        XCTAssertTrue(identity.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        identity.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let context = app.buttons["chat-info-context-open"]
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        context.tap()
+        XCTAssertTrue(app.buttons["chat-context-sheet-close"].waitForExistence(timeout: 5))
+    }
+
     func testSavedChatMenuOffersArchiveInsteadOfDelete() throws {
         self.continueAfterFailure = true
         for appearance in ["light", "dark"] {
@@ -14,7 +33,7 @@ extension OpenClawSnapshotUITests {
             let app = try XCTUnwrap(self.app)
             XCTAssertTrue(app.staticTexts["OPENCLAW_SWITCH_B_LATEST"].waitForExistence(timeout: 8))
             app.buttons["Chat actions"].tap()
-            XCTAssertTrue(app.buttons["Move to group"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Move to Group"].waitForExistence(timeout: 5))
             self.attachScreenshot(named: "chat-actions-" + appearance)
             XCTAssertTrue(app.buttons["Archive"].exists)
             XCTAssertFalse(app.buttons["Delete…"].exists)

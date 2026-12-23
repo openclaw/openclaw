@@ -3,13 +3,14 @@ import { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js
 import { isUnboundProjectSession } from "../config/sessions/session-project-eligibility.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readScheduledOwnerRun } from "../cron/execution-context-registry.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { resolveUserPath } from "../utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 
-/** Home is identified by routing configuration, not its label or workspace path. */
 export function isHomeProjectSession(
   cfg: OpenClawConfig,
   agentId: string,
@@ -45,7 +46,21 @@ export function isSessionProjectMoveEligible(
   );
 }
 
-/** The harness requests this guidance only if it actually offers session_project. */
+function isOwnerJobInOwnChat(
+  config: OpenClawConfig,
+  agentId: string,
+  sessionKey: string,
+  entry: InternalSessionEntry,
+  run: OperationalRunInstanceRef | undefined,
+): boolean {
+  const job = readScheduledOwnerRun(run);
+  return (
+    job !== undefined &&
+    (isHomeProjectSession(config, agentId, sessionKey) ||
+      (entry.chatType === "direct" && job.creatorSessionKey === sessionKey))
+  );
+}
+
 export function sessionProjectGuidanceSource(params: {
   workspaceDir: string;
   config?: OpenClawConfig;
@@ -54,6 +69,7 @@ export function sessionProjectGuidanceSource(params: {
   entry?: InternalSessionEntry;
   senderIsOwner?: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  operationalRunInstance?: OperationalRunInstanceRef;
 }) {
   const { config, agentId, sessionKey, entry, operatorAuthority } = params;
   if (
@@ -62,7 +78,11 @@ export function sessionProjectGuidanceSource(params: {
     !entry ||
     !isSessionProjectMoveEligible(config, agentId, entry, params.workspaceDir) ||
     !sessionKey ||
-    !(params.senderIsOwner || operatorAuthority)
+    !(
+      params.senderIsOwner ||
+      operatorAuthority ||
+      isOwnerJobInOwnChat(config, agentId, sessionKey, entry, params.operationalRunInstance)
+    )
   ) {
     return undefined;
   }

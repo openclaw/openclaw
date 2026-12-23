@@ -1,4 +1,3 @@
-// Plugin SDK tests cover the live-discovery unknown-model gate.
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 import { makeConfiguredModel } from "../agents/test-helpers/provider-model-fixture.js";
@@ -28,9 +27,6 @@ const rows = [
 ];
 
 describe("live discovery unknown-model gate", () => {
-  // Shapes from real listings (OpenAI, Vercel, DeepInfra, Venice, LiteLLM, Together, NVIDIA)
-  // with synthetic ids. `inference` stays absent for shown rows: unknown is not false. Weak
-  // evidence only demotes a row to unlikely chat; declared non-chat rows get `chat: false`.
   it.each([
     {
       name: "OpenAI bare rows are unknown; a non-text family id is only unlikely chat",
@@ -65,6 +61,29 @@ describe("live discovery unknown-model gate", () => {
         { id: "venice-song", type: "music" },
       ],
       shown: ["venice-llm"],
+    },
+    {
+      name: "only chat endpoints override an explicit non-chat mode",
+      rows: [
+        { id: "a", mode: "image_generation", endpoints: ["/images/generate"] },
+        { id: "b", mode: "video_generation", capabilities: ["generate"] },
+        { id: "c", mode: "music", features: ["generate"] },
+        { id: "d", mode: "embedding", supported_endpoints: ["generate"] },
+        { id: "e", mode: "completion", supported_endpoints: ["/v1/completions"] },
+        { id: "f", mode: "image_generation", supported_endpoints: ["/v1/chat/completions"] },
+        { id: "g", mode: "reranking", endpoints: ["/v1/responses"] },
+        { id: "h", mode: "text-generation", endpoints: ["generate"] },
+        { id: "i", mode: "embedding", capabilities: ["completion_chat"] },
+        { id: "j", endpoints: ["generate"] },
+        { id: "k", capabilities: ["embedding", "completion"] },
+        {
+          id: "l",
+          mode: "music",
+          features: ["generate"],
+          supported_endpoints: ["/v1/chat/completions"],
+        },
+      ],
+      shown: ["f", "g", "h", "i", "j", "k", "l"],
     },
     {
       name: "LiteLLM mode",
@@ -107,6 +126,29 @@ describe("live discovery unknown-model gate", () => {
     expect(ids({ chat: false })).toHaveLength(listing.length - shown.length - unlikely.length);
   });
 
+  it.each([
+    { policy: undefined, siblingInput: ["text", "image"] },
+    { policy: "configured", siblingInput: ["text"] },
+  ] as const)("scopes fallback image metadata with policy $policy", ({ policy, siblingInput }) => {
+    const models = buildOpenAICompatibleLiveModels(
+      [
+        { id: "known-model", model_type: "vlm" },
+        { id: "known-model-text", model_type: "llm" },
+      ],
+      {
+        ...fallback,
+        models: [{ ...fallback.models[0]!, input: ["text", "image"] }],
+      },
+      undefined,
+      undefined,
+      policy,
+    );
+    expect(models.map(({ id, input }) => ({ id, input }))).toEqual([
+      { id: "known-model", input: ["text", "image"] },
+      { id: "known-model-text", input: siblingInput },
+    ]);
+  });
+
   it("applies a provider prior to bare uncatalogued rows only", () => {
     const listing = [
       { id: "known-model", object: "model" },
@@ -123,6 +165,13 @@ describe("live discovery unknown-model gate", () => {
     });
   });
 
+  it.each(["generate", "/images/generate", "/v1/completions"])(
+    "keeps %s unknown without a model kind",
+    (endpoint) => {
+      expect(readLiveModelChatCapability({ supported_endpoints: [endpoint] })).toBeUndefined();
+    },
+  );
+
   it("does not read Together's language type as chat on its own", () => {
     expect(readLiveModelChatCapability({ id: "base", type: "language" })).toBeUndefined();
   });
@@ -133,7 +182,6 @@ describe("live discovery unknown-model gate", () => {
       seen.push(id);
       return false;
     });
-    // The manifest-published row bypasses the gate entirely and survives.
     expect(models).toEqual([fallback.models[0]]);
     expect(seen).toEqual(["brand-new-model"]);
   });
@@ -152,5 +200,68 @@ describe("live discovery unknown-model gate", () => {
     ];
     const ids = buildOpenAICompatibleLiveModels(listing, fallback).map((m) => m.id);
     expect(ids).toEqual(["known-model"]);
+  });
+});
+
+describe("live listing reasoning without row metadata", () => {
+  it.each([
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "nemochonk-flash-422b-a24b-preview",
+    "mistralai/mistral-5-nano",
+    "mistralai/mistral-5-flash",
+  ])("fills sparse chat capabilities for %s without importing vendor pricing or limits", (id) => {
+    const route = {
+      ...fallback,
+      api: "openai-completions" as const,
+      models: [
+        makeConfiguredModel({
+          id: "mistralai/other",
+          name: "Other",
+          reasoning: false,
+          input: ["text"],
+        }),
+      ],
+    };
+    const [model] = buildOpenAICompatibleLiveModels(
+      [{ id, context_length: 24576, max_completion_tokens: 4096 }],
+      route,
+    );
+    expect(model).toMatchObject({
+      id,
+      input: ["text", "image"],
+      reasoning: true,
+      contextWindow: 24576,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0 },
+      compat: { thinkingLevels: ["low", "high", "max"], defaultThinkingLevel: "high" },
+      thinkingLevelMap: { xhigh: "max" },
+    });
+    expect(model?.compat?.supportsTemperature).toBeUndefined();
+    const [restricted] = buildOpenAICompatibleLiveModels(
+      [{ id, input_modalities: ["text"], reasoning: false }],
+      route,
+    );
+    expect(restricted).toMatchObject({ input: ["text"], reasoning: false });
+    expect(restricted?.compat?.thinkingLevels).toBeUndefined();
+    const [toolsOnly] = buildOpenAICompatibleLiveModels(
+      [{ id, supported_parameters: ["tools"] }],
+      route,
+    );
+    expect(toolsOnly?.reasoning).toBe(false);
+    expect(toolsOnly?.compat?.supportsReasoningEffort).toBeUndefined();
+  });
+
+  it("takes reasoning from the bundled model row, never from the id's wording", () => {
+    const listed = buildOpenAICompatibleLiveModels(
+      [
+        { id: "deepseek-ai/DeepSeek-V4-Pro", object: "model" },
+        { id: "acme-reasoning-9", object: "model" },
+      ],
+      { ...fallback, models: [] },
+    );
+    expect(listed.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual([
+      { id: "acme-reasoning-9", reasoning: false },
+      { id: "deepseek-ai/DeepSeek-V4-Pro", reasoning: true },
+    ]);
   });
 });

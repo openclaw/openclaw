@@ -2,9 +2,6 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { exitedDescendantReaper } from "./exited-descendant-reaper.test-support.js";
 
-// The parent hands its child to the reaper without timing: in "signal" mode it waits
-// for the child's death without reaping (WNOWAIT), so an exited zombie is adopted.
-// A running child exits once neither its parent nor the reaper owns it, leaving no stray.
 const orphanParent = `
 import os, signal, sys, time
 parent, reaper = os.getpid(), os.getppid()
@@ -28,7 +25,6 @@ function reap(mode: "signal" | "running") {
 
 describe.runIf(process.platform === "linux")("exited descendant reaper", () => {
   it("records an adopted tool service that died by SIGPIPE without failing", () => {
-    // Stands in for an esbuild service left behind by a worker terminated mid-import.
     const result = reap("signal");
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/successfully reaped: 1/u);

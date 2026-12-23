@@ -12,12 +12,12 @@ import { createUsageRead, UsagePending, UsageReadStatus, type UsageRead } from "
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
 import { USAGE_TOKEN_CATEGORIES } from "./view-chart.tsx";
 
-const CHART_BAR_WIDTH_RATIO = 0.75; // Fraction of slot used for bar (rest is gap)
-const CHART_MAX_BAR_WIDTH = 8; // Max bar width in SVG viewBox units
+const CHART_BAR_WIDTH_RATIO = 0.75;
+const CHART_MAX_BAR_WIDTH = 8;
 const CHART_SELECTION_OPACITY = 0.06;
-const HANDLE_WIDTH = 5; // Width of drag handle in SVG units
+const HANDLE_WIDTH = 5;
 const HANDLE_HEIGHT = 12;
-const HANDLE_GRIP_OFFSET = 0.7; // Offset of grip lines inside handle
+const HANDLE_GRIP_OFFSET = 0.7;
 
 type TimeSeriesProps = {
   detail: UsageProps["detail"];
@@ -153,7 +153,7 @@ export function deriveTimeSeries(
     0,
   );
   const maxValue = Math.max(...barValues, 1);
-  const slotWidth = chartWidth / rangePoints.length; // space per bar including gap
+  const slotWidth = chartWidth / rangePoints.length;
   const barWidth = Math.min(CHART_MAX_BAR_WIDTH, Math.max(1, slotWidth * CHART_BAR_WIDTH_RATIO));
   const barGap = slotWidth - barWidth;
 
@@ -257,7 +257,6 @@ export function TimeSeriesCompact(props: TimeSeriesProps) {
 }
 
 function TimeSeriesContent(props: TimeSeriesProps & { loading: boolean; read: UsageRead }) {
-  // Loaded charts must not join the pending lane during a background refresh.
   const loading = () =>
     !props.detail.timeSeriesStatus.hasLoaded &&
     (props.loading || props.detail.timeSeriesStatus.awaitingGateway);
@@ -356,9 +355,7 @@ function TimeSeriesChart(props: {
     stopDrag?.();
     e.preventDefault();
     e.stopPropagation();
-    // Retain the callback that guards the series identity at the start of this drag.
     const initialOnRangeChange = props.callbacks.onTimeSeriesCursorRangeChange;
-    // Capture rect once at mousedown to avoid re-render offset shifts
     const rect = svg.getBoundingClientRect();
     const svgWidth = rect.width;
     const initialChartLeftPx = (model().padding.left / model().width) * svgWidth;
@@ -513,7 +510,7 @@ function TimeSeriesChart(props: {
               </For>
             )}
           </For>
-          {/*  Selection highlight overlay (always visible between handles)  */}
+          {}
           <rect
             x={model().leftHandleX}
             y={model().padding.top}
@@ -561,7 +558,7 @@ function TimeSeriesChart(props: {
             )}
           </For>
         </svg>
-        {/*  Handle drag zones (only on handles, not full chart)  */}
+        {}
         <For each={["left", "right"] as const}>
           {(side) => {
             const x = () => (side === "left" ? model().leftHandleX : model().rightHandleX);

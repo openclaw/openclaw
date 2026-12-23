@@ -1,5 +1,3 @@
-// Prompt-build hook context must carry the turn's typed input provenance so
-// plugins can distinguish inter-session deliveries from human messages.
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -18,6 +16,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import {
@@ -49,6 +48,8 @@ async function assembleWithCapturedHookCtx({
   hookResult?: PluginHookBeforePromptBuildResult;
   applyPromptBuildToolsAllow?: PromptAssemblyInput["applyPromptBuildToolsAllow"];
   prepareSystemPrompt?: PromptAssemblyInput["prepareSystemPrompt"];
+  permissionNotice?: PromptAssemblyInput["permissionNotice"];
+  pinnedSystemPrompt?: PromptAssemblyInput["pinnedSystemPrompt"];
   requiresToolAuthority?: true;
 } = {}) {
   const runId = "provenance-hook-test";
@@ -102,6 +103,8 @@ async function assembleWithCapturedHookCtx({
     ],
   });
   let systemPrompt = "";
+  let replacesBase: boolean | undefined;
+  let recompose: ((prompt: string) => string) | undefined;
   const priorMessages = structuredClone(session.messages);
   const assembly = await prepareEmbeddedAttemptPromptAssembly({
     attempt,
@@ -114,19 +117,76 @@ async function assembleWithCapturedHookCtx({
     sessionAgentId: "main",
     runtimeModel: testModel.id,
     systemPromptText: "Base system prompt",
+    permissionNotice: promptPolicy.permissionNotice,
+    pinnedSystemPrompt: promptPolicy.pinnedSystemPrompt,
     runAbortSignal: new AbortController().signal,
     hasBaselineTools: () => session.getActiveToolNames().length > 0,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
     prepareSystemPrompt: promptPolicy.prepareSystemPrompt,
+    registerSystemPromptTransform: (compose, options) => {
+      replacesBase = options.replacesBase;
+      recompose = compose;
+    },
     setActiveSessionSystemPrompt: (prompt) => {
       systemPrompt = prompt;
     },
   });
   expect(session.messages).toEqual(priorMessages);
-  return { attempt, assembly, captured, prompts, continuities, systemPrompt };
+  return {
+    attempt,
+    assembly,
+    captured,
+    prompts,
+    continuities,
+    systemPrompt,
+    recompose,
+    replacesBase,
+  };
 }
 
 describe("prompt-build hook context input provenance", () => {
+  it.each(["Pinned legacy prefix", "Pinned prefix\n\nPrevious permission guidance"])(
+    "keeps the admitted pin unchanged for observers: %s",
+    async (pinnedSystemPrompt) => {
+      const { systemPrompt } = await assembleWithCapturedHookCtx({
+        pinnedSystemPrompt,
+        permissionNotice: "Current permission guidance",
+        hookResult: { systemPrompt: "Hook replacement", appendSystemContext: "Hook suffix" },
+        prepareSystemPrompt: async () => "Fresh unpinned rendering",
+      });
+      expect(systemPrompt).toBe(pinnedSystemPrompt);
+    },
+  );
+
+  it.each([
+    { hookResult: { systemPrompt: "Standalone instructions" }, replaces: true },
+    {
+      hookResult: { systemPrompt: "   ", appendSystemContext: "Additional instructions" },
+      replaces: false,
+    },
+  ])(
+    "records whether a prompt hook replaces the workspace ($replaces)",
+    async ({ hookResult, replaces }) => {
+      const { assembly, replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({
+        hookResult,
+      });
+      expect(assembly.hasSystemPromptHook).toBe(true);
+      expect(replacesBase).toBe(replaces);
+      expect(systemPrompt.includes("Base system prompt")).toBe(!replaces);
+    },
+  );
+
+  it("does not capture the prompt for a user-only hook or blank system context", async () => {
+    const { assembly } = await assembleWithCapturedHookCtx({
+      hookResult: {
+        prependContext: "Current message only",
+        systemPrompt: "  ",
+        appendSystemContext: " ",
+      },
+    });
+    expect(assembly.hasSystemPromptHook).toBeUndefined();
+  });
+
   it("bounds plugin system context using the resolved attempt budget before assembly", async () => {
     const { systemPrompt } = await assembleWithCapturedHookCtx({
       attempt: { contextTokenBudget: 32_000 },
@@ -150,7 +210,7 @@ describe("prompt-build hook context input provenance", () => {
       expect(current).toBe("Base system prompt");
       return "Filtered capability guidance";
     });
-    const { captured, systemPrompt } = await assembleWithCapturedHookCtx({
+    const { captured, systemPrompt, recompose } = await assembleWithCapturedHookCtx({
       hookResult: {
         toolsAllow: ["read"],
         prependSystemContext: "Hook prefix",
@@ -168,6 +228,9 @@ describe("prompt-build hook context input provenance", () => {
     expect(systemPrompt).not.toContain("Base system prompt");
     expect(systemPrompt.match(/Hook prefix/g)).toHaveLength(1);
     expect(systemPrompt.match(/Hook suffix/g)).toHaveLength(1);
+    expect(recompose?.("Updated guidance")).toBe(
+      systemPrompt.replace("Filtered capability guidance", "Updated guidance"),
+    );
   });
 
   it.each([{ requiresToolAuthority: undefined }, { requiresToolAuthority: true }] as const)(
@@ -258,7 +321,6 @@ describe("prompt-build hook context input provenance", () => {
       context,
       prompts,
       runtimeContext,
-      // Worker turns send the boundary prompt plus the same runtime context.
       worker: [context.llmBoundaryPromptForPrecheck, runtimeContext].join("\n"),
     };
   }
@@ -289,7 +351,6 @@ describe("prompt-build hook context input provenance", () => {
         prompt,
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // Embedded: the provider sees the stored user turn (replay restores its envelope).
       const [userTurn] = normalizeMessagesForLlmBoundary([
         {
           role: "user",
@@ -319,10 +380,50 @@ describe("prompt-build hook context input provenance", () => {
         "Reply with RECEIVED.",
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // The stored turn keeps the bare text; the model gets the envelope as runtime context.
       expect(context.promptForSession).toBe("Reply with RECEIVED.");
       expectOneEnvelope([context.promptForModel, runtimeContext].join("\n"));
       expectOneEnvelope(worker);
     },
   );
+
+  it("quotes a trailing scheduler notice for the prepared worker reply", async () => {
+    const { attempt, assembly } = await assembleWithCapturedHookCtx({});
+    const mirror = {
+      openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+    };
+    const notice: AgentMessage = {
+      ...makeAgentAssistantMessage({
+        content: [{ type: "text", text: "PAUSED_FLEET_JOB was paused." }],
+        api: "openclaw-transcript",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        timestamp: 1_000,
+      }),
+      ...mirror,
+    };
+    let replaced: AgentMessage[] | undefined;
+    await prepareEmbeddedAttemptPromptContext({
+      attempt,
+      capabilityToolNames: new Set(),
+      includeBoundaryTimestamp: false,
+      isRawModelRun: false,
+      messages: [notice],
+      preparedUserTurnMessage: { role: "user", content: "Fix it", timestamp: 2_000 },
+      prompt: assembly,
+      replaceSessionMessages: (messages) => {
+        replaced = messages;
+      },
+      sessionAgentId: "main",
+      systemPromptText: "Base system prompt",
+      toolResultPromptProjectionState: {
+        replacements: new Map(),
+        frozen: new Set(),
+        ambiguousBaseKeys: new Set(),
+        restoredCacheTtl: new Map(),
+        sourceHashByKey: new Map(),
+      },
+    });
+    expect(replaced).toMatchObject([{ role: "user", synthetic: true }]);
+    expect(JSON.stringify(replaced)).toContain("PAUSED_FLEET_JOB");
+  });
 });

@@ -1,4 +1,3 @@
-// Provides model selection, usage, and thinking-level utility helpers.
 import {
   calculateUsageCost,
   resolveClaudeNativeThinkingLevelMap,
@@ -12,7 +11,6 @@ import {
 import { resolveOpenAIModelReasoningEfforts } from "./providers/openai-reasoning-effort.js";
 import type { Api, Model, ModelThinkingLevel, Usage } from "./types.js";
 
-/** Calculates and stores model cost fields from token usage and per-million pricing. */
 export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage): Usage["cost"] {
   if (usage.cost.totalOrigin === "provider-billed") {
     return usage.cost;
@@ -25,7 +23,6 @@ export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage
   return usage.cost;
 }
 
-/** Replaces the catalog estimate when the provider reports an authoritative billed total. */
 export function applyProviderReportedUsageCost(usage: Usage, reportedCost: unknown): void {
   if (typeof reportedCost !== "number" || !Number.isFinite(reportedCost) || reportedCost < 0) {
     return;
@@ -40,7 +37,6 @@ function resolveThinkingLevelMap<TApi extends Api>(model: Model<TApi>) {
     : model.thinkingLevelMap;
 }
 
-/** Returns thinking levels exposed by a reasoning-capable model. */
 export function getSupportedThinkingLevels<TApi extends Api>(
   model: Model<TApi>,
 ): ModelThinkingLevel[] {
@@ -72,7 +68,6 @@ export function getSupportedThinkingLevels<TApi extends Api>(
   });
 }
 
-/** Clamps a requested thinking level to the closest supported level for a model. */
 export function clampThinkingLevel<TApi extends Api>(
   model: Model<TApi>,
   level: ModelThinkingLevel,
@@ -87,8 +82,6 @@ export function clampThinkingLevel<TApi extends Api>(
     return availableLevels[0] ?? "off";
   }
 
-  // Prefer lower effort for explicit xhigh/max opt-outs to avoid increasing cost.
-  // Other gaps prefer the next stronger available level before walking down.
   const thinkingLevelMap = resolveThinkingLevelMap(model);
   const lowerFirst = (level === "xhigh" || level === "max") && thinkingLevelMap?.[level] === null;
   const lowerLevels = MODEL_CATALOG_THINKING_LEVELS.slice(0, requestedIndex).toReversed();
@@ -103,7 +96,6 @@ export function clampThinkingLevel<TApi extends Api>(
   );
 }
 
-/** Compares model identity by provider and id. */
 export function modelsAreEqual<TApi extends Api>(
   a: Model<TApi> | null | undefined,
   b: Model<TApi> | null | undefined,

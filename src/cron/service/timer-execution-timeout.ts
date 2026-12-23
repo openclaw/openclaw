@@ -20,7 +20,13 @@ import type {
 } from "../types.js";
 import type { CronIdleAdmissionSource, CronIdleAdmissionWait, CronServiceState } from "./state.js";
 
+export type CronExecutionSettlement = Pick<
+  CronRunOutcome & CronRunTelemetry,
+  "hadPotentialSideEffects" | "sessionId" | "sessionKey" | "usage"
+>;
+
 export type TimedCronRunOutcome = CronJobExecutionResult & {
+  remainingTimeoutMs?: number;
   jobId: string;
   job: CronJob;
   taskRunId?: string;
@@ -28,10 +34,10 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   deliveryState: CronResolvedDeliveryState;
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
   activeJobMarker?: CronActiveJobMarker;
-  onceIntervalChangeId?: string;
   runReceipt?: CronRunReceiptHandle;
   runReceiptContext?: OpenClawStateWorkerContext;
-  executionSettlement?: Promise<unknown>;
+  executionSettlement?: Promise<CronExecutionSettlement | void>;
+  effectReported?: Promise<void>;
   request?: {
     executionJob: CronJob;
     preserveCadence: boolean;
@@ -65,7 +71,6 @@ export type IsolatedAgentSetupTimeoutResult = {
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
 };
 
-/** How a fired condition waits for a run slot: what cancels the wait, and who pauses its budget. */
 export type ConditionFiredWait = {
   signal?: AbortSignal;
   onWait?: (waiting: boolean) => void;
@@ -76,12 +81,10 @@ export type CronProviderRunSlot = {
   wait: (provider: string, signal: AbortSignal) => Promise<void>;
 };
 
-/** `stopped`: the wait ended without a slot, so the payload must not start. */
 export type ConditionFiredRunSlot = "taken" | "stopped";
 
 export type ExecuteJobCoreOptions = {
   manualRun?: boolean;
-  /** Queue admission supplies this fact so receipt I/O cannot reorder payload starts. */
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
   waitForIdle?: CronIdleAdmissionWait;
@@ -89,21 +92,19 @@ export type ExecuteJobCoreOptions = {
   activeJobMarker?: CronActiveJobMarker;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
+  onSessionAbort?: (reason: Error) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
-  /** The condition fired; resolves once the run holds a run slot or must stop without one. */
+  onReplyCommitted?: (result: CronJobExecutionResult) => void;
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;
   providerRunSlot?: CronProviderRunSlot;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
-  /** Revalidates live Gateway admission after awaited planning and before effects. */
   assertRunCurrent?: () => Promise<void>;
   streamBatch?: string;
-  // Source definition and logical identity are an inseparable admission claim.
-  // The key catches edits; the identity catches disable→re-enable and A→B→A.
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
 };
 
-/** Payloads that execute outside the main session own cancellable task-run state. */
 export function runsDetachedFromMainSession(job: CronJob): boolean {
   return job.sessionTarget !== "main" || job.payload.kind === "script";
 }

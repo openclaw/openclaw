@@ -16,7 +16,7 @@ scenario:
     - Isolated finalization requests expose no tools.
     - Exactly one host fallback is delivered without producing the requested success marker or a generic error.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts

@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
 import { serialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 import { expect, it, vi, onTestFinished } from "vitest";
 import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   captureSqliteDatabaseAdmissions,
@@ -22,13 +27,25 @@ import {
 } from "./sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
 import { readSqliteWorkerRequestCustody } from "./sqlite-worker-request-custody.js";
+import {
+  getTrackedWorkerLifecycleSnapshot,
+  trackNativeWorkerForCpu,
+  type WorkerRetirementReason,
+} from "./worker-cpu.js";
 
 const createCpuTrackedWorker = vi.hoisted(() => vi.fn());
-// mock-isolation: Synthetic carriers exercise admission and retirement without native threads.
-vi.mock("./worker-cpu.js", () => ({
-  createCpuTrackedWorker,
-  receiveWorkerMemoryPort: () => false,
-}));
+// mock-isolation: Substitute SQLite carriers while preserving retirement counters and the file log worker.
+vi.mock("./worker-cpu.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./worker-cpu.js")>();
+  return {
+    ...actual,
+    createCpuTrackedWorker: (...args: Parameters<typeof actual.createCpuTrackedWorker>) => {
+      return String(args[0]).includes("sqlite-store.worker.")
+        ? createCpuTrackedWorker(...args)
+        : actual.createCpuTrackedWorker(...args);
+    },
+  };
+});
 const sharedHost = vi.hoisted(() => ({ claims: false, endpoints: new Set<object>() }));
 // mock-isolation: A synthetic endpoint stands in for the lean profile's shared host isolate.
 vi.mock("./shared-worker-host.js", async (importOriginal) => ({
@@ -102,6 +119,139 @@ function activeJob(slot: Slot, id = 1) {
   };
   return { job, completion };
 }
+
+const STORE_WORKER_URL = new URL("./sqlite-store.worker.ts", import.meta.url);
+
+function retirementCount(reason: WorkerRetirementReason): number {
+  const entry = getTrackedWorkerLifecycleSnapshot().workerLifecycle.find(
+    (worker) => worker.script === "sqlite-store.worker.js",
+  );
+  return entry?.retired.find((retired) => retired.reason === reason)?.count ?? 0;
+}
+
+function captureDepartureWarnings() {
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
+    onTestFinished(async () => {
+      await flushLogger();
+      setLoggerOverride(null);
+      cleanup();
+    });
+  });
+  const file = path.join(tempDirs.make("openclaw-sqlite-worker-departure-"), "departure.log");
+  setLoggerOverride({ level: "warn", consoleLevel: "silent", file });
+  return async () => {
+    await flushLogger();
+    const log = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    return log.split("\n").filter((line) => line.includes("left without a retirement request"));
+  };
+}
+
+function trackedCarrier(source: string) {
+  const { lifecycle, createSlot } = runtimeFixture();
+  const worker = new Worker(source, { eval: true, execArgv: [] });
+  onTestFinished(async () => {
+    await worker.terminate();
+  });
+  trackNativeWorkerForCpu(worker, STORE_WORKER_URL);
+  createCpuTrackedWorker.mockReturnValueOnce(worker);
+  return { lifecycle, slot: createSlot() };
+}
+
+it("attributes a requested SQLite worker retirement without a departure warning", async () => {
+  const warnings = captureDepartureWarnings();
+  const closedBefore = retirementCount("closed");
+  const exitBefore = retirementCount("exit");
+  const { lifecycle, slot } = trackedCarrier(
+    'require("node:worker_threads").parentPort.on("message", () => {});',
+  );
+  const refusal = new Error("admission refused");
+  await expect(lifecycle.rejectSlotAdmission(slot, refusal)).rejects.toBe(refusal);
+  expect(retirementCount("closed")).toBe(closedBefore + 1);
+  expect(retirementCount("exit")).toBe(exitBefore);
+  expect(await warnings()).toEqual([]);
+});
+
+it("reports a worker heap failure once without logging exception contents", async () => {
+  const warnings = captureDepartureWarnings();
+  const failureBefore = retirementCount("failure");
+  const exitBefore = retirementCount("exit");
+  const { slot } = trackedCarrier(
+    'throw Object.assign(new Error("private exception"), {code: "ERR_WORKER_OUT_OF_MEMORY"});',
+  );
+  slot.current = activeJob(slot).job;
+  slot.current.observation.requestClass = "execute";
+  await slot.exit;
+  expect(retirementCount("failure")).toBe(failureBefore + 1);
+  expect(retirementCount("exit")).toBe(exitBefore);
+  const lines = await warnings();
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain("ERR_WORKER_OUT_OF_MEMORY");
+  expect(lines[0]).toContain("execute");
+  expect(lines[0]).not.toContain("private exception");
+});
+
+it.each(["messageerror", "exit"] as const)(
+  "reports a bare %s once and keeps unknown request labels private",
+  async (event) => {
+    const warnings = captureDepartureWarnings();
+    const { createSlot, workers } = runtimeFixture();
+    const slot = createSlot();
+    slot.current = activeJob(slot).job;
+    slot.current.observation.requestClass = "private request";
+    const worker = workers[0]!;
+    if (event === "messageerror") {
+      worker.emit("messageerror", new Error("private exception"));
+    }
+    worker.emit("exit", 7);
+    await slot.exit;
+    const lines = await warnings();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(event === "exit" ? '"exitCode":7' : "messageerror");
+    expect(lines[0]).toContain("other");
+    expect(lines[0]).not.toContain("private request");
+    expect(lines[0]).not.toContain("private exception");
+  },
+);
+
+function hostedSlot(stopping: boolean, executionExitCode?: number) {
+  sharedHost.claims = true;
+  onTestFinished(() => {
+    sharedHost.claims = false;
+    sharedHost.endpoints.clear();
+  });
+  const slot = runtimeFixture().createSlot();
+  expect(sharedHost.endpoints.has(slot.worker)).toBe(true);
+  const endpoint: EventEmitter = slot.worker;
+  Object.assign(endpoint, { isStopping: () => stopping, executionExitCode });
+  return { endpoint, exit: slot.exit };
+}
+
+it.each([
+  { code: 1, oom: true, reason: "ERR_WORKER_OUT_OF_MEMORY" },
+  { code: 23, oom: false, reason: "error" },
+])("reports the shared host's $reason and exit code $code once", async ({ code, oom, reason }) => {
+  const warnings = captureDepartureWarnings();
+  const { endpoint, exit } = hostedSlot(false, code);
+  const cause = Object.assign(new Error("private exception"), {
+    code: oom ? "ERR_WORKER_OUT_OF_MEMORY" : "private code",
+  });
+  endpoint.emit("error", new Error("private wrapper", { cause }));
+  endpoint.emit("exit", code);
+  await exit;
+  const lines = await warnings();
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(`"reason":"${reason}"`);
+  expect(lines[0]).toContain(`"exitCode":${code}`);
+  expect(lines[0]).not.toContain("private");
+});
+
+it("does not warn when the shared host requests endpoint shutdown", async () => {
+  const warnings = captureDepartureWarnings();
+  const { endpoint, exit } = hostedSlot(true);
+  endpoint.emit("exit", 0);
+  await exit;
+  expect(await warnings()).toEqual([]);
+});
 
 it("reports a rejected close and retains the carrier until a retry joins exit", async ({
   signal,
@@ -328,7 +478,6 @@ it.each([
     Object.assign(actor, { references: 0, markNativeStopped });
     actors.set(actor.key, actor);
     slot.actors.add(actor);
-    // A pending sibling open prevents the ordinary empty-slot retirement path.
     const settled = vi.fn();
     const closing = lifecycle.closeActor(actor).finally(settled);
     const outcome = Promise.allSettled([closing]);
@@ -357,7 +506,6 @@ it.each([
 ])(
   "delivers earlier write scopes only to a carrier that missed them (hosted: $hosted)",
   ({ hosted, delivered }) => {
-    // The host published this session scope before the carrier's slot was opened.
     const identity = `lifecycle-cursor-${String(hosted)}`;
     const scope = {
       identity: "published-scope",
@@ -380,7 +528,6 @@ it.each([
         facts: new Map(),
         writeScopes: [new Map([['["key","agent:main:requester"]', scope]])],
         writeScopeRevision: 0,
-        // An open borrower keeps the record admitted.
         references: new Map([[1, borrower.buffer]]),
       },
     ]);
@@ -388,7 +535,6 @@ it.each([
     try {
       const { createSlot } = runtimeFixture();
       const slot = createSlot();
-      // A dedicated Worker inherits the snapshot; a shared-host endpoint joined an older isolate.
       expect(sharedHost.endpoints.has(slot.worker)).toBe(hosted);
       const reply = captureSqliteDatabaseAdmissions(slot.databaseAdmissionCursor).find(
         (record) => record.identity === identity,

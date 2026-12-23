@@ -1,5 +1,7 @@
+import { asNullableRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import { GENERATED_BUNDLED_CHANNEL_IDS } from "../../../src/channels/bundled-channel-ids.generated.ts";
 import { copyWithPathPatch } from "../lib/config-form-utils.ts";
 import { configSettingId, configSettingTitleId } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
@@ -47,7 +49,6 @@ import { Icon } from "./solid/icon.tsx";
 
 const UNSET_ARRAY_SOURCE_IDENTITY = Symbol("unset-array-source");
 
-/** One rendered array owns row DOM identity, including unchanged cloned snapshots. */
 class ConfigFormArrayIdentity {
   private readonly identities = new WeakMap<unknown[], readonly symbol[]>();
   private previous: unknown[] = [];
@@ -59,7 +60,6 @@ class ConfigFormArrayIdentity {
       return existing;
     }
     const previousKeys = this.identities.get(this.previous) ?? [];
-    // Reserve unchanged positions so a new equal value cannot steal a survivor's key.
     const remaining = new Set(
       this.previous.flatMap((entry, index) =>
         configValuesEqual(entry, value[index]) ? [] : [index],
@@ -85,8 +85,6 @@ class ConfigFormArrayIdentity {
     keys: readonly symbol[],
     onPatch: (value: unknown[]) => boolean | void,
   ): boolean {
-    // Publish tokens before a synchronous render; rejected candidates must not
-    // replace the original array's ownership, even when its values are equal.
     const previous = this.previous;
     this.identities.set(value, keys);
     const accepted = onPatch(value) !== false;
@@ -105,13 +103,11 @@ type CollectionProps = {
 
 export function ConfigObject(props: CollectionProps): JSX.Element {
   const object = createMemo(() => resolveConfigObjectFields(props.params), { lazy: true });
-  // Search and an explicit reveal open groups; ordinary nested groups start closed.
   const initiallyOpen = createMemo(
     () =>
       hasSearchCriteria(props.params.searchCriteria) ||
       (props.params.path.length <= 2 && props.params.collapseObjects === false),
   );
-  // Keep editors after first opening so closing a disclosure preserves drafts and focus targets.
   const [hasOpened, setHasOpened] = createSignal(false);
   const meta = createMemo(
     () => {
@@ -141,7 +137,6 @@ export function ConfigObject(props: CollectionProps): JSX.Element {
   const labeled = () => props.params.path.length !== 1 && props.params.showLabel !== false;
   const onlyMap = () =>
     labeled() && objectPropertyKeys(props.params.schema).length === 0 ? object().additional : null;
-  // Top-level objects, label-less contexts and in-place objects emit sibling settings rows.
   return (
     <Show when={labeled() && !props.params.inlineObject} fallback={fields()}>
       <Show
@@ -354,7 +349,6 @@ function resolveArrayContent(
     patchArrayItem,
     commitDraft(draft: ConfigFormCollectionDraftCommit) {
       const nextValue = [...arrayValue, draft.value];
-      // ConfigCollectionDraft validated the item and complete append candidate synchronously.
       return patch(nextValue, [...rowIdentities, Symbol("array-row")]);
     },
     add(openDraft: () => void) {
@@ -378,6 +372,21 @@ function resolveArrayContent(
 
 type ArrayContent = NonNullable<ReturnType<typeof resolveArrayContent>>;
 
+function bindingRowLabel(value: unknown): string {
+  const binding = asNullableRecord(value);
+  const channelId = readStringField(asNullableRecord(binding?.match), "channel")
+    ?.trim()
+    .toLowerCase();
+  const type = readStringField(binding, "type");
+  const kind = t(type === "acp" ? "configForm.bindingAcp" : "configForm.bindingRoute");
+  const channel = GENERATED_BUNDLED_CHANNEL_IDS.find(
+    (entry) =>
+      entry.channelId === channelId ||
+      (channelId !== undefined && entry.aliases?.includes(channelId)),
+  )?.label;
+  return channel ? t("configForm.bindingChannel", { channel, kind }) : kind;
+}
+
 function ConfigArrayRow(
   props: CollectionProps & {
     content: ArrayContent;
@@ -390,6 +399,20 @@ function ConfigArrayRow(
   const canRemove = createMemo(() =>
     canApplyArrayCandidate(props.params.schema, props.content.arrayValue, nextValue(), false),
   );
+  const bindingLabel = createMemo(() => {
+    if (props.params.path.length !== 1 || props.params.path[0] !== "bindings") {
+      return undefined;
+    }
+    getLocale();
+    const label = bindingRowLabel(props.item);
+    const duplicate = props.content.arrayValue.some(
+      (item, index) => index !== props.index && bindingRowLabel(item) === label,
+    );
+    return duplicate
+      ? t("configForm.bindingDuplicate", { label, row: String(props.index + 1) })
+      : label;
+  });
+  const bindingLabelId = createUniqueId();
   const node = createMemo(() => {
     const schema = props.content.itemSchemaAt(props.index);
     return {
@@ -403,7 +426,7 @@ function ConfigArrayRow(
       searchCriteria: props.content.childSearchCriteria,
       showLabel: false,
       contextLabel: props.content.label,
-      // Edits materialize the complete effective array through its parent owner.
+      ariaLabelledBy: bindingLabel() === undefined ? undefined : bindingLabelId,
       onPatch: props.content.patchArrayItem,
     } satisfies ConfigNodeRenderParams;
   });
@@ -411,10 +434,16 @@ function ConfigArrayRow(
   const remove = () =>
     canRemove() &&
     props.content.patch(nextValue(), props.content.rowIdentities.toSpliced(props.index, 1));
+  const removeLabel = () => {
+    const label = bindingLabel();
+    return label === undefined
+      ? t("configForm.removeItem")
+      : t("configForm.removeEntryKey", { key: label });
+  };
   const removeControl = () => (
     <CollectionRemoveButton
       focus={props.focus}
-      label={t("configForm.removeItem")}
+      label={removeLabel()}
       disabled={
         props.params.disabled ||
         props.content.arrayValue.length <= props.content.minimumItems ||
@@ -422,6 +451,12 @@ function ConfigArrayRow(
       }
       remove={remove}
     />
+  );
+  const controls = () => (
+    <>
+      <div class="cfg-array__value">{props.renderNode(node)}</div>
+      {removeControl()}
+    </>
   );
   return (
     <Show
@@ -438,9 +473,23 @@ function ConfigArrayRow(
         </>
       }
     >
-      <div class={["cfg-array__item", { "cfg-array__item--row": !props.params.compact }]}>
-        <div class="cfg-array__value">{props.renderNode(node)}</div>
-        {removeControl()}
+      <div
+        class={[
+          "cfg-array__item",
+          {
+            "cfg-array__item--row": !props.params.compact,
+            "cfg-binding-row": bindingLabel() !== undefined,
+          },
+        ]}
+      >
+        <Show when={bindingLabel() !== undefined} fallback={controls()}>
+          <div class="cfg-array__value cfg-collection-draft__controls">
+            <span class="settings-row__title cfg-binding-row__identity" id={bindingLabelId}>
+              {bindingLabel()}
+            </span>
+            <div class="settings-row cfg-array__item--row cfg-collection-row">{controls()}</div>
+          </div>
+        </Show>
       </div>
     </Show>
   );
@@ -449,7 +498,6 @@ function ConfigArrayRow(
 export function ConfigArray(props: CollectionProps): JSX.Element {
   let draft!: ConfigCollectionDraftHandle;
   const openDraft = () => draft.openDraft();
-  // Only string segments identify a nested array; a moved parent row retains its editors.
   const rows = createMemo(() =>
     JSON.stringify(props.params.path.filter((segment) => typeof segment === "string")),
   );

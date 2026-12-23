@@ -6,6 +6,7 @@ import { getRuntimeConfig } from "../../config/io.js";
 import { CONFIG_PATH, STATE_DIR } from "../../config/paths.js";
 import { getRuntimeConfigAppliedHash } from "../../config/runtime-snapshot.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions.js";
+import { prepareChildRuntimeViability } from "../../infra/child-runtime-viability.js";
 import { listSystemPresence } from "../../infra/system-presence.js";
 import { getUpdateAvailable, getUpdateSchedule } from "../../infra/update-status-state.js";
 import { getGatewaySuspendAdmissionPhase } from "../../process/gateway-work-admission.js";
@@ -13,7 +14,7 @@ import { normalizeMainKey } from "../../routing/session-key.js";
 import { resolveGatewayAgentSelectionState } from "../agent-list.js";
 import type { GatewayHotReloadStatus } from "../config-reload-status.types.js";
 import type { GatewayConfigRevisionProjector } from "../config-revision-token.js";
-import { projectUpdateAvailable } from "../events.js";
+import { projectUpdateAvailable, projectUpdateSchedule } from "../events.js";
 import type { ChannelHealthSummary, HealthSummary } from "../health/types.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import type { ChannelRuntimeSnapshot } from "../server-channel-runtime.types.js";
@@ -56,7 +57,6 @@ export function buildGatewaySnapshot(opts: {
   const presenceRows = listSystemPresence({ includeConnectionId: opts.client?.connId });
   const presence = createPresenceRecipientProjection({
     cfg,
-    // The presence stream delivers the roster; hello still owns profile bootstrap.
     presence: opts.client?.connect.caps?.includes(GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF)
       ? presenceRows.filter((row) => row.connectionId === opts.client?.connId)
       : presenceRows,
@@ -66,12 +66,11 @@ export function buildGatewaySnapshot(opts: {
   const includeUpdateDetails = opts.includeUpdateDetails === true;
   const updateAvailable =
     projectUpdateAvailable(getUpdateAvailable(), includeUpdateDetails) ?? undefined;
-  const updateSchedule = includeUpdateDetails ? (getUpdateSchedule() ?? undefined) : undefined;
+  const schedule = includeUpdateDetails ? getUpdateSchedule() : null;
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   const snapshot: Snapshot = {
     suspension: { phase: getGatewaySuspendAdmissionPhase() },
     presence,
-    // Health is async; the caller replaces this with the collected snapshot.
     health: {},
     stateVersion: { presence: presenceVersion, health: healthVersion },
     uptimeMs,
@@ -88,10 +87,11 @@ export function buildGatewaySnapshot(opts: {
       scope,
     },
     updateAvailable,
-    updateSchedule,
+    updateSchedule: schedule
+      ? projectUpdateSchedule(schedule, opts.client?.connect.caps)
+      : undefined,
   };
   if (opts.includeSensitive === true) {
-    // Surface resolved paths only to admin callers that already have broader gateway access.
     snapshot.configPath = CONFIG_PATH;
     snapshot.stateDir = STATE_DIR;
   }
@@ -145,13 +145,9 @@ function healthEventDigest(snap: HealthSummary): string {
         }
       : {}),
   });
-  // The sampler owns continuous degradation age; brief load spikes are diagnostics.
   const sustainedEventLoopDegradation =
     snap.eventLoop?.degraded === true &&
     (snap.eventLoop.degradedSinceMs ?? 0) >= HEALTH_REFRESH_INTERVAL_MS;
-  // Keep lifecycle timestamps/errors and plugin-owned status. Sampling noise and
-  // routine activity are diagnostics, not health transitions; tick owns liveness
-  // and session events own session activity. Full diagnostics remain in the cache.
   return stableStringify({
     ...snap,
     ts: undefined,
@@ -183,8 +179,6 @@ export async function refreshGatewayHealthSnapshot(opts?: {
   const audience: HealthAudience = includeSensitive ? "admin" : "public";
   const state = healthRefreshStates[audience];
   const strength: HealthRefreshStrength = opts?.probe === false ? "passive" : "probe";
-  // Passive callers can reuse a stronger probe, but an explicit probe must not
-  // inherit a passive refresh that deliberately skipped live channel checks.
   const existing = strength === "passive" ? (state.probe ?? state.passive) : state.probe;
   if (existing) {
     return existing;
@@ -199,23 +193,24 @@ export async function refreshGatewayHealthSnapshot(opts?: {
       runtimeSnapshot = undefined;
     }
     const configReloadHotReloadStatus = opts?.getConfigReloaderHotReloadStatus?.();
-    const snap = await collectGatewayHealthSnapshot({
-      audience,
-      probe: strength === "probe",
-      runtimeSnapshot,
-      cronState: opts?.getCronState?.(),
-      ...(configReloadHotReloadStatus ? { configReloadHotReloadStatus } : {}),
-      ...(opts?.getSessionRowProjection
-        ? { sessionRowProjection: opts.getSessionRowProjection() }
-        : {}),
-    });
-    // Channel collection can outlive several sampling windows. Read diagnostics
-    // only when this new snapshot is ready to return, cache, or broadcast.
+    const runtimeObservation = strength === "passive" ? prepareChildRuntimeViability() : undefined;
+    const [snap] = await Promise.all([
+      collectGatewayHealthSnapshot({
+        audience,
+        probe: strength === "probe",
+        runtimeSnapshot,
+        cronState: opts?.getCronState?.(),
+        ...(configReloadHotReloadStatus ? { configReloadHotReloadStatus } : {}),
+        ...(opts?.getSessionRowProjection
+          ? { sessionRowProjection: opts.getSessionRowProjection() }
+          : {}),
+      }),
+      runtimeObservation,
+    ]);
     const eventLoop = opts?.getEventLoopHealth?.();
     if (eventLoop) {
       snap.eventLoop = eventLoop;
     }
-    // Diagnostic snapshots publish in completion order; the next refresh replaces them.
     if (!includeSensitive) {
       const digest = healthEventDigest(snap);
       healthCache = snap;

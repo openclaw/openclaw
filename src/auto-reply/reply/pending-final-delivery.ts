@@ -4,14 +4,12 @@ import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js"
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { sanitizePendingFinalDeliveryText } from "./pending-final-delivery-state.js";
 
-/** Normalize raw final payloads into the channel-agnostic sendable set recovery can mark. */
 export function normalizePendingFinalDeliveryPayloads(
   payloads: readonly ReplyPayload[],
 ): ReplyPayload[] {
   return normalizeReplyPayloadsForDelivery(normalizePendingFinalRecoveryPayloads(payloads));
 }
 
-/** Normalize raw final payloads for durable recovery without stripping delivery directives. */
 export function normalizePendingFinalRecoveryPayloads(
   payloads: readonly ReplyPayload[],
 ): ReplyPayload[] {
@@ -20,7 +18,6 @@ export function normalizePendingFinalRecoveryPayloads(
   );
 }
 
-/** Build durable recovery text only for payload shapes this marker can replay without loss. */
 export function buildRecoverablePendingFinalDeliveryText(
   payloads: readonly ReplyPayload[],
 ): string | undefined {

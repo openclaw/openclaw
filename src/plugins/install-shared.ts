@@ -290,6 +290,7 @@ export async function runInstallSourceScan(params: {
 
 export async function installPluginDirectoryIntoExtensions(params: {
   sourceDir: string;
+  sourceArchivePath?: string;
   pluginId: string;
   manifestName?: string;
   version?: string;
@@ -303,15 +304,18 @@ export async function installPluginDirectoryIntoExtensions(params: {
   mode: "install" | "update";
   dryRun: boolean;
   prepareOnly?: boolean;
+  publishDependenciesOnly?: boolean;
   copyErrorPrefix: string;
   hasDeps: boolean;
   sourceHardlinks?: "package-manager" | "reject";
   depsLogMessage: string;
+  afterCopy?: (installedDir: string) => Promise<void>;
   afterInstall?: (
     installedDir: string,
   ) => Promise<Extract<InstallPluginResult, { ok: false }> | null>;
   nameEncoder?: (pluginId: string) => string;
   onPluginArtifactInspect?: PluginInstallArtifactConsentHandler;
+  onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   beforePersistentApply?: () => void;
 }): Promise<InstallPluginResult> {
@@ -356,9 +360,27 @@ export async function installPluginDirectoryIntoExtensions(params: {
   }
 
   let artifactConsentFailure: { error: unknown } | undefined;
+  const reviewStagedArtifact = async (
+    review: PluginInstallArtifactConsentHandler | undefined,
+    stagedArtifactDir: string,
+  ) => {
+    try {
+      await review?.({
+        pluginId: params.pluginId,
+        ...(params.mode === "update" ? { currentArtifactDir: targetDir } : {}),
+        stagedArtifactDir,
+        mode: params.mode,
+      });
+    } catch (error) {
+      artifactConsentFailure = { error };
+      throw error;
+    }
+  };
   const packageInstallParams = {
     sourceDir: params.sourceDir,
-    targetDir,
+    sourceArchivePath: params.sourceArchivePath,
+    targetDir: params.publishDependenciesOnly ? path.join(targetDir, "node_modules") : targetDir,
+    publishDependenciesOnly: params.publishDependenciesOnly,
     mode: params.mode,
     timeoutMs: params.timeoutMs,
     workTimeoutMs: params.workTimeoutMs,
@@ -369,28 +391,24 @@ export async function installPluginDirectoryIntoExtensions(params: {
     omitOpenClawHostDependency: true,
     sourceHardlinks: params.sourceHardlinks ?? "reject",
     depsLogMessage: params.depsLogMessage,
-    beforePersistentApply: params.beforePersistentApply,
-    // Review the inert staged copy before npm prepares its dependencies.
     afterCopy: async (stagedDir: string) => {
-      try {
-        // Consent must bind to the staged bytes, never their mutable source tree.
-        const inspect = params.prepareOnly
-          ? params.onPluginArtifactInspect
-          : params.onBeforePluginArtifactCommit;
-        await inspect?.({
-          pluginId: params.pluginId,
-          ...(params.mode === "update" ? { currentArtifactDir: targetDir } : {}),
-          stagedArtifactDir: stagedDir,
-          mode: params.mode,
-        });
-      } catch (error) {
-        // installPackageDir converts hook failures into results; retain the typed rejection.
-        artifactConsentFailure = { error };
-        throw error;
+      await params.afterCopy?.(stagedDir);
+      if (!params.prepareOnly) {
+        await reviewStagedArtifact(params.onPluginArtifactAccept, stagedDir);
       }
     },
-    afterInstall: async (installedDir: string) =>
-      (await params.afterInstall?.(installedDir)) ?? { ok: true as const },
+    beforePersistentApply: params.beforePersistentApply,
+    afterInstall: async (installedDir: string) => {
+      const postInstallResult = await params.afterInstall?.(installedDir);
+      if (postInstallResult) {
+        return postInstallResult;
+      }
+      await reviewStagedArtifact(
+        params.prepareOnly ? params.onPluginArtifactInspect : params.onBeforePluginArtifactCommit,
+        installedDir,
+      );
+      return { ok: true as const };
+    },
   };
   const transactionRequest = resolvePluginInstallTransactionRequest(params);
   const installRes = await runtime.installPackageDir(
