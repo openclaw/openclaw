@@ -28,6 +28,7 @@ type AssistantAttachmentAvailability =
   | { status: "checking" }
   | {
       status: "available";
+      imageRetry?: boolean;
       mediaTicket?: string;
       mediaTicketExpiresAt?: number;
       refreshAfter?: number;
@@ -41,18 +42,25 @@ type AssistantAttachmentAvailability =
   | {
       status: "unavailable";
       reason: string;
-      checkedAt: number;
+      retryAt?: number;
       recoverable: boolean;
-      retryAttempted?: true;
-      requiresExplicitRetry?: true;
+      imageFailure?: true;
       unconfirmed?: true;
       canAllow?: boolean;
     };
 
 export const ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS = 5_000;
+const IMAGE_RETRY_SPACING_MS = 250;
 const ASSISTANT_ATTACHMENT_METADATA_FETCH_TIMEOUT_MS = 30_000;
 export const ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS = 30_000;
 export const ASSISTANT_ATTACHMENT_MEDIA_TICKET_MAX_REFRESH_RETRIES = 2;
+
+let nextImageRetryAt = 0;
+let lastImageRetrySlot = 0;
+
+function isTemporaryAttachmentFailure(status: number) {
+  return status === 408 || status === 429 || status >= 500;
+}
 
 export function resolveAssistantAttachmentAvailability(
   source: string,
@@ -80,12 +88,19 @@ export function resolveAssistantAttachmentAvailability(
   > | null = null;
   if (cached) {
     const now = Date.now();
-    if (
-      cached.status === "unavailable" &&
-      cached.recoverable &&
-      !cached.retryAttempted &&
-      now - cached.checkedAt >= ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS
-    ) {
+    if (cached.status === "unavailable" && cached.retryAt !== undefined && now >= cached.retryAt) {
+      if (cached.imageFailure) {
+        if (now < nextImageRetryAt) {
+          lastImageRetrySlot = Math.max(
+            nextImageRetryAt,
+            lastImageRetrySlot + IMAGE_RETRY_SPACING_MS,
+          );
+          cached.retryAt = lastImageRetrySlot;
+          scheduleAssistantAttachmentRefresh(resource, cached);
+          return cached;
+        }
+        nextImageRetryAt = now + IMAGE_RETRY_SPACING_MS;
+      }
       resource.retryAttempted = true;
       resource.value = undefined;
     } else if (
@@ -165,7 +180,7 @@ export function resolveAssistantAttachmentAvailability(
     signal: controller.signal,
   })
     .then(async (res): Promise<AssistantAttachmentAvailability> => {
-      if (res.status === 408 || res.status === 429 || res.status >= 500) {
+      if (isTemporaryAttachmentFailure(res.status)) {
         throw new Error("Attachment metadata temporarily unavailable");
       }
       if (!res.ok) {
@@ -230,6 +245,9 @@ export function resolveAssistantAttachmentAvailability(
       if (resource.pending === pending && isChatMediaResourceCurrent(resource)) {
         if (availability.status === "available") {
           resource.retryAttempted = false;
+          if (cached?.status === "unavailable" && cached.imageFailure) {
+            availability.imageRetry = true;
+          }
         }
         setAssistantAttachmentAvailability(resource, availability);
       }
@@ -286,6 +304,7 @@ export function retryAssistantAttachmentAvailability(
 export function reportAssistantImageFailure(
   source: string,
   options: ImageRenderOptions = {},
+  status?: number,
 ): void {
   if (!isLocalAssistantAttachmentSource(source)) {
     return;
@@ -294,13 +313,17 @@ export function reportAssistantImageFailure(
   if (resource.value?.status !== "available") {
     return;
   }
+  const transient =
+    status === 0 ||
+    status === 202 ||
+    (status !== undefined && isTemporaryAttachmentFailure(status));
+  const manualOnly = !transient || resource.value.imageRetry === true;
   resetAssistantAttachmentAvailability(resource);
-  resource.retryAttempted = true;
   setAssistantAttachmentAvailability(
     resource,
-    createUnavailableAssistantAttachment(t("chat.imageLightbox.loadFailed"), true, {
+    createUnavailableAssistantAttachment(t("chat.imageLightbox.loadFailed"), manualOnly, {
       unconfirmed: true,
-      requiresExplicitRetry: true,
+      imageFailure: true,
     }),
   );
   notifyChatMediaResourceSubscribers(resource);
@@ -325,17 +348,19 @@ function createUnavailableAssistantAttachment(
     recoverable?: boolean;
     unconfirmed?: true;
     canAllow?: boolean;
-    requiresExplicitRetry?: true;
+    imageFailure?: true;
   } = {},
 ): Extract<AssistantAttachmentAvailability, { status: "unavailable" }> {
   return {
     status: "unavailable",
     reason,
-    checkedAt: Date.now(),
+    retryAt:
+      retryAttempted || options.recoverable === false
+        ? undefined
+        : Date.now() + ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS,
     recoverable: options.recoverable !== false,
     ...(options.unconfirmed ? { unconfirmed: true } : {}),
-    ...(retryAttempted ? { retryAttempted: true } : {}),
-    ...(options.requiresExplicitRetry ? { requiresExplicitRetry: true } : {}),
+    ...(options.imageFailure ? { imageFailure: true } : {}),
     ...(options.canAllow ? { canAllow: true } : {}),
   };
 }
@@ -418,7 +443,7 @@ function observeAssistantAttachment(source: string, options: ImageRenderOptions)
       if (
         isChatMediaResourceCurrent(resource) &&
         resource.value?.status === "unavailable" &&
-        !resource.value.requiresExplicitRetry
+        !resource.value.imageFailure
       ) {
         resetAssistantAttachmentAvailability(resource);
         notifyChatMediaResourceSubscribers(resource);
@@ -449,10 +474,8 @@ function scheduleAssistantAttachmentRefresh(
   availability: AssistantAttachmentAvailability,
 ): void {
   const refreshAt =
-    availability.status === "unavailable" &&
-    availability.recoverable &&
-    !availability.retryAttempted
-      ? availability.checkedAt + ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS
+    availability.status === "unavailable"
+      ? availability.retryAt
       : availability.status === "available" &&
           availability.mediaTicket &&
           availability.mediaTicketExpiresAt

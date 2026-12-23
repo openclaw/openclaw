@@ -27,6 +27,7 @@ suite.define(() => {
             canvas.getContext("2d")!.fillRect(0, 0, canvas.width, canvas.height);
             return canvas.toDataURL("image/png").split(",")[1]!;
           });
+          const imageRequested = createDeferred();
           const { promise: imageReady, resolve: releaseImage } = createDeferred();
           await page.route("**/__openclaw__/assistant-media?**", async (route) => {
             if (new URL(route.request().url()).searchParams.get("meta") === "1") {
@@ -37,6 +38,7 @@ suite.define(() => {
               });
               return;
             }
+            imageRequested.resolve();
             await imageReady;
             await route.fulfill({
               contentType: "image/png",
@@ -101,12 +103,10 @@ suite.define(() => {
           expect(before.imageHeight).toBeCloseTo(sized ? 200 : 400 / 1.5, 1);
           expect(await image.count()).toBe(0);
           metadataReady.resolve();
-          await image.waitFor({ state: "attached" });
+          await imageRequested.promise;
           await waitForChatScrollIdle(page);
           expect(await geometry()).toEqual(before);
-          expect(
-            await image.evaluate((element) => (element as HTMLImageElement).naturalHeight),
-          ).toBe(0);
+          expect(await frame.locator(".chat-image-skeleton").isVisible()).toBe(true);
           releaseImage();
           await image.evaluate((element) => (element as HTMLImageElement).decode());
           expect(

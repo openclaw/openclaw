@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { installAssistantMediaCacheMiss } from "./chat-media-http-cache.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Uploaded image request recovery" });
@@ -11,16 +10,16 @@ const png = Buffer.from(
 );
 
 suite.define(() => {
-  it.each(["404", "decode", "revoked", "removed"] as const)(
-    "recovers an uploaded image after %s only with an authorized explicit retry",
+  it.each(["404", "decode", "revoked", "removed", "network", "202", "503"] as const)(
+    "rechecks access before retrying an uploaded image after %s",
     (failure) =>
       suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
           await page.clock.install();
-          await installAssistantMediaCacheMiss(page);
           const source = "media://inbound/a.png";
           const prompt = "Inspect this image.";
+          const automatic = failure === "network" || failure === "202" || failure === "503";
           const denied = failure === "revoked" || failure === "removed";
           const denialStatus = failure === "revoked" ? 403 : 404;
           let metadataRequests = 0;
@@ -43,6 +42,11 @@ suite.define(() => {
             }
             imageRequests += 1;
             expect(query.get("mediaTicket")).toBe("upload-ticket-" + metadataRequests);
+            if (automatic && !retry) {
+              return failure === "network"
+                ? route.abort("connectionreset")
+                : route.fulfill({ status: Number(failure) });
+            }
             await route.fulfill(
               retry || failure === "decode"
                 ? { contentType: "image/png", body: retry ? png : "not a PNG" }
@@ -72,11 +76,21 @@ suite.define(() => {
           await card.waitFor({ timeout: 5_000 });
           expect(await card.textContent()).toContain("Couldn’t load this image. Try again.");
           expect(await image.count()).toBe(0);
-          await page.clock.fastForward(15_000);
-          expect([metadataRequests, imageRequests]).toEqual([1, 1]);
-          retry = true;
-          await card.getByRole("button", { name: "Retry a.png", exact: true }).click();
-          await expect.poll(() => metadataRequests).toBe(2);
+          retry = automatic && failure !== "503";
+          await page.clock.fastForward(5_000);
+          if (automatic) {
+            await expect.poll(() => imageRequests).toBe(2);
+          }
+          if (!retry) {
+            await card.waitFor();
+            await page.clock.fastForward(15_000);
+            const attempts = automatic ? 2 : 1;
+            expect([metadataRequests, imageRequests]).toEqual([attempts, attempts]);
+            retry = true;
+            await card.getByRole("button", { name: "Retry a.png", exact: true }).click();
+          }
+          const expected = failure === "503" ? 3 : 2;
+          await expect.poll(() => metadataRequests).toBe(expected);
           if (denied) {
             await expect.poll(() => card.textContent()).toContain("Unavailable");
             await page.clock.fastForward(15_000);
@@ -87,16 +101,7 @@ suite.define(() => {
                 image.evaluate((img: HTMLImageElement) => [img.complete, img.naturalWidth]),
               )
               .toEqual([true, 1]);
-            await expect
-              .poll(() => page.evaluate(() => document.documentElement.dataset.mediaCacheRead))
-              .toBe(
-                JSON.stringify({
-                  cache: "only-if-cached",
-                  mode: "same-origin",
-                  credentials: "same-origin",
-                }),
-              );
-            expect([imageRequests, await card.count()]).toEqual([2, 0]);
+            expect([imageRequests, await card.count()]).toEqual([expected, 0]);
           }
         },
       ),

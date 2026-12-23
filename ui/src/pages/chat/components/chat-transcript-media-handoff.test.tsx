@@ -165,11 +165,18 @@ async function imageFixture(
   inlineUrls = pngUrls("aW5saW5l"),
   origin: "canonical" | "queued" | "submitted" | "initial receipt" = "canonical",
 ) {
+  const thumbnails: string[] = [];
   const requests: Array<{ resolve: (response: Response) => void; signal?: AbortSignal | null }> =
     [];
   vi.stubGlobal(
     "fetch",
-    vi.fn((_source: string, init?: RequestInit) => {
+    vi.fn((url: string, init?: RequestInit) => {
+      if (url.includes("variant=thumbnail")) {
+        thumbnails.push(url);
+        const response = new Response();
+        response.blob = async () => new Blob([url], { type: "image/png" });
+        return Promise.resolve(response);
+      }
       return new Promise<Response>((resolve) => {
         requests.push({ resolve, signal: init?.signal });
       });
@@ -289,6 +296,7 @@ async function imageFixture(
     previewUrls,
     media,
     requests,
+    thumbnails,
     images,
     publish,
     renderPane,
@@ -455,7 +463,8 @@ it("retains sparse reordered duplicate slots through reversed completion and rem
     view.expectImages(expected);
   }
   for (const [index, factIndex] of [0, 2, 3].entries()) {
-    expect(view.images()[index]?.getAttribute("src")).toContain(
+    const url = expectDefined(view.images()[index]?.getAttribute("src"), "preview URL");
+    expect(await previewBlobs.get(url)?.text()).toContain(
       encodeURIComponent(expectDefined(view.media[factIndex], "canonical media fact").path),
     );
   }
@@ -535,7 +544,7 @@ it.each([
         view.expectEmpty();
       } else {
         view.expectImages();
-        expect(displayed.getAttribute("src")).toContain("mediaTicket=after-refresh");
+        expect(view.thumbnails.at(-1)).toContain("mediaTicket=after-refresh");
         imageEvent(displayed);
       }
     }),
@@ -553,7 +562,7 @@ it.each([
       await vi.advanceTimersByTimeAsync(0);
       await view.receive(metadataResponse(true, "before-offline"));
       const displayed = expectDefined(view.images()[0], "loaded canonical image");
-      expect(displayed.getAttribute("src")).toContain("mediaTicket=before-offline");
+      expect(view.thumbnails.at(-1)).toContain("mediaTicket=before-offline");
       Object.defineProperty(displayed, "naturalWidth", { value: 1 });
       imageEvent(displayed);
       vi.mocked(fetch).mockImplementation(async () => {
@@ -609,7 +618,7 @@ it.each(["native load error", "display load deadline"] as const)(
       await view.receive(metadataResponse(true, "after-explicit-retry"), 1);
       const recovered = expectDefined(view.images()[0], "retried native image");
       expect(recovered).not.toBe(displayed);
-      expect(recovered.getAttribute("src")).toContain("mediaTicket=after-explicit-retry");
+      expect(view.thumbnails.at(-1)).toContain("mediaTicket=after-explicit-retry");
       imageEvent(recovered);
       view.expectImages([recovered]);
     }),

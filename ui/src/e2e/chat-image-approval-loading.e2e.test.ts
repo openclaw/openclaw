@@ -130,16 +130,11 @@ suite.define(() => {
           ).toEqual(["", 0, "shimmer"]);
         }
         metadata.resolve();
-        await expect.poll(() => gallery.locator("img").count()).toBe(2);
-        expect(
-          await gallery
-            .locator("img")
-            .evaluateAll((images: HTMLImageElement[]) =>
-              images.every((image) => image.naturalWidth === 0),
-            ),
-        ).toBe(true);
+        await expect.poll(() => requests.filter((request) => !request.meta).length).toBe(2);
+        expect(await gallery.locator(".chat-image-skeleton").count()).toBe(2);
         expect(await allow.isVisible()).toBe(true);
         imageBytes.resolve();
+        await expect.poll(() => gallery.locator("img").count()).toBe(2);
         await gallery
           .locator("img")
           .evaluateAll((images: HTMLImageElement[]) =>
@@ -169,6 +164,7 @@ suite.define(() => {
       async () => {
         metadata.resolve();
         imageBytes.resolve();
+        await expect.poll(() => gallery.locator("img").count()).toBe(2);
         approval.resolve();
       },
     );

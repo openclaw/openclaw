@@ -152,11 +152,16 @@ describe("message image gallery loading", () => {
   it("renders canonical inbound transcript images through the authenticated media route", async () => {
     const source = `media://inbound/${crypto.randomUUID()}.png`;
     const filename = "café 雪 🦞.png";
+    stubObjectUrls(() => "blob:inbound");
     const opened = createDeferred();
     const onOpenImage = vi.fn(() => opened.resolve());
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const mediaUrl = new URL(url, "http://control.test");
       expect(mediaUrl.searchParams.get("source")).toBe(source);
+      if (mediaUrl.searchParams.has("variant")) {
+        expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+        return imageResponse();
+      }
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-auth-token");
       return ticketResponse("ticket-inbound");
     });
@@ -175,14 +180,15 @@ describe("message image gallery loading", () => {
       }),
     );
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const expectedSrc = `/openclaw/__openclaw__/assistant-media?source=${encodeURIComponent(source)}&mediaTicket=ticket-inbound&${new URLSearchParams({ filename })}`;
-    expect(
-      container.querySelector<HTMLImageElement>(".chat-message-image")?.getAttribute("src"),
-    ).toBe(`${expectedSrc}&variant=thumbnail&width=480&v=5`);
-    expect(container.querySelector(".chat-message-image")?.getAttribute("srcset")).toBe(
-      `${expectedSrc}&variant=thumbnail&width=480&v=5 1x, ${expectedSrc}&variant=thumbnail&width=960&v=5 2x`,
-    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const preview = new URL(fetchMock.mock.calls[1]![0], window.location.href);
+    expect(preview.pathname).toBe("/openclaw/__openclaw__/assistant-media");
+    expect(Object.fromEntries(preview.searchParams)).toMatchObject({
+      mediaTicket: "ticket-inbound",
+      filename,
+      variant: "thumbnail",
+      width: "480",
+    });
     const tile = container.querySelector<HTMLButtonElement>(".chat-message-image-button");
     expect(tile).not.toBeNull();
     expect(tile?.getAttribute("aria-label")).toBe(`Open image ${filename}`);
@@ -191,7 +197,7 @@ describe("message image gallery loading", () => {
     await opened.promise;
     expect(onOpenImage).toHaveBeenCalledWith(
       expect.objectContaining({
-        src: new URL(`${expectedSrc}&variant=thumbnail&width=480&v=5`, window.location.href).href,
+        src: "blob:inbound",
         title: filename,
       }),
     );

@@ -65,6 +65,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
+  let inbound: { source: string; controller: AbortController; url?: string } | undefined;
   let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
   const displayKey = (image: ImageBlock) => chatImageDisplayKey(image, previewWidth);
   let currentImage: ImageBlock | undefined;
@@ -150,53 +151,20 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     }
     if (loadedElement && image && key && row) {
       const canRetain = managedImageInlineVariant(image) === "thumbnail";
-      const record = (bytes = loadedBlob) => {
-        const { naturalWidth: width, naturalHeight: height } = element;
-        if (width <= 0 || height <= 0) {
-          return;
-        }
-        const previous = row.read()?.facts?.images?.[key];
-        const blob = canRetain && isChatThumbnail(bytes) ? bytes : previous?.thumbnail;
-        if (
-          previous?.width !== width ||
-          previous?.height !== height ||
-          previous?.thumbnail !== blob
-        ) {
-          row.write({
-            images: {
-              ...row.read()?.facts?.images,
-              [key]: { width, height, rendition: previewWidth, thumbnail: blob },
-            },
-          });
-        }
-      };
-      record();
-      const source =
-        !loadedBlob && image.url && isCanonicalInboundMediaSource(image.url) && canRetain
-          ? new URL(element.currentSrc || element.src, location.origin)
-          : undefined;
+      const { naturalWidth: width, naturalHeight: height } = element;
+      const previous = row.read()?.facts?.images?.[key];
+      const blob = canRetain && isChatThumbnail(loadedBlob) ? loadedBlob : previous?.thumbnail;
       if (
-        source?.origin === location.origin &&
-        source.searchParams.get("variant") === "thumbnail"
+        width > 0 &&
+        height > 0 &&
+        (previous?.width !== width || previous?.height !== height || previous?.thumbnail !== blob)
       ) {
-        void fetch(source.href, {
-          cache: "only-if-cached",
-          mode: "same-origin",
-          credentials: "same-origin",
-        })
-          .then((response) => (response.ok ? response.blob() : undefined))
-          .then((bytes) => {
-            if (
-              bytes &&
-              active &&
-              previewElement === element &&
-              currentImage &&
-              displayKey(currentImage) === key
-            ) {
-              record(bytes);
-            }
-          })
-          .catch(() => {});
+        row.write({
+          images: {
+            ...row.read()?.facts?.images,
+            [key]: { width, height, rendition: previewWidth, thumbnail: blob },
+          },
+        });
       }
     }
     if (loadedElement) {
@@ -215,6 +183,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     if (previous?.url !== image.url || previous?.artifactId !== image.artifactId) {
       managed = image.url === undefined || isManagedOutgoingMediaSource(image.url);
       pendingPreview = undefined;
+      releaseInbound();
       loadedBlob = undefined;
       releaseRetainedImage();
       retainedImage =
@@ -260,10 +229,12 @@ export function createMessageImagePresentation(props: MessageImageProps) {
           scope: row.scope,
         };
       }
+      releaseInbound();
       releaseChatMediaResourceOwner(refreshImage);
       return { previewUrl: thumbnail.url };
     }
     if (!active || (options?.mediaReadAllowed === false && !isInlineImageSource(image.url))) {
+      releaseInbound();
       releaseRetainedImage();
       releaseChatMediaResourceOwner(refreshImage);
       return {};
@@ -317,6 +288,9 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         : availability.status === "checking" || failure?.unconfirmed
           ? loadedElement?.getAttribute("src")
           : undefined;
+    if (inbound && (!displayUrl || (!inbound.url && availability.status !== "available"))) {
+      releaseInbound();
+    }
     if (!displayUrl || decodeFailed) {
       loadedElement = undefined;
       previewElement = undefined;
@@ -364,9 +338,55 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       ) {
         retained.timeout = setTimeout(() => failImage(), CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS);
       }
+      if (availability.status === "available" && isCanonicalInboundMediaSource(source)) {
+        if (inbound?.source !== displayUrl) {
+          releaseInbound();
+          const controller = new AbortController();
+          inbound = { source: displayUrl, controller };
+          void loadThumbnail(displayUrl, controller.signal);
+        }
+        return { previewUrl: inbound.url ?? loadedElement?.getAttribute("src") ?? undefined };
+      }
       return { previewUrl: displayUrl };
     }
     return renderManagedImage(image, subscriptionOptions, displayUrl);
+  }
+
+  function releaseInbound() {
+    inbound?.controller.abort();
+    if (inbound?.url) {
+      URL.revokeObjectURL(inbound.url);
+    }
+    inbound = undefined;
+  }
+
+  async function loadThumbnail(url: string, signal: AbortSignal) {
+    let blob: Blob;
+    try {
+      const response = await fetch(url, {
+        mode: "same-origin",
+        referrerPolicy: "no-referrer",
+        signal,
+      });
+      if (signal.aborted) {
+        return;
+      }
+      if (!response.ok || response.status === 202) {
+        failImage(response.status);
+        return;
+      }
+      blob = await response.blob();
+    } catch {
+      if (!signal.aborted) {
+        failImage(0);
+      }
+      return;
+    }
+    if (!signal.aborted && inbound) {
+      loadedBlob = blob;
+      inbound.url = URL.createObjectURL(blob);
+      refreshImage();
+    }
   }
 
   function renderManagedImage(
@@ -459,11 +479,12 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     }
   }
 
-  function failImage() {
+  function failImage(status?: number) {
+    releaseInbound();
     releaseRetainedImage();
     loadedElement = undefined;
     if (currentImage?.url && isLocalAssistantAttachmentSource(currentImage.url)) {
-      reportAssistantImageFailure(currentImage.url, subscribedOptions(currentOptions));
+      reportAssistantImageFailure(currentImage.url, subscribedOptions(currentOptions), status);
     } else {
       retainedImage = { status: "unavailable" };
     }
@@ -474,6 +495,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     if (retainedImage?.status !== "retaining") {
       return;
     }
+    releaseInbound();
     releaseRetainedImage();
     retainedImage = { status: "unavailable" };
     previewEvents?.stop();
@@ -523,6 +545,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   onCleanup(() => {
     disconnect?.delete(retireHandoff);
     active = false;
+    releaseInbound();
     if (thumbnail) {
       URL.revokeObjectURL(thumbnail.url);
       thumbnail = undefined;

@@ -47,12 +47,6 @@ export function updateImagePreview(
   };
   attribute("alt", title);
   attribute("loading", isInlineImageSource(url) || retaining ? "eager" : "lazy");
-  attribute(
-    "srcset",
-    url.includes("&variant=thumbnail&width=")
-      ? `${url.replace(/&width=\d+/u, "&width=480")} 1x, ${url.replace(/&width=\d+/u, "&width=960")} 2x`
-      : undefined,
-  );
   attribute("width", dimensions.width);
   attribute("height", dimensions.height);
   attribute("src", url);

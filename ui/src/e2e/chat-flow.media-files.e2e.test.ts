@@ -11,7 +11,6 @@ import {
   installPlainHttpClipboardCapture,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
-import { installAssistantMediaCacheMiss } from "./chat-media-http-cache.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -336,7 +335,6 @@ suite.define(() => {
         requestedMediaUrls.filter(
           (url) => !url.searchParams.has("variant") && !url.searchParams.has("meta"),
         );
-      await installAssistantMediaCacheMiss(page);
       await page.route("**/__openclaw__/assistant-media?**", async (route) => {
         const request = route.request();
         const url = new URL(request.url());
@@ -386,17 +384,6 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}chat`);
       await expect.poll(() => requestedMediaUrls.length, { timeout: 10_000 }).toBe(2);
-      if (boundedPreview && !previewFails) {
-        await expect
-          .poll(() => page.evaluate(() => document.documentElement.dataset.mediaCacheRead))
-          .toBe(
-            JSON.stringify({
-              cache: "only-if-cached",
-              mode: "same-origin",
-              credentials: "same-origin",
-            }),
-          );
-      }
       if (previewFails) {
         const retry = page.getByRole("button", { name: "Retry Attached image.png", exact: true });
         await retry.waitFor();
