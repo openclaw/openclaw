@@ -48,14 +48,13 @@ final class ChatDraftNoticeTests: XCTestCase {
         XCTAssertEqual(model.input, "Review the outline")
         XCTAssertEqual(model.composerNotice, "Not sent · Queued for more than 48 hours")
         XCTAssertNil(model.inlineComposerNotice)
-        let status = try XCTUnwrap(model.composerStatus)
+        let status = try XCTUnwrap(model.composerStatuses.strip)
         XCTAssertEqual(status.id, OpenClawChatStatus.restoredDraftID)
         XCTAssertEqual(status.text, model.composerNotice)
         XCTAssertFalse(status.isWide)
         model.statusStrip.post(.init(id: "connection", priority: 90, text: "Offline", tone: .error))
-        XCTAssertEqual(model.composerStatus?.id, "connection")
-        model.statusStrip.clear("connection")
-        XCTAssertEqual(model.composerStatus, status)
+        XCTAssertEqual(model.composerStatuses.strip?.id, "connection")
+        XCTAssertEqual(model.composerStatuses.pill, status)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previous = scene.windows.first(where: \.isKeyWindow)
@@ -78,16 +77,19 @@ final class ChatDraftNoticeTests: XCTestCase {
         XCTAssertTrue(editor.isFirstResponder)
         XCTAssertEqual(editor.selectedRange, NSRange(location: "Review the outline".utf16.count, length: 0))
         XCTAssertEqual(model.input, "Review the outline")
-        XCTAssertEqual(model.composerStatus, status)
+        XCTAssertEqual(model.composerStatuses.pill, status)
+        model.statusStrip.clear("connection")
+        XCTAssertEqual(model.composerStatuses.strip, status)
+        XCTAssertNil(model.composerStatuses.pill)
 
         let send = try XCTUnwrap(model.send())
-        XCTAssertNil(model.composerStatus)
+        XCTAssertNil(model.composerStatuses.strip)
         await send.value
 
         model.restoreEditorAttachments(nil, incomplete: true)
-        XCTAssertNil(model.composerStatus)
+        XCTAssertNil(model.composerStatuses.strip)
         model.statusStrip.post(.init(id: "connection", priority: 90, text: "Offline", tone: .error))
-        XCTAssertEqual(model.composerStatus?.id, "connection")
+        XCTAssertEqual(model.composerStatuses.strip?.id, "connection")
         XCTAssertEqual(
             model.inlineComposerNotice,
             "An attachment could not be loaded. Review the message and reattach the file before sending.")

@@ -6,17 +6,18 @@ extension OpenClawChatStatus {
 }
 
 extension OpenClawChatViewModel {
-    var composerStatus: OpenClawChatStatus? {
-        if let current = self.statusStrip.current { return current }
+    var composerStatuses: (strip: OpenClawChatStatus?, pill: OpenClawChatStatus?) {
+        let current = self.statusStrip.current
         guard case let .restored(text) = self.composerNoticesBySession[self.visibleComposerKey] else {
-            return nil
+            return (current, nil)
         }
-        return OpenClawChatStatus(
+        let draft = OpenClawChatStatus(
             id: OpenClawChatStatus.restoredDraftID,
             priority: 0,
             text: text,
             tone: .info,
             systemImage: "arrow.uturn.backward")
+        return current == nil ? (draft, nil) : (current, draft)
     }
 }
 #endif

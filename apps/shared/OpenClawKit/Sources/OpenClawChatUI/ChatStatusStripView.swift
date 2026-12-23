@@ -22,7 +22,7 @@ struct ChatStatusStripView: View {
     @State private var lastShown: OpenClawChatStatus?
 
     var body: some View {
-        let current = self.viewModel.composerStatus
+        let current = self.viewModel.composerStatuses.strip
         let visible = current ?? self.lastShown
         let status = self.showsCompactStatus || visible?.isWide == true ? visible : nil
         let failure = self.viewModel.replyFailure
@@ -89,7 +89,7 @@ struct ChatStatusStripView: View {
             // inside the fade made the transcript above jump up and settle back.
             Task {
                 try? await Task.sleep(for: ChatStatusStripMetrics.fadeOut)
-                guard self.viewModel.composerStatus == nil else { return }
+                guard self.viewModel.composerStatuses.strip == nil else { return }
                 withTransaction(Transaction(animation: nil)) { self.lastShown = nil }
             }
         }
