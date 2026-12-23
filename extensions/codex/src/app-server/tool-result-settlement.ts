@@ -28,5 +28,8 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
     return false;
   }
   // Older hosts lack the receipt projection. Keep the original allowance error there.
-  return sessionRuntime.isUnsettledToolReceipt?.(details) === false;
+  return (
+    typeof sessionRuntime.isUnsettledToolReceipt === "function" &&
+    !sessionRuntime.isUnsettledToolReceipt(details)
+  );
 }
