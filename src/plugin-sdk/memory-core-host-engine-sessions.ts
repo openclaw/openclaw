@@ -10,7 +10,7 @@ import {
   listSessionTranscriptInstances,
 } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
-import { sessionPersonalProfileId } from "../config/sessions/session-entry-provenance.js";
+import { sessionIsolationProfileId } from "../config/sessions/session-entry-provenance.js";
 import { listSessionTranscriptInstancesInWorker } from "../config/sessions/session-history.js";
 import {
   projectSessionMetadata,
@@ -66,14 +66,22 @@ export async function loadMemorySearchSessionStore(
     if (windows.length) {
       const keys = [...sessionKeys, ...windows.map((row) => row.sessionKey)];
       ({ store, storePath } = await load(keys));
-      const profile = sessionPersonalProfileId(store[recallAnchorSessionKey]);
+      const anchor = store[recallAnchorSessionKey];
+      const profile = sessionIsolationProfileId(anchor?.createdActor);
+      const otherProfiles = new Set(
+        Object.values(store)
+          .filter((entry) => sessionIsolationProfileId(entry.createdActor) !== profile)
+          .map((entry) => entry.sessionId.trim()),
+      );
       for (const window of windows) {
         const { sessionKey, entry } = window;
         const current = store[sessionKey];
         if (
+          anchor &&
+          !otherProfiles.has(anchor.sessionId.trim()) &&
           current &&
           current.sessionId === window.ancestorOfSessionId &&
-          sessionPersonalProfileId(current) === profile &&
+          !otherProfiles.has(current.sessionId.trim()) &&
           window.agentId === normalizeAgentId(agentId) &&
           window.provenanceKnown &&
           !window.acpOwned &&
