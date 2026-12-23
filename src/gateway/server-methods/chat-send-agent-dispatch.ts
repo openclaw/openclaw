@@ -447,15 +447,18 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           assertWorkspaceRunOwnership?.();
           applyChatSendManagedMedia(ctx, pluginBoundMedia, managedMediaApplyMode);
           phase?.mark("replyInitialization");
-          if (
-            activeRunAbort.entry.adapter.controlUiVisible !== false &&
-            isInternalSourceReplyChannel(ctx) &&
-            getGlobalHookRunner()?.hasHooks("reply_payload_sending")
-          ) {
-            activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
-              string | null | undefined
-            >();
-          }
+          const { adapter } = activeRunAbort.entry;
+          const prepareFailurePresentation = () => {
+            if (
+              !adapter.chatFailurePresentation &&
+              adapter.controlUiVisible !== false &&
+              isInternalSourceReplyChannel(ctx) &&
+              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+            ) {
+              adapter.chatFailurePresentation = createDeferredCore<string | null | undefined>();
+            }
+          };
+          prepareFailurePresentation();
           const onAgentRunStart: NonNullable<GetReplyOptions["onAgentRunStart"]> = (
             runId,
             _identity,
@@ -477,10 +480,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             agentRunStarted = true;
             replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
             if (
-              options ||
-              getRpcSourceForGateway(runId, context.resolveGatewayContext) !== admission.sourceRef
+              !options &&
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) === admission.sourceRef
             ) {
-              delete activeRunAbort.entry.adapter.chatFailurePresentation;
+              prepareFailurePresentation();
+            } else {
+              delete adapter.chatFailurePresentation;
             }
             emitServerTiming(
               "agent-run-started",
