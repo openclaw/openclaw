@@ -17,6 +17,7 @@ import { resolveCatalogOfficialExternalInstallPlan } from "../../plugins/officia
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
+import { CLAWHUB_CLI_REGISTRY_CHECK } from "../../shared/clawhub-recommendations.js";
 import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
 import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import { stringEnum } from "../schema/typebox.js";
@@ -122,7 +123,7 @@ function refuseInstall(target: string, pinned = false): never {
     /^clawhub:(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[a-z0-9][a-z0-9._+-]*)?$/iu.test(
       spec,
     )
-      ? `An operator can review the exact source and run openclaw plugins install ${spec} themselves.`
+      ? `${CLAWHUB_CLI_REGISTRY_CHECK} An operator can review the exact source and run openclaw plugins install ${spec} themselves.`
       : "Ask the operator to verify the exact package and release before installing manually.";
   const offer = pinned
     ? "Do not substitute a latest-version card."
@@ -163,10 +164,13 @@ async function handOffOfficialInstall(id: string): Promise<never> {
   if (headless) {
     const cli = resolveCatalogOfficialExternalInstallPlan(id);
     const same = cli?.pluginId === id && isDeepStrictEqual(cli.installSources, plan.installSources);
+    const registryCheck = plan.installSources.some((entry) => entry.source === "clawhub")
+      ? `${CLAWHUB_CLI_REGISTRY_CHECK} `
+      : "";
     throw new ToolInputError(
       summary +
         (same
-          ? `Ask the operator to use a directory with no file or directory named ${id} because local paths take precedence. They can run openclaw plugins install ${id} themselves. If the selected source or release differs, stop for fresh review. Never run it for them.`
+          ? `${registryCheck}Ask the operator to use a directory with no file or directory named ${id} because local paths take precedence. They can run openclaw plugins install ${id} themselves. If the selected source or release differs, stop for fresh review. Never run it for them.`
           : "The CLI cannot confirm the same catalog source and release. Stop for fresh review by the operator; do not offer a replacement command or card."),
     );
   }

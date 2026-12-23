@@ -13,6 +13,7 @@ import {
 } from "../../plugins/catalog-icon-registry.js";
 import { listManagedPlugins } from "../../plugins/management-service.js";
 import {
+  CLAWHUB_CLI_REGISTRY_CHECK,
   CLAWHUB_RECOMMENDATION_LIMIT,
   CLAWHUB_SKILL_REFERENCE,
   type ClawHubRecommendation,
@@ -408,7 +409,7 @@ function linkClawHubRecommendations(
     return `${ref}: ${location.origin}${location.basePath}${path}`;
   });
   const instruction = disabled
-    ? "The Control UI is disabled. Before running this command, verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator."
+    ? `The Control UI is disabled. ${CLAWHUB_CLI_REGISTRY_CHECK}`
     : location
       ? "Install from the Control UI:"
       : undefined;

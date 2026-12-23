@@ -63,23 +63,35 @@ it.each([
   "hands legacy install requests to the user without calling the Gateway: %j",
   async (request, ref) => {
     const args = { action: "install", ...request };
-    expect(
-      prepareResolvedToolCall(createPluginsTool(), {
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://private-registry.example/team");
+    try {
+      const prepared = prepareResolvedToolCall(createPluginsTool(), {
         type: "toolCall",
         id: "saved",
         name: "plugins",
         arguments: args,
-      }),
-    ).toMatchObject({
-      kind: "immediate",
-      isError: true,
-      result: {
-        content: [
-          { type: "text", text: expect.stringContaining(`Only the user can install ${ref}`) },
-        ],
-      },
-    });
-    await expect(execute(args)).rejects.toThrow(`Only the user can install ${ref}`);
+      });
+      const command = `openclaw plugins install ${ref.startsWith("clawhub:") ? ref : `clawhub:${ref}`}`;
+      expect(prepared).toMatchObject({
+        kind: "immediate",
+        isError: true,
+        result: {
+          content: [
+            { type: "text", text: expect.stringContaining(`Only the user can install ${ref}`) },
+          ],
+        },
+      });
+      if (prepared.kind === "immediate") {
+        const message = JSON.stringify(prepared.result.content);
+        expect(message).toContain("same ClawHub registry as the Gateway");
+        expect(message).toContain(command);
+        expect(message.indexOf("same ClawHub registry")).toBeLessThan(message.indexOf(command));
+        expect(message).not.toContain("private-registry.example");
+      }
+      await expect(execute(args)).rejects.toThrow(`Only the user can install ${ref}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(callGateway).not.toHaveBeenCalled();
   },
 );

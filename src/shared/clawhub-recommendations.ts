@@ -1,5 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
+export const CLAWHUB_CLI_REGISTRY_CHECK =
+  "Before running this command, verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator.";
 export const CLAWHUB_RECOMMENDATION_LIMIT = 3;
 export const CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY = "openclawClawHubRecommendations";
 
