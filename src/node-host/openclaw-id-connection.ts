@@ -101,7 +101,8 @@ export class NodeTunnelConnection {
       throw error;
     });
     this.checkStopped();
-    this.nextRouteCheck = Date.now() + ROUTE_CHECK_MS - Math.random() * ROUTE_CHECK_JITTER_MS;
+    const routeCheckDelay = ROUTE_CHECK_MS - Math.random() * ROUTE_CHECK_JITTER_MS;
+    this.nextRouteCheck = Date.now() + routeCheckDelay;
     if (this.connected && this.connected.remoteId() !== target.serverKey.slice(5)) {
       this.retire(this.connected, "server identity changed; reconnect");
     }
