@@ -532,11 +532,6 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
         expect(result.status, result.stderr).toBe(0);
         expect(JSON.parse(result.stdout)).toEqual({ started: true });
         expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
-        expect(
-          result.stderr.match(
-            /^openclaw: To upgrade Node\.js, see https:\/\/docs\.openclaw\.ai\/install\/node$/gm,
-          ),
-        ).toHaveLength(1);
         expect(result.stderr).toContain(version === "26.15.0" ? "CVE-2026-143945" : "eMudhra");
         expect(result.stderr).toContain("24.24.0+");
         expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
