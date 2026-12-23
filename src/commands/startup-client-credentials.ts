@@ -375,6 +375,15 @@ export async function prepareStartupClientCredentials(
           }
         }
         if ((await readCredentialPreparationState(env, retainedApprovals)) !== "ready") {
+          if (!isStatePostgres()) {
+            const { hasMissingClientCredentialDatabase } =
+              await import("../infra/client-credential-migration.js");
+            if (hasMissingClientCredentialDatabase(env)) {
+              throw new ClientCredentialDatabaseMismatchError(
+                "The shared database for these client credentials is missing.",
+              );
+            }
+          }
           throw new ClientCredentialMigrationRequiredError();
         }
       });

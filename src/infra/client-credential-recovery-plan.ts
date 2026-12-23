@@ -3,7 +3,10 @@ import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-stat
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { resolveStateClientCredentialEnvironment } from "./client-credential-paths.js";
-import { readClientCredentialReceipt } from "./client-credential-readiness.js";
+import {
+  ClientCredentialDatabaseMismatchError,
+  readClientCredentialReceipt,
+} from "./client-credential-readiness.js";
 import {
   isSameClientCredentialFile,
   readClientCredentialFileIdentity,
@@ -18,6 +21,14 @@ export function hasAuthoritativeSharedClientCredentials(source: EngineConnection
     readStateSchemaContentVersion(source) < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION ||
     CLIENT_CREDENTIAL_SOURCE_TABLES.slice(0, 3).some((table) => tableExists(source, table))
   );
+}
+
+function databaseMismatch(source: EngineConnection) {
+  return isPostgresSqlConnection(source)
+    ? new Error("Local credentials do not match the shared database; restore their matched backup.")
+    : new ClientCredentialDatabaseMismatchError(
+        "Local credentials do not match the shared database.",
+      );
 }
 
 export function planClientCredentialReceiptRecovery(
@@ -46,9 +57,7 @@ export function planClientCredentialReceiptRecovery(
   const original = stored.receipt.sharedFile;
   const sameFile = isSameClientCredentialFile(original, file);
   if (!provenance && !sameFile) {
-    throw new Error(
-      "Local credentials do not match the shared database; restore their matched backup.",
-    );
+    throw databaseMismatch(source);
   }
   if (provenance?.kind === "independent") {
     throw new Error(
@@ -62,9 +71,7 @@ export function planClientCredentialReceiptRecovery(
       ? String(readEngineAnchor(source.anchor, "identity", true)?.[0]?.store_id)
       : `${file.path}:${String(metadata?.created_at ?? 0)}`;
     if (provenance.identity !== identity && !sameNativeBootstrap) {
-      throw new Error(
-        "Local credentials do not match the shared database; restore their matched backup.",
-      );
+      throw databaseMismatch(source);
     }
     if (sameNativeBootstrap) {
       provenance.engine = isPostgresSqlConnection(source) ? "postgres" : "sqlite";

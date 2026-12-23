@@ -541,17 +541,28 @@ describe("automatic client credential preparation", () => {
     expect(fs.readFileSync(fixture.local)).toEqual(bytes);
   });
 
-  it("keeps the recovery advice when an empty database replaces the shared store", async () => {
-    const fixture = await bootstrap();
-    const bytes = fs.readFileSync(fixture.local);
-    fs.renameSync(fixture.shared, `${fixture.shared}.previous`);
-    fs.writeFileSync(fixture.shared, "");
+  it.each(["missing", "empty", "replaced"] as const)(
+    "keeps the recovery advice when the shared database is %s",
+    async (state) => {
+      const fixture = await bootstrap();
+      const bytes = fs.readFileSync(fixture.local);
+      fs.renameSync(fixture.shared, `${fixture.shared}.previous`);
+      if (state === "empty") {
+        fs.writeFileSync(fixture.shared, "");
+      } else if (state === "replaced") {
+        const replacement = await bootstrap();
+        fs.copyFileSync(replacement.shared, fixture.shared);
+      }
 
-    await expect(fixture.prepare()).rejects.toThrow(
-      /previous shared database.*[Rr]estore.*matching.*full backup/,
-    );
-    expect(fs.readFileSync(fixture.local)).toEqual(bytes);
-  });
+      await expect(fixture.prepare({ prepareRuntimePins: true })).rejects.toThrow(
+        /Restore the matching database and local credentials from a trusted full backup/,
+      );
+      expect(fs.readFileSync(fixture.local)).toEqual(bytes);
+      if (state === "missing") {
+        expect(fs.existsSync(fixture.shared)).toBe(false);
+      }
+    },
+  );
 
   it("preserves the local credentials when the source generation does not match", async () => {
     const fixture = await bootstrap();

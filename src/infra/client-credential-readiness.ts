@@ -38,9 +38,9 @@ export class ClientCredentialMigrationRequiredError extends StartupMaintenanceRe
 }
 
 export class ClientCredentialDatabaseMismatchError extends ClientCredentialMigrationRequiredError {
-  constructor() {
+  constructor(reason = "Existing client credentials belong to a previous shared database.") {
     super(
-      "Existing client credentials belong to a previous shared database. Keep the current files. Restore the matching database and local credentials from a trusted full backup into a new directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>.",
+      `${reason} Keep the current files. Restore the matching database and local credentials from a trusted full backup into a new directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>.`,
     );
   }
 }

@@ -2,6 +2,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
@@ -147,6 +148,24 @@ function isPristineSqliteBootstrap(
   ).every(
     (table) =>
       !executeSqliteQueryTakeFirstSync(database, db.selectFrom(table).selectAll().limit(1)),
+  );
+}
+
+export function hasMissingClientCredentialDatabase(env: NodeJS.ProcessEnv): boolean {
+  if (readClientCredentialFileIdentity(resolveOpenClawStateSqlitePath(env))) {
+    return false;
+  }
+  using owner = openClientCredentialCustody(env, { readOnly: true, migration: true });
+  if (!owner) {
+    return false;
+  }
+  const stored = readClientCredentialReceipt(owner.database);
+  return (
+    stored?.phase === "complete" &&
+    stored.receipt.source?.kind === "canonical" &&
+    stored.receipt.source.engine === "sqlite" &&
+    stored.receipt.sharedFile !== null &&
+    !isPristineSqliteBootstrap(owner.database, stored)
   );
 }
 

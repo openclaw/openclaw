@@ -3,7 +3,10 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { bindFreshClientCredentialStore } from "./client-credential-migration.js";
+import {
+  bindFreshClientCredentialStore,
+  hasMissingClientCredentialDatabase,
+} from "./client-credential-migration.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
   readClientCredentialReceipt,
@@ -710,6 +713,12 @@ describe("fresh SQLite client credential binding", () => {
     using first = openNodeSqliteDatabase(previousPath);
     expect(first.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 17 });
     expect(source.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 23 });
+  });
+
+  it("does not prescribe a backup restore for a missing pristine bootstrap", () => {
+    const f = sqliteFixture();
+    fs.renameSync(f.sourcePath, `${f.sourcePath}.previous`);
+    expect(hasMissingClientCredentialDatabase(f.env)).toBe(false);
   });
 
   it.each(["identities", "tokens", "origins", "sockets"] as const)(
