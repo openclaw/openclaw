@@ -165,6 +165,154 @@ suite.define(() => {
     );
   });
 
+  it.each([-1, 1])(
+    "keeps messages painted when native scrolling runs ahead of a busy page (%i)",
+    async (direction) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+        async ({ page, context }) => {
+          await installMockGateway(page, { historyMessages: history() });
+          await page.goto(suite.server.baseUrl + "chat");
+          const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+          await thread.getByText("Answer 280:", { exact: false }).waitFor();
+          await thread.evaluate((element) => {
+            element.scrollTop = element.scrollHeight / 2;
+          });
+          await waitForTranscriptScrollIdle(thread);
+          const box = (await thread.boundingBox())!;
+          const column = (await thread.locator(".chat-virtual-sizer").boundingBox())!;
+          const footer = await page
+            .locator(".chat-pane-cache__pane--active .chat-footer")
+            .boundingBox();
+          const area = {
+            x: column.x,
+            y: box.y + 8,
+            width: column.width,
+            height: (footer?.y ?? box.y + box.height) - box.y - 16,
+          };
+          const before = await thread.evaluate((element) => element.scrollTop);
+
+          const client = await context.newCDPSession(page);
+          const frames: { data: string; at: number }[] = [];
+          client.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
+            frames.push({ data, at: metadata.timestamp! * 1000 });
+            void client.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+          });
+          await client.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
+          const { from, until, scrolledTo } = await thread.evaluate(async (element, distance) => {
+            element.scrollBy({ top: distance, behavior: "smooth" });
+            const started = element.scrollTop;
+            while (element.scrollTop === started) {
+              await new Promise(requestAnimationFrame);
+            }
+            const stalled = Date.now();
+            const deadline = stalled + 1000;
+            while (Date.now() < deadline) {
+              // Stand in for a page that is rendering, highlighting or collecting garbage.
+            }
+            await new Promise(requestAnimationFrame);
+            return { from: stalled, until: deadline, scrolledTo: element.scrollTop };
+          }, direction * 4000);
+          await client.send("Page.stopScreencast");
+          expect((scrolledTo - before) * direction).toBeGreaterThan(2000);
+          const painted = frames.filter(({ at }) => at > from && at < until);
+          expect(painted.length).toBeGreaterThan(0);
+
+          const reader = await context.newPage();
+          const gaps = await reader.evaluate(
+            async ({ images, clip }) => {
+              const results: number[] = [];
+              for (const data of images) {
+                const image = new Image();
+                image.src = `data:image/png;base64,${data}`;
+                await image.decode();
+                const canvas = new OffscreenCanvas(clip.width, clip.height);
+                const canvasContext = canvas.getContext("2d")!;
+                canvasContext.drawImage(image, -clip.x, -clip.y);
+                const {
+                  data: pixels,
+                  width,
+                  height,
+                } = canvasContext.getImageData(0, 0, canvas.width, canvas.height);
+                let gap = 0;
+                let longest = 0;
+                for (let y = 0; y < height; y++) {
+                  const row = y * width * 4;
+                  let ink = false;
+                  for (let x = 4; x < width * 4 && !ink; x += 4) {
+                    ink = Math.abs(pixels[row + x]! - pixels[row + x - 4]!) > 12;
+                  }
+                  gap = ink ? 0 : gap + 1;
+                  longest = Math.max(longest, gap);
+                }
+                results.push(longest);
+              }
+              return results;
+            },
+            { images: painted.map(({ data }) => data), clip: area },
+          );
+          expect(
+            Math.max(...gaps),
+            `Longest empty stretch per frame: ${gaps.join(", ")}`,
+          ).toBeLessThan(160);
+        },
+      );
+    },
+  );
+
+  it("stays responsive while scrolling slowly past rows it has not measured", async () => {
+    await suite.withPage({ viewport: { width: 1915, height: 950 } }, async ({ page }) => {
+      const run = { __openclaw: { runId: "long-run" } };
+      const steps = Array.from({ length: 600 }, (_, index) => [
+        {
+          ...run,
+          role: "assistant",
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "text",
+              text: `Step ${index + 1}. ${index % 5 < 2 ? "The command completed." : `${prose[index % 3]} ${prose[3]!.slice(0, 40)}`}`,
+            },
+            { type: "toolCall", id: `call-${index}`, name: "exec", arguments: { command: "true" } },
+          ],
+        },
+        {
+          ...run,
+          role: "toolResult",
+          toolCallId: `call-${index}`,
+          toolName: "exec",
+          content: [{ type: "text", text: "exit 0" }],
+        },
+      ]).flat();
+      await installMockGateway(page, {
+        historyMessages: [
+          { role: "user", content: "Start the long run." },
+          ...steps,
+          { ...run, role: "assistant", stopReason: "stop", content: "The long run is complete." },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+      await thread.getByText("The long run is complete.").waitFor();
+      await thread.hover();
+      for (const position of [0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4]) {
+        await thread.evaluate((element, share) => {
+          element.scrollTop = element.scrollHeight * share;
+        }, position);
+        await page.waitForTimeout(500);
+        for (let step = 0; step < 100; step++) {
+          void page.mouse.wheel(0, step < 50 ? -12 : 12).catch(() => {});
+          await page.waitForTimeout(16);
+        }
+        const responded = await Promise.race([
+          thread.evaluate(() => true),
+          page.waitForTimeout(5000).then(() => false),
+        ]);
+        expect(responded, `Scrolling at ${position} of the transcript`).toBe(true);
+      }
+    });
+  });
+
   it.each([
     { edge: "before the reply", side: "top", inset: 2 },
     { edge: "inside the reply", side: "bottom", inset: 2 },

@@ -308,10 +308,11 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
   it("paints message footer focus outlines past virtual row boundaries", async () => {
     await withBrowserPage(openBrowserPage(600, 300), async (page) => {
       await page.setContent(
-        `<!doctype html><html><head><style>${readUiCss()}</style></head><body>
+        `<!doctype html><html><head><style>${readUiCss()}
+            .chat-thread-inner--virtual, .chat-virtual-sizer { height: 160px; }</style></head><body>
           <div class="chat-thread" style="width: 500px; height: 200px; --accent: rgb(255, 0, 0);">
             ${nest(
-              "chat-thread-inner chat-thread-inner--virtual > chat-virtual-sizer > chat-virtual-block",
+              "chat-thread-inner chat-thread-inner--virtual > chat-virtual-sizer > chat-virtual-clip > chat-virtual-track > chat-virtual-layer > chat-virtual-block",
               `<div class="chat-virtual-row" data-focused-row>${nest(
                 "chat-group assistant chat-group--with-footer",
                 `${nest("chat-group-messages > chat-bubble", "Message")}${nest(

@@ -1,5 +1,6 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
 import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
+import { transcriptViewportTop } from "./chat-transcript-geometry.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
 
@@ -74,12 +75,7 @@ export class ChatMessageReveal {
               (candidate.dataset.entryId ?? candidate.dataset.messageId) === message,
           );
     const element = virtualizer.scrollElement;
-    if (
-      !bubble ||
-      !root?.contains(bubble) ||
-      !element ||
-      bubble.closest(".chat-virtual-row[data-prepared-row]")
-    ) {
+    if (!bubble || !root?.contains(bubble) || !element) {
       return false;
     }
     this.clear();
@@ -87,7 +83,7 @@ export class ChatMessageReveal {
     const offset =
       element.scrollTop +
       rect.top -
-      element.getBoundingClientRect().top -
+      transcriptViewportTop(element) -
       element.clientTop +
       (rect.height - element.clientHeight) / 2;
     const messageKey = bubble.dataset.messageId;
@@ -111,12 +107,7 @@ export class ChatMessageReveal {
     if (typeof message !== "string" && message.matchedKeys) {
       for (const key of message.matchedKeys) {
         const part = this.messageElements.get(key);
-        if (
-          part &&
-          part !== bubble &&
-          root.contains(part) &&
-          !part.closest(".chat-virtual-row[data-prepared-row]")
-        ) {
+        if (part && part !== bubble && root.contains(part)) {
           elements.push(part);
         }
       }

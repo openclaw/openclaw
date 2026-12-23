@@ -2,7 +2,9 @@ import type { Range, Virtualizer } from "@tanstack/virtual-core";
 import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import {
   maxTranscriptScrollOffset,
+  stickTranscriptBlock,
   transcriptRowLayoutHeight,
+  transcriptViewportTop,
 } from "./chat-transcript-geometry.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
@@ -15,6 +17,7 @@ type ReadingPositionHost = {
   readonly virtualizer: TranscriptVirtualizer;
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
+  measureMountedRows(): void;
   readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
   readonly messageElements: {
     readonly elements: ReadonlyMap<string, HTMLElement>;
@@ -50,11 +53,8 @@ type Anchor = {
 const LATE_CONTENT =
   "img, picture, video, iframe, canvas, .markdown-mermaid, .chat-tool-card__preview, .chat-html-preview";
 
-const inFlow = (row: Element | null | undefined): row is HTMLElement =>
-  row instanceof HTMLElement && row.isConnected && row.dataset.preparedRow !== "true";
-
-const painted = (row: Element | null | undefined): row is HTMLElement =>
-  row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
+const mounted = (row: Element | null | undefined): row is HTMLElement =>
+  row instanceof HTMLElement && row.isConnected;
 
 // Matches the rule in chat/layout.css that holds the indicator still while the column moves.
 const HELD_INDICATOR = ".chat-virtual-row[data-streaming-row] .chat-agent-run-body > :last-child";
@@ -134,14 +134,6 @@ export class TranscriptReadingPosition {
         return false;
       }
       const row = virtualizer.elementsCache.get(item.key);
-      if (row?.dataset.preparedRow === "true") {
-        if (indexes === undefined) {
-          return true;
-        }
-        if (row.dataset.preparingRow !== "true") {
-          return false;
-        }
-      }
       const height = row && this.host.layout.rowHeights.get(row);
       return (
         row?.isConnected === true &&
@@ -241,7 +233,7 @@ export class TranscriptReadingPosition {
         !following ||
         previous === height ||
         (previous === undefined && !automaticEnd) ||
-        !inFlow(row)
+        !mounted(row)
       ) {
         continue;
       }
@@ -364,13 +356,13 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight || (this.anchor?.pinned && this.ownsReader)) {
       return;
     }
-    const top = element.getBoundingClientRect().top;
+    const top = transcriptViewportTop(element);
     const bottom = top + element.clientHeight;
     const { virtualizer } = this.host;
     const current = this.anchor?.rowKey
       ? virtualizer.elementsCache.get(this.anchor.rowKey)
       : undefined;
-    const currentRect = painted(current) ? current.getBoundingClientRect() : undefined;
+    const currentRect = mounted(current) ? current.getBoundingClientRect() : undefined;
     const needsVisibleAnchor =
       !currentRect || currentRect.top >= bottom || currentRect.bottom <= top;
     const unanchored =
@@ -380,11 +372,11 @@ export class TranscriptReadingPosition {
     const rows = [...virtualizer.elementsCache.values()]
       .filter(
         (row) =>
-          painted(row) &&
+          mounted(row) &&
           element.contains(row) &&
           (unanchored ||
             row === current ||
-            (needsVisibleAnchor && inFlow(row)) ||
+            needsVisibleAnchor ||
             virtualizer.itemSizeCache.has(row.dataset.virtualRowKey ?? "") ||
             this.rowsMeasured([Number(row.dataset.index)])),
       )
@@ -400,17 +392,10 @@ export class TranscriptReadingPosition {
         return;
       }
     }
-    let fallback: HTMLElement | undefined;
-    for (const row of rows) {
+    const fallback = rows.find((row) => {
       const rect = row.getBoundingClientRect();
-      if (rect.top >= top && rect.top < bottom && rect.height > 0) {
-        if (inFlow(row)) {
-          fallback = row;
-          break;
-        }
-        fallback ??= row;
-      }
-    }
+      return rect.top >= top && rect.top < bottom && rect.height > 0;
+    });
     if (fallback) {
       this.anchor = { ...this.locate(fallback, fallback, top, element), awaitingReadingLine: true };
       return;
@@ -423,15 +408,15 @@ export class TranscriptReadingPosition {
   pin(target: Element): void {
     const element = this.host.scrollElement;
     const row = target.closest<HTMLElement>(".chat-virtual-row");
-    if (!element || !inFlow(row)) {
+    if (!element || !mounted(row)) {
       return;
     }
-    const viewport = element.getBoundingClientRect();
+    const top = transcriptViewportTop(element);
     const rect = target.getBoundingClientRect();
-    if (!rect.height || rect.bottom <= viewport.top || rect.top >= viewport.bottom) {
+    if (!rect.height || rect.bottom <= top || rect.top >= top + element.clientHeight) {
       return;
     }
-    this.anchor = { ...this.locate(row, row, viewport.top, element), pinned: "control" };
+    this.anchor = { ...this.locate(row, row, top, element), pinned: "control" };
   }
 
   pinMessage(messageKey: string, rowKey: string | null, top: number): void {
@@ -516,7 +501,7 @@ export class TranscriptReadingPosition {
       if (
         bubble.dataset.messageId === key &&
         element.contains(bubble) &&
-        painted(bubble.closest(".chat-virtual-row"))
+        mounted(bubble.closest(".chat-virtual-row"))
       ) {
         return bubble;
       }
@@ -526,7 +511,7 @@ export class TranscriptReadingPosition {
 
   private resolve(anchor: Anchor, element: HTMLDivElement): number | null {
     const live = anchor.element;
-    if (live?.isConnected && element.contains(live) && painted(live.closest(".chat-virtual-row"))) {
+    if (live?.isConnected && element.contains(live) && mounted(live.closest(".chat-virtual-row"))) {
       return live.getBoundingClientRect().top;
     }
     for (const [key, offset] of [
@@ -539,7 +524,7 @@ export class TranscriptReadingPosition {
       }
     }
     const row = anchor.rowKey ? this.host.virtualizer.elementsCache.get(anchor.rowKey) : undefined;
-    return painted(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
+    return mounted(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
   }
 
   queueReconcile(): void {
@@ -551,6 +536,8 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight) {
       return;
     }
+    this.host.measureMountedRows();
+    stickTranscriptBlock(element);
     if (!this.ownsReader) {
       if (!this.anchor?.pinned) {
         this.capture();
@@ -578,7 +565,7 @@ export class TranscriptReadingPosition {
       }
     }
     anchor.pinned = false;
-    const top = element.getBoundingClientRect().top;
+    const top = transcriptViewportTop(element);
     const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
     const measure = () => actual - expected();
     if (!pinned && Math.min(actual, expected()) - anchor.rowOffset >= top + element.clientHeight) {
@@ -637,7 +624,10 @@ export class TranscriptReadingPosition {
   };
 
   syncVirtual(retire = false): void {
-    const { virtualizer, layout } = this.host;
+    const { virtualizer, layout, scrollElement } = this.host;
+    if (!retire && !scrollElement?.clientHeight) {
+      return;
+    }
     const key = this.anchor?.rowKey;
     const row = key ? virtualizer.elementsCache.get(key) : undefined;
     const items = virtualizer.getVirtualItems();
@@ -646,13 +636,13 @@ export class TranscriptReadingPosition {
     let firstItem: (typeof items)[number] | undefined;
     for (const candidate of items) {
       const element = virtualizer.elementsCache.get(candidate.key);
-      if (inFlow(element)) {
+      if (mounted(element)) {
         first = element;
         firstItem = candidate;
         break;
       }
     }
-    if (!inFlow(row) || !item || !first || !firstItem) {
+    if (!mounted(row) || !item || !first || !firstItem) {
       if (retire) {
         this.shiftVirtual(-layout.rowShift);
       }
