@@ -30,18 +30,21 @@ export function versionMenu(
 ) {
   const { s, feature, failure, askLabel, open, load } = ui;
   const { head, askButton, grid } = view;
-  const items = new Map<string, HTMLButtonElement>();
+  const seen = new Set<string>();
   const menu = el("div", undefined, "knowledge-menu knowledge-surface knowledge-version-menu");
   const append = (entries: History["entries"]) => {
     for (const entry of entries) {
-      if (!entry.hash || items.has(entry.hash)) {
+      if (!entry.hash || seen.has(entry.hash)) {
         continue;
       }
+      seen.add(entry.hash);
       const current = entry.hash === r.hash;
       const item = button(
         "",
         () => {
           menu.hidePopover();
+          menu.querySelector('[aria-checked="true"]')?.setAttribute("aria-checked", "false");
+          item.setAttribute("aria-checked", "true");
           s.version = current ? undefined : entry;
           void show();
           if (s.loadingGeneration) {
@@ -56,17 +59,17 @@ export function versionMenu(
         item.append(el("small", t("knowledge.browse.current")));
       }
       item.setAttribute("aria-checked", String(entry.hash === (s.version?.hash ?? r.hash)));
-      items.set(entry.hash, item);
       menu.append(item);
     }
   };
   append(history.entries);
-  if (items.size < 2) {
+  if (seen.size < 2) {
     return undefined;
   }
   const trigger = button("", () => {
     void loadOlder();
   });
+  trigger.title = t("knowledge.record.versions");
   let next = history.nextOffset;
   async function loadOlder() {
     menu.querySelector(".knowledge-error")?.remove();
@@ -88,19 +91,11 @@ export function versionMenu(
   grid.before(older);
   async function show() {
     const entry = s.version;
-    const label = t("knowledge.record.versions");
     trigger.replaceChildren(icon("clock", 14));
-    trigger.setAttribute("aria-label", label);
-    trigger.title = label;
     if (entry) {
-      const shown = versionDate(entry.at);
-      trigger.append(shown, icon("chevronDown", 12));
-      trigger.setAttribute("aria-label", `${label}: ${shown}`);
+      trigger.append(versionDate(entry.at), icon("chevronDown", 12));
     }
-    for (const [hash, item] of items) {
-      item.setAttribute("aria-checked", String(hash === (entry?.hash ?? r.hash)));
-    }
-    askButton.lastChild!.textContent = askLabel(Boolean(entry));
+    askButton.lastChild!.textContent = askLabel();
     head.classList.toggle("knowledge-historical", Boolean(entry) || r.lifecycle !== "active");
     grid.hidden = Boolean(entry);
     older.hidden = !entry;

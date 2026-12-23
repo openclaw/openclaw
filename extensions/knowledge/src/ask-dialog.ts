@@ -1,21 +1,12 @@
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
-import { button, el, versionDate, type Detail, type History } from "./page-dom.js";
+import { button, el, versionDate, type Detail } from "./page-dom.js";
 
 type AskRecord = Pick<NonNullable<Detail["record"]>, "id" | "title" | "kind" | "revision" | "hash">;
 type Candidate = { id: string; title: string };
-type Version = History["entries"][number];
 type CreatedSession = { key?: string; runError?: unknown };
 
-function initialRequest(
-  record: AskRecord,
-  correct: boolean,
-  candidate?: Candidate,
-  version?: Version,
-) {
-  if (version) {
-    return `Bring back what this page lost since the ${versionDate(version.at)} version. Keep newer corrections and sources.`;
-  }
+function initialRequest(record: AskRecord, correct: boolean, candidate?: Candidate) {
   if (candidate) {
     return `Do "${record.title}" and "${candidate.title}" refer to the same subject? Check the evidence on both pages. Link them only if it supports that; don't merge on the handle alone.`;
   }
@@ -24,19 +15,14 @@ function initialRequest(
     : `What do you know about "${record.title}", and where did it come from?`;
 }
 
-function recordReference(record: AskRecord, candidate?: Candidate, version?: Version) {
-  return `Record: ${record.title}\nID: ${record.id}\nRevision: ${record.revision}\nHash: ${record.hash}${candidate ? `\nCandidate: ${candidate.id}` : ""}${version ? `\nEarlier version: revision ${version.revision}, history sequence ${version.sequence}` : ""}`;
+function recordReference(record: AskRecord, candidate?: Candidate) {
+  return `Record: ${record.title}\nID: ${record.id}\nRevision: ${record.revision}\nHash: ${record.hash}${candidate ? `\nCandidate: ${candidate.id}` : ""}`;
 }
 
-export function ask(
-  ui: Page,
-  record: AskRecord,
-  correct = false,
-  candidate?: Candidate,
-  version?: Version,
-) {
+export function ask(ui: Page, record: AskRecord, correct = false, candidate?: Candidate) {
   const { s, root, agentName, askLabel } = ui;
-  const host = s.context.host;
+  const host = s.context.host,
+    version = s.version;
   root.querySelector(".knowledge-chat-handoff")?.remove();
   // SAFETY: only focus() is called on it, which every focusable HTML or SVG element implements.
   const previousFocus = document.activeElement as HTMLElement | null;
@@ -47,7 +33,7 @@ export function ask(
       ? t("knowledge.ask.checkMatch", { agent: agentName() ?? t("knowledge.common.yourAgent") })
       : correct
         ? t("knowledge.ask.correct", { agent: agentName() ?? t("knowledge.common.yourAgent") })
-        : askLabel(Boolean(version)),
+        : askLabel(),
   );
   panel.append(el("h3", panel.getAttribute("aria-label")!));
   if (!version) {
@@ -58,7 +44,9 @@ export function ask(
   const prompt = el("textarea");
   prompt.rows = 5;
   prompt.setAttribute("aria-label", t("knowledge.ask.request"));
-  prompt.value = initialRequest(record, correct, candidate, version);
+  prompt.value = version
+    ? `Bring back what this ${record.kind} lost since the ${versionDate(version.at)} version. Keep newer corrections and sources.`
+    : initialRequest(record, correct, candidate);
   const feedback = el("p");
   feedback.setAttribute("role", "status");
   const dismiss = () => {
@@ -72,7 +60,7 @@ export function ask(
   let sending = false;
   let createdKey: string | undefined;
   const requestText = () =>
-    `${prompt.value.trim()}\n\n${recordReference(record, candidate, version)}`;
+    `${prompt.value.trim()}\n\n${recordReference(record, candidate)}${version ? `\nEarlier version: revision ${version.revision}, history sequence ${version.sequence}` : ""}`;
   const openSession = (sessionKey: string) => {
     dismiss();
     void host.sessions.refresh().catch(() => {});

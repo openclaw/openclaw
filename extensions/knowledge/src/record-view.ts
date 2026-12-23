@@ -167,7 +167,7 @@ export async function showDetail(
         .catch(() => {}),
     );
   }
-  const askButton = button(askLabel(), () => ask(ui, r, false, undefined, s.version));
+  const askButton = button(askLabel(), () => ask(ui, r));
   askButton.prepend(icon("messageSquare", 14));
   heading.append(facts);
   const entityTile = tile(r.type, 48, r.kind);
@@ -548,7 +548,7 @@ export async function showDetail(
   }
   grid.append(main, aside);
   detailTarget.replaceChildren(breadcrumb, head, grid);
-  if (r.kind === "page" && history) {
+  if (history) {
     const shown = versionMenu(ui, r, result.links, history, { head, askButton, grid });
     if (shown) {
       pending.push(shown);

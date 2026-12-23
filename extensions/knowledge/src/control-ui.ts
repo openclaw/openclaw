@@ -238,8 +238,8 @@ export default defineControlUiPlugin({
         const recentBack: RecentCursor[] = [];
         const recentExpanded = new Set<number | string>();
         const agentName = (id = s.agentId) => agentDisplayName(id, s.context.host.agents.rows);
-        const askLabel = (bringBack = false) =>
-          t(bringBack ? "knowledge.ask.bringBack" : "knowledge.page.ask", {
+        const askLabel = () =>
+          t(s.version ? "knowledge.ask.bringBack" : "knowledge.page.ask", {
             agent: agentName() ?? t("knowledge.common.yourAgent"),
           });
         const searchPlaceholder = () =>
