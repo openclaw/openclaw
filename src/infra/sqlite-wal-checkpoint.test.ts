@@ -137,10 +137,12 @@ it("recycles an oversized completed WAL during admitted periodic maintenance wit
   const reader = open(databasePath, { readOnly: true });
   reader.exec("BEGIN");
   expect(reader.prepare("SELECT length(value) AS bytes FROM payload").get()?.bytes).toBe(1048576);
+  const realNow = performance.now.bind(performance);
+  vi.spyOn(globalThis.performance, "now").mockImplementation(clock.clock.monotonicNow);
   admitted = true;
-  const started = performance.now();
+  const started = realNow();
   await clock.advanceBy(100);
-  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(realNow() - started).toBeLessThan(1_000);
   expect(fs.statSync(`${databasePath}-wal`).size).toBe(oversized);
   expect(maintenance.health?.state).toBe("blocked");
   expect(writer.prepare("PRAGMA busy_timeout").get()?.timeout).toBe(5_000);
