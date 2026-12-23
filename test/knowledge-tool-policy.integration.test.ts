@@ -1826,13 +1826,13 @@ it("persists observed listing activity through the plugin-harness tool surface",
     "We picked tin.",
     "Actually, nothing was decided.",
     "We picked copper.",
-    "That was just a rumour.",
+    "That’s just a rumour.",
     "Yes 👍",
     "We picked brass. It's still pending approval.",
     "We picked iron. That’s a hypothetical example.",
     "Draft for review only. We chose glass for underwater legibility. We switched to steel.",
     "Rumour: the team chose oak. No change has been approved.",
-    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is tentative and pending approval. Can you send a copy?`,
+    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is tentative. Flights are pending approval. Can you send a copy?`,
   ].map((content, i) => ({ role: "user", timestamp: 994 + i, content }));
   let listedAt = 1046;
   const gateway = vi
@@ -1924,6 +1924,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     "the team chose oak",
     "We switched to steel",
     "Jo’s travel proposal to fly",
+    "Flights are pending approval.",
   ]) {
     await expect(fin(s1, [{ ...lesson, excerpt, text: excerpt }])).rejects.toThrow(
       /confirmed statement/,

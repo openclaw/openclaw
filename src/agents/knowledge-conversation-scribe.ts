@@ -32,7 +32,13 @@ function supportsCorrection(message: string, excerpt: string) {
   return (
     !disclaimer.test(message.replace(/n['’]t\b/giu, " not")) &&
     !proposal.test(statement) &&
-    !message.split(/[.!?]/u).some((part) => pending.test(part) && !proposal.test(part)) &&
+    !pending.test(statement) &&
+    !message.split(/[.!?]/u).some(
+      (part) =>
+        pending.test(part) &&
+        !proposal.test(part) &&
+        /^\s*(?:it|this|that|still|pending|awaiting|subject to|approval|tentative)\b/iu.test(part),
+    ) &&
     !/\b(?:might|maybe|perhaps)\b/iu.test(statement) &&
     !/^\s*(?:yes|ok(?:ay)?|sure|no)[^\p{L}\p{N}]*$/iu.test(excerpt) &&
     !statement.includes("?")
@@ -577,7 +583,7 @@ export class ConversationScribeWork {
         if (
           !source ||
           (retraction && retraction.stamp >= source.stamp) ||
-          /\b(?:that|it) (?:was|is) (?:just |only )?a rumou?r\b/iu.test(followup) ||
+          /\b(?:that|it)(?: was| is|['’]s) (?:just |only )?a rumou?r\b/iu.test(followup) ||
           !supportsCorrection(source.text, excerpt)
         ) {
           throw new Error(
