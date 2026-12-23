@@ -506,7 +506,7 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
   const observe = (name: string, details: Record<string, unknown>) =>
     work.observe(name, { details }, false);
@@ -517,7 +517,10 @@ it("skips a complete empty source and still checkpoints the readable source", ()
     ],
     hasMore: false,
   });
+  work.inventory();
   observe("knowledge_plan_conversations", {
+    remaining: 0,
+    coveredCount: 0,
     pending: [empty, readable],
     covered: [],
     previousCursors: [{ sessionKey: empty, through: 500 }],
@@ -540,14 +543,19 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
   expect(work.check()).toContain(readable);
   expect(work.publicationWindow(readable, 1234)).toBe(3000);
-  observe("knowledge_finish_conversation", {
+  const receipt = {
     state: "published",
     sessionKey: readable,
     through: 1234,
     items: [{ key: "checkpoint" }],
-  });
+  };
+  observe("knowledge_finish_conversation", receipt);
+  observe("knowledge_finish_conversation", { ...receipt, alreadyPublished: true });
   expect(work.check()).toBeUndefined();
   expect(work.failure).toBeUndefined();
+  expect(
+    work.formatReport("Scribe status: on — 91 learned, 92 skipped, 93 incomplete, 0 remaining"),
+  ).toBe("Scribe status: on — 1 learned, 1 skipped, 0 incomplete, 0 remaining");
 });
 
 it("does not skip a terminal empty page after readable messages", () => {

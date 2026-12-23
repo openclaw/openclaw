@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
-import { parseScribeStatus } from "../shared/scribe-status.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
+import { scribeStatusLine } from "./knowledge-scribe-scope.js";
 
 export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
@@ -11,6 +11,7 @@ export class ConversationScribeWork {
   private readonly missing = new Set<string>();
   private readonly readThrough = new Map<string, number>();
   private readonly published = new Map<string, number>();
+  private learned = 0;
   private readonly completeHistory = new Set<string>();
   private readonly incompleteHistory = new Set<string>();
   private readonly exhausted = new Set<string>();
@@ -108,7 +109,6 @@ export class ConversationScribeWork {
             `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
           );
         }
-        this.lastHint = undefined;
         this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
       }
       this.explicitPages = false;
@@ -275,6 +275,9 @@ export class ConversationScribeWork {
       data.items.some((item) => asOptionalRecord(item)?.key === "checkpoint")
     ) {
       if (data.through === this.readThrough.get(data.sessionKey)) {
+        if (!this.published.has(data.sessionKey) && !data.alreadyPublished) {
+          this.learned++;
+        }
         this.published.set(data.sessionKey, data.through);
       }
     }
@@ -301,6 +304,26 @@ export class ConversationScribeWork {
       this.readThrough.delete(key);
       this.exhausted.add(key);
       this.incompleteHistory.add(key);
+    }
+  }
+
+  resumeAfterRefresh() {
+    if (!this.snapshot) {
+      return;
+    }
+    this.snapshot = undefined;
+    this.planned = false;
+    this.remaining = undefined;
+    for (const key of this.pending.keys()) {
+      if (
+        !this.completeHistory.has(key) &&
+        !this.nextHistoryOffset.has(key) &&
+        !this.incompleteHistory.has(key) &&
+        !this.missing.has(key) &&
+        !this.published.has(key)
+      ) {
+        this.pending.delete(key);
+      }
     }
   }
 
@@ -384,17 +407,43 @@ export class ConversationScribeWork {
     return this.batch > 0 && !this.explicitPages;
   }
 
-  checkReply(finalText: string) {
-    const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
-    const report = parseScribeStatus(text);
-    if (report?.state === "failed") {
+  formatReport = (text: string): string | undefined => {
+    if (!this.trackingBatch) {
       return undefined;
     }
-    const remaining = report?.summary.match(/(?:^|[\s:])(\d+) remaining\b/i)?.[1];
-    const badCount = this.remaining !== undefined && remaining !== String(this.remaining);
+    const status = scribeStatusLine(text);
+    if (!status || /^scribe status\s*:\s*failed\b/i.test(status)) {
+      return undefined;
+    }
+    let skipped = 0;
+    let incomplete = this.snapshot?.unavailable ?? 0;
+    for (const key of this.pending.keys()) {
+      if (this.published.has(key)) {
+        continue;
+      }
+      if (this.emptyHistory.has(key) || this.missing.has(key)) {
+        skipped++;
+      } else if (this.incompleteHistory.has(key)) {
+        incomplete++;
+      }
+    }
+    const state =
+      incomplete || /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
+        ? "needs attention"
+        : "on";
+    const deferred = this.remaining === undefined ? "" : `, ${this.remaining} remaining`;
+    return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}`;
+  };
+
+  checkReply(finalText: string) {
+    const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
+    const status = scribeStatusLine(text);
+    if (status && /^scribe status\s*:\s*failed\b/i.test(status)) {
+      return undefined;
+    }
     return this.check(
-      report?.state === "needs-attention",
-      this.trackingBatch && (!report || badCount),
+      /^scribe status\s*:\s*needs[ -]attention\b/i.test(status ?? ""),
+      this.trackingBatch && (!status || text.trim() !== this.formatReport(text)),
     );
   }
 

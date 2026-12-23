@@ -382,13 +382,18 @@ export async function runAgentHarnessAttempt(
       });
     }
     const work = internalParams.completionCheck?.memoryScribe;
-    const prepared = work
+    const formatReport =
+      work?.formatReport ??
+      (internalParams.toolBindings?.knowledge_scribe === "conversations"
+        ? (text: string) => internalParams.completionCheck?.conversationScribe?.formatReport(text)
+        : undefined);
+    const prepared = formatReport
       ? {
           ...admitted,
           toolBindings: {
             ...admitted.toolBindings,
-            knowledge_memory_import_progress: work.observe,
-            knowledge_memory_import_report: work.formatReport,
+            ...(work && { knowledge_memory_import_progress: work.observe }),
+            knowledge_memory_import_report: formatReport,
           },
         }
       : admitted;

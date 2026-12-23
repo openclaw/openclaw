@@ -170,6 +170,13 @@ export async function runPreparedEmbeddedLoop(
   const terminalRetryState = createEmbeddedRunTerminalRetryState(
     params.toolBindings?.knowledge_scribe,
   );
+  if (
+    terminalRetryState.completionCheck &&
+    params.toolBindings?.knowledge_scribe === "conversations"
+  ) {
+    refresh.conversationScribe?.resumeAfterRefresh();
+    terminalRetryState.completionCheck.conversationScribe = refresh.conversationScribe;
+  }
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(

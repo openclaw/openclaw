@@ -118,7 +118,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
       runId: attempt.runId,
-      memoryScribe: attempt.completionCheck?.memoryScribe,
+      formatScribeReport:
+        attempt.completionCheck?.memoryScribe?.formatReport ??
+        (attempt.toolBindings?.knowledge_scribe === "conversations"
+          ? (text) => attempt.completionCheck?.conversationScribe?.formatReport(text)
+          : undefined),
     }),
   });
   await resourceLoader.reload();
