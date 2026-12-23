@@ -85,7 +85,6 @@ import {
   applyCurrentMessageProvider,
   resolveCodexToolResultSourceReply,
 } from "./dynamic-tool-source-reply.js";
-import { resolveReviewedSearchCatalog } from "./native-tool-catalog.js";
 import type {
   CodexDynamicToolCallParams,
   CodexDynamicToolFunctionSpec,
@@ -153,7 +152,7 @@ export function createCodexDynamicToolBridge(params: {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
-  reviewedToolsFingerprint?: string;
+  resolveReviewedCatalog?: (tools: CodexDynamicToolSpec[]) => CodexDynamicToolSpec[];
   requireExactRegisteredDefinitions?: boolean;
   signal: AbortSignal;
   assertCurrent?: () => void;
@@ -279,8 +278,8 @@ export function createCodexDynamicToolBridge(params: {
       functionToolsOnly: params.functionToolsOnly,
     });
   const specs =
-    !inheritedSpecs && params.reviewedToolsFingerprint
-      ? resolveReviewedSearchCatalog(registeredSpecs, params.reviewedToolsFingerprint)
+    !inheritedSpecs && params.resolveReviewedCatalog
+      ? params.resolveReviewedCatalog(registeredSpecs)
       : registeredSpecs;
   if (specs !== registeredSpecs) {
     const search = toolMap.get("sessions_search");

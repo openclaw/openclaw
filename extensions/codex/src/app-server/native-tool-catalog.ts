@@ -23,26 +23,28 @@ import {
   codexLegacyDynamicToolsFingerprint,
 } from "./thread-fingerprints.js";
 
-export function resolveReviewedSearchCatalog(
-  tools: CodexDynamicToolSpec[],
-  reviewedFingerprint: string,
-): CodexDynamicToolSpec[] {
-  const previous = structuredClone(tools);
-  const search = flattenCodexDynamicToolFunctions(previous).find(
-    (tool) => tool.name === "sessions_search",
-  );
-  const declaration = search && previousSearchDeclaration(search);
-  if (!reviewedFingerprint || !search || !declaration) {
-    return tools;
+export function createReviewedSearchResolver(reviewedFingerprint: string | undefined) {
+  if (!reviewedFingerprint) {
+    return undefined;
   }
-  Object.assign(search, declaration);
-  return areCodexDynamicToolFingerprintsCompatible({
-    previous: reviewedFingerprint,
-    next: codexDynamicToolsFingerprint(previous),
-    nextLegacy: codexLegacyDynamicToolsFingerprint(previous),
-  })
-    ? previous
-    : tools;
+  return (tools: CodexDynamicToolSpec[]): CodexDynamicToolSpec[] => {
+    const previous = structuredClone(tools);
+    const search = flattenCodexDynamicToolFunctions(previous).find(
+      (tool) => tool.name === "sessions_search",
+    );
+    const declaration = search && previousSearchDeclaration(search);
+    if (!search || !declaration) {
+      return tools;
+    }
+    Object.assign(search, declaration);
+    return areCodexDynamicToolFingerprintsCompatible({
+      previous: reviewedFingerprint,
+      next: codexDynamicToolsFingerprint(previous),
+      nextLegacy: codexLegacyDynamicToolsFingerprint(previous),
+    })
+      ? previous
+      : tools;
+  };
 }
 
 export function hasCodexNativeToolCatalog(

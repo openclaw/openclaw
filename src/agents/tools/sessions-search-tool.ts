@@ -463,7 +463,9 @@ export function createSessionsSearchTool(opts?: {
               error.requestDispatched === true)
           ) {
             throw new Error(
-              "Chat history search timed out. Retry sessions_search with a sessionKey to search one session or more specific query keywords. A timeout does not mean that no matching conversation exists.",
+              recoverCurrent
+                ? "Chat history search timed out. Retry sessions_search with recoverCurrent: true and more specific keywords. Do not broaden the search."
+                : "Chat history search timed out. Retry sessions_search with a sessionKey to search one session or more specific query keywords. A timeout does not mean that no matching conversation exists.",
               { cause: error },
             );
           }

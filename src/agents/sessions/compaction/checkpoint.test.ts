@@ -657,7 +657,7 @@ describe("checkpoint compaction", () => {
     const { summary } = await run({ warm: async () => reply(checkpointText()), tools: [...tools] });
 
     expect(summary.includes("`recoverCurrent: true`")).toBe(footer);
-    expect(summary.includes('explicit global-session requests, use `sessionKey: "current"`')).toBe(
+    expect(summary.includes('explicit main/global requests, use `sessionKey: "current"`')).toBe(
       footer,
     );
   });

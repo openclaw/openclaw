@@ -32,7 +32,7 @@ import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
 import {
   parseCodexNativeToolCatalog,
-  resolveReviewedSearchCatalog,
+  createReviewedSearchResolver,
 } from "./native-tool-catalog.js";
 import {
   flattenCodexDynamicToolFunctions,
@@ -2971,7 +2971,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
         ...(mode === "restarted"
           ? {
               registeredTools: tools,
-              reviewedToolsFingerprint: codexDynamicToolsFingerprint(prior),
+              resolveReviewedCatalog: createReviewedSearchResolver(
+                codexDynamicToolsFingerprint(prior),
+              ),
             }
           : { registeredSpecs, requireExactRegisteredDefinitions: mode === "protected" }),
         loading,
@@ -3062,7 +3064,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
       if (mode === "restarted") {
         const currentReview = createCodexDynamicToolBridge({
           ...options,
-          reviewedToolsFingerprint: codexDynamicToolsFingerprint(current),
+          resolveReviewedCatalog: createReviewedSearchResolver(
+            codexDynamicToolsFingerprint(current),
+          ),
         });
         expect(currentReview.specs).toEqual(current);
         await expect(
@@ -3090,10 +3094,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
   it("accepts only the complete reviewed search catalog for a legacy fingerprint", () => {
     const { prior, current } = createSearchUpgrade("direct");
-    const legacy = codexLegacyDynamicToolsFingerprint(prior);
-    expect(resolveReviewedSearchCatalog(current, legacy)).toEqual(prior);
+    const resolve = createReviewedSearchResolver(codexLegacyDynamicToolsFingerprint(prior));
+    expect(resolve?.(current)).toEqual(prior);
     const changed = [...current, createNamedDynamicTool("message")];
-    expect(resolveReviewedSearchCatalog(changed, legacy)).toBe(changed);
+    expect(resolve?.(changed)).toBe(changed);
     const altered = structuredClone(current);
     const search = flattenCodexDynamicToolFunctions(altered).find(
       (spec) => spec.name === "sessions_search",
@@ -3106,7 +3110,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       throw new Error("Missing search tool");
     }
     search.inputSchema.properties.recoverCurrent = { type: "boolean", default: true };
-    expect(resolveReviewedSearchCatalog(altered, legacy)).toBe(altered);
+    expect(resolve?.(altered)).toBe(altered);
   });
 
   it.each(["catalog drift", "resume failure", "direct", "searchable"] as const)(
@@ -3163,7 +3167,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
           registeredTools: upgrade.tools,
           loading: change === "direct" ? "direct" : "searchable",
           signal: new AbortController().signal,
-          reviewedToolsFingerprint: reviewedBinding?.dynamicToolsFingerprint,
+          resolveReviewedCatalog: createReviewedSearchResolver(
+            reviewedBinding?.dynamicToolsFingerprint,
+          ),
         });
         const updated = reviewed.specs;
         await expect(

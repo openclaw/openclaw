@@ -239,6 +239,7 @@ describe("sessions_search tool", () => {
       results: [{ messageId: "message-1" }],
     });
     expectSearch(requests, "main", [shared]);
+    expect(tool.description).toContain('explicit main/global requests, use sessionKey: "current"');
   });
 
   it("keeps global-session reads explicit when different conversations share a key", async () => {
@@ -479,6 +480,17 @@ describe("sessions_search tool", () => {
       if (guidance) {
         await expect(pending).rejects.toMatchObject({
           message: expect.stringMatching(/Retry sessions_search with a sessionKey/),
+          cause: failure,
+        });
+        const recovery = createSessionsSearchTool({
+          agentSessionKey: topic,
+          config: fixtureConfig("all"),
+          callGateway: async () => {
+            throw failure;
+          },
+        });
+        await expect(search(recovery, { recoverCurrent: true })).rejects.toMatchObject({
+          message: expect.stringMatching(/Retry sessions_search with recoverCurrent: true/),
           cause: failure,
         });
       } else {
