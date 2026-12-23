@@ -17,6 +17,7 @@ export type CompactedContextWorkerInput = {
     scope?: SessionTranscriptReadScope;
     mode?: "model-context" | "messages" | "seed";
     limits?: SessionModelContextLimits;
+    forkWindow?: SessionModelContextLimits;
     seed?: SessionContextSeedRequest;
     through?: TranscriptEntryAnchor;
     admission?: TranscriptTurnAdmission;
@@ -128,7 +129,12 @@ async function readRequests() {
       if (request.mode === "seed") {
         return readSessionTranscriptContextSeed(scope, request.seed!);
       }
-      return readSessionTranscriptModelContext(scope, request.through, request.limits);
+      return readSessionTranscriptModelContext(
+        scope,
+        request.through,
+        request.limits,
+        request.forkWindow,
+      );
     });
     const continued = once(parentPort!, "message");
     parentPort!.postMessage(

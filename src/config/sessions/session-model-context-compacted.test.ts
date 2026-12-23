@@ -4,7 +4,9 @@ import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { SessionManagerNavigation } from "../../agents/sessions/session-manager-navigation.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -35,6 +37,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
+import type { SessionTranscriptModelContext } from "./session-history-read.types.js";
 import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
@@ -530,6 +533,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       const request = requests[0]!;
       requests.push(request, { ...request, through: undefined });
     }
+    const boundedFork = ["compaction", "prior-reset", "pending", "placed", "branch", "anchor"].some(
+      (scenario) => scenario === kind,
+    );
+    const testFork =
+      boundedFork || kind === "reset" || kind === "no-boundary" || kind === "prefix-model";
+    const forkRequest = { through: anchor, forkWindow: { maxEvents: 100, maxBytes: 256_000 } };
+    if (testFork) {
+      requests.push(forkRequest);
+    }
     const rewritePinnedTranscript = () => {
       const resolved = resolveSqliteTranscriptScope(rewriteTarget);
       runOpenClawAgentWriteTransaction((database) => {
@@ -605,13 +617,38 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             eventId: "after-anchor",
             message: { role: "user", content: "Next turn", timestamp: 101 },
           });
-          expected.push(...requests.slice(index + 1).map(read));
+          expected.push(
+            ...requests
+              .slice(index + 1)
+              .filter((request) => !request.forkWindow)
+              .map(read),
+          );
         }
       },
       kind === "snapshot-rewrite" || kind === "sibling-rewrite"
         ? rewritePinnedTranscript
         : undefined,
     );
+    if (testFork) {
+      const measured = actual.pop()!;
+      const candidate = JSON.parse(measured.json) as SessionTranscriptModelContext;
+      const full = readSessionTranscriptModelContext(scope, forkRequest.through);
+      if (boundedFork) {
+        const branch = (context: SessionTranscriptModelContext) =>
+          new SessionManagerNavigation({ events: context.events }).getBranch();
+        const reference = branch(full);
+        expect(candidate.boundaryCount).toBe(
+          reference.filter((entry) => entry.type === "compaction" || entry.type === "reset").length,
+        );
+        expect(JSON.stringify(buildSessionContext(branch(candidate)))).toBe(
+          JSON.stringify(buildSessionContext(reference)),
+        );
+        expect(candidate.version).toEqual(full.version);
+        expect(measured.navigationRows).toBeLessThan(20);
+      } else {
+        expect(measured.json).toBe(JSON.stringify(full));
+      }
+    }
     expect(actual.map((result) => result.json)).toEqual(
       expected.map((context) => JSON.stringify(context)),
     );
