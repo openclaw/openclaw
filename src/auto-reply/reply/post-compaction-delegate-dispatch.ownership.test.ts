@@ -326,7 +326,7 @@ describe("post-compaction delegate cancellation ownership", () => {
     );
 
     expect(abort.signal.aborted).toBe(true);
-    expect(deps.releasePostCompactionDelegateToQueue).not.toHaveBeenCalled();
+    expect(deps["releasePostCompactionDelegateToQueue"]).not.toHaveBeenCalled();
     await expect(loadPendingSessionDeliveries(captureContinuationQueueContext())).resolves.toEqual(
       [],
     );
