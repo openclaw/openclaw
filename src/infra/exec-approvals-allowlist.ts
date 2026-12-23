@@ -353,6 +353,7 @@ function resolveSegmentSourceArgv(segment: ExecCommandSegment): string[] {
 
 async function resolveSegmentAllowlistMatch(params: {
   segment: ExecCommandSegment;
+  requireArguments?: boolean;
   context: ExecAllowlistContext;
 }): Promise<SegmentMatchEvaluation> {
   const effectiveArgv =
@@ -407,10 +408,13 @@ async function resolveSegmentAllowlistMatch(params: {
     executableResolution,
     executionResolution,
   );
+  const invocationRules = params.requireArguments
+    ? params.context.allowlist.filter((entry) => entry.argPattern?.trim())
+    : params.context.allowlist;
   let executableMatch = isPositionalCarrierInvocation
     ? null
     : (matchAllowlist(
-        params.context.allowlist,
+        invocationRules,
         candidateResolution,
         effectiveArgv,
         params.context.platform,
@@ -418,7 +422,7 @@ async function resolveSegmentAllowlistMatch(params: {
       ) ??
       (remoteAbsolutePath && executableResolution
         ? matchAllowlist(
-            params.context.allowlist,
+            invocationRules,
             {
               ...executableResolution,
               resolvedPath: remoteAbsolutePath,
@@ -484,16 +488,16 @@ async function resolveSegmentAllowlistMatch(params: {
           params.context,
           powerShellFileScriptArgv,
           params.segment,
-          params.context.allowlist,
+          invocationRules,
         )
       : undefined;
   const shellScriptMatch = script
     ? await matchShellPath(
         script.posix
-          ? params.context.allowlist.filter(
+          ? invocationRules.filter(
               (entry) => entry.source !== "allow-always" || entry.pattern === script.trustPath,
             )
-          : params.context.allowlist,
+          : invocationRules,
         script.argv[0],
         script.argv,
         script.trustPath,
@@ -501,7 +505,7 @@ async function resolveSegmentAllowlistMatch(params: {
     : null;
   const launchers =
     primary && inlineCommand === null && isPosixScriptShell(effectiveArgv[0] ?? "")
-      ? await matchRetainedShellLaunchers(params.segment, params.context, params.context.allowlist)
+      ? await matchRetainedShellLaunchers(params.segment, params.context, invocationRules)
       : (script?.launcherMatches ?? []);
   const match = primary ?? shellScriptMatch;
   const selected =
@@ -526,12 +530,11 @@ async function resolveSegmentSatisfaction(params: {
     return "allowlist";
   }
   const argv = params.effectiveArgv;
-  if (
-    resolveProgramFile(argv, normalizeExecutableToken(argv[0] ?? ""), {
-      sourceArgv: params.segment.argv,
-      env: params.context.env,
-    }) === "multiple"
-  ) {
+  const program = resolveProgramFile(argv, normalizeExecutableToken(argv[0] ?? ""), {
+    sourceArgv: params.segment.argv,
+    env: params.context.env,
+  });
+  if (typeof program === "string") {
     return null;
   }
   const safe = await isSafeBinUsage({
@@ -773,9 +776,8 @@ async function evaluateAuthorizationPlan(params: {
       const requiresArguments = candidate.sourceStep.dynamicShellPayload;
       const evaluation = await resolveSegmentAllowlistMatch({
         segment,
-        context: requiresArguments
-          ? { ...context, allowlist: context.allowlist.filter((entry) => entry.argPattern?.trim()) }
-          : context,
+        context,
+        requireArguments: requiresArguments,
       });
       match = evaluation.match;
       result.allowlistMatches.push(...evaluation.matches);

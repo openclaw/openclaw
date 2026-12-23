@@ -577,6 +577,21 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "pins the program behind a login shell builtin",
+    async () => {
+      await withTempDir("login-program-", async (cwd) => {
+        const file = path.join(cwd, "one.awk");
+        await fsp.writeFile(file, "{ print }");
+        const text = "/bin/bash -lc 'command awk -f ./one.awk input'";
+        const binding = await bind({ kind: "shell", text }, cwd, { PATH: "/usr/bin:/bin" });
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(file, "changed");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "checks the login shell's program selection and preserves literal equals paths",
     async () => {
       await withTempDir("approval-login-", async (cwd) => {

@@ -144,6 +144,21 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     );
   });
 
+  it("matches literal gawk includes only with an applicable explicit grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "gawk");
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern }] };
+    for (const command of [
+      "gawk -i ./lib -f ./rules input",
+      "gawk --include=./lib --file=./rules input",
+    ]) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    }
+    for (const command of ["gawk -i ./l* -f ./rules input", "gawk -i ./lib -f ./r* input"]) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+    }
+  });
+
   it.each(["sed", "gsed", "awk", "gawk", "mawk", "nawk"])(
     "respects explicit multi-file %s grants without using skill trust",
     async (name) => {

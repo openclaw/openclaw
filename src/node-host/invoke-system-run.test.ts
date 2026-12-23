@@ -1636,6 +1636,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ['bash -c " /bin/echo $PWD"', "skill", "ask"],
     ['bash -c " /bin/echo $PWD"', "mismatched", "ask"],
     ['bash -c " /bin/echo $PWD"', "exact", "allow"],
+    ['"$1"', "skill", "ask"],
+    ['"$1"', "exact", "allow"],
+    ["f() { PATH=./bin; }; f; report", "exact", "lookup"],
+    ["f() { PATH=./bin; }; f; /bin/echo ok", "exact", "allow"],
+    ["f() { local PATH=./bin; }; f; echo ok", "exact", "allow"],
     ["f() { export PATH=bin; report; }; f", "exact", "lookup"],
     ["f() { export PATH=bin; /bin/echo ok; }; f", "exact", "allow"],
     ["f() { export PATH=bin; report; }; /bin/echo ok", "exact", "allow"],
@@ -1725,6 +1730,26 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
     },
   );
+
+  it.runIf(process.platform !== "win32").each([
+    ["-i", "./lib.awk", "-f", "./rules.awk"],
+    ["-f", "rules.awk", "-f", "lib.awk"],
+  ])("requires more than skill trust for unresolved gawk files (%s %s)", async (...args) => {
+    const dir = fixtureDir("awk-bin-");
+    const gawk = path.join(dir, "gawk");
+    fs.writeFileSync(gawk, "# fixture", { mode: 0o755 });
+    vi.stubEnv("PATH", dir);
+    vi.stubEnv("AWKPATH", dir);
+    approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+    const invoke = await runLocal({
+      security: "allowlist",
+      ask: "on-miss",
+      command: ["gawk", ...args, "input"],
+      skillBinsCurrent: async () => [{ name: "gawk", resolvedPath: gawk }],
+    });
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+  });
 
   it("denies ./skill-bin even when autoAllowSkills trust entry exists", async () => {
     const { runCommand, sendInvokeResult, sendNodeEvent } = createInvokeSpies();

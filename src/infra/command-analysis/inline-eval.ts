@@ -498,7 +498,11 @@ export function resolveProgramFile(
     ) {
       return "ambiguous";
     }
-    if (awk && ["-W", "-i", "--include", "-l", "--load", "-D", "--debug"].includes(flag)) {
+    const library = awk && (flag === "-i" || flag === "--include");
+    if (
+      awk &&
+      (["-W", "-l", "--load", "-D", "--debug"].includes(flag) || (library && executable !== "gawk"))
+    ) {
       return "ambiguous";
     }
     const last = awk && (flag === "-E" || flag === "--exec");
@@ -519,7 +523,7 @@ export function resolveProgramFile(
     ) {
       return "ambiguous";
     }
-    if (!last && !spec.fileFlags?.has(flag)) {
+    if (!library && !last && !spec.fileFlags?.has(flag)) {
       if (separateValue) {
         index++;
         if (context.expands?.(index)) {
@@ -532,7 +536,8 @@ export function resolveProgramFile(
     if (
       !file ||
       file === "-" ||
-      (program && (context.expands?.(program.index) || context.expands?.(index)))
+      ((program || multiple || library) && context.expands?.(index)) ||
+      (program && context.expands?.(program.index))
     ) {
       return "ambiguous";
     }
@@ -549,11 +554,18 @@ export function resolveProgramFile(
     ) {
       return "search";
     }
+    if (library) {
+      multiple = true;
+      continue;
+    }
     multiple ||= program !== null;
     program = { index, file };
     if (last) {
       break;
     }
+  }
+  if (multiple && !program) {
+    return "ambiguous";
   }
   return multiple ? "multiple" : program;
 }

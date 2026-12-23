@@ -28,12 +28,23 @@ function renderBareShellToken(value: string): string {
     : shellEscapeSingleArg(value);
 }
 
-function hasArgumentShellExpansionSource(candidate: ExecAuthorizationCandidate): boolean {
+function hasArgumentShellExpansionSource(
+  candidate: ExecAuthorizationCandidate,
+  homeIndex = -1,
+): boolean {
   const executableEnd = Math.max(
     0,
     candidate.sourceStep.executableSpan.endIndex - candidate.sourceStep.span.startIndex,
   );
-  return hasUnquotedShellExpansionSource(candidate.sourceStep.text.slice(executableEnd));
+  const step = candidate.sourceStep;
+  const span = step.argvSpans?.[homeIndex];
+  if (span && sourceStepSlice({ candidate, span }) === step.argv[homeIndex]) {
+    const offset = span.startIndex - step.span.startIndex;
+    return hasUnquotedShellExpansionSource(
+      step.text.slice(executableEnd, offset) + step.text.slice(offset + 1),
+    );
+  }
+  return hasUnquotedShellExpansionSource(step.text.slice(executableEnd));
 }
 
 function validateSpan(params: {
@@ -88,7 +99,12 @@ function replacementForCandidate(params: {
   mode: AuthorizedShellRenderMode;
   satisfiedBy: ExecSegmentSatisfiedBy | undefined;
 }): AuthorizedShellRenderResult | SourceReplacement | null {
-  if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate)) {
+  const segment = params.candidate.sourceSegment;
+  const homeIndex =
+    segment.sourceArgv?.findIndex(
+      (word, index) => index > 0 && word.startsWith("~/") && word !== segment.argv[index],
+    ) ?? -1;
+  if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate, homeIndex)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
   const shouldRewrite =
@@ -110,7 +126,7 @@ function replacementForCandidate(params: {
   if (params.mode === "enforced" && params.candidate.transport.kind === "shell-wrapper") {
     return { ok: false, reason: "shell quoting required in wrapper payload" };
   }
-  if (params.candidate.sourceSegment.resolution?.wrapperChain?.length) {
+  if (homeIndex > 0 || segment.resolution?.wrapperChain?.length) {
     return validatedReplacement(
       params.command,
       params.candidate.sourceStep.span,

@@ -823,14 +823,19 @@ function recordStandaloneAssignment(
       }
       const exported =
         attributes.autoExport || (previous?.exported ?? inheritedExport(target, state));
-      if (effect === "external" || effect === "search" || target === "ZDOTDIR") {
+      if (
+        target === "PATH" ||
+        effect === "external" ||
+        effect === "search" ||
+        target === "ZDOTDIR"
+      ) {
         attributes.variables.set(target, {
           ...previous,
           array: array || previous?.array,
           exported,
           written: true,
         });
-        if (!exported || effect === "search") {
+        if (effect !== "path" && (!exported || effect === "search")) {
           return false;
         }
       }
@@ -1160,11 +1165,17 @@ function visitNode(
     const parsed = argvFromCommand(node, nameNode, state);
     if (node.type === "command" && nameNode && !parsed) {
       const handler = state.handlerOwner;
-      if (handler) {
+      const outer = state.outerWrapper;
+      if (handler || outer) {
         calls.push({
           conditional,
           update() {
-            handler.unresolvedHandler = true;
+            if (handler) {
+              handler.unresolvedHandler = true;
+            }
+            if (outer) {
+              outer.dynamicShellPayload = true;
+            }
           },
         });
       }
@@ -1272,7 +1283,10 @@ function visitNode(
           (index > 0 && parsed.dynamicArguments.some((arg) => arg === parsed.arguments[index - 1]));
         let wrapperPayload = recordCommandRisks(parsed, index, step, output);
         const outer = state.outerWrapper;
-        if (step.dynamicShellPayload && outer) {
+        if (builtin === "eval") {
+          calls.push({ step: null, conditional: true });
+        }
+        if (outer && (step.dynamicShellPayload || parsed.dynamicArguments.length)) {
           calls.push({
             conditional,
             update() {
@@ -1495,7 +1509,12 @@ function applyShellActions(
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
     } else if ("step" in action) {
-      if (action.step && !action.declaration && variableState(scope, "PATH")?.written) {
+      if (
+        action.step &&
+        !action.declaration &&
+        !action.step.assignmentContext?.path &&
+        variableState(scope, "PATH")?.written
+      ) {
         action.step.assignmentContext = { kind: "opaque", path: true };
       }
       if (action.step && variableState(scope, "AWKPATH")?.exported) {

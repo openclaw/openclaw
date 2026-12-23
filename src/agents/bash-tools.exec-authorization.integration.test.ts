@@ -564,6 +564,20 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).toHaveBeenCalledOnce();
   });
 
+  it("checks possible function calls through eval under strict inline review", async () => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      nonInteractiveApproval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("indirect", { command: "f() { node -p 17; }; eval f" });
+    expect(result.details).toMatchObject({ status: "failed", failureKind: "approval_required" });
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
   it("ignores a cleared EXIT handler in a direct assignment command", async () => {
     saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
     const exec = createExecTool({

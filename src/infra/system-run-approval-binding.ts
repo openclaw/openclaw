@@ -495,9 +495,20 @@ async function prepareMutableFileBindingsForArgv(params: {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
       }
-      const payload = payloadArgv.length
+      let bindingArgv = payloadArgv;
+      if (SHELL_BUILTIN_DISPATCHERS.has(payloadArgv[0] ?? "") || payloadArgv[0] === "exec") {
+        const plan = resolveExecWrapperTrustPlan(payloadArgv);
+        if (
+          plan.policyBlocked ||
+          !plan.wrapperChain.every((name) => SHELL_BUILTIN_DISPATCHERS.has(name) || name === "exec")
+        ) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
+        bindingArgv = plan.argv;
+      }
+      const payload = bindingArgv.length
         ? await resolveMutableFileOperandSnapshot({
-            argv: payloadArgv,
+            argv: bindingArgv,
             env: params.env,
             cwd: params.cwd,
             shellCommand: null,
@@ -510,7 +521,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       if (payload?.ok && payload.snapshot) {
         operands.push({
           kind: "mutable",
-          argv: payloadArgv,
+          argv: bindingArgv,
           snapshot: payload.snapshot,
           loginShellPayload: true,
         });
