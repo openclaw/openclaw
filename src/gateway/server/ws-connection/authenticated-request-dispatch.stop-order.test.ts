@@ -176,62 +176,74 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
   expect(starts.slice(-3)).toEqual(["alpha-patch", "alpha-send", "unknown-stop"]);
 });
 
-it("starts browser panel reads and Stop while another chat's clear is applying", async () => {
-  const dispatch = browser("viewer", {
-    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
-  });
-  const apply = createEnteredGate();
-  const starts: string[] = [];
-  handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
-    starts.push(req.id);
-    if (req.id === "clear") {
-      await apply.wait();
-      onSessionQueueClearApplied?.();
+it.each([
+  {
+    removal: "clear",
+    method: "sessions.abort",
+    params: clear,
+    actions: [
+      ["sessions.files.list", { sessionKey: beta }],
+      ["sessions.files.get", { sessionKey: beta, path: "notes.md" }],
+      ["artifacts.list", { sessionKey: beta }],
+      ["sessions.diff", { sessionKey: beta }],
+      ["sessions.processes.list", { key: beta }],
+      ["sessions.preview", { keys: [beta] }],
+      ["chat.message.get", { sessionKey: beta, messageId: "message" }],
+      ["skills.library.list", { sessionKey: beta }],
+      ["plugins.list", {}],
+      ["chat.pendingInputs.own", { sessionKey: beta }],
+      ["sessions.files.preview.release", closePreview],
+      ["sessions.abort", { key: beta, userInitiated: true }],
+    ],
+  },
+  {
+    removal: "withdrawal",
+    method: "chat.abort",
+    params: withdraw,
+    actions: [
+      ["approval.get", { id: "plugin:example", includeReviewEvidence: true }],
+      ["sessions.abort", { key: beta, userInitiated: true }],
+      ["exec.approval.get", { id: "exec-example" }],
+      ["exec.approval.list", {}],
+      ["plugin.approval.list", {}],
+      ["openclaw.approval.list", {}],
+      ["approval.history", { limit: 20 }],
+      ["exec.approval.grants.list", {}],
+    ],
+  },
+] as const)(
+  "starts browser panel reads and Stop while another chat's $removal is applying",
+  async ({ method: removalMethod, params: removalParams, actions }) => {
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+    });
+    const apply = createEnteredGate();
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+      starts.push(req.id);
+      if (req.id === "remove") {
+        await apply.wait();
+        onSessionQueueClearApplied?.();
+      }
+    });
+    const requests = [dispatch("remove", removalMethod, removalParams)];
+    try {
+      await apply.entered;
+      requests.push(
+        ...actions.map(([method, params]) => dispatch(method, method, params)),
+        dispatch("overlap", "sessions.abort", { key }),
+      );
+      await dispatch("marker", "health");
+      expect(starts.toSorted()).toEqual(
+        ["remove", ...actions.map(([method]) => method), "marker"].toSorted(),
+      );
+    } finally {
+      apply.release();
+      await Promise.all(requests);
     }
-  });
-  const requests = [dispatch("clear", "sessions.abort", clear)];
-  try {
-    await apply.entered;
-    requests.push(
-      dispatch("files", "sessions.files.list", { sessionKey: beta }),
-      dispatch("file", "sessions.files.get", { sessionKey: beta, path: "notes.md" }),
-      dispatch("artifacts", "artifacts.list", { sessionKey: beta }),
-      dispatch("diff", "sessions.diff", { sessionKey: beta }),
-      dispatch("processes", "sessions.processes.list", { key: beta }),
-      dispatch("preview", "sessions.preview", { keys: [beta] }),
-      dispatch("lookup", "chat.message.get", { sessionKey: beta, messageId: "message" }),
-      dispatch("skills", "skills.library.list", { sessionKey: beta }),
-      dispatch("artwork", "plugins.list"),
-      dispatch("own-inputs", "chat.pendingInputs.own", { sessionKey: beta }),
-      dispatch("close-preview", "sessions.files.preview.release", closePreview),
-      dispatch("stop", "sessions.abort", { key: beta }),
-      dispatch("overlap", "sessions.abort", { key }),
-    );
-    await dispatch("marker", "health");
-    expect(starts.toSorted()).toEqual(
-      [
-        "clear",
-        "files",
-        "file",
-        "artifacts",
-        "diff",
-        "processes",
-        "preview",
-        "lookup",
-        "skills",
-        "artwork",
-        "own-inputs",
-        "close-preview",
-        "stop",
-        "marker",
-      ].toSorted(),
-    );
-  } finally {
-    apply.release();
-    await Promise.all(requests);
-  }
-  expect(starts.at(-1)).toBe("overlap");
-});
+    expect(starts.at(-1)).toBe("overlap");
+  },
+);
 
 it.each([
   {
@@ -290,6 +302,9 @@ it.each([
   ["a companion run", "sessions.companion.ask", { sessionKey: beta, question: "Recap?" }],
   ["a queued-input dismissal", "chat.pendingInputs.own", { sessionKey: beta, inputIds: ["old"] }],
   ["a profile change", "users.prefs.set", { preferences: {} }],
+  ["an approval decision", "approval.resolve", { id: "plugin:example", decision: "deny" }],
+  ["a grant revocation", "exec.approval.grants.revoke", { grantId: "grant-example" }],
+  ["exec policy initialization", "exec.approvals.get", {}],
   ["an unknown lookup", "custom.files.list", { sessionKey: beta }],
   ["a child creation", "sessions.create", { key: beta, parentSessionKey: key }],
   ["a group rename", "sessions.groups.rename", { name: "before", to: "after" }],
