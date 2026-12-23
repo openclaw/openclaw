@@ -24,6 +24,7 @@ import {
 } from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
+  CHAT_HISTORY_OLDER_PAGE_LIMIT,
   chatHistoryOlderSelector,
   captureOlderHistoryWindow,
   readOlderHistoryWindow,
@@ -488,7 +489,19 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
               }
             }, COMPACT_FILL_RELEASE_MS);
           }
-          first = await readOlderHistoryWindow(window, signal, compactFill);
+          const pagination = state.chatHistoryPagination;
+          const compactPreview =
+            pagination.hasMore &&
+            readerIntent &&
+            !this.currentReplyNavigationId(sessionKey) &&
+            (pagination.totalMessages === undefined ||
+              pagination.totalMessages - (pagination.nextOffset ?? 0) >
+                CHAT_HISTORY_OLDER_PAGE_LIMIT);
+          first = await readOlderHistoryWindow(
+            window,
+            signal,
+            compactFill ? "compact" : compactPreview ? "reader" : "bulk",
+          );
           if (!first) {
             return false;
           }

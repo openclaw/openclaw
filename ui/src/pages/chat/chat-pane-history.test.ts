@@ -999,6 +999,27 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
 });
 
+it("starts long backscroll with compact tool previews and joins the full-size continuation", async () => {
+  const later = createDeferred<ChatHistoryResult>();
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(historyPage([1199, 1200], pagination(1202, 4)))
+    .mockReturnValueOnce(later.promise);
+  const { pane, state } = createNativeShowEarlierPane(request, 1201);
+  await pane.loadOlderMessages();
+  expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
+    { cursor: "older-2", limit: 1000, maxBytes: 3 * 1024 * 1024, toolResultMaxChars: 512 },
+    { cursor: "older-4", limit: 1000, maxBytes: 3 * 1024 * 1024, toolResultMaxChars: 2_000 },
+  ]);
+  const first = pane.loadOlderMessages();
+  const second = pane.loadOlderMessages();
+  later.resolve(historyPage([1197, 1198], pagination(1202)));
+  await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1197, 1198, 1199, 1200, 1201, 1202]);
+  await expect(pane.loadOlderMessages()).resolves.toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("reuses a staged page after an incremental refresh", async () => {
   const request = stagedPagesRequest({
     4: () => historyPage([1, 2, 3, 4], { totalMessages: 8, sessionId: "current" }),

@@ -157,7 +157,9 @@ export async function prependNativeHistoryPage(
     staged.page = null;
     const page =
       (index === 0 ? first : undefined) ??
-      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, compactFill));
+      (ready?.isCurrent()
+        ? ready
+        : await readOlderHistoryWindow(window, signal, compactFill ? "compact" : "bulk"));
     if (!isCurrent()) {
       return false;
     }

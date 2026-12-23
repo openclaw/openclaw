@@ -29,6 +29,10 @@ node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
 | -------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `--bundle-dir`, `--compare-bundle-dir` | `dist/control-ui`, none                      | Base and optional head bundle. With both, samples alternate order each pair.         |
 | `--pairs`                              | 1                                            | Samples per bundle. Each sample uses a fresh browser and handoff.                    |
+| `--control`                            | off                                          | Repeat the base bundle between base and head to estimate run-to-run variation.       |
+| `--gesture`                            | off                                          | Sample visible lines during `wheel`, `read`, `fling` or `reverse` (see below).       |
+| `--reply-delay-ms`                     | 0                                            | Delay delivery of cursor replies to the UI without delaying requests.                |
+| `--retained-heap`                      | off                                          | Force garbage collection after each page and sample the retained JS heap separately. |
 | `--messages`                           | 30000                                        | Seeded transcript rows in the measured session.                                      |
 | `--pages`                              | 0 (all)                                      | Stop after this many older pages.                                                    |
 | `--early-pages`                        | 5                                            | Width of the early and late windows in the summary.                                  |
@@ -182,3 +186,26 @@ retain the existing engine CPU/script/layout metrics and source-mapped CPU
 profile tables. Profiled reports are rejected by timing aggregation. Keep the
 profile run on the same qualified host/runtime, outside the ten timing pairs;
 use it to identify the hot owner rather than infer CPU cost from RPC counts.
+
+## Comparing page sizes
+
+Use `--pairs 10 --control --gesture wheel --pages 1` for a single gesture. For a
+continued read, remove `--pages 1` and use `--gesture read`, which scrolls another
+360 pixels after each settled insertion. `fling` and `reverse` send a second upward or
+downward wheel event immediately after the first one. Use `--reply-delay-ms 100`
+for delayed replies. RPC timing ends when the route forwards the reply, not when the upstream socket receives it. Run `--retained-heap` and CPU profiles separately from timings.
+
+The optional line probe tracks visible text rectangles by entry and rectangle
+index. It reports the first frame of a newly inserted line that remains within
+one pixel through a second frame and the end of observation. A missing match is
+`null`, not zero. The anchor is the first visible line at the top before insertion
+and its position after insertion, before the extra movement in `read` mode.
+Frame samples include the probe's layout reads; they are not a paint trace.
+
+Compare the same depth, not the same page number. For each target (128, 256,
+512, 1,000 and all earlier messages), include every page through the first one
+whose `after - initialMessages` reaches the target. Count all `chatHistory`
+responses including speculative reads. Elapsed time is the last `wheelAtMs`
+plus `settledMs` minus the first `wheelAtMs`, including automation and settle
+intervals. Check identity, order, initial count, progress and write failures
+before summarizing pairs.
