@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ErrorShape,
-  QuestionResolveParams,
-  SessionsPatchResult,
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+  type QuestionResolveParams,
+  type SessionsPatchResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { CHAT_HISTORY_MAX_ENTRIES } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
@@ -19,6 +21,7 @@ import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/age
 import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
@@ -32,6 +35,7 @@ import { bindEmbeddedSessionRowProjection } from "../agents/tools/embedded-gatew
 import { resolveTextCommand } from "../auto-reply/commands-registry.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { executeSessionGoalCommand, parseGoalCommand } from "../auto-reply/reply/commands-goal.js";
+import { isKnownModelSelectionProvider } from "../auto-reply/reply/model-runtime-normalization.js";
 import { resolveQueueSettingsCore } from "../auto-reply/reply/queue/settings.js";
 import { DEFAULT_QUEUE_DEBOUNCE_MS } from "../auto-reply/reply/queue/state.js";
 import { createDraftStreamLoop } from "../channels/draft-stream-loop.js";
@@ -572,21 +576,40 @@ export class EmbeddedTuiBackend implements TuiBackend {
         });
         return { primaryKey, candidateKeys: migratedTarget.storeKeys };
       },
-      project: async ({ primaryKey, existingEntry, isLabelInUse }) =>
-        await projectSessionsPatchEntry({
+      project: async ({ primaryKey, existingEntry, isLabelInUse }) => {
+        let catalog: ModelCatalogEntry[] = [];
+        const projected = await projectSessionsPatchEntry({
           cfg,
           existingEntry,
           isLabelInUse,
           storeKey: primaryKey,
           agentId: target.agentId,
           patch: opts,
-          loadGatewayModelCatalogSnapshot: () =>
-            loadPreparedModelCatalogSnapshot({
+          loadGatewayModelCatalogSnapshot: async () => {
+            const snapshot = await loadPreparedModelCatalogSnapshot({
               config: cfg,
               agentId: target.agentId,
               readOnly: true,
-            }),
-        }),
+            });
+            catalog = snapshot.entries;
+            return snapshot;
+          },
+        });
+        if (!projected.ok || typeof opts.model !== "string") {
+          return projected;
+        }
+        const provider = resolveSessionModelRef(cfg, projected.entry, target.agentId)?.provider;
+        if (provider && !isKnownModelSelectionProvider({ cfg, provider, catalog })) {
+          return {
+            ok: false,
+            error: errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              `Unknown provider "${provider}". Use /models to list providers.`,
+            ),
+          };
+        }
+        return projected;
+      },
     });
     if (!applied.ok) {
       throw new Error(applied.error.message);

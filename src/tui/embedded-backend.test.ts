@@ -218,7 +218,10 @@ vi.mock("../agents/prepared-model-runtime.js", () => ({
   ) => refreshPreparedModelRuntimeSnapshotsMock(...args),
 }));
 
-vi.mock("../agents/model-selection.js", () => ({
+vi.mock("../agents/model-selection.js", async () => ({
+  ...(await vi.importActual<typeof import("@openclaw/model-catalog-core/provider-id")>(
+    "@openclaw/model-catalog-core/provider-id",
+  )),
   resolveThinkingDefault: (...args: Parameters<typeof resolveThinkingDefault>) =>
     resolveThinkingDefaultMock(...args),
 }));
@@ -336,7 +339,10 @@ vi.mock("../gateway/session-utils.js", () => ({
     primaryKey: key,
     target: { storeKeys: [key] },
   }),
-  resolveSessionModelRef: () => ({ provider: "openai", model: "gpt-5.4" }),
+  resolveSessionModelRef: (_cfg: unknown, entry?: { providerOverride?: string }) => ({
+    provider: entry?.providerOverride ?? "openai",
+    model: "gpt-5.4",
+  }),
 }));
 
 vi.mock("../gateway/session-utils-model.js", () => ({
@@ -812,6 +818,42 @@ describe("EmbeddedTuiBackend", () => {
     expect(projectSessionsPatchEntryMock).toHaveBeenCalledWith(
       expect.objectContaining({ storeKey: sessionKey, existingEntry: undefined }),
     );
+  });
+
+  it.each([
+    { provider: "nosuch", source: "nowhere", accepted: false },
+    { provider: "configured", source: "the config", accepted: true },
+    { provider: "cataloged", source: "the model catalog", accepted: true },
+  ])("model choice with a provider from $source: accepted=$accepted", async (testCase) => {
+    const { provider, accepted } = testCase;
+    getRuntimeConfigMock.mockReturnValue({
+      models: { providers: { configured: { baseUrl: "http://127.0.0.1:1", models: [] } } },
+    });
+    loadPreparedModelCatalogMock.mockReturnValue([
+      { id: "x", name: "X", provider: "cataloged", api: "openai-completions" },
+    ]);
+    const entry = {
+      sessionId: "local-model",
+      updatedAt: embeddedEventTimestamp,
+      providerOverride: provider,
+      modelOverride: "x",
+    };
+    projectSessionsPatchEntryMock.mockImplementationOnce(
+      async (params: { loadGatewayModelCatalogSnapshot: () => Promise<unknown> }) => {
+        await params.loadGatewayModelCatalogSnapshot();
+        return { ok: true, entry };
+      },
+    );
+    const patched = new EmbeddedTuiBackend().patchSession({
+      key: "agent:main:main",
+      model: `${provider}/x`,
+    });
+
+    if (accepted) {
+      await expect(patched).resolves.toMatchObject({ ok: true, entry });
+    } else {
+      await expect(patched).rejects.toThrow('Unknown provider "nosuch"');
+    }
   });
 
   it("allows local patches to an existing harness-owned session", async () => {
