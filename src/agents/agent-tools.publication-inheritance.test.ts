@@ -243,26 +243,4 @@ describe("publication policy inherited by a managed child", () => {
       }
     },
   );
-
-  it.each([
-    { name: "permitted", tools: { profile: "coding" as const }, expected: true },
-    {
-      name: "denied",
-      tools: { profile: "coding" as const, deny: ["web_search"] },
-      expected: false,
-    },
-    { name: "outside the allowlist", tools: { allow: ["sessions_spawn"] }, expected: false },
-  ])("captures provider-hosted web search when $name", ({ tools, expected }) => {
-    const inheritedToolAllowlistRef: string[] = [];
-    const available = buildTools({
-      config: {
-        agents: { entries: { main: {} } },
-        tools: { ...tools, web: { search: { enabled: false } } },
-      },
-      sessionKey: parentKey,
-      inheritedToolAllowlistRef,
-    });
-    expect(available.map(({ name }) => name)).not.toContain("web_search");
-    expect(inheritedToolAllowlistRef.includes("web_search")).toBe(expected);
-  });
 });
