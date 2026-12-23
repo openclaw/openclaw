@@ -123,7 +123,7 @@ it("includes Node upgrade commands in the Gateway service security warning", asy
   const hint = findings.find((finding) => finding.source === "gateway-service")?.fixHint;
   const [warning, pinned, unpinned] = hint?.split("\n") ?? [];
   expect(warning).toContain("start a stopped or unloaded service");
-  expect(warning).toContain("enables a disabled systemd unit");
+  expect(warning).toContain("restore automatic startup at login or boot");
   expect(warning).toContain("--port <existing-port>");
   expect(pinned).toContain(
     '`openclaw --container gw gateway install --runtime-path "<absolute-path-to-node>"`',

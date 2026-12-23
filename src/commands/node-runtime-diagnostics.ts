@@ -76,7 +76,7 @@ export async function collectNodeRuntimeFindings(
             ? formatInstallOwnerMessage(owner)
             : securityWarning
               ? [
-                  "If you set the Gateway port with `--port` at install time, include `--port <existing-port>` in either command below to keep that port. Reinstalling can start a stopped or unloaded service, including a stopped macOS LaunchAgent, and enables a disabled systemd unit. Proceed only if you want the managed Gateway running.",
+                  "If you set the Gateway port with `--port` at install time, include `--port <existing-port>` in either command below to keep that port. Reinstalling can start a stopped or unloaded service and restore automatic startup at login or boot, even if you disabled it. Use either command only if you want the managed Gateway running now and starting automatically.",
                   `If you pinned the managed Gateway runtime, update the pin to the upgraded Node with \`${formatRecoveryCommand('openclaw gateway install --runtime-path "<absolute-path-to-node>"', env)}\`.`,
                   `If the runtime is unpinned, run \`${formatRecoveryCommand("openclaw gateway install --runtime node", env)}\` to select Node again and restart the service. If Doctor still reports the old version, use the pin command above.`,
                   "For an externally managed service, have its deployment owner update the launcher. Compatible older Node remains usable.",
