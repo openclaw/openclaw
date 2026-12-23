@@ -490,3 +490,98 @@ test("dispatches the original bytes of a committed initial input", async () => {
     ws.close();
   }
 });
+
+test("recovers a create after the original connection closes during profile preparation", async ({
+  signal,
+}) => {
+  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
+  const params = {
+    agentId: "main",
+    idempotencyKey: "reconnect-once",
+    message: "Synthetic reconnect request",
+  };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const access = await import("./server-methods/users-model-account-access.js");
+  const profiles = await import("../state/user-channel-identity-operations.js");
+  const prepare = access.prepareSessionModelAccountAccess;
+  const read = profiles.prepareUserProfileRolePolicyAuthority;
+  vi.spyOn(access, "prepareSessionModelAccountAccess").mockImplementationOnce(
+    async (options, model) => {
+      const connection = expectDefined(options.client?.connectionSignal, "connected client");
+      connection.addEventListener("abort", () => closed.resolve(), { once: true });
+      vi.spyOn(profiles, "prepareUserProfileRolePolicyAuthority").mockImplementationOnce(
+        async (...args) => {
+          const identity = await read(...args);
+          entered.resolve();
+          await resume.promise;
+          return identity;
+        },
+      );
+      return prepare(options, model);
+    },
+  );
+  const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+  let next: typeof ws | undefined;
+  let keys: string[] = [];
+  try {
+    await Promise.race([
+      entered.promise,
+      first.then((r) => {
+        throw new Error(`missed profile gate ${r?.ok} ${r?.error?.code}`);
+      }),
+    ]);
+    ws.close();
+    await closed.promise;
+    const retry = await openClient();
+    next = retry.ws;
+    const send = () =>
+      rpcReq<{ key: string; sessionId: string; runStarted: boolean }>(
+        retry.ws,
+        "sessions.create",
+        params,
+        signal,
+      );
+    const both = Promise.all([send(), send()]);
+    const conflict = await rpcReq(
+      retry.ws,
+      "sessions.create",
+      { ...params, message: "Different intent" },
+      signal,
+    );
+    expect(conflict.error?.code).toBe("INVALID_REQUEST");
+    const reduced = await openClient({ scopes: ["operator.write"] });
+    const downgraded = await rpcReq(reduced.ws, "sessions.create", params, signal);
+    reduced.ws.close();
+    expect(downgraded.error?.code).toBe("FORBIDDEN");
+    resume.resolve();
+    const replies = await both;
+    keys = [...new Set(replies.flatMap((r) => (r.payload?.key ? [r.payload.key] : [])))];
+    const rows = await accepted(
+      rpcReq<{ sessions: { key: string }[] }>(retry.ws, "sessions.list", {}),
+    );
+    const created = rows.sessions.filter((s) => s.key.includes(":dashboard:"));
+    let messages = 0;
+    for (const { key: sessionKey } of created) {
+      const target = { agentId: "main", storePath, sessionKey };
+      const { sessionId } = expectDefined(loadSessionEntry(target), "persisted session");
+      messages += (await matchingTranscript({ ...target, sessionId }, params.message)).length;
+    }
+    expect(replies.map((r) => r.ok)).toEqual([true, true]);
+    expect(keys).toHaveLength(1);
+    expect(created).toHaveLength(1);
+    expect(messages).toBe(1);
+    expect(dispatch.start).toHaveBeenCalledOnce();
+    expect((await rpcReq(next, "chat.history", { sessionKey: keys[0] })).ok).toBe(true);
+  } finally {
+    resume.resolve();
+    ws.close();
+    next?.close();
+    if (keys.length) {
+      await drainDispatches(storePath, keys);
+    }
+  }
+});
