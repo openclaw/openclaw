@@ -15,7 +15,11 @@ import {
   redactSystemAgentConfigPath,
 } from "./config-redaction.js";
 import type { SystemAgentOperation, SystemAgentPluginCapabilityReview } from "./operation-types.js";
-import { INVALID_CONFIG_SET_MESSAGE, isInvalidConfigSetOperation } from "./operations-internal.js";
+import {
+  INVALID_CONFIG_FLAG_MESSAGE,
+  INVALID_CONFIG_SET_MESSAGE,
+  isInvalidConfigSetOperation,
+} from "./operations-internal.js";
 import type { loadSystemAgentOverview } from "./overview.js";
 import {
   redactSystemAgentPluginInstallSpec,
@@ -48,6 +52,7 @@ export type SystemAgentCommandDeps = {
 const ARG_WORD = String.raw`(?:"[^"]+"|'[^']+'|\S+)`;
 
 const CONFIG_SET_PREFIX_RE = /^(?:config\s+set|set\s+config)\s+/i;
+const CONFIG_SET_STRICT_JSON_FLAG = "--strict-json";
 const CONFIG_SET_REF_PREFIX_RE = /^(?:config\s+set-ref|set\s+secretref|set\s+secret\s+ref)\s+/i;
 const CONFIG_UNSET_PREFIX_RE = /^config\s+unset(?=\s|$)/i;
 const CONFIG_GET_PREFIX_RE = /^config\s+get(?=\s|$)/i;
@@ -141,6 +146,24 @@ function normalizeExplicitSystemAgentId(agentId: string): string {
   return normalized.ok ? normalized.value : agentId;
 }
 
+function parseConfigSetCommandValue(value: string): string | undefined {
+  if (!value.endsWith(CONFIG_SET_STRICT_JSON_FLAG)) {
+    return value;
+  }
+  const beforeFlag = value.slice(0, -CONFIG_SET_STRICT_JSON_FLAG.length);
+  const raw = beforeFlag.trimEnd();
+  if (raw && raw === beforeFlag) {
+    return value;
+  }
+  const json = raw.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1) : raw;
+  try {
+    parseConfigSetValue(json, true);
+    return json;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseConfigWriteCommand(
   input: string,
   kind: "config-set" | "config-set-ref",
@@ -151,6 +174,9 @@ function parseConfigWriteCommand(
     return undefined;
   }
   const body = input.slice(prefix.length);
+  if (kind === "config-set" && body.startsWith("--")) {
+    return { kind: "none", message: INVALID_CONFIG_FLAG_MESSAGE };
+  }
   for (const separator of body.matchAll(/\s+/gu)) {
     const path = body.slice(0, separator.index);
     const value = body.slice(separator.index).trim();
@@ -168,7 +194,10 @@ function parseConfigWriteCommand(
       continue;
     }
     if (!args?.id) {
-      return { kind: "config-set", path, value };
+      const setValue = parseConfigSetCommandValue(value);
+      return setValue === undefined
+        ? { kind: "none", message: INVALID_CONFIG_FLAG_MESSAGE }
+        : { kind: "config-set", path, value: setValue };
     }
     const source = (args.source?.toLowerCase() ?? "env") as "env" | "file" | "exec" | "store";
     const id = args.id;

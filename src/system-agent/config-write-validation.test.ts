@@ -15,7 +15,7 @@ import { writeSecretStoreEntryForConfigRefInDatabase } from "../secrets/store/se
 import * as secretStore from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { SystemAgentOperationExitError } from "./operations-execution-helpers.js";
-import { executeSystemAgentOperation } from "./operations.js";
+import { executeSystemAgentOperation, parseSystemAgentOperation } from "./operations.js";
 import * as setupInference from "./setup-inference.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
 
@@ -67,8 +67,20 @@ describe("executeSystemAgentOperation approved config writes", () => {
       value: "false",
       saved: { tools: { exec: { notifyOnExit: false } } },
     },
+    ...[`["session_project"] --strict-json`, `'["session_project"]' --strict-json`].map(
+      (value) => ({
+        configKey: "agents.entries.main.tools.deny",
+        value,
+        saved: { agents: { entries: { main: { tools: { deny: ["session_project"] } } } } },
+      }),
+    ),
+    {
+      configKey: "env.vars.EXAMPLE_PATH",
+      value: `'"/tmp/example"' --strict-json`,
+      saved: { env: { vars: { EXAMPLE_PATH: "/tmp/example" } } },
+    },
   ])(
-    "saves $configKey through the real writer without a live probe",
+    "saves $configKey as $value through the real writer without a live probe",
     async ({ configKey, value, saved }) => {
       const configPath = await prepareConfig(
         JSON.stringify({ agents: { defaults: { model: { primary: "fixture/primary" } } } }),
@@ -78,9 +90,11 @@ describe("executeSystemAgentOperation approved config writes", () => {
         .spyOn(setupInference, "verifySetupInferenceConfig")
         .mockRejectedValue(new Error("Unexpected config-write inference probe"));
       await expect(
-        executeSystemAgentOperation({ kind: "config-set", path: configKey, value }, runtime, {
-          approved: true,
-        }),
+        executeSystemAgentOperation(
+          parseSystemAgentOperation(`config set ${configKey} ${value}`),
+          runtime,
+          { approved: true },
+        ),
       ).resolves.toMatchObject({ applied: true });
       expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject(saved);
       expect(verifyInferenceConfig).not.toHaveBeenCalled();

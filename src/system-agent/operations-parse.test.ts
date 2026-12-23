@@ -9,6 +9,7 @@ import {
 import {
   executeSystemAgentOperation,
   isPersistentSystemAgentOperation,
+  parseSystemAgentConfigCommand,
   parseSystemAgentOperation as parse,
   type SystemAgentOperation,
 } from "./operations.js";
@@ -127,11 +128,42 @@ describe("operation grammar", () => {
     ['broadcast["token=prod"]', '["telegram"]'],
     ["proxy.proxyUrl", "http://127.0.0.1:3128"],
     ["models.providers.openai.request.proxy.url", "http://127.0.0.1:3128"],
-  ])("preserves config write path %s", (path, value) => {
+    ["env.vars.EXAMPLE_NAME", "'[1]'"],
+    ["env.vars.EXAMPLE_NAME", `'{"name":"x"}'`],
+    ["env.vars.EXAMPLE_NAME", "[1]--strict-json"],
+    ["env.vars.EXAMPLE_NAME", "true --strict-json for booleans"],
+    ["env.vars.EXAMPLE_NAME", "bad --strict-json --replace"],
+  ])("preserves config write path %s and value %s", (path, value) => {
     expect(parseOperation(`config set ${path} ${value}`)).toEqual({
       kind: "config-set",
       path,
       value,
+    });
+  });
+  it.each([
+    [`["a"] --strict-json`, `["a"]`],
+    [`'["a"]' --strict-json`, `["a"]`],
+    [`"it's" --strict-json`, `"it's"`],
+    [`'["a"]'  --strict-json`, `["a"]`],
+    [`["a"]\t--strict-json`, `["a"]`],
+    [`["a"]\r\n--strict-json`, `["a"]`],
+  ])("reads the JSON before a final --strict-json: %j", (input, value) => {
+    expect(parseOperation(`config set agents.defaults.heartbeat ${input}`)).toEqual({
+      kind: "config-set",
+      path: "agents.defaults.heartbeat",
+      value,
+    });
+  });
+  it.each([
+    "config set gateway.auth.token very-secret --strict-json",
+    "config set gateway.auth.token {every:'1h'} --strict-json",
+    "config set gateway.auth.token --strict-json",
+    `config set --strict-json gateway.auth.token "very-secret"`,
+  ])("keeps malformed config flags off model fallback: %s", (input) => {
+    expect(metadata.run(() => parseSystemAgentConfigCommand(input))).toEqual({
+      kind: "none",
+      message:
+        "Invalid config command. Put the path first and --strict-json last, after valid JSON. For plain text, omit the flag.",
     });
   });
   it.each(["env", "store"])("parses a %s SecretRef", (source) => {

@@ -415,7 +415,7 @@ A line that starts with `!` runs a shell command, after you confirm once per ses
 
 Change one setting at a time and validate after each. If the config is valid but the Gateway is unhealthy, run `openclaw doctor`.
 
-You can also send the agent's `openclaw` tool exact commands, such as `config get <path>` or `config set <path> <value>`. They work without a model and use the normal approvals.
+You can also send the agent's `openclaw` tool exact commands, such as `config get <path>` or `config set <path> <value>`. They work without a model and use the normal approvals. For `config set`, put the path first. The only flag it reads is `--strict-json`, as the last word. Any other text after the value, including `--replace`, `--merge` and `--dry-run`, becomes part of the value, and `--dry-run` does not prevent the write. Without `--strict-json`, a list or object in single quotes is read as text.
 
 ## Related
 

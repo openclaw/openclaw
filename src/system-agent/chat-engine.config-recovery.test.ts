@@ -91,6 +91,23 @@ it("stages a key-only env.vars unset for host approval and applies it only after
   await engine.dispose();
 });
 
+it("refuses a config flag before the path without repeating the value", async () => {
+  useTempStateDir();
+  const prepareInference = vi.fn(async () => {
+    throw new Error("helper inference is unavailable");
+  });
+  const engine = new RuntimeSystemAgentChatEngine({ prepareInference, operatorApprovalOnly: true });
+  const reply = await engine.handle(
+    'config set --strict-json gateway.auth.token "synthetic-flag-secret"',
+  );
+  expect(JSON.stringify(engine.historySince(0))).not.toContain("synthetic-flag-secret");
+  expect(engine.getPendingOperatorProposal()).toBeNull();
+  expect(reply.text).toContain("Invalid config command");
+  expect(reply.text).not.toContain("synthetic-flag-secret");
+  expect(prepareInference).not.toHaveBeenCalled();
+  await engine.dispose();
+});
+
 it("keeps a delegated exact proposal pending until an exact host decision", async () => {
   const prepareInference = vi.fn(async () => {
     throw new Error("helper inference is unavailable");
