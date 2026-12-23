@@ -63,6 +63,18 @@ describe("pickFallbackThinkingLevel", () => {
     expect(result).toBe("medium");
   });
 
+  it("uses only the lowest advertised mandatory effort once", () => {
+    const pick = (attempted: Set<"off" | "low" | "medium">) =>
+      pickFallbackThinkingLevel({
+        message:
+          'Reasoning is mandatory for this endpoint. Supported values are: "high", "medium", "off".',
+        attempted,
+        canRetry: (level) => level !== "minimal",
+      });
+    expect(pick(new Set(["off"]))).toBe("medium");
+    expect(pick(new Set(["off", "low", "medium"]))).toBeUndefined();
+  });
+
   it('falls back to "off" when error says "not supported" without listing values', () => {
     const result = pickFallbackThinkingLevel({
       message: '400 think value "low" is not supported for this model',

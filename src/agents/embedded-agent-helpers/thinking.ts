@@ -27,19 +27,6 @@ export function pickFallbackThinkingLevel(params: {
   ) {
     return undefined;
   }
-  const canRetry = (level: ThinkLevel) =>
-    !(requiresReasoning && level === "off") &&
-    !params.attempted.has(level) &&
-    params.canRetry?.(level) !== false;
-  if (requiresReasoning) {
-    // Try the route's minimum once. A repeated refusal must not escalate the effort.
-    const minimum = ALL_THINKING_LEVELS.filter(isProviderThinkLevel)
-      .toSorted((a, b) => THINKING_LEVEL_RANKS[a] - THINKING_LEVEL_RANKS[b])
-      .find((level) => level !== "off" && params.canRetry?.(level) !== false);
-    if (minimum && !params.attempted.has(minimum)) {
-      return minimum;
-    }
-  }
   const fragment = raw.match(/supported values(?: are)?:\s*([^\n.]+)/i)?.[1] ?? "";
   const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
   const supported = normalizeStringEntries(
@@ -47,6 +34,22 @@ export function pickFallbackThinkingLevel(params: {
       ? quoted
       : fragment.split(/,|\band\b/gi).map((entry) => entry.replace(/^[^a-zA-Z]+|[^a-zA-Z]+$/g, "")),
   );
+  if (requiresReasoning) {
+    // A mandatory endpoint gets one try at its lowest mutually supported level.
+    // Never walk up the advertised list after that level has failed.
+    const advertised = supported.map(normalizeThinkLevel);
+    const minimum = ALL_THINKING_LEVELS.filter(isProviderThinkLevel)
+      .toSorted((a, b) => THINKING_LEVEL_RANKS[a] - THINKING_LEVEL_RANKS[b])
+      .find(
+        (level) =>
+          level !== "off" &&
+          (!advertised.length || advertised.includes(level)) &&
+          params.canRetry?.(level) !== false,
+      );
+    return minimum && !params.attempted.has(minimum) ? minimum : undefined;
+  }
+  const canRetry = (level: ThinkLevel) =>
+    !params.attempted.has(level) && params.canRetry?.(level) !== false;
   if (supported.length === 0) {
     return /not supported/i.test(raw) && canRetry("off") ? "off" : undefined;
   }

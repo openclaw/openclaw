@@ -580,11 +580,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             const target = route.kind === "embedded" ? resolvedModelSelection : undefined;
             // A hook can redirect the first attempt without replacing the fallback chain.
             // Planning can open the target's native catalog before model setup runs.
-            if (
-              operatorAuthority?.modelPolicy &&
-              target &&
-              (target.provider !== provider || target.modelId !== model)
-            ) {
+            let planningTarget = { provider, model };
+            if (target && (target.provider !== provider || target.modelId !== model)) {
               const [redirected] = resolveModelCandidateChain({
                 cfg: selection.cfg,
                 agentId: params.identity.agentId,
@@ -592,12 +589,19 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 model: target.modelId,
                 requestedRouteResolution: "raw",
                 fallbacksOverride: [],
+                manifestPlugins: selection.manifestPlugins,
               });
               assertOperatorModelAllowed(operatorAuthority, redirected);
+              if (!redirected) {
+                throw new Error(
+                  "The model hook did not select a usable model. Check its provider and model overrides.",
+                );
+              }
+              planningTarget = redirected;
             }
             const plan = await planCandidate(
-              target?.provider ?? provider,
-              target?.modelId ?? model,
+              planningTarget.provider,
+              planningTarget.model,
               agentHarnessRuntimeOverride,
             );
             let meteredWorkStarted = false;

@@ -34,44 +34,58 @@ afterEach(() => {
   resetFallbackSkipCacheForTest();
 });
 
-it("checks a hook redirect before loading the target's thinking catalog", async () => {
-  await withOpenClawTestState({ label: "hook-catalog-policy" }, async (state) => {
-    const cfg = createModelFallbackConfig("fixture/primary", []);
-    setRuntimeConfigSnapshot(cfg);
-    const runId = "hook-catalog-policy";
-    const authority = createTestOperatorAuthority({
-      profileId: "model-reader",
-      scopes: ["operator.write"],
-      modelPolicy: prepareOperatorModelPolicy({
+it.each([false, true])(
+  "checks a hook redirect before loading the target's thinking catalog (allowed alias %s)",
+  async (allowed) => {
+    await withOpenClawTestState({ label: "hook-catalog-policy" }, async (state) => {
+      const cfg = createModelFallbackConfig("fixture/primary", []);
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          models: {
+            "fixture/primary": {},
+            "other/actual": { alias: "pick" },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const runId = "hook-catalog-policy";
+      const authority = createTestOperatorAuthority({
+        profileId: "model-reader",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: {
+            sourceAgent: "main",
+            allow: allowed ? ["fixture/primary", "other/actual"] : ["fixture/primary"],
+          },
+          manifestPlugins: [],
+        }),
+      });
+      const admission = prepareSystemAgentRunAdmission(
         cfg,
-        policy: { sourceAgent: "main", allow: ["fixture/primary"] },
-        manifestPlugins: [],
-      }),
-    });
-    const admission = prepareSystemAgentRunAdmission(
-      cfg,
-      runId,
-      "main",
-      "routing-test",
-      undefined,
-      authority,
-    );
-    const registry = createEmptyPluginRegistry();
-    registry.typedHooks.push({
-      pluginId: "local-routing",
-      hookName: "before_model_resolve",
-      source: "test",
-      handler: () => ({ modelOverride: "private" }),
-    });
-    setActivePluginRegistry(registry);
-    initializeGlobalHookRunner(registry);
-    const loadCatalog = vi.fn(async () => []);
-    const attempt = vi.fn(async (provider: string, model: string) =>
-      makeResult({ provider, model }),
-    );
-    try {
-      await expect(
-        runEmbeddedAgentEntry({
+        runId,
+        "main",
+        "routing-test",
+        undefined,
+        authority,
+      );
+      const registry = createEmptyPluginRegistry();
+      registry.typedHooks.push({
+        pluginId: "local-routing",
+        hookName: "before_model_resolve",
+        source: "test",
+        handler: () => ({ modelOverride: "pick" }),
+      });
+      setActivePluginRegistry(registry);
+      initializeGlobalHookRunner(registry);
+      const loadCatalog = vi.fn(async () => []);
+      const attempt = vi.fn(async (provider: string, model: string) =>
+        makeResult({ provider, model }),
+      );
+      try {
+        const result = runEmbeddedAgentEntry({
           preparedRunAdmission: admission,
           selection: { cfg, provider: "fixture", model: "primary", agentDir: state.agentDir() },
           thinking: { loadCatalog },
@@ -81,15 +95,22 @@ it("checks a hook redirect before loading the target's thinking catalog", async 
           behavior: { kind: "maintenance" },
           sessionOverride: { kind: "preserve" },
           runCandidate: attempt,
-        }),
-      ).rejects.toThrow("Your operator role cannot use this model");
-      expect(loadCatalog).not.toHaveBeenCalled();
-      expect(attempt).not.toHaveBeenCalled();
-    } finally {
-      admission.close();
-    }
-  });
-});
+        });
+        if (allowed) {
+          await result;
+          expect(loadCatalog.mock.calls).toEqual([["other", "actual", "openclaw"]]);
+          expect(attempt).toHaveBeenCalledOnce();
+        } else {
+          await expect(result).rejects.toThrow("Your operator role cannot use this model");
+          expect(loadCatalog).not.toHaveBeenCalled();
+          expect(attempt).not.toHaveBeenCalled();
+        }
+      } finally {
+        admission.close();
+      }
+    });
+  },
+);
 
 it("stops a late routing result when the logical run closes before admission", async () => {
   await withOpenClawTestState({ label: "hook-closed-preparation" }, async (state) => {

@@ -569,7 +569,12 @@ export async function prepareEmbeddedRunTransport(input: {
       getApiKeyInfo: () => authState.apiKeyInfo,
       setThinkLevel: (next: ThinkLevel | undefined) => {
         if (decision.thinking.kind === "resolved" && next !== undefined) {
-          retry = next === decision.thinking.level ? undefined : { kind: "resolved", level: next };
+          // The suggestion belongs to the failed attempt. An intervening snapshot
+          // may already have adopted different capabilities for the next one.
+          retry =
+            next !== decision.thinking.level && decision.canRetryThinkingLevel(next)
+              ? { kind: "resolved", level: next }
+              : undefined;
         }
       },
       resolveRunAttemptAuthProfileStore: (): AuthProfileStore => {

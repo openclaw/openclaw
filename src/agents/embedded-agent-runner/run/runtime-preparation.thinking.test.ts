@@ -288,7 +288,10 @@ describe("selected route thinking metadata at runtime preparation", () => {
           expect(next.thinkLevel).toBe("medium");
           expect(next.canRetryThinkingLevel("high")).toBe(false);
           expect(first.canRetryThinkingLevel("high")).toBe(true);
-          runtime.snapshot();
+          // Failure classification can inspect the refreshed owner before it
+          // commits a suggestion chosen against the previous attempt.
+          runtime.setThinkLevel("high");
+          expect(runtime.snapshot().thinkLevel).toBe("medium");
           expect(policy).toHaveBeenCalledOnce();
         } finally {
           runtime.stopRuntimeAuthRefreshTimer();
