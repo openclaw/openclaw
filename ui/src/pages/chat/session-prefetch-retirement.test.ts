@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   clearChatMessagesFromCache,
   readChatSessionSnapshot,
@@ -146,6 +147,23 @@ describe("prefetch read retirement", () => {
     await settlePromises();
     await advancePrefetch(300);
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([opened, next]);
+  });
+
+  it("does not retry a failed preload after its chat opens", async () => {
+    const key = "agent:main:opened";
+    const response = createDeferred<ReturnType<typeof historyResult>>();
+    const request = vi.fn(() => response.promise);
+    const state = prefetchState(request, [row(key, NOW - 1)]);
+    updatePrefetch(state);
+    fixture.intend(key);
+    await advancePrefetch(300);
+    updatePrefetch({ ...state, openSessionKeys: [key] });
+    response.reject(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Busy", retryable: true }),
+    );
+    await settlePromises();
+    await advancePrefetch(10_000);
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("keeps a held prefetch when a different session is invalidated", async () => {

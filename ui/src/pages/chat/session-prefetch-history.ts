@@ -116,8 +116,7 @@ export async function prefetchSessionHistory({
   let ownsCache = store.captureReadScope(snapshotKey);
   const isCurrent = () => !signal.aborted && isTargetCurrent() && ownsCache.isCurrent();
   const mayRequest = () => isCurrent() && stillIntended() && !isOpen();
-  // An opened pane owns this cache entry, so its reader answers to the pane instead.
-  const mayReceive = () => (isOpen() ? !signal.aborted && isTargetCurrent() : mayRequest());
+  // An opened pane owns this cache entry, so it receives the reply instead.
   const handOff = (
     history: ChatSessionSnapshotRequestResult,
     cursor: string | undefined,
@@ -125,7 +124,7 @@ export async function prefetchSessionHistory({
     if (!isOpen()) {
       return false;
     }
-    if (mayReceive() && history.kind !== "reset") {
+    if (!signal.aborted && isTargetCurrent() && history.kind !== "reset") {
       adoptOpened(history, cursor);
     }
     return true;
@@ -155,7 +154,7 @@ export async function prefetchSessionHistory({
       client,
       sessionKey,
       owner,
-      mayReceive,
+      mayRequest,
       existing?.deltaCursor,
       signal,
     );
@@ -177,7 +176,7 @@ export async function prefetchSessionHistory({
         client,
         sessionKey,
         owner,
-        mayReceive,
+        mayRequest,
         undefined,
         signal,
       );
