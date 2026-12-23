@@ -456,7 +456,8 @@ describe("CronService read operations", () => {
 
     expect(jobs[0]?.state.lastStatus).toBeUndefined();
     expect(jobs[0]?.state.runningAtMs).toBeUndefined();
-    expect(jobs[0]?.state.nextRunAtMs).toBe(nowMs + 120_000);
+    expect(jobs[0]?.state.nextRunAtMs).toBe(nowMs - 60_000);
+    expect(jobs[0]?.state.admissionDeferred?.retryAtMs).toBe(nowMs + 120_000);
   });
   it("keeps sibling writes visible when separately loaded services mutate and run jobs", async () => {
     const { cron: cronA, runSessionEvent } = createService();

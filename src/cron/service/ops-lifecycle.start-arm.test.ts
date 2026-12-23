@@ -1,5 +1,6 @@
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import { performance as monotonicPerformance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -209,6 +210,10 @@ it.each([false, true])(
       status: "ok",
     }));
     const clock = createGatewaySchedulerClock(now);
+    const monotonicOffsetMs = monotonicPerformance.now() - clock.clock.now();
+    using _ = vi
+      .spyOn(monotonicPerformance, "now")
+      .mockImplementation(() => clock.clock.now() + monotonicOffsetMs);
     const scheduler = createTestGatewayScheduler(clock.clock);
     const { cron: service, state } = createCronServiceWithStateForTest({
       scheduler,
@@ -237,7 +242,8 @@ it.each([false, true])(
     try {
       const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
       expect(runSessionEvent).not.toHaveBeenCalled();
-      expect(service.getJob("overdue")?.state.nextRunAtMs).toBe(now + 120_000);
+      expect(service.getJob("overdue")?.state.nextRunAtMs).toBe(now - 30_000);
+      expect(service.getJob("overdue")?.state.admissionDeferred?.retryAtMs).toBe(now + 120_000);
       clock.setTime(now + 120_000);
       await wake(state);
       // A tick acknowledges activation; the retained run owns terminal accounting.
