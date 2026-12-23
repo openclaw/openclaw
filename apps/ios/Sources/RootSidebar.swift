@@ -972,7 +972,6 @@ struct RootSidebarIcon: View {
 private struct SidebarPluginPages: View {
     @Environment(NodeAppModel.self) private var appModel
     @AppStorage private var storedPins: Data
-    @State private var selected: IOSPluginPage?
     let scope: IOSPluginPages.Scope
     let pinnedOnly: Bool
     @State private var discovering = false
@@ -1008,10 +1007,33 @@ private struct SidebarPluginPages: View {
             }
         }
         ForEach(rows) { page in
-            let title = "\(page.label) · \(page.id.plugin)"
+            SidebarPluginPageRow(
+                page: page,
+                scope: self.scope,
+                pinnedOnly: self.pinnedOnly,
+                isPinned: pins.contains(page.id),
+                toggle: { self.storedPins = IOSPluginPages.toggling(page.id, in: self.storedPins) })
+        }
+    }
+}
+
+/// A sheet on ForEach inside List can be presented once per visible row.
+private struct SidebarPluginPageRow: View {
+    @Environment(NodeAppModel.self) private var appModel
+    @State private var selected: IOSPluginPage?
+    let page: IOSPluginPage
+    let scope: IOSPluginPages.Scope
+    let pinnedOnly: Bool
+    let isPinned: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let catalog = self.appModel.pluginPages
+        Group {
+            let title = "\(page.label) · \(self.page.id.plugin)"
             if self.pinnedOnly {
                 Button {
-                    self.selected = page
+                    self.selected = self.page
                 } label: {
                     HStack(spacing: 10) {
                         RootSidebarIcon(systemName: "puzzlepiece.extension")
@@ -1026,9 +1048,9 @@ private struct SidebarPluginPages: View {
                 SidebarPageRow(
                     title: title,
                     icon: "puzzlepiece.extension",
-                    isPinned: pins.contains(page.id),
-                    select: { self.selected = page },
-                    toggle: { self.storedPins = IOSPluginPages.toggling(page.id, in: self.storedPins) })
+                    isPinned: self.isPinned,
+                    select: { self.selected = self.page },
+                    toggle: self.toggle)
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
             }
         }
@@ -1041,7 +1063,7 @@ private struct SidebarPluginPages: View {
                     onClose: { self.selected = nil })
             }
         }
-        .onChange(of: pages) { _, updated in
+        .onChange(of: catalog.snapshot(for: self.scope)) { _, updated in
             if let selected, updated?.contains(selected) != true { self.selected = nil }
         }
     }
