@@ -234,6 +234,7 @@ function createHarness(params: {
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-test",
     environments: {
+      listSessionAttachmentRecords: () => [],
       listForNode: (nodeId) =>
         (params.environments ?? [environment()]).filter(
           (entry) => entry.nodeDeviceId === nodeId,

@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -19,11 +20,18 @@ import {
   ensureSessionEntrySync,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import {
+  consumeDeviceBootstrapTokenWithSetupCompletion,
+  verifyDeviceBootstrapToken,
+} from "../../infra/device-bootstrap.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
+import { decodePairingSetupCode } from "../../pairing/setup-code.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { parseNodeWorkerWorkspaceRetainInput } from "../../worker/node-workspace-retain-protocol.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
@@ -44,6 +52,9 @@ import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-cli
 import { makeGatewayClient } from "../server-request-context.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
+import { createWorkerNodeEnrollmentManager } from "./node-enrollment.js";
+import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import { createNodeWorkspaceRetainCoordinator } from "./node-workspace-retain-coordinator.js";
 import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
 import {
   fakePortalBroker,
@@ -51,6 +62,7 @@ import {
   portalNodeProof,
 } from "./portal-node-carrier.test-support.js";
 import * as support from "./service.test-support.js";
+import { createWorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
 
 support.setupWorkerEnvironmentServiceSuite((config, root) => {
   config.session = { store: path.join(root, "sessions.json") };
@@ -149,6 +161,176 @@ beforeEach(() => {
   makeService();
 });
 afterEach(() => closeOpenClawAgentDatabases());
+
+it("keeps attached workspace files between commands until the environment is destroyed", async () => {
+  await service.stop();
+  const gatewayNamespace = "gateway-attachment-retention";
+  const runtime = new NodeWorkerWorkspaceRuntime({ root: path.join(state.root, "node-host") });
+  const provisioning = barrier();
+  const enrollmentManager = createWorkerNodeEnrollmentManager({
+    store: state.store,
+    getConfig: () => ({
+      gateway: {
+        publicOrigin: "https://gateway.example.test",
+        auth: { mode: "token", token: "gateway-token" },
+      },
+    }),
+    resolveAvailability: async () => ({ available: false }),
+    prepareArtifact: async () => ({
+      tarballPath: path.join(state.root, "node-runtime.tgz"),
+      tarballSha256: "a".repeat(64),
+      tarballBytes: 1,
+      openclawVersion: "2026.8.1",
+      buildId: "gateway-source-build",
+      enabledPluginIds: [],
+    }),
+    transfer: createWorkerBootstrapArtifactTransferService(),
+  });
+  makeService(
+    {
+      provision: async () => {
+        await provisioning.wait();
+        return {
+          leaseId: "attachment-lease",
+          node: { deviceId: "attachment-node" },
+          sharedHost: false,
+        };
+      },
+    },
+    {
+      ensureNodeWorkerBundle: async () => structuredClone(support.BOOTSTRAP_RECEIPT),
+      runSessionEnvironmentCommand: (binding, command) =>
+        runtime.exec({
+          gatewayNamespace,
+          environmentId: binding.environmentId,
+          sessionId: binding.sessionId,
+          generation: binding.ownerEpoch,
+          argv: [...command.argv],
+        }),
+    },
+  );
+  const files = {
+    "runner-stability.txt": "still here\n",
+    "checkout/node_modules/example/index.js": "export default 1;\n",
+    "evidence/install.log": "installed\n",
+  };
+  const node = createNodeWorkerBundleTestNode({ nodeId: "attachment-node" });
+  const warn = vi.fn();
+  const coordinator = createNodeWorkspaceRetainCoordinator({
+    gatewayNamespace,
+    environments: service,
+    placements: {
+      prepareMaintenancePlacements: async () => ({
+        placements: [],
+        assertCurrent() {},
+        release() {},
+      }),
+      prepareRuntimeRefresh: async () => {
+        throw new Error("Conversation attachments have no session placement");
+      },
+    },
+    warn,
+  });
+  coordinator.bindTransport({
+    getCurrentNode: async () => node,
+    listCurrentNodes: async () => [node],
+    hasCurrentRunner: () => true,
+    isCurrent: () => true,
+    invoke: async ({ params }) => ({
+      ok: true,
+      payloadJSON: JSON.stringify(
+        await runtime.applyRetainSnapshot(
+          parseNodeWorkerWorkspaceRetainInput(JSON.stringify(params)),
+          async () => [],
+        ),
+      ),
+    }),
+  });
+  const creating = create();
+  try {
+    await provisioning.waitForEntry(creating, "attachment provisioning did not begin");
+    const currentEnvironment = () => {
+      const record = state.store.getSessionAttachmentRecord(identity.sessionId);
+      const environment = record && state.store.get(record.environmentId);
+      if (!environment) {
+        throw new Error("attachment environment is missing");
+      }
+      return environment;
+    };
+    const connecting = await enrollmentManager.begin(currentEnvironment());
+    if (connecting.mode !== "connect") {
+      throw new Error("expected a new node enrollment");
+    }
+    const token = decodePairingSetupCode(connecting.setupCode).bootstrapToken;
+    await expect(
+      verifyDeviceBootstrapToken({
+        baseDir: state.root,
+        token,
+        deviceId: "attachment-node",
+        publicKey: "attachment-node-public-key",
+        role: "node",
+        scopes: [],
+      }),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      consumeDeviceBootstrapTokenWithSetupCompletion({
+        baseDir: state.root,
+        token,
+        deviceId: "attachment-node",
+        completedAtMs: Date.now(),
+        admitsCloudWorkerSetup: enrollmentManager.admitsNodeSetupCompletion,
+      }),
+    ).resolves.toMatchObject({ completion: { deviceId: "attachment-node" } });
+    enrollmentManager.close(connecting);
+    expect((await enrollmentManager.begin(currentEnvironment())).mode).toBe("resume");
+    expect(currentEnvironment()).toMatchObject({
+      state: "provisioning",
+      ownerEpoch: 0,
+      nodeDeviceId: "attachment-node",
+    });
+    await coordinator.start();
+    expect(warn).not.toHaveBeenCalled();
+    provisioning.release();
+    const { attachment } = await creating;
+    const written = await service.execSessionAttachment(attachment, {
+      transportRetry: "never",
+      argv: [
+        "node",
+        "-e",
+        `const fs = require("node:fs"); const path = require("node:path");
+         for (const [file, content] of Object.entries(${JSON.stringify(files)})) {
+           fs.mkdirSync(path.dirname(file), { recursive: true });
+           fs.writeFileSync(file, content);
+         }`,
+      ],
+    });
+    expect(written.code).toBe(0);
+    await coordinator.schedule();
+    const read = await service.execSessionAttachment(attachment, {
+      transportRetry: "never",
+      argv: [
+        "node",
+        "-e",
+        `const fs = require("node:fs");
+         console.log(JSON.stringify(Object.fromEntries(
+           ${JSON.stringify(Object.keys(files))}.map(file => [file, fs.readFileSync(file, "utf8")])
+         )));`,
+      ],
+    });
+    expect(read.code, read.stderr).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(files);
+    await stop();
+    await coordinator.schedule();
+    expect(fs.existsSync(written.workspaceDir)).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    provisioning.release();
+    await creating.catch(() => undefined);
+    enrollmentManager.stop();
+    await coordinator.stop();
+    await runtime.processes.close();
+  }
+});
 
 it("admits the actual plugin RPC through ambient run authority", async () => {
   const { options, respond, invoke } = createRpc();
