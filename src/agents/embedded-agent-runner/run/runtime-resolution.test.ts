@@ -14,6 +14,7 @@ import { buildGoogleInteractionsParams } from "../../../../packages/ai/src/provi
 import { buildGoogleInteractionsSimpleThinking } from "../../../../packages/ai/src/providers/google-shared.js";
 import {
   normalizeThinkLevel,
+  prepareThinkingPolicy,
   resolveSupportedThinkingLevel,
 } from "../../../auto-reply/thinking.js";
 import { createConfigIO } from "../../../config/io.factory.js";
@@ -35,6 +36,7 @@ import {
 import { resolveThinkingSelection } from "../../model-thinking-default.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import {
+  resolveAttemptThinkLevel,
   resolveInitialThinkLevel,
   resolveRequestStreamTransportOverrides,
 } from "./runtime-resolution.js";
@@ -183,6 +185,22 @@ describe("resolveInitialThinkLevel", () => {
       expect(resolveInitialThinkLevel(input)).toBe(standalone);
 
       const capped = { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, medium: null } };
+      for (const [active, expected] of [
+        [model, standalone],
+        [capped, restricted],
+      ] as const) {
+        for (const rotated of [false, true]) {
+          expect(
+            resolveAttemptThinkLevel({
+              ...input,
+              model: active,
+              rotated,
+              modelSelectionChangedByHook: false,
+              policy: prepareThinkingPolicy({ ...selection, catalogResolver: () => active }),
+            }),
+          ).toBe(expected);
+        }
+      }
       const level = resolveInitialThinkLevel({ ...input, model: capped });
       expect(level).toBe(standalone);
       expect(

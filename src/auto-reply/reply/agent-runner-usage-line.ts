@@ -39,7 +39,11 @@ function projectUsage(usage: NonNullable<PluginHookReplyUsageState["usage"]>) {
   };
 }
 
-function buildUsageContract(state: PluginHookReplyUsageState, surface?: string): UsageContract {
+function buildUsageContract(
+  state: PluginHookReplyUsageState,
+  surface?: string,
+  lowerBoundUsd?: number,
+): UsageContract {
   const usage = state.usage ?? {};
   const { input, output, cacheRead, cacheWrite, total } = usage;
   const hasSplitTokens = input !== undefined || output !== undefined;
@@ -101,8 +105,9 @@ function buildUsageContract(state: PluginHookReplyUsageState, surface?: string):
       pct_used: pctUsed,
     },
     cost: {
-      turn_usd: state.turnUsd ?? null,
-      available: state.turnUsd !== undefined,
+      turn_usd: lowerBoundUsd === undefined ? (state.turnUsd ?? null) : null,
+      turn_usd_lower_bound: lowerBoundUsd ?? null,
+      available: lowerBoundUsd === undefined && state.turnUsd !== undefined,
     },
     timing: {
       duration_ms: state.durationMs ?? null,
@@ -144,7 +149,7 @@ const formatResponseUsageLine = (params: {
   if (!hasSplitTokens && !totalLabel && !cacheSuffix && !costLabel) {
     return null;
   }
-  const suffix = costLabel ? ` · est ${costLabel}` : "";
+  const suffix = costLabel ? ` · est ${usage.costStatus === "partial" ? "≥" : ""}${costLabel}` : "";
   return `Usage: ${totalLabel ?? `${inputLabel} in / ${outputLabel} out`}${cacheSuffix}${suffix}`;
 };
 
@@ -177,6 +182,7 @@ export const resolveResponseUsageLine = async (params: {
     showCost && canPriceUsage
       ? await estimateAggregateUsageCostAsync({
           usage,
+          includePartial: true,
           prepareCost: async () =>
             (await params.preparePricing()).resolve(params.provider, params.model, false),
         })
@@ -188,7 +194,14 @@ export const resolveResponseUsageLine = async (params: {
       : undefined;
   const rendered =
     usageTemplate && params.replyUsageState
-      ? renderUsageBar(usageTemplate, buildUsageContract(params.replyUsageState, params.channel))
+      ? renderUsageBar(
+          usageTemplate,
+          buildUsageContract(
+            params.replyUsageState,
+            params.channel,
+            usage?.costStatus === "partial" ? costUsd : undefined,
+          ),
+        )
       : undefined;
 
   return rendered || formatted || undefined;

@@ -15,6 +15,11 @@ import {
   attachModelProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../../plugins/provider-hook-runtime.js";
+import {
+  readUnsentTurnRecordings,
+  trackSteeredRecording,
+} from "../../../sessions/reply-operation-steered-input.js";
+import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   createSqliteTranscriptTarget,
@@ -151,6 +156,40 @@ describe("embedded provider image handoff", () => {
         { role: "user", excludeFromContext: true, __openclaw: { media } },
       ]);
       expect(provider).toBeUndefined();
+      const replyOperation = createReplyOperation({
+        sessionId: transport.attempt.sessionId,
+        sessionKey: "agent:main:recording-retry",
+        resetTriggered: false,
+      });
+      try {
+        trackSteeredRecording(replyOperation, recorder);
+        recorder.markSentToProvider?.();
+        await recorder.waitForRuntimePersistence();
+        const confirmed = await readTranscriptMessages(target);
+        expect(confirmed[0]?.excludeFromContext).toBeUndefined();
+        expect(readUnsentTurnRecordings(replyOperation)).toEqual([]);
+        for (const input of [
+          { userTurnTranscriptRecorder: recorder, media: [...media] },
+          { userTurnTranscriptRecorder: recorder, skipPreparedUserTurnMessage: true },
+          { replyOperation },
+        ]) {
+          await expect(
+            prepareEmbeddedAttemptTransport({
+              ...transport,
+              attempt: {
+                ...transport.attempt,
+                ...input,
+                fallbackActive: true,
+                suppressNextUserMessagePersistence: true,
+              },
+            }),
+          ).rejects.toThrow(/recording destination changed/i);
+          expect(provider).toBeUndefined();
+          expect(await readTranscriptMessages(target)).toEqual(confirmed);
+        }
+      } finally {
+        replyOperation.complete();
+      }
       await prepareEmbeddedAttemptTransport(transport);
       const videoPath = path.join(testState.workspaceDir, "previous.mp4");
       await fs.writeFile(
