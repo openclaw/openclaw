@@ -1,5 +1,4 @@
-// Doctor lint check for dangling configured workspace/agentDir absolute paths.
-import { lstatSync } from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import {
   listAgentEntries,
@@ -8,7 +7,7 @@ import {
 } from "../agents/agent-scope-config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isPathInside } from "../infra/path-guards.js";
+import { isNotFoundPathError, isPathInside } from "../infra/path-guards.js";
 import { resolveUserPath } from "../utils.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -68,71 +67,19 @@ function collectConfiguredPaths(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): Co
   return paths;
 }
 
-// Classify a resolved configured path for this check.
-//   "healthy"      -> a real directory exists at the path (no warning)
-//   "dangling"     -> the path is absent, is not a symlink, and points OUTSIDE the
-//                     current state dir (warn)
-//   "out-of-scope" -> a symlink (broken or not), a file, a path inside the current
-//                     state dir that does not exist yet, or any case the adjacent
-//                     stale-auth-order check already owns (no warning here)
-//
-// Dangling symlinks beneath agents/<id>/agent are already treated as an unavailable auth
-// store by the adjacent check in src/commands/doctor/shared/stale-auth-order.ts:120. That
-// check fail-closes auth-store availability; this check warns about configured absolute
-// paths that do not resolve to a real directory. Scope this check to non-symlink targets
-// so the two never contradict.
-//
-// The warning rule is deliberately name-agnostic: a configured path warns whether it is a
-// default layout name (`workspace`, `workspace-<id>`, `agents/<id>/agent`) or a custom one,
-// because what makes a path unusable is that it does not exist, not what it is called.
-// A restored backup or a moved OPENCLAW_STATE_DIR leaves every configured absolute path
-// pointing at the old root, so default names are just as dangling as custom ones.
-//
-// The one exemption is a missing path INSIDE the current state dir. `agents add` pins
-// `entries.main.workspace = <state>/workspace` into the config before the agent ever runs,
-// so on a healthy fresh install that directory does not exist yet and is created on first
-// run. Warning there would be noise about a path nothing is wrong with. A genuinely
-// dangling path left behind by a restore points at the OLD root, outside the current one,
-// so it still warns. The guard uses isPathInside(root, target) — root first; reversed it
-// would silently return false and the exemption would stop applying.
-function classifyResolvedPath(
-  resolved: string,
-  stateDir: string,
-): "healthy" | "dangling" | "out-of-scope" {
-  let stats;
-  try {
-    stats = lstatSync(resolved);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") {
-      // The path is absent. A broken symlink still has an lstat entry, so ENOENT here
-      // means there is no symlink at the configured path either. An in-state path is the
-      // not-yet-created fresh-install case; only an out-of-state path is genuinely dangling.
-      return isPathInside(stateDir, resolved) ? "out-of-scope" : "dangling";
-    }
-    throw error;
-  }
-  // A symlink (broken or valid) is owned by stale-auth-order's availability check when it
-  // sits beneath agents/<id>/agent; otherwise symlinks are a deliberate user layout. Either
-  // way, do not warn here.
-  if (stats.isSymbolicLink()) {
-    return "out-of-scope";
-  }
-  // A configured workspace/agentDir that resolves to a file is not usable as a directory,
-  // but that is a config-shape problem other checks surface; stay narrow to "missing".
-  return stats.isDirectory() ? "healthy" : "out-of-scope";
-}
-
-function findingFor(entry: ConfiguredPath): HealthFinding {
+function findingFor(entry: ConfiguredPath, missing: boolean): HealthFinding {
   const agentPrefix = entry.agentId ? `Agent "${entry.agentId}": ` : "";
   return {
     checkId: CHECK_ID,
     severity: "warning",
-    message: `${agentPrefix}${entry.label} points at ${entry.resolved}, which does not exist. A restored backup or moved OPENCLAW_STATE_DIR can leave configured paths dangling.`,
+    message: missing
+      ? `${agentPrefix}${entry.label} points at ${entry.resolved}, which does not exist. A restored backup or moved OPENCLAW_STATE_DIR can leave configured paths dangling.`
+      : `${agentPrefix}Doctor could not verify ${entry.label} at ${entry.resolved}.`,
     path: entry.label,
     ...(entry.agentId ? { target: entry.agentId } : {}),
-    fixHint:
-      "Re-point the config at the restored location after verifying the copied folders. For a backup, check manifest.json.",
+    fixHint: missing
+      ? "Re-point the config at the restored location after verifying the copied folders. For a backup, check manifest.json."
+      : "Check that the configured folder is accessible to the account running OpenClaw.",
     docsUrl: "https://docs.openclaw.ai/install/backups#restore-a-full-archive",
   };
 }
@@ -147,13 +94,13 @@ export const agentConfiguredPathsCheck: HealthCheck = {
     const stateDir = resolveStateDir(env);
     const findings: HealthFinding[] = [];
     for (const entry of collectConfiguredPaths(ctx.cfg, env)) {
-      if (!path.isAbsolute(entry.resolved)) {
+      if (!path.isAbsolute(entry.resolved) || isPathInside(stateDir, entry.resolved)) {
         continue;
       }
-      // Existence is judged on the resolved value so the warning names the directory the
-      // agent will actually try to open.
-      if (classifyResolvedPath(entry.resolved, stateDir) === "dangling") {
-        findings.push(findingFor(entry));
+      try {
+        fs.lstatSync(entry.resolved);
+      } catch (error) {
+        findings.push(findingFor(entry, isNotFoundPathError(error)));
       }
     }
     return findings;

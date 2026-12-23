@@ -1,5 +1,5 @@
 // Regression tests for the dangling configured workspace/agentDir doctor lint check.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,6 +57,30 @@ describe("agentConfiguredPathsCheck", () => {
     expect(findings[0].docsUrl).toBe(
       "https://docs.openclaw.ai/install/backups#restore-a-full-archive",
     );
+  });
+
+  it("keeps missing path warnings when another configured folder is inaccessible", async () => {
+    const workspace = path.join(otherRoot, "workspace");
+    const agentDir = path.join(otherRoot, "private", "agent");
+    const stat = fs.lstatSync;
+    using probe = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+      if (args[0] === agentDir) {
+        throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      }
+      return Reflect.apply(stat, fs, args);
+    });
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const findings = await detect({
+      agents: { entries: { work: { workspace, agentDir }, healthy: { workspace: otherRoot } } },
+    });
+    expect(probe).toHaveBeenCalledWith(agentDir);
+    expect(findings).toMatchObject([
+      { path: "agents.entries.work.workspace", message: expect.stringContaining("does not exist") },
+      {
+        path: "agents.entries.work.agentDir",
+        message: expect.stringContaining("could not verify"),
+      },
+    ]);
   });
 
   it("warns on a dangling configured agentDir", async () => {
