@@ -22,6 +22,7 @@ import { withInstallActivity, type InstallActivityObserver } from "./install-pro
 import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
+  describeInstallStagingOverlap,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
   INSTALL_ROLLBACK_DIR_PREFIX,
   INSTALL_STAGE_DIR_PREFIX,
@@ -181,18 +182,18 @@ export function describeInstallSourceOverlap(params: {
 }): string | undefined {
   const targetDir = resolvePathViaExistingAncestorSync(params.targetDir);
   // Preserve both a link entry (even through an aliased parent) and its referent.
-  function overlaps(input: string, contains: typeof isPathInside): boolean {
+  function overlaps(input: string): boolean {
     return (
-      contains(params.targetDir, input) ||
-      contains(targetDir, resolvePathViaExistingAncestorSync(input)) ||
-      contains(
+      isPathStrictlyInside(params.targetDir, input) ||
+      isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input)) ||
+      isPathStrictlyInside(
         targetDir,
         path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
       )
     );
   }
   for (const input of [params.sourceDir, params.sourceArchivePath]) {
-    if (input !== undefined && overlaps(input, isPathStrictlyInside)) {
+    if (input !== undefined && overlaps(input)) {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
@@ -202,16 +203,7 @@ export function describeInstallSourceOverlap(params: {
   ) {
     return `source ${params.sourceOriginPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
   }
-  if (
-    params.sourceDir !== undefined &&
-    isPathInside(
-      resolvePathViaExistingAncestorSync(params.sourceDir),
-      resolvePathViaExistingAncestorSync(params.stageParentDir),
-    )
-  ) {
-    return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
-  }
-  return undefined;
+  return describeInstallStagingOverlap(params.sourceDir, params.stageParentDir);
 }
 
 export type PackageDirInstallTransaction = {

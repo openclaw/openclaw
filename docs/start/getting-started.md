@@ -116,11 +116,11 @@ is ready. Run `openclaw` for the TUI or
     openclaw dashboard
     ```
 
-    This opens the Control UI in your browser. If it loads, everything is working.
+    This opens the Control UI in your browser. A loaded dashboard confirms the UI is reachable.
 
   </Step>
   <Step title="Send your first message">
-    Type a message in the Control UI chat and you should get an AI reply.
+    Send a short message in the Control UI chat. A reply from your agent confirms that chat is working.
 
     Want to chat from your phone instead? The fastest channel to set up is
     [Telegram](/channels/telegram) (just a bot token). See [Channels](/channels)
@@ -128,6 +128,15 @@ is ready. Run `openclaw` for the TUI or
 
   </Step>
 </Steps>
+
+### Resume interrupted setup
+
+| Where you stopped                                     | What to do next                                                                                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| You skipped model setup                               | Run `openclaw onboard` and choose a connection.                                                                                         |
+| Your sign-in was saved, but model verification failed | Fix the reported error, then retry verification with the saved connection.                                                              |
+| The Gateway service is installed but still starting   | Run `openclaw gateway status --deep` to check readiness before opening the dashboard.                                                   |
+| The dashboard opened, but your message timed out      | Check the chat history before sending it again. If there’s no reply, run `openclaw models status` and check the provider error in chat. |
 
 <Accordion title="Advanced: mount a custom Control UI build">
   If you maintain a localized or customized dashboard build, point

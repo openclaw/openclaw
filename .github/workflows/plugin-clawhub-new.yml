@@ -248,7 +248,7 @@ jobs:
             echo "Plugin ClawHub bootstrap requires at least one package name in plugins." >&2
             exit 1
           fi
-          node --import tsx .release-tooling/scripts/plugin-clawhub-release-check.ts --selection-mode selected --plugins "${RELEASE_PLUGINS}"
+          node --import ./.release-tooling/scripts/tsx.mjs .release-tooling/scripts/plugin-clawhub-release-check.ts --selection-mode selected --plugins "${RELEASE_PLUGINS}"
 
       - name: Resolve plugin bootstrap plan
         id: plan
@@ -259,7 +259,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .local
-          node --import tsx .release-tooling/scripts/plugin-clawhub-release-plan.ts \
+          node --import ./.release-tooling/scripts/tsx.mjs .release-tooling/scripts/plugin-clawhub-release-plan.ts \
             --selection-mode selected \
             --plugins "${RELEASE_PLUGINS}" > .local/plugin-clawhub-release-plan.json
 
@@ -965,6 +965,8 @@ jobs:
             }
           }
 
+          receipts_dir="${RUNNER_TEMP}/clawhub-bootstrap-receipts"
+          mkdir -p "${receipts_dir}"
           while IFS= read -r plugin; do
             verify_release_tag_target
             mode="$(jq -r '.bootstrapMode' <<< "${plugin}")"
@@ -986,6 +988,7 @@ jobs:
                 EXPECTED_CLAWHUB_ARTIFACT_SIZE="$(jq -r '.size' <<< "${plugin}")" \
                 OPENCLAW_CLAWHUB_AUTH_LABEL="token-gated bootstrap" \
                 OPENCLAW_CLAWHUB_MANUAL_OVERRIDE_REASON="${manual_override}" \
+                OPENCLAW_CLAWHUB_PUBLISH_RECEIPT="${receipts_dir}/${package_name//\//__}.json" \
                 OPENCLAW_CLAWHUB_RELEASE_GIT_DIR="${GITHUB_WORKSPACE}/.release-harness" \
                 OPENCLAW_CLAWHUB_RELEASE_TAG="${RELEASE_TAG}" \
                 OPENCLAW_CLAWHUB_TARGET_SHA="${TARGET_SHA}" \
@@ -1000,6 +1003,9 @@ jobs:
                 --repository openclaw/openclaw \
                 --workflow-filename plugin-clawhub-release.yml
           done < <(jq -c '.entries[]' "${RUNNER_TEMP}/clawhub-bootstrap-validated.json")
+
+      - name: Wait for ClawHub publication checks
+        run: node .release-harness/scripts/wait-clawhub-publish-attempts.mts "${RUNNER_TEMP}/clawhub-bootstrap-receipts"
 
       - name: Verify exact ClawHub registry artifact bytes
         env:

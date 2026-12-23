@@ -340,17 +340,19 @@ describe("setupWizardCommand", () => {
     );
   });
 
-  it("fails fast for invalid --reset-scope", async () => {
+  it.each(["invalid", ""])("rejects --reset-scope %j before reset", async (scope) => {
     const runtime = await runSetup({
       reset: true,
-      resetScope: "invalid" as never,
+      resetScope: scope as never,
     });
 
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
     expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
   });

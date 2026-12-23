@@ -108,7 +108,6 @@ type ReplyMessageInjectionOwner = {
     allowPendingUserInputAnswer?: false;
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
-  recordSteerSource?(orchestratorProfileId?: string): void;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
   recordUserInput(recorder: UserTurnTranscriptRecorder): void;
   acceptUserReply(expectation: "required" | "result-required"): void;
@@ -512,6 +511,8 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  /** Its turn was already put back once before it started. */
+  putBack?: boolean;
   readonly continuationCaller?: Readonly<{
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
@@ -521,6 +522,9 @@ export type SessionControllerInput = {
     readonly resolved: boolean;
     settled: Promise<boolean>;
     settle(consumed: boolean): void;
+    /** Later inputs may go: this one is in the runtime's own input queue, or settled. */
+    submitted: Promise<void>;
+    submit(): void;
   };
   injectionAttempted?: true;
   injection?: {
@@ -587,6 +591,8 @@ export type SessionControllerMailboxClaim = {
   released: boolean;
   releaseRequested?: boolean;
   retryBeforeExecution?: boolean;
+  /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */
+  personStreakBefore?: number;
 };
 
 export type SessionControllerMailbox = {
@@ -600,6 +606,8 @@ export type SessionControllerMailbox = {
   /** People's inputs run in a row while something else waited. */
   personStreak: number;
   preparing?: boolean;
+  /** A wake is already due if the pending restart is called off. */
+  restartWait?: boolean;
   /** Why the last selection pass selected nothing and the input it refused, for wait diagnostics only. */
   selectionRefusal?: { reason: string; input: SessionControllerInput };
   wake(): void;
@@ -644,6 +652,7 @@ export type SessionControllerSourceAdapter = {
 
 export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
+  submitted(): void;
   accepted(accepted: boolean, steerNow?: SessionControllerInput["steerNow"]): void;
   finish(consumed: boolean): void;
 };
