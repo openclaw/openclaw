@@ -10,7 +10,6 @@ import { ensureLoaded } from "./store.js";
 
 const mutationSubscriptions = new WeakMap<CronServiceState, () => void>();
 
-/** Adopt published rows; the worker alone recomputes schedules after this lock releases. */
 async function reloadProvisionedCronJobs(
   state: CronServiceState,
   generation: number,
@@ -53,7 +52,6 @@ function subscribeStoreMutations(state: CronServiceState): void {
   );
 }
 
-/** Recover committed state before the worker starts dispatching new requests. */
 export async function start(state: CronServiceState): Promise<void> {
   if (state.schedulerStarted) {
     return;
@@ -67,6 +65,7 @@ export async function start(state: CronServiceState): Promise<void> {
     state.schedulerScope = state.deps.scheduler.scope();
   }
   state.stopped = false;
+  await state.deps.resumeOpenClawIdSuspension?.();
   const startupJobIds = new Set<string>();
   const skipJobIds = await locked(state, async () => {
     await ensureLoaded(state);
@@ -79,13 +78,12 @@ export async function start(state: CronServiceState): Promise<void> {
   if (state.stopped || state.lifecycleGeneration !== generation) {
     return;
   }
-  await startCronScheduler(state, skipJobIds);
+  await startCronScheduler(state, skipJobIds, false);
   if (state.stopped || state.lifecycleGeneration !== generation) {
     await stopCronScheduler(state);
     return;
   }
   subscribeStoreMutations(state);
-  // Startup requests can await execution while provisioning publishes new jobs.
   await locked(state, () => reloadProvisionedCronJobs(state, generation, startupJobIds));
   if (state.stopped || state.lifecycleGeneration !== generation) {
     return;
@@ -100,7 +98,6 @@ export async function start(state: CronServiceState): Promise<void> {
   );
 }
 
-/** Close dispatch synchronously, then join execution and the retained worker lease. */
 export function stop(state: CronServiceState) {
   state.lifecycleGeneration += 1;
   state.stopped = true;
@@ -115,6 +112,7 @@ export function stop(state: CronServiceState) {
     stopCronRunQueue(state),
     waitForCronRunQueue(state),
     state.schedulerScope.stop(),
+    state.deps.releaseDeferredSessionEvents?.(),
   ]).then((outcomes) => {
     const errors = outcomes
       .filter((outcome) => outcome.status === "rejected")
@@ -123,11 +121,9 @@ export function stop(state: CronServiceState) {
       state.deps.log.warn({ errors }, "cron: shutdown left work for recovery");
     }
   });
-  // Fired conditions waiting for a run slot wake to end; after a handover they keep waiting.
   notifyCronRunQueueTurn(state);
 }
 
-/** A reload's replacement takes over scheduling; runs already executing here still publish. */
 export function handOver(state: CronServiceState) {
   stop(state);
   state.handedOver = true;

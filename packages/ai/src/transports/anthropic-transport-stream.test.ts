@@ -426,6 +426,28 @@ describe("anthropic transport stream", () => {
     expect(result.usage.cost.total).toBeCloseTo(0.00025, 10);
   });
 
+  it.each([false, true])(
+    "retains a verbose credential gateway label before clipping (JSON string: %s)",
+    async (encoded) => {
+      const body = JSON.stringify({
+        message: "setup instructions ".repeat(250),
+        error: "not_in_session",
+      });
+      guardedFetchMock.mockResolvedValueOnce(
+        new Response(encoded ? JSON.stringify(body) : body, {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const result = await runTransportStream(makeAnthropicTransportModel(), undefined, {
+        apiKey: "test-api-key",
+      } as AnthropicStreamOptions);
+      expect(result.errorBody).toContain("[truncated]");
+      expect(result.errorMessage).toContain("[truncated]");
+      expect(result.errorCode).toBe("gateway_provider_not_in_session");
+    },
+  );
+
   it("preserves HTTP status and Retry-After in Anthropic error messages", async () => {
     guardedFetchMock.mockResolvedValueOnce(
       new Response(
@@ -843,7 +865,6 @@ describe("anthropic transport stream", () => {
               controller.close();
               return;
             }
-            // Later frames must wait until the consumer snapshots mutable preview arguments.
             if (nextFrame > 2) {
               await gates[Math.min(nextFrame - 3, gates.length - 1)]?.promise;
             }
@@ -1645,8 +1666,6 @@ describe("anthropic transport stream", () => {
     responseModel?: string;
   }>([
     {
-      // Unknown Claude ids take the strict contract: manual budgets are rejected by every
-      // Claude model released since Opus 5, so a new model starts on adaptive thinking.
       name: "uses adaptive thinking for an unknown Claude model",
       model: {
         id: "claude-zzz-9-9",
@@ -1971,4 +1990,3 @@ describe("anthropic transport stream", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,7 +1,6 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexPluginConfig, CodexSupervisionEndpoint } from "./app-server/config-contracts.js";
 
-/** Legacy endpoint env retained for the shipped Supervisor tool contract. */
 const LEGACY_CODEX_SUPERVISOR_ENDPOINTS_ENV = "OPENCLAW_CODEX_SUPERVISOR_ENDPOINTS";
 
 const ENDPOINT_URL_PREFIX = /^(?:wss?|unix):\/\//;

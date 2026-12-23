@@ -4,7 +4,7 @@ import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { mockStoppedWorkspaceContainer } from "../agents/sandbox/mount-plan.test-helpers.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
@@ -19,6 +19,10 @@ import { discardSessionPendingInput } from "../config/sessions/session-pending-i
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
+import { requestDevicePairing } from "../infra/device-pairing.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
@@ -31,6 +35,7 @@ import {
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import { handleControlUiAvatarRequest } from "./control-ui.js";
@@ -317,6 +322,7 @@ describe("saved message attachment response authority", () => {
     query: Record<string, string>,
     options: {
       ticketOnly?: boolean;
+      deviceToken?: string;
       admin?: boolean;
       viewer?: boolean;
       unrelated?: boolean;
@@ -350,6 +356,7 @@ describe("saved message attachment response authority", () => {
               "x-forwarded-for": "203.0.113.42",
               "x-openclaw-scopes": options.admin ? "operator.admin" : "operator.sessions.read",
             }),
+        ...(options.deviceToken ? { authorization: `Bearer ${options.deviceToken}` } : {}),
         ...(options.range ? { Range: options.range } : {}),
       },
     });
@@ -416,12 +423,10 @@ describe("saved message attachment response authority", () => {
           return result;
         });
       pending = request(query, { invited: true });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          gate.entered.promise,
-          pending,
-          "attachment skipped transcript preparation",
-        ),
+      await waitForGate(
+        gate.entered.promise,
+        pending,
+        "attachment skipped transcript preparation",
         signal,
       );
       await removeSessionMember(scope, guest.id);
@@ -456,9 +461,37 @@ describe("saved message attachment response authority", () => {
       );
     }
     expect((await request({ messageId: "", meta: "1" })).status).toBe(403);
+    const scopes = ["operator.admin"];
+    const deviceId = "attachment-admin-browser";
+    const pending = await requestDevicePairing({
+      deviceId,
+      publicKey: "attachment-admin-key",
+      role: "operator",
+      scopes,
+      clientId: "openclaw-control-ui",
+      clientMode: "webchat",
+    });
+    await approveDevicePairing(pending.request.requestId, { callerScopes: scopes });
+    const credential = await ensureDeviceToken({
+      deviceId,
+      role: "operator",
+      scopes,
+      person: {
+        profileId: (await ensureCanonicalUserProfileForEmail(adminEmail)).id,
+        deviceScopes: scopes,
+        authPolicy: captureGatewayAuthPolicy(config, {
+          role: "operator",
+          authMethod: "trusted-proxy",
+          verifiedIdentity: adminEmail,
+        }),
+      },
+    });
+    if (!credential) {
+      throw new Error("expected approved administrator credential");
+    }
     const standalone = await request(
       { sessionKey: "", messageId: "", source, meta: "1" },
-      { admin: true },
+      { admin: true, deviceToken: deviceAuthTokenForWire(credential) },
     );
     expect(standalone.status).toBe(200);
     expect(await standalone.json()).toMatchObject({ available: true });
@@ -552,7 +585,6 @@ describe("saved message attachment response authority", () => {
     for (const [imageSource, ticketStatus] of [
       [query.source, 404],
       ["/workspace/.artifacts/proof/screenshot.png", 404],
-      // A virtual-path ticket cannot authenticate a host-path request.
       [path.join(workspaceDir, ".artifacts", "proof", "screenshot.png"), 401],
     ] as const) {
       const imageQuery = { ...query, source: imageSource };

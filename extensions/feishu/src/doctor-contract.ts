@@ -23,24 +23,12 @@ const webhookListenerMigration = createLegacyWebhookListenerDoctorContract({
 });
 export const { historicalWebhookListener } = webhookListenerMigration;
 
-// Feishu's legacy boolean `streaming` gated streaming-card replies with an
-// enabled default, so it migrates through the mode path (true → "partial",
-// false → "off"); absent stays absent because runtime defaults to "partial"
-// (resolveChannelPreviewStreamMode in reply-dispatcher.ts). Account merge
-// replaces the root streaming object wholesale (resolveMergedAccountConfig
-// without a streaming deep-merge in accounts.ts), so migration seeds
-// materialized account objects with the inherited root settings.
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "feishu",
   streaming: { defaultMode: "partial" },
   accountStreamingReplacesRoot: true,
 });
 
-// The retired Feishu-local coalesce schema advertised enabled/minDelayMs/
-// maxDelayMs, but no runtime path ever read those fields (delivery reads
-// minChars/maxChars/idleMs via resolveChannelStreamingBlockCoalesce). The
-// generic alias migration moves the object verbatim, so strip the dead fields
-// afterwards or `doctor --fix` would emit a schema-invalid coalesce object.
 const LEGACY_COALESCE_FIELDS = ["enabled", "minDelayMs", "maxDelayMs"] as const;
 const LEGACY_HEARTBEAT_FIELDS = ["visibility", "intervalMs"] as const;
 const toolsBaseMigration = defineKeyMoveMigration({
@@ -121,8 +109,6 @@ function normalizeFeishuLegacyConfigEntries(
   }).config;
 }
 
-// The retired rich plugin-entry schema let config UIs park Feishu settings
-// under plugins.entries.feishu.config, which the runtime never reads.
 const feishuStrayEntryConfigMigration = defineStrayPluginEntryConfigMigration({
   pluginId: "feishu",
   channelId: "feishu",

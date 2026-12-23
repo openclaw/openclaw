@@ -39,6 +39,20 @@ impl Connection {
     pub fn remote_id(&self) -> String {
         self.inner.remote_id().to_string()
     }
+    /// UDP datagrams received on this connection, including keep-alive acknowledgements.
+    pub fn received_datagrams(&self) -> u64 {
+        self.inner.stats().udp_rx.datagrams
+    }
+    pub fn tls_exporter_binding(&self) -> Result<Vec<u8>, IrohError> {
+        if self.inner.alpn() != b"openclaw/tunnel/2" {
+            return Err(transport("TLS channel binding requires openclaw/tunnel/2"));
+        }
+        let mut binding = vec![0; 32];
+        self.inner
+            .export_keying_material(&mut binding, b"EXPORTER-Channel-Binding", b"")
+            .map_err(|_| transport("TLS channel binding unavailable"))?;
+        Ok(binding)
+    }
     /// Opens a stream. Cancelling `cancel` abandons only this wait; the connection stays up.
     #[uniffi::method(default(cancel = None))]
     pub async fn open_bi(&self, cancel: Option<Arc<CancelToken>>) -> Result<BiStream, IrohError> {

@@ -1,14 +1,3 @@
-/**
- * Owner comparison: frozen full-parse baseline versus the production terminal detector.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-inference-terminal-measure.ts
- * Add --sample for a separate collected-object allocation pass; timing is untraced.
- * Five counterbalanced samples per arm, 100,000 events each; --iterations overrides this.
- * Synthetic traffic: 94% text deltas, 4% tool argument deltas, 1% full item.done,
- * 0.9% full completed events, and 0.1% Unicode-escaped terminal events.
- * Controls: 256 KiB completed frames (500 events/arm) and Unicode-escaped traffic.
- * Acceptance: identical decisions, zero JSON parses for ordinary deltas, reduced
- * allocation and CPU per event. This measures the owner, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -26,7 +15,6 @@ const { values } = parseArgs({
 const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
 
-// Frozen pre-optimization detector, including malformed-input behavior.
 function baseline(bytes: Buffer): boolean {
   try {
     const event: unknown = JSON.parse(bytes.toString("utf8"));

@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, test, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  user,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { typeCheckSources } from "../../test/helpers/typescript.js";
@@ -110,6 +115,42 @@ function processCodeMode(lazy = false) {
 
 const runProcessInCodeMode = (args: Record<string, unknown>) =>
   processCodeMode()(`return await process(${JSON.stringify(args)});`);
+
+test("chat can interrupt a process poll but not a process mutation", () => {
+  const { interruptible } = createLazyProcessTool();
+  if (typeof interruptible !== "function") {
+    throw new Error("Expected action-specific process interruption");
+  }
+  expect(interruptible({ action: "poll" })).toBe(true);
+  expect(interruptible({ action: "kill" })).toBe(false);
+});
+
+test("lets a chat correction end a process poll without losing later output", async () => {
+  const session = createSession();
+  const tool = createProcessTool();
+  const call = {
+    ...makeCall(tool.name),
+    arguments: { action: "poll", sessionId: session.id, timeout: 3000 },
+  };
+  const polling = vi.spyOn(await import("./bash-process-registry.js"), "waitForSessionPoll");
+  const { agent, requests } = captureAgent([tool], {}, [[call], [{ type: "text", text: "done" }]]);
+  const run = agent.prompt("Check the process");
+  await vi.waitFor(() => expect(polling).toHaveBeenCalledOnce());
+  const correction = user("Stop waiting");
+  agent.admitSteeringMessage(correction, "after-tool")();
+  await run;
+  expect(requests[1]?.slice(-2)).toMatchObject([
+    { role: "toolResult", details: { reason: "user_steer", partialResult: { status: "running" } } },
+    correction,
+  ]);
+  expect(session.exited).toBe(false);
+  appendOutput(session, "stdout", "later output");
+  markExited(session, 0, null, "completed");
+  expect((await tool.execute("collect", call.arguments)).details).toMatchObject({
+    status: "completed",
+    aggregated: "later output",
+  });
+});
 
 test("retains a waiting poll completion through failed persistence and acknowledges late receipts", async () => {
   vi.useFakeTimers();
@@ -300,7 +341,7 @@ test("a terminal retry retains stderr when stdout fills its own window", async (
   h.session.maxOutputChars = 200_000;
   h.guard();
   appendOutput(h.session, "stderr", "WARN-KEEP\n");
-  appendOutput(h.session, "stdout", "A".repeat(30_000));
+  appendOutput(h.session, "stdout", "A".repeat(210_000));
   await h.poll("interrupted");
   const final = "B".repeat(30_000);
   appendOutput(h.session, "stdout", final);
@@ -311,6 +352,10 @@ test("a terminal retry retains stderr when stdout fills its own window", async (
   expect(text).toContain("earlier output is omitted");
   expect(text.endsWith(`WARN-KEEP\n${final}\n\nProcess exited with code 0.`)).toBe(true);
   expect(text.includes("AA")).toBe(false);
+  expect(retry.details).toMatchObject({
+    output: expect.stringContaining("WARN-KEEP"),
+    aggregated: expect.not.stringContaining("WARN-KEEP"),
+  });
   h.appendTurn("retry");
   h.persist("retry", retry);
   expect(resultText(await h.poll("observed"))).toContain("(no new output)");
@@ -387,7 +432,6 @@ test("composes lazy process actions through generated declarations and JavaScrip
 });
 
 test("keeps a poll wait live when the wall clock steps forward", async () => {
-  // The wait budget measures elapsed time; a wall-clock step is not elapsed work.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });

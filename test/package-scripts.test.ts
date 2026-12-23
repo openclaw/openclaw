@@ -1,4 +1,3 @@
-// Package script tests validate root package script invariants.
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
@@ -257,7 +256,7 @@ describe("package scripts", () => {
 
   it.for([
     { platform: "windows", parts: [1, 2] },
-    { platform: "macos", parts: [1, 2] },
+    { platform: "macos", parts: [1, 2, 3] },
   ])(
     "partitions $platform CI coverage into disjoint explicit test lists",
     ({ platform, parts }) => {

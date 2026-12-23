@@ -11,7 +11,10 @@ import {
   createSubscribedSessionHarness,
 } from "./embedded-agent-subscribe.e2e-harness.js";
 import reconcileSessionStoreCompactionCountAfterSuccess from "./embedded-agent-subscribe.handlers.compaction.runtime.js";
-import { handleCompactionEnd } from "./embedded-agent-subscribe.handlers.lifecycle.js";
+import {
+  handleCompactionEnd,
+  handleCompactionStart,
+} from "./embedded-agent-subscribe.handlers.lifecycle.js";
 import { createContext } from "./embedded-agent-subscribe.handlers.lifecycle.test-helpers.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import type { AgentMessage } from "./runtime/index.js";
@@ -36,6 +39,7 @@ function createCompactionContext(messages: AgentMessage[]): EmbeddedAgentSubscri
     },
     getCompactionCount: () => compactionCount,
     noteCompactionTokensAfter: vi.fn(),
+    ensureCompactionPromise: vi.fn(),
   });
   return ctx;
 }
@@ -70,6 +74,35 @@ const usage = (messages: AgentMessage[]) =>
   messages.filter((message) => message.role === "assistant").map((message) => message.usage);
 
 describe("compaction handlers", () => {
+  it("preserves history-guard attribution and missing-history notices", async () => {
+    const ctx = createCompactionContext([]);
+    const onAgentEvent = (ctx.params.onAgentEvent = vi.fn());
+    handleCompactionStart(ctx, {
+      type: "compaction_start",
+      reason: "history_guard",
+      hooksHandled: true,
+    });
+    expect(ctx.log.info).toHaveBeenCalledWith(
+      "embedded run auto-compaction start",
+      expect.objectContaining({ reason: "history_guard" }),
+    );
+    await handleCompactionEnd(
+      ctx,
+      endEvent({ ...completed, qualityDegraded: true, historyDropped: true }, "history_guard"),
+    );
+    expect(onAgentEvent).toHaveBeenCalledWith({
+      stream: "compaction",
+      data: {
+        phase: "end",
+        completed: true,
+        willRetry: false,
+        outcome: "completed",
+        qualityDegraded: true,
+        historyDropped: true,
+      },
+    });
+  });
+
   const privateMarker = "private_compaction_payload";
   const reason = `Provider unavailable: ${privateMarker.repeat(100)}`;
   it.each([
@@ -112,7 +145,6 @@ describe("compaction handlers", () => {
           sql.restore();
         }
         await vi.dynamicImportSettled();
-        // Join the writer queue without advancing the seeded floor.
         await reconcileSessionStoreCompactionCountAfterSuccess({
           sessionKey,
           agentId,

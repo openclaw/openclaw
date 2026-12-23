@@ -15,6 +15,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "containerEnvFileResource": {
+    "stagedEnvironment": {
+      "owner": "src/infra/container-env-file-staging.ts",
+      "start": "lazy",
+      "retire": "Release the staged environment and its directory descriptors when the container command settles. The shared native spawn broker owns process retirement.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "controlUiFile": {
     "assetReads": {
       "owner": "src/gateway/server-control-ui-root.ts",
@@ -58,6 +66,14 @@
       "owner": "src/infra/directory-watch-parent.worker.ts",
       "start": "eager",
       "retire": "Exit with the watch host; stop the host when its owner PID disappears.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "execRealpath": {
+    "pooledResolution": {
+      "owner": "src/infra/exec-realpath-worker.ts",
+      "start": "lazy",
+      "retire": "Reuse one worker per resolved module URL. Retire after one idle minute, extended to five for adaptive reuse or shortened under memory pressure. Runtime generation retirement and Gateway shutdown or restart join the pool.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
@@ -107,6 +123,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": 96 }
     }
   },
+  "mcpLoopbackStdioBridge": {
+    "acpTurnTools": {
+      "owner": "src/mcp/loopback-stdio-bridge-config.ts",
+      "start": "lazy",
+      "retire": "The ACP agent starts the bridge for one turn's tool servers and stops it with that session; the bridge also exits when either transport closes. Revoking the turn grant at attempt end makes any leftover bridge inert.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "nodeWorkspaceGitHistory": {
     "resultUpload": {
       "owner": "src/node-host/node-worker-workspace-git.ts",
@@ -131,12 +155,28 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "pluginBrowserCompiler": {
+    "browserImports": {
+      "owner": "src/plugins/runtime-compiler.ts",
+      "start": "lazy",
+      "retire": "Stop esbuild and wait for its children to close on compiler disposal or parent disconnect.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "pluginGenerationPreparation": {
     "retainedCapture": {
       "owner": "src/plugins/plugin-generation-preparation-pool.ts",
       "start": "lazy",
       "retire": "Close the pool when the last capture client releases its artifacts and roots. Runtime shutdown drains the remaining clients.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "pluginMetadataReaders": {
+    "nativeMetadata": {
+      "owner": "src/plugins/plugin-metadata-snapshot-required.ts",
+      "start": "lazy",
+      "retire": "Load the canonical metadata module on the first required read. Retain its native module graph for the host isolate lifetime; no child process is started.",
+      "memory": { "scope": "process-rss", "expectedMiB": 576 }
     }
   },
   "pluginModelCatalogRead": {
@@ -219,6 +259,14 @@
       "start": "lazy",
       "retire": "Start with the first eligible endpoint and join the host when the last endpoint stops. A failed or overdue endpoint stop retires the host.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "shellSnapshotEnvironment": {
+    "snapshotCapture": {
+      "owner": "src/agents/shell-snapshot.ts",
+      "start": "lazy",
+      "retire": "Emit the environment once and exit. The shell capture has a five-second deadline that requests process-tree termination and cancels pending broker admission.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
   "skillsDiscovery": {
@@ -383,6 +431,14 @@
       "start": "lazy",
       "retire": "Unreference the idle supervisor. Generation cleanup joins its execution owners and supervisor before releasing the captured runtime.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "workspaceFileHash": {
+    "parallelManifestScan": {
+      "owner": "src/gateway/worker-environments/workspace-actual-manifest.ts",
+      "start": "lazy",
+      "retire": "Admit shards through the shared compute budget for large POSIX manifest scans. Each worker exits after posting its shard, and error or abort paths terminate and join all started workers before releasing compute permits.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 128 }
     }
   },
   "workspaceMemory": {

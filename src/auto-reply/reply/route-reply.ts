@@ -60,73 +60,49 @@ type RouteReplyParams = {
   payload: ReplyPayload;
   channel: OriginatingChannelType;
   to: string;
-  /** Session key for deriving agent identity defaults (multi-agent). */
   sessionKey?: string;
-  /** Original session generation retained by durable delivery after producer settlement. */
   sessionGeneration?: ChatRef;
-  /** Prepared owner for unscoped sessions; an agent-scoped target remains authoritative. */
   agentId?: string;
-  /** Session key for policy resolution when native-command delivery targets a different session. */
   policySessionKey?: string;
-  /** Explicit conversation type for policy resolution when the policy key is generic. */
   policyConversationType?: SilentReplyConversationType;
   accountId?: string;
-  /** Originating sender id for sender-scoped outbound media policy. */
   requesterSenderId?: string;
-  /** Originating sender display name for name-keyed sender policy matching. */
   requesterSenderName?: string;
-  /** Originating sender username for username-keyed sender policy matching. */
   requesterSenderUsername?: string;
-  /** Originating sender E.164 phone number for e164-keyed sender policy matching. */
   requesterSenderE164?: string;
-  /** Thread id for replies (Telegram topic id or Matrix thread event id). */
   threadId?: string | number;
-  /** Originating inbound message fact for the owning channel's reply resolver. */
   currentMessageId?: string;
   implicitReply?: GetReplyOptions["queuedOriginReply"];
-  /** Reply policy fallback for delivery kinds that do not carry payload metadata. */
   replyDelivery?: ReplyDeliveryContext;
   cfg: OpenClawConfig;
   abortSignal?: AbortSignal;
-  /** Record transcript-only reply bookkeeping in the producing session (default: true). */
   mirror?: boolean;
   isGroup?: boolean;
-  /** Group or channel identifier for correlation with received events */
   groupId?: string;
-  /** Reply lane for reply_payload_sending hooks. */
   replyKind: ReplyDispatchKind;
   runId?: string;
   /** @internal Stable producer-owned block delivery intent. */
   deliveryIntentId?: string;
-  /** Model/session context for response-prefix template interpolation. */
   responsePrefixContext?: ResponsePrefixContext;
-  /** Private producer authority revalidated at the final outbound adapter handoff. */
   assertCurrent?: () => void;
   beforeDeliver?: () => Promise<void>;
 };
 
 type RouteReplyResult = {
   ok: boolean;
-  /** Whether a recipient-visible send completed or may already have completed. */
   delivered: boolean;
-  /** True when the adapter may have sent but returned no delivery identity. */
   ambiguous?: boolean;
   queueCustody?: "held" | "released";
-  /** True when a hook intentionally suppressed provider delivery. */
   suppressed?: boolean;
   reason?: "channel_transform";
   messageId?: string;
   error?: string;
-  /** Original failure retains the delivery owner's no-send proof. */
   cause?: unknown;
 };
 
 function summarizeVisibleRouteReplyDelivery(
   results: readonly { messageId?: string }[],
 ): Pick<RouteReplyResult, "delivered" | "messageId"> {
-  // Durable results may prove delivery through a receipt or alternate identity
-  // when messageId is empty. Provider success sentinels prove delivery but are
-  // not editable IDs; explicit suppression sentinels prove neither.
   let delivery: Pick<RouteReplyResult, "delivered" | "messageId"> | undefined;
   for (let index = results.length - 1; index >= 0; index -= 1) {
     const result = results[index];
@@ -145,13 +121,11 @@ function summarizeVisibleRouteReplyDelivery(
   return delivery ?? { delivered: false, messageId: undefined };
 }
 
-/** Routes to the originating channel; shared sessions may have a different last channel. */
 export async function routeReply(params: RouteReplyParams): Promise<RouteReplyResult> {
   const { payload, ...route } = params;
   return await routeReplyFromProducer(route, { kind: "raw", payload });
 }
 
-/** Routes a prepared reply without reinterpreting its text as delivery directives. */
 export async function routePreparedReply(
   params: Omit<RouteReplyParams, "payload"> & { plan: OutboundPayloadPlan },
 ): Promise<RouteReplyResult> {
@@ -159,10 +133,6 @@ export async function routePreparedReply(
   return await routeReplyFromProducer(route, { kind: "prepared", plan });
 }
 
-/**
- * A reload can retire the turn registry that produced a reply before the reply is routed.
- * Its borrowed channels then refuse every call, so the send belongs to the admitting Gateway.
- */
 async function routeReplyFromProducer(
   params: Omit<RouteReplyParams, "payload">,
   operation: ReplyDispatchOperation,
@@ -180,7 +150,6 @@ async function routeReplyFromProducer(
         routeReplyOperation({ ...params, cfg }, operation, assertGatewayCurrent),
     );
   } catch (err) {
-    // Only the Gateway handoff's own refusal is reported here; it proves nothing was sent.
     if (!isPlatformMessageNotDispatchedError(err)) {
       throw err;
     }
@@ -228,6 +197,7 @@ async function routeReplyOperation(
   }).responsePrefix;
   const transformReplyPayload = createChannelReplyTransform({ messaging, cfg, accountId });
   const normalization = normalizeReplyPayloadOutcome(payload, {
+    providerNotice: { cfg, channel: normalizedChannel },
     preserveLeadingSourceBoundary:
       params.replyKind === "block" &&
       getReplyPayloadMetadata(payload)?.streamedSourceBoundary === true,
@@ -305,6 +275,8 @@ async function routeReplyOperation(
     threading?.resolveReplyTransport?.({
       cfg,
       accountId,
+      to,
+      sessionKey: params.sessionKey,
       threadId,
       replyToId,
       currentMessageId: params.currentMessageId,
@@ -342,7 +314,6 @@ async function routeReplyOperation(
   });
 
   try {
-    // Keep outbound plumbing off the import path until a send is needed.
     const {
       durableMessageBatchMayHaveReachedRecipient,
       sendDurableMessageBatchCore,
@@ -396,7 +367,6 @@ async function routeReplyOperation(
             }
           : (assertGatewayCurrent ?? params.assertCurrent),
       ...(params.assertCurrent ? { deliveryRetryOwner: "caller" as const } : {}),
-      // Routed finals (exec completions, followups, session events) are agent finals too.
       ...(params.replyKind === "final" ? { retryAmbiguousFinalText: true as const } : {}),
       ...(params.deliveryIntentId
         ? {

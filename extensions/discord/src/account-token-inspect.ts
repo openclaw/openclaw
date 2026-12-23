@@ -51,7 +51,6 @@ type DiscordTokenOwnerAccount = {
   tokenSource: "env" | "config" | "none";
 };
 
-/** Runtime and inspection keep the first enabled owner, preferring config over env tokens. */
 export function resolveDiscordAccountAvailability(params: {
   account: DiscordTokenOwnerAccount;
   resolveAccounts: () => Iterable<DiscordTokenOwnerAccount>;

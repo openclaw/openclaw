@@ -209,8 +209,6 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)): number
       if ((retargeted || previousModes) && Object.keys(modes).length === 0) {
         failures.push(`${name} (${target}) needs a launch mode in ${registryPath}.`);
       }
-      // A mode can retire while its entrypoint still serves other launchers.
-      // Require the prior owner to change with that retirement.
       for (const [mode, { owner }] of Object.entries(previousModes ?? {})) {
         if (!Object.hasOwn(modes, mode) && !lifecycleOwnerChanged(root, base, args.staged, owner)) {
           failures.push(

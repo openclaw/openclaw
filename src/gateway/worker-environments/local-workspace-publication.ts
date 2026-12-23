@@ -13,7 +13,6 @@ import type {
   LocalWorkspacePreparedUpdate,
 } from "./local-workspace-store.types.js";
 
-/** Publish source observations and retained target slots with the same accepted tree. */
 export function localWorkspaceFingerprintPatch(
   fingerprints: LocalWorkspaceManifestMutation["fingerprints"],
 ) {
@@ -71,13 +70,11 @@ export function prepareLocalWorkspaceUpdate(
 function freezeProjection(row: LocalWorkspaceProjection): LocalWorkspaceProjection {
   const pack = row.journal_pack;
   if (Buffer.isBuffer(pack)) {
-    // Worker/database rows expose plain byte views, without Node Buffer's JSON behavior.
     row.journal_pack = new Uint8Array(pack.buffer, pack.byteOffset, pack.byteLength);
   }
   return Object.freeze(row);
 }
 
-/** Reconstruct only the admitted mutation; caller-provided prior rows carry no authority. */
 export function readLocalWorkspaceCommit(
   value: unknown,
   id: string,

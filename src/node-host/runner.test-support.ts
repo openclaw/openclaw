@@ -53,10 +53,10 @@ const mocks = vi.hoisted(() => {
     loadDeviceIdentityIfPresent: vi.fn(
       async () => null as { deviceId: string; publicKeyPem: string; privateKeyPem: string } | null,
     ),
-    configureNodeHost: vi.fn(async (params: Parameters<typeof configureNodeHost>[0]) => {
+    configureNodeHost: vi.fn<typeof configureNodeHost>(async (params) => {
       mocks.capturedConfiguredGatewayConfigs.push(params.gateway);
       return {
-        version: 1 as const,
+        version: 1,
         nodeId: params.nodeId?.trim() || "node-test",
         displayName: params.displayName?.trim() || params.fallbackDisplayName,
         gateway: params.gateway,
@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => {
       cancel: vi.fn(),
       cancelAll: vi.fn(async () => {}),
       tryPauseForUpdate: vi.fn(async () => true),
+      localAgentSessionConfig: () => undefined,
       resumeAfterUpdate: vi.fn(),
       updateGatewayConnection: vi.fn(),
       close: vi.fn(async () => {}),
@@ -202,7 +203,11 @@ vi.mock("./runtime.js", async (importOriginal) => {
         return await actual.prepareNodeHostRuntime(...args);
       }
       return {
-        manifest: { caps: [], commands: [], pathEnv: process.env.PATH ?? "" },
+        manifest: {
+          caps: [],
+          commands: [...mocks.nodeHostCommands],
+          pathEnv: process.env.PATH ?? "",
+        },
         workerHostingEnabled: mocks.fakeRuntimeWorkerHosting,
         preparedWorkspacesEnabled: false,
         nativeInferenceEnabled: false,
@@ -217,7 +222,6 @@ vi.mock("./runtime.js", async (importOriginal) => {
   };
 });
 
-// Load after mock registration and retain local bindings for Vitest's export transform.
 const { loadResumableNodeHostGateway, runNodeHost } = await import("./runner.js");
 const { startNodeHostMcpManager } = await import("./mcp.js");
 

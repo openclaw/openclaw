@@ -43,7 +43,7 @@ extension OpenClawSnapshotUITests {
 
         let text = app.staticTexts["Toast.Text"]
         XCTAssertTrue(text.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(text.label, "Couldn’t export this chat.")
+        XCTAssertEqual(text.label, "Couldn’t export this chat")
         XCTAssertFalse(app.alerts.firstMatch.exists, "No alert any more")
         let tryAgain = app.buttons["Toast.Action"]
         XCTAssertEqual(tryAgain.label, "Try again")
@@ -57,7 +57,7 @@ extension OpenClawSnapshotUITests {
         // The retry fails again and posts a fresh toast, which outlives the first one's 5 s.
         Thread.sleep(forTimeInterval: 4)
         XCTAssertTrue(text.exists)
-        XCTAssertEqual(text.label, "Couldn’t export this chat.")
+        XCTAssertEqual(text.label, "Couldn’t export this chat")
     }
 
     /// The toast draws above an open sheet, and above the composer with the keyboard up.

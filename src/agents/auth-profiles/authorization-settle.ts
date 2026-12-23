@@ -4,12 +4,6 @@ import { OAUTH_REFRESH_CALL_TIMEOUT_MS } from "./constants.js";
 
 const AUTHORIZATION_SETTLE_POLL_MS = 25;
 
-/**
- * A peer's credential write (an OAuth refresh claim, then its result) leaves the shared
- * authorization observation unavailable until it settles. Wait for that publication within
- * the refresh-call bound instead of failing the caller; retirement and closure still throw.
- * Returns whether it had to wait, so callers can discard state read before the publication.
- */
 export async function assertSettledAuthProfileAuthorization(
   assertCurrent: () => void,
   signal: AbortSignal,

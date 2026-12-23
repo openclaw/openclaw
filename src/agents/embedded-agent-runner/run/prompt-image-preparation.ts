@@ -1,5 +1,5 @@
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import { detectAndLoadPromptImages } from "./images.js";
@@ -11,10 +11,8 @@ type PromptExecutionAttempt = Pick<
 > & { model: { input?: string[] } };
 type PromptImageResult = Awaited<ReturnType<typeof detectAndLoadPromptImages>>;
 
-/** Prepares ordered prompt images using the admitted media and filesystem policy. */
 export async function prepareEmbeddedAttemptPromptExecution(input: {
   attempt: PromptExecutionAttempt;
-  /** Prepared run owner; scopes media roots without re-resolving session identity. */
   mediaOwnerAgentId: string;
   effectiveFsWorkspaceOnly: boolean;
   effectiveWorkspace: string;
@@ -40,7 +38,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   }
 
   const { attempt } = input;
-  let localRoots: readonly string[] | undefined;
   const result = await detectAndLoadPromptImages({
     prompt: input.prompt,
     workspaceDir: input.effectiveWorkspace,
@@ -54,11 +51,11 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
     workspaceOnly: input.effectiveFsWorkspaceOnly,
     localRoots: input.effectiveFsWorkspaceOnly
       ? undefined
-      : () =>
-          (localRoots ??= getAgentScopedMediaLocalRoots(
-            attempt.config ?? {},
-            input.mediaOwnerAgentId,
-          )),
+      : sessionMediaLocalRoots({
+          cfg: attempt.config,
+          agentId: input.mediaOwnerAgentId,
+          sessionWorkspaceDir: input.effectiveWorkspace,
+        }),
     sandbox:
       input.sandbox?.enabled && input.sandbox.fsBridge
         ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
@@ -67,11 +64,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   if (!input.pluginHarness) {
     return result;
   }
-  if (result.failedMediaCount) {
-    throw new Error(
-      `failed to hydrate ${result.failedMediaCount} structured image attachment(s) for plugin harness input`,
-    );
-  }
   const message = await attempt.userTurnTranscriptRecorder?.resolveMessage();
   const media = ((message ? readPersistedMediaFacts(message) : undefined) ?? attempt.media)?.filter(
     (fact) => !isImageMediaFact(fact),
@@ -79,7 +71,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   return {
     ...result,
     imageOrder: result.images.length ? result.images.map(() => "inline" as const) : undefined,
-    // Images are already inline; native harnesses still need admitted file sources.
     media: media?.length ? media : undefined,
   };
 }

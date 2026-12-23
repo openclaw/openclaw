@@ -1,4 +1,3 @@
-// Matrix plugin module implements test events behavior.
 import type { MatrixRawEvent } from "./types.js";
 
 type BundledReplacementEventOptions = {

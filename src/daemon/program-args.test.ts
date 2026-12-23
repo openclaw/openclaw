@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as windowsEncoding from "../infra/windows-encoding.js";
 
 const fsMocks = vi.hoisted(() => ({
@@ -37,6 +38,7 @@ const missingSelectedBunError =
 beforeEach(() => {
   vi.spyOn(os, "totalmem").mockReturnValue(64 * 1024 ** 3);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+  vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(0);
 });
 
 afterEach(() => {

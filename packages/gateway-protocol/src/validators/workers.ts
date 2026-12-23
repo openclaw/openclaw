@@ -98,6 +98,14 @@ export const validateNodeRenameParams = createProtocolValidator(
   S.NodeRenameParamsSchema,
   Checks.isNodeRenameParams,
 );
+export const validateNodeUpdateParams = createProtocolValidator(
+  S.NodeUpdateParamsSchema,
+  Checks.isNodeUpdateParams,
+);
+export const validateNodeUpdateStatus = createProtocolValidator(
+  S.NodeUpdateStatusSchema,
+  Checks.isNodeUpdateStatus,
+);
 export const validateNodeListParams = createProtocolValidator(
   S.NodeListParamsSchema,
   Checks.isNodeListParams,

@@ -37,7 +37,6 @@ function readPageMessageSequence(message: unknown, messageSequences?: MessageSeq
   );
 }
 
-/** Preserve token metrics saved by pre-removal builds; new markers own their metrics. */
 export function enrichChatHistoryCompactionMarkers(
   messages: unknown[],
   entry: ChatHistoryPageParams["entry"],
@@ -143,7 +142,6 @@ function selectChatHistoryResponsePage(
       return group;
     }
     const original = normalized.slice(group.start, group.end);
-    // A source row is indivisible, including when its display siblings become a reference.
     const messages = replaceOversizedChatHistoryMessages({
       byteCounter,
       messages:
@@ -163,8 +161,6 @@ function selectChatHistoryResponsePage(
     group.end = messages.length;
     return group;
   };
-  // A metadata-free unavailable sentinel can split a source group. Walk the same
-  // post-replacement groups as the eager path, but prepare only visited source rows.
   const walk = (
     initialSource: ReturnType<typeof prepareGroup>,
     initialIndex: number,
@@ -285,7 +281,6 @@ function selectChatHistoryResponsePage(
   return { normalized, activity, cost, byteLimited, capped, responseHistoryBytes };
 }
 
-/** Scanning consumes the selection decision without composing a discarded wire response. */
 export function isChatHistoryResponsePageByteLimited(
   ...args: Parameters<typeof selectChatHistoryResponsePage>
 ): boolean {
@@ -304,7 +299,9 @@ export function prepareChatHistoryResponsePage(
   const { normalized, activity, cost, byteLimited, capped, responseHistoryBytes } =
     selectChatHistoryResponsePage(...args);
   const pagination = historyPage.pagination;
+  const cursors = resolveChatHistoryPageCursors(historyPage.anchor, capped, normalized);
   let candidateNextOffset: number | undefined;
+  let hasMore: boolean | undefined;
   if (pagination !== undefined) {
     let oldestSeq: number | undefined;
     for (const message of capped) {
@@ -313,20 +310,20 @@ export function prepareChatHistoryResponsePage(
         break;
       }
     }
-    // Every selected source row is complete, inline or by reference.
     candidateNextOffset =
       oldestSeq === undefined
         ? pagination.offset + pagination.rawPageMessages
         : Math.max(pagination.offset + 1, pagination.totalMessages - oldestSeq + 1);
+    hasMore =
+      candidateNextOffset < pagination.totalMessages &&
+      (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited);
+  } else if (
+    historyPage.anchor?.direction === "older" &&
+    historyPage.anchor.hasOlder &&
+    !cursors.olderCursor
+  ) {
+    hasMore = true;
   }
-  const cursors = resolveChatHistoryPageCursors(historyPage.anchor, capped, normalized);
-  // Numeric pages may have no encodable IDs. Honor reader exhaustion unless
-  // response budgeting dropped older source rows from this page.
-  const hasMore =
-    pagination !== undefined && candidateNextOffset !== undefined
-      ? candidateNextOffset < pagination.totalMessages &&
-        (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited)
-      : undefined;
   const survivors = new Set(capped);
   const omittedCount = normalized.reduce<number>(
     (count, message) => count + (survivors.has(message) ? 0 : 1),
@@ -344,7 +341,6 @@ export function prepareChatHistoryResponsePage(
   return {
     messages: composeTranscriptDisplay(capped),
     ...(selectedActivity.length ? { activity: selectedActivity } : {}),
-    // Group costs include one separator per message, including the first.
     messagesBytes:
       (capped.length ? 1 + cost : 2) +
       (selectedActivity.length ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0),
@@ -358,7 +354,7 @@ export function prepareChatHistoryResponsePage(
       : {}),
     responseHistoryBytes,
     ...cursors,
-    ...(hasMore ? { nextOffset: candidateNextOffset } : {}),
+    ...(hasMore && candidateNextOffset !== undefined ? { nextOffset: candidateNextOffset } : {}),
     ...(hasMore !== undefined ? { hasMore } : {}),
     ...(pagination !== undefined ? { totalMessages: pagination.totalMessages } : {}),
   };
@@ -371,8 +367,6 @@ export function encodeChatHistoryResponsePage(
   if (!params.encodeResponse) {
     return page;
   }
-  // Bundled display adapters can exist without a running channel account.
-  // Keep webchat on the worker-encoded fast path; channel views are viewer-bound.
   if (
     params.deferChannelUserDisplay &&
     page.messages.some((value) => {
@@ -388,8 +382,6 @@ export function encodeChatHistoryResponsePage(
   ) {
     return page;
   }
-  // Budgeting and transport consume the same synchronous plain-data projection.
-  // Keep its JSON only until this response is encoded, never across requests.
   const serialized = new Map<unknown, string | undefined>();
   const serialize = (value: unknown) => {
     if (!serialized.has(value)) {
@@ -444,10 +436,8 @@ export function encodeChatHistoryResponsePage(
     ...page,
     messages: [],
     activity: undefined,
-    // Paging maps have already become response cursors; do not clone them onto the host.
     pagination: undefined,
     anchor: undefined,
-    // Own an exact ArrayBuffer so worker transfer never clones a pooled Buffer.
     encodedMessagesDeflate:
       params.deflateResponse && messages.byteLength >= 4 * 1024
         ? new Uint8Array(

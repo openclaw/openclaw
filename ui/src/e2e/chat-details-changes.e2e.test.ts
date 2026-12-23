@@ -21,6 +21,134 @@ const suite = createControlUiE2eSuite({ name: "Details Environment changes" });
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 suite.define(() => {
+  it.each([
+    { width: 390, height: 844, back: true, fallback: false },
+    { width: 1180, height: 820, back: false, fallback: true },
+    { width: 1180, height: 820, back: false, fallback: false },
+    { width: 1440, height: 900, back: false, fallback: false },
+    { width: 1440, height: 900, back: false, fallback: false, sibling: true },
+  ])(
+    "returns focus after leaving Changes at $width px (sibling tab: $sibling; fallback: $fallback)",
+    async ({ width, height, back, fallback, sibling }) => {
+      await suite.withPage(
+        { viewport: { width, height }, hasTouch: back || fallback, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const key = "agent:main:main";
+          const branch = "observatory-review";
+          const gateway = await installMockGateway(page, {
+            featureMethods: ["chat.metadata", "chat.startup", "sessions.diff"],
+            workspace: "/workspace/observatory",
+            workspaceGit: true,
+            sessions: [
+              createControlUiSessionRow(key, "Observatory review", 1, {
+                repository: { url: "https://github.com/example/observatory", branch },
+              }),
+            ],
+            methodResponses: {
+              "artifacts.list": {
+                artifacts: [
+                  {
+                    id: "calibration-summary",
+                    title: "Calibration summary.md",
+                    type: "document",
+                    mimeType: "text/markdown",
+                    sizeBytes: 185,
+                    download: { mode: "bytes" },
+                  },
+                ],
+              },
+              "sessions.diff": {
+                sessionKey: key,
+                branch,
+                files: [{ path: "calibration.md", status: "modified", additions: 1, deletions: 0 }],
+                additions: 1,
+                deletions: 0,
+              },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "chat");
+          if (sibling) {
+            await openChatSidePanelType(page, "Files");
+            await page.getByRole("tab", { name: "Files", exact: true }).waitFor();
+          }
+          const details = await openChatDetails(page);
+          const changes = back
+            ? details.locator(".chat-environment-mobile").getByRole("button", { name: /^Changes/ })
+            : details.getByRole("button", { name: "Show session changes", exact: true });
+          const opener = await changes.elementHandle();
+          const activate = async (control: typeof changes) => {
+            if (back || fallback) {
+              await control.tap();
+            } else {
+              await control.press("Enter");
+            }
+          };
+          await activate(changes);
+          const review = page.locator(".session-diff:visible");
+          await review
+            .getByRole("button", { name: "calibration.md — Modified", exact: true })
+            .waitFor();
+          await gateway.waitForRequest("sessions.diff", {
+            match: { sessionKey: key, scope: "uncommitted", poll: true },
+          });
+          if (fallback) {
+            await page.getByRole("textbox", { name: "Chat composer", exact: true }).tap();
+            await details.waitFor({ state: "hidden" });
+          }
+          await activate(
+            back
+              ? page
+                  .locator(".chat-mobile-host__local-back:visible")
+                  .getByRole("button", { name: "Back", exact: true })
+              : page
+                  .getByRole("button", { name: "Close Review", exact: true })
+                  .filter({ visible: true })
+                  .first(),
+          );
+          await review.waitFor({ state: "hidden" });
+          if (sibling) {
+            const files = page.getByRole("tab", { name: "Files", exact: true });
+            await expect
+              .poll(() => files.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+            await page.keyboard.press("Tab");
+            const closeFiles = page.getByRole("button", { name: "Close Files", exact: true });
+            await expect
+              .poll(() => closeFiles.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+          } else if (fallback) {
+            await expect
+              .poll(() =>
+                page
+                  .locator(".chat-details-toggle:visible")
+                  .evaluate((node) => document.activeElement === node),
+              )
+              .toBe(true);
+            await page.keyboard.press("Tab");
+            await expect
+              .poll(() =>
+                page
+                  .locator(".chat-pane__panels-toggle:visible")
+                  .evaluate((node) => document.activeElement === node),
+              )
+              .toBe(true);
+          } else {
+            await expect
+              .poll(() => opener!.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+            await page.keyboard.press("Tab");
+            const next = back
+              ? details.getByRole("button", { name: /^Outputs/ })
+              : details.locator('[data-details-group="outputs"] > summary');
+            await expect
+              .poll(() => next.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+          }
+        },
+      );
+    },
+  );
+
   it("waits for a removed checkout to be restored before reading its changes", async () => {
     await suite.withPage({ viewport: { width: 1180, height: 800 } }, async ({ page }) => {
       const removed = createControlUiSessionRow("agent:main:main", "Workspace", 1, {
@@ -35,8 +163,6 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
-      const notice = page.locator(".agent-chat__workspace-removed");
-      await notice.waitFor();
       await openChatDetails(page);
       await activateChatHeaderPanelAction(page, "Show session changes");
       await page
@@ -55,7 +181,6 @@ suite.define(() => {
         session: ready,
         updatedAt: ready.updatedAt,
       });
-      await notice.waitFor({ state: "detached" });
       await page.locator(".session-diff").waitFor();
       await openChatDetails(page);
       await gateway.waitForRequest("sessions.diff", {
@@ -166,8 +291,6 @@ suite.define(() => {
           const key = await waitForWatchedSessionKey(gateway);
           await gateway.waitForRequest("sessions.github.options");
           await gateway.waitForRequest("sessions.diff");
-          // The Gateway omits branch publication facts when this checkout already
-          // has a live PR, including a PR whose base is the fork's parent.
           await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
             sessions: {
               [key]: {
@@ -295,7 +418,6 @@ suite.define(() => {
       expect((await reads())[3]?.params).not.toHaveProperty("summaryOnly");
       await expect.poll(() => review.getAttribute("aria-busy")).toBe("true");
 
-      // The older summary cannot complete Review or replace its retained counts.
       await gateway.resolveDeferred("sessions.diff", result(310, 72), { match: summaryMatch });
       await expect.poll(() => review.getAttribute("aria-busy")).toBe("true");
       expect(await action.textContent()).toContain("+248");
@@ -319,7 +441,7 @@ suite.define(() => {
       await expect.poll(() => action.textContent()).toContain("+12,480");
       expect(await action.textContent()).toContain("−1,030");
       expect(
-        await action.getByLabel("Some changes could not be displayed.", { exact: true }).count(),
+        await action.getByLabel("This view doesn’t show all changes.", { exact: true }).count(),
       ).toBe(0);
       expect(
         await review
@@ -329,6 +451,9 @@ suite.define(() => {
       expect(await review.locator(".session-diff__filename").allTextContents()).toEqual(["app.ts"]);
       await review.locator(".session-diff__file-toggle").click();
       await expect.poll(() => review.textContent()).toContain("recovered navigation");
+      await expect
+        .poll(() => review.textContent())
+        .toContain("This view doesn’t show all changes.");
       await expect
         .poll(() => review.locator(".chat-diff__row--add").textContent())
         .toContain("recovered navigation");

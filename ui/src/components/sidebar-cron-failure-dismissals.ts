@@ -1,3 +1,4 @@
+import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
@@ -25,9 +26,7 @@ function readDeferredFailures(key: string): Map<string, number> {
         deferred.set(pendingKey.slice(prefix.length), at);
       }
     }
-  } catch {
-    // Browser storage can be denied while the Gateway remains available.
-  }
+  } catch {}
   return deferred;
 }
 
@@ -44,26 +43,34 @@ export async function importCronFailureDismissals(
     }
     const at = deferred.get(id);
     try {
-      const result = await client.request<{ acknowledgedAtMs: number | null }>(
-        "cron.acknowledgeFailure",
-        at === undefined ? { id, adopt: true } : { id, failedAtMs: at },
-      );
+      const outcome = await client
+        .request<{ acknowledgedAtMs: number | null }>(
+          "cron.acknowledgeFailure",
+          at === undefined ? { id, adopt: true } : { id, failedAtMs: at },
+        )
+        .then(
+          (result) =>
+            at !== undefined || typeof result.acknowledgedAtMs === "number"
+              ? "acknowledged"
+              : "retry",
+          (error: unknown) => (readCronJobNotFoundError(error)?.jobId === id ? "missing" : "retry"),
+        );
       if (!isCurrent()) {
         return;
       }
-      if (at === undefined) {
-        if (typeof result.acknowledgedAtMs === "number") {
-          retireLegacyCronDismissal(key, id);
-        }
-      } else {
+      if (outcome === "retry") {
+        continue;
+      }
+      if (at === undefined || outcome === "missing") {
+        retireLegacyCronDismissal(key, id);
+      }
+      if (at !== undefined) {
         const storage = getSafeLocalStorage();
         const pendingKey = deferredCronFailurePrefix(key) + id;
         if (storage?.getItem(pendingKey) === String(at)) {
           storage.removeItem(pendingKey);
         }
       }
-    } catch {
-      // Leave unconfirmed browser records for a later connection to retry.
-    }
+    } catch {}
   }
 }

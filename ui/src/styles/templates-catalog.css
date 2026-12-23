@@ -24,7 +24,6 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
   }
 }
 
-/* Keep the existing row controls local without repeating their selectors. */
 .templates-workspace-file {
   position: relative;
   &:has(.templates-workspace-file__open:hover) {
@@ -38,7 +37,6 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
       line-height: 20px;
     }
   }
-  /* Shared settings controls supply the glyph and state; retain the 18px lane. */
   .settings-row__chevron {
     --list-row-icon-size: 13px;
     width: 18px;
@@ -59,7 +57,6 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
   min-width: 0;
   text-align: left;
 
-  /* Cover the row while keeping help above the navigation target. */
   &::after {
     position: absolute;
     inset: 0;
@@ -84,7 +81,6 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
   }
 }
 
-/* Catalog and draft previews share the package shell, rows and artwork. */
 .template-package-preview {
   display: grid;
   grid-template-rows: 148px minmax(0, 1fr) auto;
@@ -284,6 +280,19 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
       line-height: 21px;
       font-weight: 500;
     }
+  }
+}
+.template-plugin-preview {
+  & .oc-dialog__header {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+  }
+  & .oc-dialog__description {
+    margin-inline-start: 44px;
+  }
+  & .oc-dialog__title,
+  & .oc-dialog__body {
+    overflow-wrap: anywhere;
   }
 }
 .template-automation-message {
@@ -519,11 +528,9 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
   }
 }
 
-/* Catalog rows share the Plugins row; the Template's artwork fills its tile. */
 .agents-home__template-card-link:disabled {
   cursor: default;
 }
-/* Keep the publisher visible beside Add. Move it below the name when the two don't fit. */
 .agents-home__explore.plugin-catalog-results--rows .agents-home__template-identity {
   flex-wrap: wrap;
   gap: 2px 8px;
@@ -555,7 +562,6 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
   --glyph-size: 22px;
 }
 
-/* Template page: the artwork sits on a tonal tile, the soul reads as its personality. */
 openclaw-templates-detail-view .plugin-catalog-detail--rail .plugin-catalog-detail__icon {
   padding: 5px;
   background: color-mix(in srgb, var(--text) 5%, transparent);
@@ -568,16 +574,13 @@ openclaw-templates-detail-view .plugin-catalog-detail--rail .plugin-catalog-deta
   }
 }
 
-/* The Add action stays beside the name, as on wide screens. */
 openclaw-templates-detail-view .plugin-catalog-detail--rail .plugin-catalog-detail__actions {
   flex: none;
 }
-/* Rows that only have a name sit centred on their tile. */
 openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   align-self: center;
 }
 
-/* The excerpt is plain text without its headings: a short preview reads better than a long one. */
 .templates-personality {
   --plugin-readme-clamp: 96px;
 }
@@ -589,22 +592,11 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   margin-bottom: 10px;
 }
 .templates-personality__file {
-  position: relative;
   padding: 2px 7px;
-  border: 0;
   border-radius: calc(7px * var(--openclaw-corner-radius-scale));
   background: color-mix(in srgb, var(--text) 4.5%, transparent);
   color: var(--muted-strong);
   font: 11.5px/1.4 var(--mono);
-  cursor: var(--cursor-action);
-  &:hover {
-    background: color-mix(in srgb, var(--text) 9%, transparent);
-    color: var(--text);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
 }
 .templates-personality__text {
   margin: 0;
@@ -616,21 +608,8 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   white-space: pre-line;
 }
 
-/* Featured, search results and loading placeholders have no "View all" action;
-   keep their header as tall as the shelves that do. */
 .agents-home__explore .plugin-catalog-section__header {
   min-height: 28px;
-}
-
-.agents-home__template-error {
-  position: relative;
-  z-index: 2;
-  margin: 0 0 0 54px;
-  overflow-wrap: anywhere;
-  color: var(--danger);
-  font-size: 13px;
-  line-height: 1.4;
-  pointer-events: none;
 }
 
 .agents-home__template-empty {
@@ -650,7 +629,6 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   }
 }
 
-/* Hover references share this deferred template presentation sheet. */
 .template-reference-card {
   width: min(360px, calc(100vw - 32px));
   padding: 18px;
@@ -698,16 +676,9 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   }
 }
 
-/* Phone: five lines of the personality preview; small text controls keep a finger-sized target. */
 @container (max-width: 560px) {
   .templates-personality {
     --plugin-readme-clamp: 120px;
-  }
-
-  .templates-personality__file::after {
-    position: absolute;
-    inset: -7px -4px;
-    content: "";
   }
 
   .plugin-catalog-detail--rail .templates-trust-warning a {
@@ -717,7 +688,6 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
   }
 }
 
-/* The whole soul reads as the plugin page's Readme does; status lines sit under the excerpt. */
 .templates-personality__markdown {
   max-width: 680px;
   font-size: 14.5px;
@@ -726,7 +696,6 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
     margin-top: 0;
   }
 }
-/* Headings inside the soul stay at reading size: no page-title type, no rules. */
 .templates-personality__markdown.sidebar-markdown h1,
 .templates-personality__markdown.sidebar-markdown h2,
 .templates-personality__markdown.sidebar-markdown h3,

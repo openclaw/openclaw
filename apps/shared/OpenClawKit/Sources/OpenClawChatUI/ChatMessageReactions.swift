@@ -75,15 +75,16 @@ struct ChatMessageReactions: View {
 }
 
 #if os(iOS)
-/// A message's reactions as one pill: the three most used faces, then the total once there is more
-/// than one reaction. Same ranking, face limit and total as the web tab
-/// (ui/src/pages/chat/components/chat-message-reaction-chips-view.tsx).
+/// A message's reactions as one pill: the three most used faces, then how many people reacted once
+/// more than one person did. The faces rank like the web tab
+/// (ui/src/pages/chat/components/chat-message-reaction-chips-view.tsx); the number counts people,
+/// never emoji, so one person with two emoji shows no number.
 struct ChatReactionSummary: Equatable {
     static let faceLimit = 3
 
     let faces: [String]
-    /// One per person per emoji, as the Gateway counts them.
-    let total: Int
+    /// Each person once across emoji. Capped identity lists still contribute their unnamed reactors.
+    let people: Int
 
     init?(_ reactions: [OpenClawChatReactionSummary]) {
         guard !reactions.isEmpty else { return nil }
@@ -93,7 +94,20 @@ struct ChatReactionSummary: Equatable {
                 $0.element.count != $1.element.count ? $0.element.count > $1.element.count : $0.offset < $1.offset
             }
         self.faces = ranked.prefix(Self.faceLimit).map(\.element.emoji)
-        self.total = reactions.reduce(0) { $0 + $1.count }
+        var peopleIDs = Set<String>()
+        var peopleFloor = 0
+        for reaction in reactions {
+            var knownAgents = 0
+            for identity in reaction.identities {
+                if identity.id.hasPrefix("agent:") {
+                    knownAgents += 1
+                } else {
+                    peopleIDs.insert(identity.id)
+                }
+            }
+            peopleFloor = max(peopleFloor, reaction.count - knownAgents)
+        }
+        self.people = max(peopleIDs.count, peopleFloor)
     }
 }
 
@@ -108,30 +122,47 @@ struct ChatReactionPill: View {
     let openPicker: () -> Void
 
     var body: some View {
-        if let messageID = self.message.transcriptMessageID,
-           let summary = ChatReactionSummary(self.viewModel.messageReactions(for: self.message))
-        {
-            Group {
-                if self.viewModel.canReact(to: self.message) {
-                    Button(action: self.openPicker) { ChatReactionPillLabel(summary: summary) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(self.accessibilityLabel)
-                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
-                } else {
-                    ChatReactionPillLabel(summary: summary)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(self.accessibilityLabel)
-                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
-                }
-            }
-            .padding(.leading, self.alignsWithReply ? -ChatReactionPillLabel.ring : 0)
-        }
+        self.content
     }
 
-    private var accessibilityLabel: String {
-        self.viewModel.messageReactions(for: self.message)
-            .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
-            .joined(separator: "; ")
+    var content: ChatReactionPillContent? {
+        guard let messageID = self.message.transcriptMessageID,
+              let pill = self.viewModel.reactionPill(for: self.message),
+              let summary = ChatReactionSummary(pill.reactions)
+        else { return nil }
+        return ChatReactionPillContent(
+            summary: summary,
+            messageID: messageID,
+            canReact: pill.canReact,
+            accessibilityLabel: pill.reactions
+                .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
+                .joined(separator: "; "),
+            alignsWithReply: self.alignsWithReply,
+            openPicker: self.openPicker)
+    }
+}
+
+struct ChatReactionPillContent: View {
+    let summary: ChatReactionSummary
+    let messageID: String
+    let canReact: Bool
+    let accessibilityLabel: String
+    let alignsWithReply: Bool
+    let openPicker: () -> Void
+
+    var body: some View {
+        Group {
+            if self.canReact {
+                Button(action: self.openPicker) { ChatReactionPillLabel(summary: self.summary) }
+                    .buttonStyle(.plain)
+            } else {
+                ChatReactionPillLabel(summary: self.summary)
+                    .accessibilityElement(children: .ignore)
+            }
+        }
+        .accessibilityLabel(self.accessibilityLabel)
+        .accessibilityIdentifier("chat-message-reactions-\(self.messageID)")
+        .padding(.leading, self.alignsWithReply ? -ChatReactionPillLabel.ring : 0)
     }
 }
 
@@ -145,6 +176,8 @@ struct ChatReactionPillLabel: View {
     @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 24
     @Environment(\.openClawReactionPillOnUserBubble) private var onUserBubble
     @Environment(\.openClawChatUserAccent) private var userAccent
+    /// Another person's message: the pill takes their bubble color, as yours takes yours.
+    @Environment(\.openClawChatPeer) private var peer
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -153,8 +186,8 @@ struct ChatReactionPillLabel: View {
                 Text(verbatim: face)
                     .font(OpenClawChatTypography.reactionEmoji)
             }
-            if self.summary.total > 1 {
-                Text(self.summary.total, format: .number.notation(.compactName))
+            if self.summary.people > 1 {
+                Text(self.summary.people, format: .number.notation(.compactName))
                     .font(OpenClawChatTypography.reactionCount)
                     .monospacedDigit()
                     .foregroundStyle(OpenClawChatTheme.muted)
@@ -162,7 +195,7 @@ struct ChatReactionPillLabel: View {
             }
         }
         .lineLimit(1)
-        .padding(.horizontal, self.summary.total > 1 ? 7 : self.onUserBubble ? 6 : 0)
+        .padding(.horizontal, self.horizontalPadding)
         .frame(minWidth: self.onUserBubble ? self.height + 6 : self.height, minHeight: self.height)
         .background(self.fill, in: Capsule())
         .padding(Self.ring)
@@ -172,10 +205,18 @@ struct ChatReactionPillLabel: View {
         .fixedSize()
     }
 
+    /// A number or several faces need room inside the capsule; one bare face sits in it.
+    private var horizontalPadding: CGFloat {
+        if self.summary.people > 1 { return 7 }
+        if self.onUserBubble { return 6 }
+        return self.summary.faces.count > 1 ? 5 : 0
+    }
+
+    /// Agent replies have no bubble, so their pill keeps the quiet card fill.
     private var fill: AnyShapeStyle {
-        self.onUserBubble
-            ? AnyShapeStyle(OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.userAccent))
-            : OpenClawChatTheme.subtleCard
+        guard self.onUserBubble else { return OpenClawChatTheme.subtleCard }
+        return AnyShapeStyle(OpenClawChatTheme.userBubbleSurface(
+            in: self.colorScheme, accent: self.userAccent, author: self.peer))
     }
 }
 
@@ -183,34 +224,32 @@ extension EnvironmentValues {
     /// Set by the user bubble for the reactions pill it anchors.
     @Entry var openClawReactionPillOnUserBubble = false
 }
-
-/// Reaction errors stay under the message; the pill itself has no room for text.
-@MainActor
-struct ChatMessageReactionError: View {
-    let viewModel: OpenClawChatViewModel
-    let message: OpenClawChatMessage
-
-    var body: some View {
-        if let error = self.viewModel.reactionError(for: self.message) {
-            Text(error)
-                .font(OpenClawChatTypography.caption)
-                .foregroundStyle(OpenClawChatTheme.danger)
-                .accessibilityIdentifier("chat-reaction-error")
-        }
-    }
-}
 #endif
 
 enum ChatReactionNames {
     static func label(_ reaction: OpenClawChatReactionSummary, viewerID: String?) -> String {
-        let own = reaction.identities.filter { $0.id == viewerID }
-        let others = reaction.identities.filter { $0.id != viewerID }
-        let names = (own + others).map {
-            $0.id == viewerID ? String(localized: "You") : ($0.label ?? $0.id)
+        var names: [String] = []
+        if let viewerID, reaction.identities.contains(where: { $0.id == viewerID }) {
+            names.append(String(localized: "You"))
         }
-        let shown = names.prefix(3).joined(separator: ", ")
-        let label = names.count > 3
-            ? String(format: String(localized: "%@ and %lld others"), shown, names.count - 3)
+        for identity in reaction.identities where identity.id != viewerID {
+            names.append(identity.label ?? identity.id)
+            if names.count == 3 { break }
+        }
+        if reaction.count > reaction.identities.count {
+            if names.isEmpty {
+                return String.localizedStringWithFormat(
+                    String(localized: "Reactions with %@: %lld"), reaction.emoji, reaction.count)
+            }
+            return String.localizedStringWithFormat(
+                String(localized: "Reactions with %@: %lld. Includes %@"),
+                reaction.emoji,
+                reaction.count,
+                names.formatted(.list(type: .and)))
+        }
+        let shown = names.joined(separator: ", ")
+        let label = reaction.identities.count > 3
+            ? String(format: String(localized: "%@ and %lld others"), shown, reaction.identities.count - 3)
             : shown
         return String(format: String(localized: "%@ reacted with %@"), label, reaction.emoji)
     }

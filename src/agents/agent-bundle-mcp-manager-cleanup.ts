@@ -1,4 +1,3 @@
-/** Cleanup consumes the existing manager without loading its construction graph. */
 import type { SessionMcpStoreSource } from "../config/sessions/session-mcp-store-admission.js";
 import { logWarn } from "../logger.js";
 import type { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.js";
@@ -19,12 +18,21 @@ export function peekSessionMcpRuntimeManager():
   >;
 }
 
-/** Captures the current runtimes and their pending disposals without selecting a successor. */
 export function captureSessionMcpRuntimeRetirement(params: {
   sessionId?: string;
   sessionKey?: string;
 }) {
   return peekSessionMcpRuntimeManager()?.captureSessionRetirement(params);
+}
+
+export function startSessionMcpRuntimeRetirement(
+  retirement: NonNullable<ReturnType<typeof captureSessionMcpRuntimeRetirement>>,
+): void {
+  void retirement
+    .retire(() => {})
+    .catch((error: unknown) => {
+      logWarn(`bundle-mcp: stopped session cleanup failed: ${String(error)}`);
+    });
 }
 
 export function listAgentSessionMcpRuntimeIds(agentId: string): string[] {
@@ -62,7 +70,6 @@ export function captureSessionMaintenanceMcpRuntimes(sessionIds: readonly string
     : undefined;
 }
 
-/** Live views retain leases; close them and retry before agent storage can retire. */
 export async function retireSessionMcpRuntimeForAgentDeletion(params: {
   sessionId: string;
   agentId: string;
@@ -76,7 +83,6 @@ export async function retireSessionMcpRuntimeForAgentDeletion(params: {
   );
 }
 
-/** Releases an acquisition after its consumer has taken ownership, or after failure. */
 export async function releaseSessionMcpRuntime(
   lease: Pick<SessionMcpRuntimeLease, "runtime" | "retireUnusedServers"> & {
     releaseLease?: () => void;
@@ -97,7 +103,6 @@ export async function releaseSessionMcpRuntime(
   }
 }
 
-/** Completes deferred retirement after its final run, view, or request lease releases. */
 export async function completeDeferredSessionMcpRuntimeRetirement(
   runtime: SessionMcpRuntime,
 ): Promise<boolean> {

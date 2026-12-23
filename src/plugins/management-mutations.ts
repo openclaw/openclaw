@@ -1,4 +1,3 @@
-// Owns managed plugin install, policy and uninstall mutations under the lifecycle lease.
 import type {
   PluginsInstallParams,
   PluginsReloadParams,
@@ -118,7 +117,6 @@ function throwInstallFailure(
   });
 }
 
-/** Install a ClawHub or curated official plugin through the canonical install pipeline. */
 export async function installManagedPlugin(
   params: ManagedPluginInstallOptions & {
     request: PluginsInstallParams;
@@ -153,7 +151,6 @@ export async function installManagedPlugin(
         request.expectedIntegrity = params.localArtifact.integrity;
         request.policySource = params.localArtifact.policySource;
       }
-      // Official installs retain catalog-owned recovery after resolving their package source.
       const planned = resolvePluginInstallRequestContext({
         source: request.source,
         rawSpec:
@@ -205,7 +202,7 @@ export async function installManagedPlugin(
         beforePersistentApply,
         request,
         enable: params.request.enable,
-        replaceUninstallMarker: !params.templateManaged && params.request.mode !== "update",
+        replaceUninstallMarker: !params.templateManaged,
         snapshot,
         env,
         logger: {
@@ -235,6 +232,9 @@ export async function installManagedPlugin(
             : {}),
         invalidateRuntimeCache: params.invalidateRuntimeCache ?? false,
         runtime: { log: () => {} },
+        ...(params.clawhubInstallSource && params.request.mode !== "update"
+          ? { clawhubInstallSource: params.clawhubInstallSource }
+          : {}),
       });
       if (!installed.ok) {
         return throwInstallFailure(installed);
@@ -252,14 +252,12 @@ export async function installManagedPlugin(
         if (workspace.diagnostic && !getProcessGatewayPluginMetadataSnapshot()) {
           warnings.push(workspace.diagnostic.message);
         }
-        // Management inspects the committed candidate; the Gateway keeps its boot inventory.
         const installedMetadata = await refreshManagedPluginMetadata({
           config: installed.config,
           env,
           assertCurrent: beforePersistentApply,
         });
         const catalog = await listManagedPlugins({
-          view: "inventory",
           config: installed.config,
           env,
           officialCatalog,
@@ -316,7 +314,6 @@ type ManagedPluginEnableRequest = ManagedPluginMutationOptions & {
   acknowledgeCapabilities?: PluginCapabilityConsentAcknowledgment;
 };
 
-/** Commit plugin policy without requiring the management catalog's hosted projection. */
 export async function mutateManagedPluginEnabled(
   params: ManagedPluginEnableRequest & {
     caller: "cli" | "management";
@@ -331,8 +328,6 @@ export async function mutateManagedPluginEnabled(
     if (cli) {
       assertConfigWriteAllowedInCurrentMode({ env });
     }
-    // CLI policy writes retain their config owner's include admission. Management
-    // additionally requires the install mutation preflight before any consent.
     const snapshot: ConfigSnapshotForInstallPersist = cli
       ? await readConfigFileSnapshotForWrite().then(({ snapshot: file, writeOptions }) => ({
           config: file.sourceConfig,
@@ -374,7 +369,6 @@ export async function mutateManagedPluginEnabled(
     let next = snapshot.config;
     let policyPluginId = normalizePluginId(pluginId);
     if (params.enabled) {
-      // Admin selection admits one installed plugin; CLI preserves restrictive policy.
       if (!preserveAllowlist && (next.plugins?.allow?.length ?? 0) > 0) {
         next = ensurePluginAllowlisted(next, pluginId);
       }
@@ -384,14 +378,11 @@ export async function mutateManagedPluginEnabled(
       if (!enableResult.enabled) {
         return { status: "blocked" as const, pluginId, reason: enableResult.reason };
       }
-      // CLI rejection precedes consent; reuse this exact config after review.
       if (preserveAllowlist) {
         await resolveConsent();
       }
       next = enableResult.config;
       policyPluginId = enableResult.pluginId;
-      // Bundled kinds are already prepared under this lease. External CLI inspection
-      // still needs the enabled config to resolve legacy runtime-only kinds.
       const slotMetadata = cli && !isBundledManifestOwner(installedPlugin) ? undefined : metadata;
       beforePersistentApply();
       next = await applySlotSelectionForPlugin(next, pluginId, slotMetadata, beforePersistentApply);
@@ -405,7 +396,6 @@ export async function mutateManagedPluginEnabled(
         ? await replaceConfigFile({
             sourceConfig: next,
             baseHash: snapshot.baseHash,
-            // CLI alias writes preserve merged canonical settings during source projection.
             writeOptions: {
               ...snapshot.writeOptions,
               beforeCommit: prepareEffect,
@@ -455,7 +445,6 @@ export async function mutateManagedPluginEnabled(
   });
 }
 
-/** Persist desired policy and project the committed candidate into the management catalog. */
 export async function setManagedPluginEnabled(params: ManagedPluginEnableRequest): Promise<{
   plugin: ManagedPluginCatalogEntry;
   changedPaths: string[];
@@ -489,7 +478,6 @@ export async function setManagedPluginEnabled(params: ManagedPluginEnableRequest
       config: result.config,
       env,
       metadata,
-      view: "inventory",
     });
     const plugin = catalog.plugins.find((entry) => entry.id === result.pluginId);
     if (!plugin) {
@@ -506,7 +494,6 @@ export async function setManagedPluginEnabled(params: ManagedPluginEnableRequest
   });
 }
 
-/** Reload the selected installed package through the running Gateway's lifecycle owner. */
 export async function reloadManagedPlugin(
   params: ManagedPluginMutationOptions &
     PluginsReloadParams & {
@@ -520,8 +507,6 @@ export async function reloadManagedPlugin(
     const targets = params.plugins;
     const hasInstallPreconditions = targets.some((target) => target.installHash !== undefined);
     const resolveTargets = async () => {
-      // Consent can rewrite accepted-surface facts under this lease. Its writer
-      // invalidates the ledger cache; captured metadata cannot validate a later hash.
       const records = hasInstallPreconditions
         ? await readPersistedInstalledPluginIndexInstallRecordsAsync({ env })
         : undefined;
@@ -575,7 +560,6 @@ export async function reloadManagedPlugin(
       });
     }
     const resolved = await resolveTargets();
-    const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
     const expected = new Map<string, string>();
     for (const target of resolved) {
       for (const [id, digest] of Object.entries(target.sourceDigests)) {
@@ -586,21 +570,43 @@ export async function reloadManagedPlugin(
       }
     }
     await prepareEffect();
+    const reloadGroups =
+      resolved.length > 1 && !params.waitForDrain && !hasInstallPreconditions && !expected.size
+        ? resolved.map((target) => target.pluginIds)
+        : undefined;
+    const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
+    const application = await params.applyRuntime({
+      config,
+      pluginIds,
+      reason: "reload",
+      ...(reloadGroups ? { reloadGroups } : {}),
+      ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
+      ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
+      assertInvokerOwned: beforePersistentApply,
+    });
+    const applied = reloadGroups
+      ? resolved.filter((target) =>
+          target.pluginIds.every((id) => application.pluginIds.includes(id)),
+        )
+      : resolved;
+    const skipped = resolved
+      .filter((target) => !applied.includes(target))
+      .map((target) => target.pluginId);
     return {
-      pluginIds: resolved.map((target) => target.pluginId),
-      application: await params.applyRuntime({
-        config,
-        pluginIds,
-        reason: "reload",
-        ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
-        ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
-        assertInvokerOwned: beforePersistentApply,
-      }),
+      pluginIds: applied.map((target) => target.pluginId),
+      application: skipped.length
+        ? {
+            ...application,
+            warnings: [
+              ...(application.warnings ?? []),
+              `Skipped busy plugins: ${skipped.join(", ")}. Reload them separately or use --wait to wait for the entire batch.`,
+            ],
+          }
+        : application,
     };
   });
 }
 
-/** Apply an explicit metadata refresh under the same cross-process lifecycle lease. */
 export async function refreshManagedPlugins(
   params: ManagedPluginMutationOptions & {
     applyRuntime: PluginLifecycleRuntimeApply;

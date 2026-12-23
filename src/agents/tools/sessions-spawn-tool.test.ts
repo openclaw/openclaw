@@ -10,6 +10,7 @@ import {
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
@@ -70,6 +71,27 @@ describe("sessions_spawn tool", () => {
   afterEach(async () => {
     await drainSessionStateForTest();
     clearRuntimeConfigSnapshot();
+  });
+
+  it("checks a pending spawn without retaining the parent tool options", async () => {
+    const controller = new AbortController();
+    const retained = await (async () => {
+      const options = { agentSessionKey: "agent:main:main", config: withSpawnTestModel() };
+      setRuntimeConfigSnapshot(options.config);
+      const tool = createSessionsSpawnTool(options);
+      await tool.execute("spawn", { task: "Read the project" }, controller.signal);
+      const context = mockCallArg(hoisted.spawnSubagentDirectMock, 0, 1, "spawn context");
+      const assertActive = context.assertActive;
+      if (typeof assertActive !== "function") {
+        throw new Error("Missing spawn admission check");
+      }
+      hoisted.spawnSubagentDirectMock.mockClear();
+      return { options: new WeakRef(options), assertActive };
+    })();
+    await expectCollected(retained.options);
+    retained.assertActive();
+    controller.abort(new Error("Parent stopped"));
+    expect(() => retained.assertActive()).toThrow("Parent stopped");
   });
 
   function registerAcpBackendForTest(healthy = true) {
@@ -213,6 +235,29 @@ describe("sessions_spawn tool", () => {
     );
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["suggests", true],
+    ["omits", false],
+  ] as const)(
+    "%s collectors when the active-child cap rejects a spawn (agents_wait callable=%s)",
+    async (_label, readerCallable) => {
+      const error =
+        "sessions_spawn has reached max active children for this session (8/8; agents.defaults.subagents.maxChildrenPerAgent).";
+      hoisted.spawnSubagentDirectMock.mockResolvedValueOnce({ status: "forbidden", error });
+      const tool = makeTool({ config: { tools: { swarm: true } } });
+      finalizeAgentToolAvailability(readerCallable ? [tool, createAgentsWaitTool({})] : [tool]);
+
+      const result = await tool.execute("capped", { task: "one more" });
+
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: readerCallable
+          ? expect.stringMatching(/^sessions_spawn has reached .* collect=true .* agents_wait/u)
+          : error,
+      });
+    },
+  );
 
   it("requires collector children to delegate only through collect mode", async () => {
     const tool = makeTool({
@@ -1111,4 +1156,3 @@ describe("sessions_spawn tool", () => {
     expect(result.details).toMatchObject({ status: "accepted", owner });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

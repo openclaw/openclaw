@@ -50,8 +50,6 @@ async function connectResumeGateway(opts: ResumeCliOptions, handoffTarget: boole
       ? { allowConfiguredAuthForExactTarget: true, suppressEnvAuthFallback: true }
       : {}),
   });
-  // The transport exists before the handshake completes, so cancellation must be
-  // registered here: the reported interruption arrives while the peer withholds it.
   let interrupted = false;
   let signalInterrupted = () => {};
   const interruptedWait = new Promise<void>((resolve) => {
@@ -83,7 +81,6 @@ async function connectResumeGateway(opts: ResumeCliOptions, handoffTarget: boole
   }
 }
 
-/** Retain transport cleanup until its owning branch settles, even if stop rejects. */
 function trackResumeClientGate(client: GatewayChatClient, onInterrupt: () => void) {
   let releaseGate = () => {};
   const gateFinished = new Promise<void>((resolve) => {

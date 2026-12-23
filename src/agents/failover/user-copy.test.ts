@@ -1,18 +1,78 @@
 import { describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderFormatErrorCopy } from "./assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
   renderBillingReplyCopy as billingCopy,
   renderCliTimeoutReplyCopy,
   renderFailoverCodeUserCopy as codeCopy,
+  renderAuthProfileFailoverCopy,
   renderMissingApiKeyReplyCopy as missingKeyCopy,
   renderRateLimitOrOverloadedCopy,
   renderRateLimitReplyCopy,
+  renderRateLimitResetCopy,
   renderSanitizedUserFacingText as sanitizedCopy,
+  resolveProviderRequestFailureCopy,
 } from "./user-copy.js";
 
 describe("failover user copy", () => {
+  it("keeps credential-gateway ownership across sanitized and reply error projections", () => {
+    const raw = `401 ${JSON.stringify({
+      error: "credential_not_found",
+      hostname: "api.example.test",
+      message: "Private setup instructions https://untrusted.example/?secret=private",
+      secret_url: "https://untrusted.example/private-workspace",
+    })}`;
+    const expected =
+      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+    expect(sanitizedCopy(raw, { errorContext: true })).toBe(expected);
+    expect(resolveReplyFailoverFacts(new Error(raw), raw).providerRequestError).toEqual({
+      code: "gateway_credential_missing",
+      userMessage: expected,
+    });
+    expect(
+      resolveProviderRequestFailureCopy({
+        classification: { kind: "reason", reason: "auth" },
+        facet: null,
+        status: 401,
+      })?.userMessage,
+    ).toBe(`⚠️ ${AUTH_INVALID_TOKEN_USER_TEXT}`);
+  });
+  it("does not suggest gateway recovery for a conflicting explicit status", () => {
+    expect(
+      resolveProviderRequestFailureCopy({
+        rawError: '{"error":"no_service"}',
+        status: 503,
+        classification: { kind: "reason", reason: "overloaded" },
+        facet: null,
+      })?.code,
+    ).not.toBe("gateway_credential_missing");
+  });
+  it("names the provider instead of showing its id", () => {
+    const login = (provider: string) =>
+      renderAuthProfileFailoverCopy({ reason: "rate_limit", provider, allInCooldown: true });
+    expect(login("claude-cli")).toBe(
+      "Claude CLI is limiting requests. Wait a moment and try again.",
+    );
+    expect(login("workstation")).toBe(
+      "workstation is limiting requests. Wait a moment and try again.",
+    );
+    expect(billingCopy({ provider: "openrouter", model: "kimi-k3", authMode: "oauth" })).toMatch(
+      /^⚠️ OpenRouter \(kimi-k3\) returned a billing error/,
+    );
+    expect(
+      renderRateLimitResetCopy({
+        provider: "google",
+        model: "gemini-3.8-flash",
+        rateLimitResetAt: Date.UTC(2026, 10, 25),
+        nowMs: Date.UTC(2026, 10, 24),
+        locale: "en",
+        timeZone: "UTC",
+      }),
+    ).toMatch(/^⚠️ Google AI Studio \(gemini-3\.8-flash\) is rate-limited\./);
+  });
+
   const retryCopy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const promptCopy =
     "⚠️ The provider rejected this request because the prompt exceeds its per-request limit. Shorten the prompt and try again, or choose a model with a larger limit.";
@@ -115,7 +175,6 @@ describe("failover user copy", () => {
 
   it("parses a complete bounded HTTP 400 JSON body in both failover and reply copy", () => {
     const raw = http400(700);
-    // 700 bytes of padding keeps this above the old 512-byte truncation boundary.
     expect([rate(raw), reply({ message: raw })]).toEqual([promptCopy, promptCopy]);
   });
 
@@ -218,5 +277,23 @@ describe("failover user copy", () => {
     expect(aggregate.length).toBeGreaterThan(300);
     const copy = renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: aggregate });
     expect(copy).toContain("resets 6:20pm (Europe/London)");
+  });
+
+  it("gives the provider's stated wait for an overload instead of 'in a moment'", () => {
+    const nowMs = Date.parse("2026-12-02T15:00:00Z");
+    const copy = renderRateLimitOrOverloadedCopy({
+      reason: "overloaded",
+      raw: "server_is_overloaded",
+      provider: "openai",
+      model: "gpt-fixture",
+      rateLimitResetAt: nowMs + 120_000,
+      nowMs,
+      locale: "en-US",
+      timeZone: "UTC",
+    });
+    expect(copy).toMatch(
+      /^⚠️ OpenAI \(gpt-fixture\) is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(copy).not.toContain("in a moment");
   });
 });

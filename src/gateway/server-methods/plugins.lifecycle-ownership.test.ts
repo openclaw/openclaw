@@ -57,7 +57,6 @@ async function callHandler(
     params,
     client: null,
     isWebchatConnect: () => false,
-    // This fixture supplies the sole Gateway capability consumed by these lifecycle handlers.
     context: context as GatewayRequestContext,
     respond: (success, _result, requestError) => {
       ok = success;

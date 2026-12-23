@@ -52,6 +52,7 @@ export function makeBaseParams(overrides: {
     job: {
       id: "test-job",
       name: "Test Job",
+      schedule: { kind: "every", everyMs: 60_000 },
       sessionTarget: overrides.sessionTarget ?? "isolated",
       sessionKey:
         overrides.sessionTarget === "current" ? "agent:main:webchat:direct:owner" : undefined,

@@ -36,7 +36,6 @@ const AGENTS_API_NATIVE_TOOL_REQUIREMENTS = [
   "web_search",
 ] as const;
 
-/** Agents API owns native protocol; the host harness runtime owns coordination. */
 export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
   let disposed = false;
   let closing = false;
@@ -62,10 +61,7 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
         ) {
           assertCurrent();
           assertCleanupCurrent();
-          // Reacquire agent-scoped auth after restart without persisting credentials
-          // or validating the new configuration against the session being removed.
           const config = runtime.config.current({ clone: true });
-          // The host mutation target supplies the original agent, never the current default.
           const agentId = targetAgentId;
           if (!agentId) {
             throw new Error("Agents API session cleanup requires its owning agent");
@@ -86,11 +82,9 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
           }
           prepared = prepareNativeCleanup(localSessionId, binding, auth.apiKey);
         }
-        // Losing the binding before native settlement would orphan active work.
         try {
           await prepared.settle(assertCleanupCurrent);
         } catch (error) {
-          // Retry with current authentication after an operator repairs access.
           preparedNativeCleanup.delete(localSessionId);
           throw error;
         }
@@ -105,12 +99,9 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
     id: "agentsapi",
     label: "OpenAI Agents API (MVP)",
     autoSelection: { providerIds: [] },
-    contextManagement: "native",
     deliveryDefaults: { visibleReplies: "automatic" },
     conversationToolPolicySupport: "exact",
     conversationToolPolicyNativeTools: AGENTS_API_NATIVE_TOOL_REQUIREMENTS,
-    // These capabilities exist only in the policy-filtered Gateway tool surface.
-    // Native multi-agent tools are disabled when the hosted session is created.
     conversationToolPolicySafeDenyTools: [
       "gateway",
       "agents_list",
@@ -243,7 +234,6 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
           preparedNativeCleanup.delete(params.sessionId);
         }
       } catch (error) {
-        // Native ownership is required cleanup, not a best-effort reset observer.
         throw new AgentHarnessSessionCleanupError(formatErrorMessage(error), { cause: error });
       }
     },
@@ -275,7 +265,6 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
       } else {
         disposed = true;
       }
-      // A Gateway restart drops credential handles but retains canonical native bindings.
       preparedNativeCleanup.clear();
     },
   };
@@ -365,14 +354,23 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
 }
 
 function validateAgentsApiInput(params: AgentHarnessAttemptParamsV2) {
+  const gatewayExec = params.scheduledToolPolicy?.execTarget?.host === "gateway";
   const runtimeToolAllowed = toolPolicy.createToolPolicyMatcher({ allow: params.toolsAllow });
   if (
+    gatewayExec ||
     params.disableTools ||
     params.pluginHarnessToolPolicyRestricted ||
     params.toolExecutionAllow !== undefined ||
     params.toolsAllow?.length === 0 ||
     AGENTS_API_NATIVE_TOOL_REQUIREMENTS.some((name) => !runtimeToolAllowed(name))
   ) {
+    if (gatewayExec || params.trigger === "cron" || (params.trigger === "event" && params.jobId)) {
+      const reason = gatewayExec
+        ? "This automation requires commands to run on the Gateway, but Agents API uses its own execution environment."
+        : "Agents API cannot enforce the tool restrictions for this automation on its native tools.";
+      const message = `${reason} Choose an authorized runtime that enforces the same restrictions.`;
+      throw new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
+    }
     throw new AgentHarnessPreflightError(
       "Agents API cannot enforce this run's restrictions on native shell, file, or web-search tools.",
       {

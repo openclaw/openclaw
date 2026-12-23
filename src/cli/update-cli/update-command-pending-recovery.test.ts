@@ -174,7 +174,6 @@ function pendingPackageInvocation(
   const addPending = (root = params.serviceDrift ? serviceRoot : source) => {
     const anchor = resolvePackageActivationAnchor(root);
     fs.mkdirSync(anchor, { mode: 0o700 });
-    // A crash during sealing is already pending, even before a complete journal exists.
     fs.writeFileSync(path.join(anchor, "candidate-evidence"), "retained package evidence\n", {
       mode: 0o600,
     });
@@ -468,8 +467,6 @@ it.each(["SIGINT", "SIGBREAK"] as const)(
     const unregisterSibling = registerSignalExitGate(siblingFinished.promise);
     const retired = createDeferredCore();
     const removeListener = process.off.bind(process);
-    // Bun removes native signal listeners without emitting EventEmitter.removeListener.
-    // Observe the real removal effect, preserving its implementation and return value.
     const off = vi.spyOn(process, "off").mockImplementation((event, listener) => {
       const result = removeListener(event, listener);
       if (event === "SIGBREAK" && listener === signal) {
@@ -490,14 +487,11 @@ it.each(["SIGINT", "SIGBREAK"] as const)(
           },
         ),
       ).rejects.toMatchObject({ name: "UpdateCommandPendingRecoveryFailure", cause });
-      // Unwind releases its own gate without awaiting the still-pending sibling.
       expect(process.listeners(signalName)).toContain(signal);
       signal!(signalName);
       expect(process.listeners(signalName)).toContain(signal);
       siblingFinished.resolve();
       expect(await waitForCliSignalExit()).toBe(130);
-      // Shared drain completion precedes this owner's status publication and retirement.
-      // Observe removal of its last signal listener instead of flushing microtasks.
       await retired.promise;
       expect(process.listeners(signalName)).toEqual(listeners);
       expect(process.exitCode).toBe(130);

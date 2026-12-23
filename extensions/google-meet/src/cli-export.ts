@@ -1,6 +1,7 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
+import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/file-access-runtime";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createTranscriptSpeakerLabels } from "openclaw/plugin-sdk/transcripts";
@@ -41,6 +42,13 @@ function createReport(
   return { markdown, lines, field };
 }
 
+function formatAttendanceFlag(flag: boolean | undefined, byMs: number | undefined): string {
+  if (flag === undefined) {
+    return "n/a";
+  }
+  return flag ? formatDuration(byMs) : "no";
+}
+
 export function renderAttendance(
   result: GoogleMeetAttendanceResult,
   format: "summary" | "markdown",
@@ -56,8 +64,8 @@ export function renderAttendance(
     field("First joined", formatOptional(row.firstJoinTime ?? row.earliestStartTime));
     field("Last left", formatOptional(row.lastLeaveTime ?? row.latestEndTime));
     field("Duration", formatDuration(row.durationMs));
-    field("Late", row.late ? formatDuration(row.lateByMs) : "no");
-    field("Early leave", row.earlyLeave ? formatDuration(row.earlyLeaveByMs) : "no");
+    field("Late", formatAttendanceFlag(row.late, row.lateByMs));
+    field("Early leave", formatAttendanceFlag(row.earlyLeave, row.earlyLeaveByMs));
     field("Sessions", row.sessions.length);
     for (const session of row.sessions) {
       lines.push(
@@ -113,8 +121,6 @@ function appendTranscriptEntries(
         participant.signedinUser?.user,
     ]),
   );
-  // A participant resource spans transcription sessions within one conference.
-  // Reserve names in speech order, independently of the roster's join order.
   const speakerLabel = createTranscriptSpeakerLabels();
   for (const group of entry.transcriptEntries) {
     lines.push("", `### ${format === "summary" ? "Transcript Entries: " : ""}${group.transcript}`);
@@ -415,11 +421,15 @@ export function googleMeetExportFileNames(): string[] {
   ];
 }
 
-async function publishMeetExportFile(outputPath: string, content: string | Buffer): Promise<void> {
+async function publishMeetExportFile(
+  outputPath: string,
+  content: string | Buffer,
+  rootDir?: string,
+): Promise<void> {
   const absolutePath = path.resolve(outputPath);
   await writeExternalFileWithinRoot({
-    rootDir: path.dirname(absolutePath),
-    path: path.basename(absolutePath),
+    rootDir: rootDir ?? path.dirname(absolutePath),
+    path: absolutePath,
     write: async (tempPath) => {
       await fsp.writeFile(tempPath, content);
     },
@@ -428,6 +438,7 @@ async function publishMeetExportFile(outputPath: string, content: string | Buffe
 
 export async function writeMeetExportBundle(params: {
   outputDir?: string;
+  rootDir?: string;
   artifacts: GoogleMeetArtifactsResult;
   attendance: GoogleMeetAttendanceResult;
   zip?: boolean;
@@ -435,15 +446,20 @@ export async function writeMeetExportBundle(params: {
   tokenSource?: "cached-access-token" | "refresh-token";
   calendarEvent?: GoogleMeetCalendarLookupResult;
 }): Promise<{ outputDir: string; files: string[]; zipFile?: string }> {
-  const outputDir =
+  const requestedDir =
     readNonBlankString(params.outputDir) ??
     `google-meet-export-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  await fsp.mkdir(outputDir, { recursive: true });
+  const rootDir = params.rootDir && (await canonicalPathFromExistingAncestor(params.rootDir));
+  const outputDir = rootDir
+    ? await canonicalPathFromExistingAncestor(path.resolve(rootDir, requestedDir))
+    : requestedDir;
+  if (!rootDir) {
+    await fsp.mkdir(outputDir, { recursive: true });
+  }
   let zipOutputDir = outputDir;
   if (params.zip) {
     const resolvedOutputDir = path.resolve(outputDir);
     if (resolvedOutputDir !== path.parse(resolvedOutputDir).root) {
-      // POSIX backslashes are filename characters; Windows accepts both separator spellings.
       zipOutputDir = outputDir.replace(path.sep === "\\" ? /[\\/]+$/ : /\/+$/, "");
     }
   }
@@ -476,7 +492,7 @@ export async function writeMeetExportBundle(params: {
     },
   ];
   for (const file of files) {
-    await publishMeetExportFile(path.join(outputDir, file.name), file.content);
+    await publishMeetExportFile(path.join(outputDir, file.name), file.content, rootDir);
   }
   const result: { outputDir: string; files: string[]; zipFile?: string } = {
     outputDir,
@@ -487,7 +503,7 @@ export async function writeMeetExportBundle(params: {
     for (const file of files) {
       zip.file(file.name, file.content);
     }
-    await publishMeetExportFile(zipFile, await zip.generateAsync({ type: "nodebuffer" }));
+    await publishMeetExportFile(zipFile, await zip.generateAsync({ type: "nodebuffer" }), rootDir);
     result.zipFile = zipFile;
   }
   return result;

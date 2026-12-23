@@ -188,7 +188,6 @@ describe("Talk voice RPC ownership", () => {
       broadcastToConnIds: broadcast,
       validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
     });
-    // Calls retain the supplied alias; the backing runtime uses its canonical key.
     sessionTarget = await prepareTalkSessionTarget(cfg, "main");
     browser = client("voice-browser");
     originalId = await registerSession({
@@ -483,7 +482,6 @@ describe("realtime relay close persistence", () => {
         { sessionId: "relay-finalize", updatedAt: Date.now() },
       );
       if (!createRecord && !cold) {
-        // Gateway admission can create the agent database before the first voice record.
         await replaceSessionEntry(
           { agentId: "main", sessionKey: "agent:main:host" },
           { sessionId: "admitted-host", updatedAt: Date.now() },

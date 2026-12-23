@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
@@ -272,6 +272,11 @@ describe("matchSystemRunApprovalBinding", () => {
 });
 
 describe("mutable file operand binding", () => {
+  beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+  });
+
   afterEach(() => vi.restoreAllMocks());
   it("prepares and revalidates executable approval bindings without synchronous filesystem calls", async () => {
     await withTempDir("openclaw-approval-async-", async (cwd) => {
@@ -375,6 +380,371 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each([
+    { options: ["zsh", "-bo", "badpattern"], selected: "-x" },
+    { options: ["mksh", "+"], selected: "-x" },
+    { options: ["zsh", "-o", "SH_OPTION_LETTERS", "-b"], selected: "later.sh" },
+    { options: ["zsh", "--sh-option-letters", "-b"], selected: "later.sh" },
+    { options: ["zsh", "-o", "shoptionletters", "+o", "shoptionletters", "-b"], selected: "-x" },
+  ])("tracks only the script selected after $options", async ({ options, selected }) => {
+    await withTempDir("openclaw-shell-operand-", async (rawCwd) => {
+      const cwd = fs.realpathSync(rawCwd);
+      const script = path.join(cwd, selected);
+      const other = path.join(cwd, selected === "-x" ? "later.sh" : "-x");
+      fs.writeFileSync(script, "# initial");
+      fs.writeFileSync(other, "");
+      fs.writeFileSync(path.join(cwd, "badpattern"), "");
+      const argv = [...options, "-x", "later.sh"];
+      const binding = await bind({ kind: "argv", argv }, cwd);
+      expect(scriptPaths(binding)).toEqual([script]);
+      fs.writeFileSync(other, "# changed");
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(script, "# changed");
+      await expectRevalidation(binding, cwd, false);
+      fs.writeFileSync(script, "# initial");
+      await expectRevalidation(binding, cwd);
+    });
+  });
+
+  it.runIf(process.platform !== "win32").each(["command", "exec", "command --"])(
+    "rechecks the script behind %s while retaining the launcher",
+    async (prefix) => {
+      await withTempDir("openclaw-builtin-script-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "-x");
+        fs.writeFileSync(script, "# initial");
+        const binding = await bind({ kind: "shell", text: prefix + " /bin/sh - -x report" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        expect(
+          binding.operands.some((op) => op.executable && op.invocationPath === "/bin/sh"),
+        ).toBe(true);
+        fs.writeFileSync(script, "# changed");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(script, "# initial");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "binds literal script operands without treating shell expansion as a file",
+    async () => {
+      await withTempDir("openclaw-script-expansion-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "-x[1]");
+        fs.writeFileSync(script, "# initial");
+        fs.writeFileSync(path.join(cwd, "-x1"), "# sibling");
+        const mapped = 'bash -c "' + '\\"'.repeat(8) + 'sh - FILE report"';
+        for (const command of [
+          "sh - FILE report",
+          "command sh - FILE report",
+          "env LANG=C /bin/sh - FILE report",
+          "command env LANG=C /bin/sh - FILE report",
+          "LANG=C /bin/sh - FILE report",
+          mapped,
+        ]) {
+          const text = command.replace("FILE", "-x[1]");
+          expect(
+            (await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }))
+              .ok,
+          ).toBe(false);
+          const binding = await bind(
+            { kind: "shell", text: command.replace("FILE", "'-x[1]'") },
+            cwd,
+          );
+          expect(scriptPaths(binding)).toEqual([script]);
+          fs.writeFileSync(script, "# changed");
+          await expectRevalidation(binding, cwd, false);
+          fs.writeFileSync(script, "# initial");
+          await expectRevalidation(binding, cwd);
+        }
+        expect(
+          scriptPaths(await bind({ kind: "argv", argv: ["sh", "-", "-x[1]", "report"] }, cwd)),
+        ).toEqual([script]);
+        expect(
+          scriptPaths(
+            await bind(
+              { kind: "argv", argv: ["env", "LANG=C", "/bin/sh", "-", "-x[1]", "report"] },
+              cwd,
+            ),
+          ),
+        ).toEqual([script]);
+      });
+    },
+  );
+
+  it
+    .runIf(process.platform !== "win32")
+    .each([
+      "LANG=C /bin/sh ./job.sh report",
+      "LANG=C exec sh ./job.sh report",
+      "command env LANG=C /bin/sh ./job.sh report",
+    ])("keeps a one-time approval bound to the script in %s", async (command) => {
+    await withTempDir("openclaw-script-prefix-", async (rawCwd) => {
+      const cwd = fs.realpathSync(rawCwd);
+      const script = path.join(cwd, "job.sh");
+      fs.writeFileSync(script, "# initial");
+      const plan = expectOk(await planShellAuthorization({ command, cwd }));
+      const candidates = plan.groups.flatMap((group) => group.candidates);
+      expect(candidates.map((c) => c.trustMode)).toEqual(["prompt-only"]);
+      const segments = candidates.map((c) => c.sourceSegment);
+      const binding = await bind({ kind: "segments", segments }, cwd);
+      expect(scriptPaths(binding)).toEqual([script]);
+      const prompt = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
+      expect(prompt.requiresOneShot).toBe(true);
+      fs.writeFileSync(script, "# changed");
+      await expectRevalidation(binding, cwd, false);
+      expect((await prompt.revalidate()).ok).toBe(false);
+      fs.writeFileSync(script, "# initial");
+      await expectRevalidation(binding, cwd);
+      expect((await prompt.revalidate()).ok).toBe(true);
+    });
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "retains the outer shell when binding a selected script from a wrapper payload",
+    async () => {
+      await withTempDir("openclaw-outer-shell-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const env = { PATH: cwd + path.delimiter + "/bin:/usr/bin" };
+        const outer = path.join(cwd, "bash");
+        const script = path.join(cwd, "-x");
+        fs.writeFileSync(outer, "# initial", { mode: 0o755 });
+        fs.writeFileSync(script, "# initial");
+        const command = "bash -c 'sh - -x report'";
+        const plan = expectOk(await planShellAuthorization({ command, cwd, env }));
+        const segments = plan.groups.flatMap((group) =>
+          group.candidates.map((c) => c.sourceSegment),
+        );
+        const bindings = [
+          await bind({ kind: "shell", text: command }, cwd, env),
+          await bind({ kind: "segments", segments }, cwd, env),
+        ];
+        const direct = await bind({ kind: "shell", text: "sh - -x report" }, cwd, env);
+        for (const target of [outer, script]) {
+          fs.writeFileSync(target, "# changed");
+          for (const binding of bindings) {
+            await expectRevalidation(binding, cwd, false);
+          }
+          await expectRevalidation(direct, cwd, target === outer);
+          fs.writeFileSync(target, "# initial");
+          for (const binding of bindings) {
+            await expectRevalidation(binding, cwd);
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "declines an environment dispatch with an unbound launcher or changed directory",
+    async () => {
+      await withTempDir("openclaw-env-chain-", async (cwd) => {
+        fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+        fs.symlinkSync("sub/dir", path.join(cwd, "link"));
+        for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice"]) {
+          fs.writeFileSync(path.join(cwd, file), "# " + file, { mode: 0o755 });
+        }
+        fs.symlinkSync("/bin/sh", path.join(cwd, "sh "));
+        for (const text of [
+          "/usr/bin/nice './sh ' ./job.sh",
+          "command env LANG=C ./nice /bin/sh ./job.sh",
+          "command env -Csub /bin/sh ./job.sh",
+          "command env -C sub -v /bin/sh ./job.sh",
+          "command env -v -C sub /bin/sh ./job.sh",
+          "command env -S '-C sub -v' /bin/sh ./job.sh",
+          "command env LANG=C ./link/../sh ./job.sh",
+          "./link/../sh ./job.sh",
+        ]) {
+          const result = await prepareSystemRunMutableFileApproval({ command: text, cwd });
+          expect(result.ok, text).toBe(false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "allows command lookup but refuses dispatch without a script binding",
+    async () => {
+      await withTempDir("openclaw-command-dispatch-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "-x"), "# selected");
+        const prepare = (command: string) => prepareSystemRunMutableFileApproval({ command, cwd });
+        for (const flags of ["-v", "-V", "-p -v", "-pV", "-vp", "-p -V --"]) {
+          const text = `command ${flags} git`;
+          expectOk(await prepare(text));
+          await bind({ kind: "shell", text }, cwd, { PATH: cwd });
+        }
+        for (const text of ["command -p /bin/sh - -x -v", "command -p -- /bin/sh - -x -V"]) {
+          expect(await prepare(text)).toMatchObject({
+            ok: false,
+            message: expect.stringMatching(/command.*absolute.*working directory/),
+          });
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not pin a trimmed shell neighbor for an env script",
+    async () => {
+      await withTempDir("openclaw-env-selected-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "-x"), "# selected");
+        fs.writeFileSync(path.join(cwd, "sh"), "# neighbor", { mode: 0o755 });
+        fs.writeFileSync(path.join(cwd, "sh "), "# literal", { mode: 0o755 });
+        const prepare = (command: string) => prepareSystemRunMutableFileApproval({ command, cwd });
+        expect((await prepare("env './sh ' - -x report")).ok).toBe(false);
+        const plain = expectOk(await prepare("env ./sh - -x report"));
+        fs.writeFileSync(path.join(cwd, "sh "), "# changed");
+        expect((await plain.revalidate()).ok).toBe(true);
+        fs.writeFileSync(path.join(cwd, "sh"), "# changed");
+        expect((await plain.revalidate()).ok).toBe(false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks the shell behind a modified env invocation separately from its script",
+    async () => {
+      await withTempDir("openclaw-env-launcher-", async (cwd) => {
+        const launcher = path.join(cwd, "sh");
+        fs.writeFileSync(launcher, "# initial", { mode: 0o755 });
+        fs.writeFileSync(path.join(cwd, "job.sh"), "# script");
+        fs.writeFileSync(launcher + " ", "# distinct", { mode: 0o755 });
+        const ambiguous = ["env", "LANG=C", "./sh ", "./job.sh", "report"];
+        const ambiguousResolution = await resolveCommandResolutionFromArgv(ambiguous, cwd);
+        expect(
+          (
+            await prepareSystemRunExecutableIdentityBinding({
+              cwd,
+              segments: [
+                { argv: ambiguous, raw: ambiguous.join(" "), resolution: ambiguousResolution },
+              ],
+              shellCommand: false,
+            })
+          ).ok,
+        ).toBe(false);
+        const command = "command env LANG=C ./sh ./job.sh report";
+        const approval = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
+        const argv = ["env", "LANG=C", "./sh", "./job.sh", "report"];
+        const resolution = await resolveCommandResolutionFromArgv(argv, cwd);
+        const direct = expectOk(
+          await prepareSystemRunExecutableIdentityBinding({
+            cwd,
+            segments: [{ argv, raw: argv.join(" "), resolution }],
+            shellCommand: false,
+          }),
+        );
+        fs.writeFileSync(launcher, "# changed");
+        expect((await approval.revalidate()).ok).toBe(false);
+        await expectRevalidation(direct.binding, cwd, false);
+        fs.writeFileSync(launcher, "# initial");
+        expect((await approval.revalidate()).ok).toBe(true);
+        await expectRevalidation(direct.binding, cwd);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "declines approval when a prefix changes shell lookup or startup",
+    async () => {
+      await withTempDir("openclaw-shell-lookup-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "job.sh"), "# initial");
+        for (const command of [
+          "PATH=./bin:/bin exec sh ./job.sh report",
+          "command env PATH=./bin:/bin sh ./job.sh report",
+          "BASH_ENV=profile /bin/bash ./job.sh",
+          "env ENV=profile /bin/bash ./job.sh",
+          "command env BASH_ENV=profile /bin/bash ./job.sh",
+          "sh ./job.sh ~/report",
+        ]) {
+          expect((await prepareSystemRunMutableFileApproval({ command, cwd })).ok, command).toBe(
+            false,
+          );
+        }
+        expect(
+          scriptPaths(await bind({ kind: "shell", text: "sh ./job.sh report~" }, cwd)),
+        ).toEqual([fs.realpathSync(path.join(cwd, "job.sh"))]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "explains how to retry a missing explicit shell before asking for approval",
+    async () => {
+      await withTempDir("openclaw-missing-shell-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "job.sh"), "# inert");
+        expect(
+          await prepareSystemRunMutableFileApproval({ command: "./missing/sh ./job.sh", cwd }),
+        ).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(
+            /absolute executable path.*working directory.*no approval request/i,
+          ),
+        });
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "requires literal words through the script operand",
+    async () => {
+      await withTempDir("openclaw-script-words-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        for (const name of ["pipefail", "pipefail2", "-x", "-x[1]", "-x'[1]'"]) {
+          fs.writeFileSync(path.join(cwd, name), "# inert");
+        }
+        for (const text of [
+          "bash -o pipefail* - -x report",
+          "command bash -o pipefail* - -x report",
+          "command bash -o pipefail* -c 'echo okay'",
+          "bash -o pipefail* -c 'sh - -x report'",
+          "/bin/bash -o pipefail* -c 'echo okay'",
+          "bash -o pipefail*",
+          "sh - -x'[1]' report",
+        ]) {
+          expect(
+            await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),
+            text,
+          ).toMatchObject({ ok: false });
+        }
+        for (const text of [
+          "bash -o 'pipefail' - -x report",
+          "bash -o 'pipefail' -c 'sh - -x report'",
+          "sh - -x pipefail*",
+        ]) {
+          expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([
+            path.join(cwd, "-x"),
+          ]);
+        }
+        for (const text of ["/bin/echo pipefail*", "/bin/bash -c 'echo okay' pipefail*"]) {
+          expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([]);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")("refuses ambiguous shell script snapshots", async () => {
+    await withTempDir("openclaw-shell-operand-", async (cwd) => {
+      fs.writeFileSync(path.join(cwd, "-x"), "");
+      fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+      fs.writeFileSync(path.join(cwd, "sub", "-x"), "# other");
+      fs.symlinkSync("sub/dir", path.join(cwd, "-link"));
+      for (const argv of [
+        ["sh", "-", " -x"],
+        ["sh", "-", "-link/../-x"],
+        ["bash", "-x", "--", "-link/../-x", "report"],
+        ["bash", "-x", "./-link/../-x", "report"],
+      ]) {
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            cwd,
+            command: { kind: "argv", argv },
+          }),
+        ).resolves.toMatchObject({ ok: false });
+      }
+    });
+  });
+
   it("binds every script in a compound command and detects drift", async () => {
     await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {
       const cwd = fs.realpathSync(rawCwd);
@@ -385,7 +755,6 @@ describe("mutable file operand binding", () => {
       const command = { kind: "shell" as const, text: "sh first.sh && python3 second.py" };
       const binding = await bind(command, cwd);
 
-      // Writable interpreter prefixes also bind executables; assert scripts by path.
       expect(scriptPaths(binding)).toEqual([first, second]);
       await expectRevalidation(binding, cwd);
 
@@ -393,6 +762,27 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd, false);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "binds a plain script payload behind a login shell and leaves other payloads unbound",
+    async () => {
+      await withTempDir("openclaw-system-run-login-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "report.sh");
+        fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
+        const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "#!/bin/sh\necho changed\n");
+        await expectRevalidation(binding, cwd, false);
+
+        for (const payload of ["rg x | head", "cd a && pnpm test", "pnpm test", "git status"]) {
+          const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
+          expect(scriptPaths(unbound), payload).toEqual([]);
+        }
+      });
+    },
+  );
 
   it.each([
     ["direct", "./direct.sh", "direct.sh", "direct.sh"],
@@ -485,15 +875,27 @@ describe("mutable file operand binding", () => {
         cwd,
       );
       expect(scriptPaths(positionalArgument)).toEqual([path.join(cwd, "job.sh")]);
-      const afterDoubleDash = await bind({ kind: "argv", argv: ["bash", "--", "-se"] }, cwd);
-      expect(scriptPaths(afterDoubleDash)).toEqual([path.join(cwd, "-se")]);
+      for (const end of ["--", "-"]) {
+        const afterOptions = await bind(
+          { kind: "argv", argv: ["bash", end, "-se", "job.sh"] },
+          cwd,
+        );
+        expect(scriptPaths(afterOptions)).toEqual([path.join(cwd, "-se")]);
+      }
       const cannotBind = "SYSTEM_RUN_DENIED: approval cannot safely bind ";
       const startup = cannotBind + "shell startup files";
       const environment = cannotBind + "shell startup environment";
       const runtime = cannotBind + "runtime code-loading or cwd options";
+      const dispatch =
+        cannotBind +
+        "dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
       const cases: Array<[input: string | string[], message: string | null, startupEnv?: boolean]> =
         [
           [["sh", "-s", "job.sh"], startup],
+          [["zsh", "-o", "SHIN_STDIN", "-", "job.sh"], startup],
+          [["zsh", "+o", "NO_STDIN", "--", "job.sh"], startup],
+          [["zsh", "--l-ogin", "-", "job.sh"], startup],
+          [["zsh", "+o", "NO_LOGIN", "-", "job.sh"], startup],
           [["bash", "-se", "job.sh"], startup],
           [["bash", "-es", "job.sh"], startup],
           [["bash", "-ls", "job.sh"], startup],
@@ -519,7 +921,12 @@ describe("mutable file operand binding", () => {
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
           [["deno", "run", "--config", "deno.json", "app.ts"], runtime],
           ["cd sub && sh script.sh", cannotBind + "commands after cwd changes"],
-          [["env", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
+          [["env", "-C", "sub", "sh", "script.sh"], dispatch],
+          [["env", "-Csub", "sh", "script.sh"], dispatch],
+          [["env", "-C", "sub", "-v", "sh", "script.sh"], dispatch],
+          [["env", "-v", "-C", "sub", "sh", "script.sh"], dispatch],
+          [["env", "env", "-C", "sub", "sh", "script.sh"], dispatch],
+          [["env", "--unknown", "sh", "script.sh"], dispatch],
           ["sh missing.sh", "SYSTEM_RUN_DENIED: approval requires an existing script operand"],
           [
             "command-that-does-not-exist",
@@ -528,6 +935,7 @@ describe("mutable file operand binding", () => {
           ["sh < missing.sh", cannotBind + "this command"],
           ["node --require loader.js --eval 'console.log(1)'", null],
           [["bash", "-c", "./payload.sh"], null],
+          [["bash", "+", "+xc", "-", "./payload.sh"], null],
         ];
       for (const [input, message, startupEnv] of cases) {
         const result = await prepareSystemRunMutableFileBinding({

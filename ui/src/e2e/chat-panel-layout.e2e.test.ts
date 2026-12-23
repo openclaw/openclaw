@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
 import { buildBoardWidgetSandboxPath } from "../../../src/gateway/board-sandbox.js";
 import { createSandboxHostHttpServer } from "../../../src/gateway/mcp-app-sandbox-http.js";
+import { iconData } from "../components/icon-data.ts";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
 import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -17,11 +18,16 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
-import { dockChatSidePanel, openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import {
+  dockChatSidePanel,
+  openChatSidePanelType,
+  waitForPanelGeometry,
+} from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI chat panel layout",
+  browserLaunchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
   startServerBeforeBrowser: true,
 });
 const sessionKey = "agent:main:chat-panel-layout";
@@ -98,19 +104,6 @@ async function layoutAndWait(
   await hidden?.waitFor({ state: "hidden" });
 }
 
-async function waitForPanelGeometry(page: Page): Promise<void> {
-  await page.locator(".sidebar-region").evaluate(async (element) => {
-    const animations = element
-      .getAnimations({ subtree: true })
-      .filter(
-        (animation) =>
-          animation.playState === "running" &&
-          Number.isFinite(animation.effect?.getComputedTiming().endTime),
-      );
-    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
-  });
-}
-
 async function expectSideConversationFits(page: Page) {
   const chat = page.locator('.sidebar-region__primary[data-region="side"]');
   await expect
@@ -150,7 +143,6 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
     const x = track.x + Number.parseFloat(line.left) + offset.m41;
     return {
       lineLeft: x,
-      lineRight: x + Number.parseFloat(line.width),
       lineBottom:
         track.y + Number.parseFloat(line.top) + offset.m42 + Number.parseFloat(line.height),
       toolbarFrame: bounds(".sidebar-region__header"),
@@ -169,7 +161,6 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
       side: bounds('.sidebar-region [data-region="side"]:not([hidden])'),
     };
   });
-  // The session topbar and side tabs share the compact desktop header height.
   expect(boxes.toolbar.height).toBe(44);
   expect(boxes.toolbarFrame.height).toBe(44);
   expect(boxes.tabs.height).toBe(44);
@@ -177,7 +168,6 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
   for (const center of boxes.tabControlCenters) {
     expect(center).toBe(boxes.tabs.y + boxes.tabs.height / 2);
   }
-  // Left/bottom docking reserves the 28px Panels toggle plus its 4px gap in the frame.
   expect(boxes.toolbar.x).toBe(boxes.toolbarFrame.x);
   expect(boxes.toolbar.y).toBe(boxes.toolbarFrame.y);
   expect(boxes.toolbarFrame.right - boxes.toolbar.right).toBe(dock === "right" ? 0 : 32);
@@ -201,12 +191,75 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
     if (dock === "left") {
       expect(boxes.lineLeft).toBeCloseTo(boxes.side.right, 0);
     } else {
-      expect(boxes.lineRight).toBeCloseTo(boxes.side.x, 0);
+      expect(boxes.lineLeft).toBeCloseTo(boxes.main.right, 0);
     }
   }
 }
 
 suite.define(() => {
+  it("keeps the transcript scrollbar against the right panel without losing the resize target", async () => {
+    await suite.withPage(
+      { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", colorScheme: "light" },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, { themeMode: "light" });
+        await installMockGateway(page, {
+          sessionKey,
+          historyMessages: Array.from({ length: 48 }, (_, index) => ({
+            role: index % 2 === 0 ? "user" : "assistant",
+            content:
+              index % 2 === 0
+                ? "How is the field guide coming along?"
+                : "The illustrations are ready for review.",
+            timestamp: 1_800_000_000_000 + index * 1000,
+          })),
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await openChatPanels(page, "desktop");
+        const panel = page.locator(".side-panel__empty-body:visible");
+        const thread = page.locator('.sidebar-region__primary[data-region="main"] .chat-thread');
+        await page.locator(".side-panel-launcher").waitFor();
+        await waitForPanelGeometry(page);
+        await expect
+          .poll(() => thread.evaluate((el) => el.scrollHeight > el.clientHeight))
+          .toBe(true);
+        const scroll = (await thread.boundingBox())!;
+        const side = (await panel.boundingBox())!;
+        const divider = page.getByRole("separator", { name: "Resize side panel" });
+        const grip = (await divider.boundingBox())!;
+        await thread.hover();
+        await page.mouse.wheel(0, -(await thread.evaluate((el) => el.scrollHeight)));
+        await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBe(0);
+        const x = scroll.x + scroll.width - 6;
+        await page.mouse.move(x, scroll.y + 18);
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page.screenshot({
+            path: suite.artifactDir + "/scrollbar-panel.png",
+            animations: "disabled",
+            clip: { x: Math.round(grip.x) - 290, y: scroll.y, width: 575, height: 430 },
+          });
+        }
+        const lineOffset = await divider.evaluate((el) =>
+          Number.parseFloat(getComputedStyle(el, "::after").left),
+        );
+        expect(grip.x + lineOffset).toBeCloseTo(scroll.x + scroll.width, 0);
+        expect(grip.x + grip.width).toBeCloseTo(side.x, 0);
+        expect(grip.width).toBe(12);
+        await page.mouse.down();
+        await page.mouse.move(x, scroll.y + 100, { steps: 5 });
+        await page.mouse.up();
+        expect(await thread.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        expect((await panel.boundingBox())!.width).toBe(side.width);
+        await page.mouse.move(grip.x + grip.width - 1, scroll.y + 100);
+        await page.mouse.down();
+        await page.mouse.move(grip.x - 54, scroll.y + 100, { steps: 5 });
+        await page.mouse.up();
+        await expect
+          .poll(async () => (await panel.boundingBox())!.width)
+          .toBeGreaterThan(side.width + 40);
+      },
+    );
+  });
+
   it("keeps launcher and panel chrome opaque over wallpaper on desktop and mobile", async () => {
     for (const guest of [false, true]) {
       await suite.withPage(
@@ -275,8 +328,6 @@ suite.define(() => {
             for (const [index, name] of ["header", "body"].entries()) {
               const bounds = first.elements[index]!.bounds;
               expect(second.elements[index]!.bounds).toEqual(bounds);
-              // Enclosing frame crops include neighboring wallpaper at fractional edges.
-              // Compare every pixel fully inside the actual painted surface instead.
               const pixels = (png: Buffer) => {
                 const image = photon.PhotonImage.new_from_byteslice(png);
                 const crop = photon.crop(
@@ -345,7 +396,6 @@ suite.define(() => {
         await panels.waitFor();
         expect(await panels.getAttribute("aria-expanded")).toBe("false");
         await expect.poll(() => composer.isVisible()).toBe(false);
-        // Details is session context, not a shortcut that reveals the transcript.
         const details = await openChatDetails(page);
         expect(await details.getAttribute("role")).toBe("dialog");
         await expect.poll(() => composer.isVisible()).toBe(false);
@@ -355,7 +405,6 @@ suite.define(() => {
         await page.getByText("The release overview is ready.", { exact: false }).waitFor();
         expect(await panels.getAttribute("aria-expanded")).toBe("true");
         expect(await input.isVisible()).toBe(true);
-        // Allow the card inset within the canvas below host controls, not a fixed-height row.
         const canvasHeight = await regionSize(
           page.locator(".board-session-surface__board"),
           "height",
@@ -368,7 +417,6 @@ suite.define(() => {
         await panels.click();
         await composer.waitFor();
         expect(await composer.inputValue()).toBe("Let's review the eight remaining changes.");
-        // The mobile dock keeps the conversation available and retains the saved desktop layout.
         await page.setViewportSize({ width: 390, height: 844 });
         const mobileHeader = page.locator(".agent-chat__header--mobile");
         await mobileHeader.getByRole("button", { name: "Session dashboard", exact: true }).click();
@@ -529,7 +577,6 @@ suite.define(() => {
           expect(await composer.inputValue()).toBe("Keep this chat draft");
         };
         await expectPaneHeaderGeometry(page, "right");
-        // Side focus never swaps or reparents either live view.
         const dashboardTab = sideHeader.locator('.tabstrip-tab[data-tab-value="dashboard"]');
         for (const dock of ["right", "left", "bottom"] as const) {
           await dockChatSidePanel(page, dock);
@@ -578,12 +625,14 @@ suite.define(() => {
         await expect.poll(() => dashboard.getAttribute("data-region")).toBe("main");
         await expect.poll(() => regionSize(chat)).toBeCloseTo(width, 0);
         await expectSideConversationFits(page);
-        // Layout settles before the frame-batched geometry event is delivered.
         await expect.poll(() => chat.getAttribute("data-swap-width-invalidated")).toBe("true");
         await expectPaneHeaderGeometry(page, "right");
         for (const dock of ["left", "bottom", "right"] as const) {
           await dockChatSidePanel(page, dock);
           await expectPaneHeaderGeometry(page, dock);
+          const icon = dock === "bottom" ? iconData.panelBottomOpen : iconData.sessionPanelsActive;
+          const iconPath = page.locator(".chat-pane__panels-toggle svg path").last();
+          expect(await iconPath.getAttribute("d")).toBe(icon.children.at(-1)?.[1].d);
           await expectSideConversationFits(page);
           if (dock !== "bottom") {
             expect(await regionSize(chat)).toBeCloseTo(width, 0);

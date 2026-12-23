@@ -11,7 +11,7 @@ import type { WorkerEnvironmentState } from "./state.js";
 import {
   getRequiredWorkerEnvironment,
   json,
-  listRows,
+  readWorkerEnvironmentRows,
   queryWorkerEnvironmentStore,
 } from "./store-row-codec.js";
 import {
@@ -28,8 +28,6 @@ type SshFallbackPortInsert = Insertable<WorkerEnvironmentSshFallbackPorts>;
 type CredentialInsert = Insertable<WorkerEnvironmentCredentials>;
 
 export function nextGlobalOwnerEpoch(db: EngineConnection): number {
-  // Transcript commit identity is (session, epoch, seq), so an ownership
-  // generation may never be reused when a session moves between environments.
   const latestEnvironment = executeSqliteQueryTakeFirstSync(
     db,
     queryWorkerEnvironmentStore(db)
@@ -162,10 +160,17 @@ function compareAttachmentAuthority(
 }
 
 export function reconcileAttachedSessionOwners(db: EngineConnection, nowMs: number): string[] {
+  const inventory = readWorkerEnvironmentRows(db);
+  if (inventory.some((row) => row.kind === "unreadable")) {
+    return [];
+  }
   const ownersBySession = new Map<string, WorkerEnvironmentRecord[]>();
   const changed: string[] = [];
-  for (const record of listRows(db)) {
-    // Closing attachments retain physical cleanup scope, not live ownership.
+  for (const row of inventory) {
+    if (row.kind !== "readable") {
+      continue;
+    }
+    const record = row.record;
     if (record.state !== "attached" || record.destroyRequestedAtMs !== null) {
       continue;
     }
@@ -183,7 +188,6 @@ export function reconcileAttachedSessionOwners(db: EngineConnection, nowMs: numb
     }
     const [, ...duplicates] = owners.toSorted(compareAttachmentAuthority);
     for (const duplicate of duplicates) {
-      // Fence legacy duplicate live owners before startup snapshots them.
       updateRow(db, duplicate.environmentId, "attached", {
         owner_epoch: nextGlobalOwnerEpoch(db),
         state: "idle",

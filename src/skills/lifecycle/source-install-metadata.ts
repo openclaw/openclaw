@@ -6,7 +6,6 @@ import type { WorkspaceSkillLifecycle } from "./workspace-types.js";
 
 export type { SkillSourceOrigin } from "./workspace-types.js";
 
-/** Source tracking lives beside the installed skill, including ClawHub replacement cleanup. */
 export async function recordSkillSourceInstall(
   params: Parameters<WorkspaceSkillLifecycle["recordSkillSourceInstall"]>[0],
 ): Promise<void> {

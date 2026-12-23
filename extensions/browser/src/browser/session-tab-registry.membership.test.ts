@@ -118,7 +118,6 @@ describe("session tab membership and lifecycle", () => {
       targetId: "volatile-stale",
       route: { kind: "browser-control" } as const,
     };
-    // A discovery read must not repair a stale process-local alias.
     volatileTabsBySession()
       .get(identity.sessionKey)
       ?.delete(volatileSessionTabTargetKey(staleIdentity));
@@ -199,7 +198,6 @@ describe("session tab membership and lifecycle", () => {
     const { registry, track } = await session("untrack-cold-native");
     const cold = { ...main, targetId: "NATIVE-COLD-UNTRACK" };
     await track(cold.targetId, cold.targetId, { now: 1_000 });
-    // Keep the admitted store and persisted row, but lose process-local aliases.
     clearProcessLocalTabState();
     await registry.touchSessionBrowserTab({ ...cold, now: 10_000 });
     expect(openStore().entries()[0]?.value).toMatchObject({ lastUsedAt: 1_000 });

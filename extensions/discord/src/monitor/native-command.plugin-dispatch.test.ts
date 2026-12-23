@@ -522,7 +522,6 @@ describe("Discord native plugin command dispatch", () => {
         ctx: { CommandBody?: string };
         replyOptions: Record<PropertyKey, unknown>;
       };
-      // The pipeline receives the dispatch that already ran and applies its result there.
       expect(call.replyOptions[PLUGIN_COMMAND_DISPATCH]).toMatchObject({ kind: "plugin" });
       expect(call.ctx.CommandBody).toBe("/recall now");
       expect(recordExchange).not.toHaveBeenCalled();

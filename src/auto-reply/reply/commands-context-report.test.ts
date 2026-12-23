@@ -1,9 +1,11 @@
-/** Tests context command behavior, token reporting, and generated report files. */
-import { mkdtemp, readFile, rm, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { buildModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -16,6 +18,7 @@ import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import type { SessionCostSummary } from "../../infra/session-cost-usage.types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
+import { handleContextCommand } from "./commands-context-command.js";
 import { buildContextReply } from "./commands-context-report.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
 import { commandFixture } from "./commands-handler-fixture.test-support.js";
@@ -25,7 +28,6 @@ import type { HandleCommandsParams } from "./commands-types.js";
 import { stripStructuralPrefixes } from "./mentions.js";
 import { buildTestCtx } from "./test-ctx.js";
 
-// The `/usage cost` reader has its own suite; here the card only formats what it returns.
 vi.mock("./commands-session-cost.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof CostRuntime>()),
   loadCurrentSessionCostSummary: vi.fn<typeof CostRuntime.loadCurrentSessionCostSummary>(
@@ -152,7 +154,11 @@ async function contextMap(options: NonNullable<Parameters<typeof makeParams>[2]>
     throw new Error("missing context map media path");
   }
   const mediaUrl = result.mediaUrl;
-  onTestFinished(() => unlink(mediaUrl));
+  expect(basename(mediaUrl)).toBe("context-map.png");
+  onTestFinished(async () => {
+    await unlink(mediaUrl);
+    await rmdir(dirname(mediaUrl));
+  });
   return { ...result, mediaUrl };
 }
 
@@ -223,7 +229,268 @@ async function withTranscript(
   }
 }
 
+describe("/context saved-report command gate", () => {
+  it.each(["/context detail", "/context json"])(
+    "replays bounded, redacted metadata for an authorized non-owner in %s",
+    async (body) => {
+      const params = makeParams(body, false);
+      const assertAuthorizedCurrent = vi.fn();
+      params.command = {
+        ...commandFixture(body).command,
+        senderIsOwner: false,
+        assertAuthorizedCurrent,
+      };
+      const privateText = "PRIVATE_CONTEXT_REPLAY";
+      params.ctx.Body = privateText;
+      const entry = expectDefined(params.sessionEntry, "saved session");
+      const report = expectDefined(entry.systemPromptReport, "saved report");
+      const saved = {
+        status: "resolved" as const,
+        profileId: "openclaw/base",
+        selectionSource: "baseline",
+        ancestry: [{ profileId: `private/${privateText}`, packIdentity: privateText }],
+        origins: [
+          {
+            field: `/behavior/chat/prompt/instructions/${privateText}`,
+            profileId: "openclaw/base",
+            kind: "profile" as const,
+            inherited: false,
+          },
+        ],
+        diagnostics: Array.from({ length: 33 }, () => ({
+          profileId: "openclaw/base",
+          reason: "mismatch:runtime",
+          message: privateText,
+        })),
+        truncated: false,
+        prompt: privateText,
+      };
+      report.modelProfile = saved;
+      const before = structuredClone(entry);
+      params.sessionStore = { [params.sessionKey]: entry };
+      params.sessionEntry = {
+        ...entry,
+        systemPromptReport: { ...report, modelProfile: { status: "native-deferred" } },
+      };
+      const result = await handleContextCommand(params, true);
+      expect(result?.shouldContinue).toBe(false);
+      const text = expectDefined(result?.reply?.text, "authorized context reply");
+      expect(text).not.toContain(privateText);
+      expect(text).not.toContain("native-deferred");
+      if (body === "/context json") {
+        expect(JSON.parse(text).report.modelProfile).toStrictEqual({
+          status: "resolved",
+          profileId: "openclaw/base",
+          selectionSource: "baseline",
+          ancestry: [{ profileId: "[redacted]" }],
+          origins: [
+            {
+              field: "[redacted]",
+              profileId: "openclaw/base",
+              kind: "profile",
+              inherited: false,
+            },
+          ],
+          diagnostics: Array.from({ length: 32 }, () => ({
+            profileId: "openclaw/base",
+            reason: "mismatch:runtime",
+          })),
+          truncated: true,
+        });
+      } else {
+        expect(text).toContain("Model profile (admitted): openclaw/base · baseline");
+        expect(text).toContain("Profile ancestry: [redacted]");
+        expect(text).toContain("Profile origin: [redacted] ← openclaw/base (profile)");
+        expect(text.match(/Profile diagnostic:/gu)).toHaveLength(32);
+        expect(text).toContain("Profile metadata truncated.");
+      }
+      params.cfg = { agents: { defaults: { modelProfile: `private/${privateText}` } } };
+      expect(await handleContextCommand(params, true)).toEqual(result);
+      expect(assertAuthorizedCurrent).toHaveBeenCalledTimes(2);
+      expect(entry).toStrictEqual(before);
+    },
+  );
+
+  it.each([
+    { name: "unauthorized", authorized: false, revoked: false, allowText: true },
+    { name: "revoked", authorized: true, revoked: true, allowText: true },
+    { name: "disabled", authorized: true, revoked: false, allowText: false },
+  ])(
+    "does not read a saved report for $name access",
+    async ({ authorized, revoked, allowText }) => {
+      const params = makeParams("/context json", false);
+      const assertAuthorizedCurrent = vi.fn(() => {
+        if (revoked) {
+          throw new Error("authorization revoked");
+        }
+      });
+      params.command = {
+        ...commandFixture("/context json").command,
+        isAuthorizedSender: authorized,
+        assertAuthorizedCurrent,
+      };
+      params.ctx.CommandSource = "native";
+      const readReport = vi.fn(() => {
+        throw new Error("denied command read saved report");
+      });
+      Object.defineProperty(
+        expectDefined(params.sessionEntry, "saved session"),
+        "systemPromptReport",
+        {
+          get: readReport,
+        },
+      );
+      expect(await handleContextCommand(params, allowText)).toEqual(
+        allowText
+          ? {
+              shouldContinue: false,
+              reply: { text: "You are not authorized to use this command." },
+            }
+          : null,
+      );
+      expect(readReport).not.toHaveBeenCalled();
+      expect(assertAuthorizedCurrent).toHaveBeenCalledTimes(authorized && allowText ? 1 : 0);
+    },
+  );
+});
+
 describe("buildContextReply", () => {
+  it("includes measured tool descriptions in the default context budget", async () => {
+    const params = makeParams("/context", false, { totalTokens: 50_000, contextTokens: 100_000 });
+    const report = expectDefined(params.sessionEntry?.systemPromptReport, "context fixture report");
+    report.systemPrompt.chars = 40_000;
+    report.tools = {
+      listChars: 400,
+      schemaChars: 11_600,
+      entries: [{ name: "read", schemaChars: 11_600, summaryChars: 400, propertiesCount: 1 }],
+    };
+    const reply = await buildContextReply(params);
+    expect(reply.text).toContain("🟦 Messages & other · ~37k");
+    expect(reply.text).toContain("🟩 Tool schemas · ~3.1k");
+    expect(reply.text).toContain("50k / 100k");
+  });
+
+  it("replays a saved selection and cached usage without a configured model", async () => {
+    const params = detailParams({
+      cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },
+    });
+    params.model = undefined;
+    const report = expectDefined(params.sessionEntry?.systemPromptReport, "saved run");
+    const profile = buildModelProfileReport(
+      resolveBuiltInModelProfile(
+        { providerId: "openai", runtime: "embedded", task: "chat" },
+        { agent: "openclaw/gpt-5" },
+      ),
+    );
+    report.modelProfile = profile;
+    const before = structuredClone(report);
+    const detail = await buildContextReply(params);
+    expect(detail.text).toContain("Model profile (admitted): openclaw/gpt-5 · agent-explicit");
+    expect(detail.text).toContain("searchDefaultLimit ← openclaw/base (base, inherited)");
+    expect(detail.text).toContain("Session tokens (cached): 900 total / ctx=?");
+    expect(detail.text).not.toContain("fixture/not-installed");
+
+    params.command = commandFixture("/context json").command;
+    const json = await buildContextReply(params);
+    expect(JSON.parse(expectDefined(json.text, "context JSON"))).toMatchObject({
+      report: { source: "run", modelProfile: profile },
+      session: {
+        totalTokens: 900,
+        totalTokensFresh: true,
+        inputTokens: 100,
+        outputTokens: 23,
+        contextTokens: null,
+      },
+    });
+    expect(report).toStrictEqual(before);
+  });
+
+  it.each(["absent", "estimated"])("requires a model when the saved run is %s", async (kind) => {
+    const params = makeParams("/context json", false, { estimated: true });
+    params.model = undefined;
+    if (kind === "absent") {
+      delete expectDefined(params.sessionEntry, "session").systemPromptReport;
+    }
+    expect(await buildContextReply(params)).toEqual({ text: NO_MODEL_CONFIGURED_MESSAGE });
+    params.command = commandFixture("/context help").command;
+    expect((await buildContextReply(params)).text).toContain("🧠 /context");
+  });
+
+  it("keeps the recorded selection after config changes without backfilling old runs", async () => {
+    const params = detailParams({
+      cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },
+    });
+    const original = await buildContextReply(params);
+    expect(original.text).toContain("Model profile: unavailable");
+    expect(original.text).not.toContain("fixture/not-installed");
+
+    const profile = resolveBuiltInModelProfile(
+      { providerId: "openai", runtime: "embedded", task: "chat" },
+      { agent: "openclaw/gpt-5" },
+    );
+    params.sessionEntry!.systemPromptReport!.modelProfile = buildModelProfileReport(profile);
+    const detail = await buildContextReply(params);
+    expect(detail.text).toContain("Model profile (admitted): openclaw/gpt-5 · agent-explicit");
+    expect(detail.text).toContain("Profile ancestry: openclaw/base → openclaw/gpt-5");
+    expect(detail.text).toContain(
+      "Profile origin: /behavior/chat/prompt/instructions ← openclaw/gpt-5",
+    );
+    expect(detail.text).toContain("searchDefaultLimit ← openclaw/base (base, inherited)");
+    expect(detail.text).not.toMatch(/fixture\/not-installed|persona_latch|packIdentity/u);
+  });
+
+  it.each(["/context", "/context list", "/context detail", "/context json"])(
+    "projects only bounded profile metadata from a saved report in %s",
+    async (command) => {
+      const params = makeParams(command, false);
+      const saved = {
+        status: "resolved" as const,
+        profileId: "openclaw/base",
+        selectionSource: "private-name",
+        ancestry: [{ profileId: "private/pack", packIdentity: "/private" }],
+        origins: [
+          {
+            field: "/behavior/chat/prompt/instructions/text/private",
+            profileId: "openclaw/base",
+            kind: "base" as const,
+            inherited: false,
+          },
+        ],
+        diagnostics: Array.from({ length: 40 }, () => ({
+          profileId: "openclaw/base",
+          reason: "mismatch:canonicalModelId",
+          message: "private reason",
+        })),
+        truncated: false,
+        prompt: "private instructions",
+      };
+      params.sessionEntry!.systemPromptReport!.modelProfile = saved;
+      const reply = await buildContextReply(params);
+      expect(reply.text).not.toContain("private");
+      expect(reply.text).toContain("openclaw/base");
+      if (command === "/context json") {
+        const projected = JSON.parse(reply.text ?? "{}").report.modelProfile;
+        expect(projected.diagnostics).toHaveLength(32);
+        expect(projected.truncated).toBe(true);
+        expect(projected.origins[0].field).toBe("[redacted]");
+      } else if (command === "/context detail") {
+        expect(reply.text).toContain(
+          "Profile diagnostic: openclaw/base: mismatch:canonicalModelId",
+        );
+        expect(reply.text).toContain("Profile metadata truncated.");
+      } else {
+        expect(reply.text).not.toContain("Profile diagnostic:");
+      }
+      expect(saved.diagnostics).toHaveLength(40);
+    },
+  );
+
+  it("keeps a deferred native selection distinct from a missing report", async () => {
+    const params = detailParams();
+    params.sessionEntry!.systemPromptReport!.modelProfile = { status: "native-deferred" };
+    expect((await buildContextReply(params)).text).toContain("Model profile: native-deferred");
+  });
+
   it.each([
     [undefined, undefined, undefined, 32_768],
     [65_536, undefined, undefined, 65_536],
@@ -313,9 +580,7 @@ describe("buildContextReply", () => {
         entry.contextBudgetStatus = { ...status, sessionId: target.sessionId };
         const lines = (await buildContextReply(params)).text?.split("\n");
         expect(lines?.[0]).toBe("🧠 Prompt budget · 4k / 5k · 80%");
-        // Read from the stored transcript: both calls of the latest run count.
         expect(lines).toContain("Latest run: 90.00% cache");
-        // A budget recorded for another model is not this session's limit.
         entry.contextBudgetStatus = { ...status, sessionId: target.sessionId, model: "other" };
         expect((await buildContextReply(params)).text?.split("\n")[0]).toBe(
           "🧠 Prompt budget · 4k / 8.2k · 49%",
@@ -340,8 +605,6 @@ describe("buildContextReply", () => {
       cacheUnmeasuredInput: 0,
       ...overrides,
     });
-    // The latest run made two measured calls and one without cache telemetry: the rate
-    // sums the measured calls (90%) instead of aggregate input over the last call's reads.
     const call = (callUsage: Record<string, unknown>) => ({
       role: "assistant",
       content: [],
@@ -374,14 +637,12 @@ describe("buildContextReply", () => {
         "Latest run: 90.00% cache · $0.31",
         "Session total: 90.00% cache · $154.52",
       ]);
-      // A partly priced total is a lower bound; usage without any price is never $0.
       expect((await lines(usage({ missingCostEntries: 2 })))[1]).toBe(
         "Session total: 90.00% cache · ≥ $154.52",
       );
       expect((await lines(usage({ totalCost: 0, missingCostEntries: 3 })))[1]).toBe(
         "Session total: 90.00% cache · unpriced",
       );
-      // Calls without a cache split are left out of the rate, not counted as misses.
       expect((await lines(usage({ input: 10_500, cacheUnmeasuredInput: 10_000 })))[1]).toBe(
         "Session total: 90.00% cache · $154.52",
       );
@@ -398,7 +659,16 @@ describe("buildContextReply", () => {
   });
 
   it("shows bootstrap truncation warning in list output when context exceeds configured limits", async () => {
-    const result = await buildContextReply(makeParams("/context list", true));
+    const params = makeParams("/context list", true, { layeredAgents: true });
+    const skipped = expectDefined(
+      params.sessionEntry?.systemPromptReport?.injectedWorkspaceFiles[1],
+      "second workspace file",
+    );
+    skipped.injectionStatus = "overridden";
+    skipped.injectedChars = 0;
+    const result = await buildContextReply(params);
+    expect(result.text).toContain("Codex used AGENTS.override.md instead");
+    expect(result.text).toContain("200,000 raw chars -> 12,000 injected chars");
     expect(result.text).toContain("Bootstrap max/total: 60,000 chars");
     expect(result.text).toContain("⚠ Bootstrap context is over configured limits");
     expect(result.text).toContain("Causes: 1 file(s) exceeded max/file.");
@@ -406,19 +676,30 @@ describe("buildContextReply", () => {
     expect(result.text).toContain("agents.defaults.*");
   });
 
+  it("explains a saved profile budget below the configured limits", async () => {
+    const params = makeParams("/context detail", true);
+    const file = expectDefined(
+      params.sessionEntry?.systemPromptReport?.injectedWorkspaceFiles[0],
+      "workspace file",
+    );
+    file.rawChars = 9_000;
+    file.injectedChars = 7_500;
+    file.profileBudget = { maxChars: 7_500, remainingChars: 11_500 };
+    const { text } = await buildContextReply(params);
+    expect(text).toContain("profile limit 7,500 chars");
+    expect(text).toContain("replaces the profile workspace budget");
+    expect(text).not.toContain("over configured limits");
+  });
+
   it("reports native Codex project docs as unverified without OpenClaw limit advice", async () => {
     const params = makeParams("/context detail", false, { nativeUnverified: true });
-    // Codex base instructions taken from configuration rather than the loaded thread.
     params.sessionEntry!.systemPromptReport!.systemPrompt.estimatedChars = 400;
     const result = await buildContextReply(params);
 
     expect(result.text).toContain("(Project Context 500 chars (~125 tok); estimated 400 chars");
     expect(result.text).toContain(
-      "- AGENTS.md: NATIVE/UNVERIFIED | raw(local) 10,000 chars (~2,500 tok) | injected unknown",
+      "- AGENTS.md: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded. If instructions seem missing, check the file in your project folder.",
     );
-    expect(result.text).toContain("one aggregate root-to-CWD byte budget");
-    expect(result.text).toContain("later AGENTS.md files can be partial");
-    expect(result.text).toContain("read the relevant scoped file directly");
     expect(result.text).not.toContain("Bootstrap context is over configured limits");
     expect(result.text).not.toContain("agents.entries.*.bootstrapMaxChars");
   });
@@ -437,8 +718,6 @@ describe("buildContextReply", () => {
   });
 
   it("tells same-named files apart on context map tiles", async () => {
-    // Moving a file changes only its path, so the image can change only through its tile label.
-    // Real workspace paths are longer than a tile, so the distinguishing directory must survive clipping.
     const root = "/home/operator/.openclaw/workspace-root";
     const image = async (layeredAgents: boolean, movedPath: string) => {
       const params = makeParams("/context map", false, { layeredAgents });
@@ -451,7 +730,11 @@ describe("buildContextReply", () => {
       if (!mediaUrl) {
         throw new Error("missing context map media path");
       }
-      onTestFinished(() => unlink(mediaUrl));
+      expect(basename(mediaUrl)).toBe("context-map.png");
+      onTestFinished(async () => {
+        await unlink(mediaUrl);
+        await rmdir(dirname(mediaUrl));
+      });
       return readFile(mediaUrl);
     };
 

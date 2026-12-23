@@ -15,7 +15,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 const root = path.resolve("canary-image");
 function createChild() {
   return Object.defineProperties(new ChildProcess(), {
-    stdin: { value: null },
     stdout: { value: new PassThrough() },
     stderr: { value: new PassThrough() },
   });
