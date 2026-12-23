@@ -1,3 +1,5 @@
+import { PLUGIN_CATEGORY_SLUGS } from "./categories.js";
+
 type CatalogEntry = {
   id: string;
   catalog: {
@@ -12,7 +14,12 @@ export function usesPluginCatalogOrder(
   intent: string | undefined,
   category?: string | null,
 ): boolean {
-  return intent === "all" || (intent === "official" && Boolean(category));
+  return (
+    intent === "all" ||
+    (intent === "official" &&
+      category !== "other" &&
+      PLUGIN_CATEGORY_SLUGS.some((slug) => slug === category))
+  );
 }
 
 export function comparePluginCatalogEntries(

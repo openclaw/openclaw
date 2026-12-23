@@ -464,20 +464,22 @@ it("stops scanning when an empty page repeats its input cursor", async () => {
 });
 
 it.each([
-  { cursor: undefined, curated: true },
-  { cursor: "next-page", curated: true },
-  { cursor: "pkgplugins:{opaque}", curated: false },
+  { category: "web", cursor: undefined, curated: true },
+  { category: "web", cursor: "next-page", curated: true },
+  { category: "web", cursor: "pkgplugins:{opaque}", curated: false },
+  { category: "other", cursor: undefined, curated: false },
+  { category: "tools", cursor: undefined, curated: false },
 ])(
-  "keeps Official category browse on its original route for cursor $cursor",
-  async ({ cursor, curated }) => {
+  "keeps Official $category browse on its original route for cursor $cursor",
+  async ({ category, cursor, curated }) => {
     const nextCursor = curated ? "more" : "pkgplugins:{following}";
     const { result, url } = await catalog(
-      { intent: "official", category: "web", cursor },
+      { intent: "official", category, cursor },
       { items: [{ ...remotePlugin, isOfficial: true }], nextCursor },
     );
     expect(url.pathname).toBe("/api/v1/plugins");
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      category: "web",
+      category,
       ...(curated ? { curated: "true" } : {}),
       isOfficial: "true",
       sort: "downloads",
