@@ -724,7 +724,7 @@ it.each([390, 768, 1366, 1440])(
     await expect.element(row).toHaveFocus();
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
     await userEvent.keyboard("{Enter}");
-    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog).toHaveAttribute("data-phase", "open");
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
     await expect.element(row).toHaveFocus();
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
