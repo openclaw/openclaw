@@ -173,7 +173,7 @@ export async function readMatrixMessages(
       )) as { chunk: MatrixRawEvent[]; start?: string; end?: string };
       page = {
         events: await client.hydrateEvents(resolvedRoom, rawPage.chunk ?? []),
-        nextBatch: rawPage.end ?? null,
+        nextBatch: dir === "b" && rawPage.end === rawPage.start ? null : (rawPage.end ?? null),
         prevBatch: rawPage.start ?? null,
       };
     }

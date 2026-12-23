@@ -58,7 +58,7 @@ import { withAgentDatabaseStartupAdmission } from "../state/agent-database-start
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
@@ -178,6 +178,31 @@ it("logs pendingShellCalls for resumed and early admission-failed turns, summing
       setLoggerOverride(null);
       resetLogger();
     }
+  }));
+
+it("records a refusal when a saved Gateway requester has no snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:partial", sessionId: "partial" };
+    const { snapshot } = await recoveryFixture(stateDir, ensureGatewayOwnerProfile(null).id, {
+      config: cfg,
+    });
+    const operatorSource = { kind: "gateway" as const, snapshot };
+    Reflect.deleteProperty(operatorSource, "snapshot");
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: { operatorSource },
+    });
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+    expect(report.ok && report.value).toBeTruthy();
+    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
 
 it("recovers an interrupted run after one transient discovery worker exit", () =>

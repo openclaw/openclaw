@@ -547,6 +547,7 @@ ui_panel() {
 
 show_install_plan() {
     local detected_checkout="$1"
+    local git_dir="${2:-$GIT_DIR}"
 
     ui_section "Install plan"
     ui_kv "OS" "$OS"
@@ -556,7 +557,7 @@ show_install_plan() {
         ui_kv "Beta channel" "enabled"
     fi
     if [[ "$INSTALL_METHOD" == "git" ]]; then
-        ui_kv "Git directory" "$GIT_DIR"
+        ui_kv "Git directory" "$git_dir"
         ui_info "Git installs compile OpenClaw locally. For a prebuilt installation on a small host, use --install-method npm."
         ui_kv "Git update" "$GIT_UPDATE"
     fi
@@ -572,6 +573,8 @@ show_install_plan() {
         fi
         if ! command -v git >/dev/null 2>&1; then
             ui_kv "Git" "not on PATH; install Git"
+        elif [[ "$OS" == macos && "$INSTALL_METHOD" == git ]]; then
+            ui_kv "Git" "check that Git works and install it if needed"
         fi
         if [[ "$OS" == macos ]] && ! command -v brew >/dev/null 2>&1; then
             ui_kv "Homebrew" "install if needed for Node.js or Git"
@@ -2406,6 +2409,10 @@ install_node_with_user_prefix() {
     finish_linux_node_install
 }
 
+should_install_node_with_user_prefix() {
+    { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
+        node_version_is_supported && ! node_binary_has_safe_sqlite node
+}
 
 install_node() {
     if [[ "$OS" == "macos" ]]; then
@@ -2421,7 +2428,15 @@ install_node() {
         ui_success "Node.js installed"
         print_active_node_paths || true
     elif [[ "$OS" == "linux" ]]; then
-        require_sudo
+        if ! require_sudo suggest-install-cli &&
+            ! { command -v pacman &> /dev/null && is_arch_linux; } &&
+            ! { command -v apk &> /dev/null && is_alpine_linux; } &&
+            ! should_install_node_with_user_prefix; then
+            ui_error "Could not get administrator privileges with sudo"
+            echo "  Check your sudo access or re-run as root."
+            print_install_cli_hint
+            return 1
+        fi
 
         ui_info "Installing Linux build tools (make/g++/cmake/python3)"
         if install_build_tools_linux; then
@@ -2432,8 +2447,7 @@ install_node() {
 
 
 
-        if { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
-            node_version_is_supported && ! node_binary_has_safe_sqlite node; then
+        if should_install_node_with_user_prefix; then
             install_node_with_user_prefix
             return 0
         fi
@@ -2504,12 +2518,25 @@ install_node() {
 
 
 check_git() {
-    if command -v git &> /dev/null; then
+    if command -v git &> /dev/null && {
+        [[ "${OS:-}" != macos || "$INSTALL_METHOD" != git ]] || (git --version &> /dev/null)
+    }; then
         ui_success "Git already installed"
         return 0
     fi
     ui_info "Git not found, installing it now"
     return 1
+}
+
+print_install_cli_hint() {
+    if command -v apk &> /dev/null; then
+        return 0
+    fi
+    echo "  If Git is already installed, you can install without administrator access:"
+    echo "    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash"
+    echo "  Without Git, ask an administrator to install it first."
+    echo "  By default, this installs the latest release under ~/.openclaw."
+    echo "  Other options: https://docs.openclaw.ai/install/installer#install-clish"
 }
 
 require_sudo() {
@@ -2522,12 +2549,13 @@ require_sudo() {
     if command -v sudo &> /dev/null; then
         if ! sudo -n true >/dev/null 2>&1; then
             ui_info "Administrator privileges required; enter your password"
-            sudo -v
+            sudo -v || return $?
         fi
         return 0
     fi
     ui_error "sudo is required for system installs on Linux"
     echo "  Install sudo or re-run as root."
+    [[ "${1:-}" != suggest-install-cli ]] || print_install_cli_hint
     exit 1
 }
 
@@ -2535,6 +2563,10 @@ install_git() {
     if [[ "$OS" == "macos" ]]; then
         install_homebrew
         run_quiet_step "Installing Git" brew install git
+        if [[ "$INSTALL_METHOD" == git ]] && ! git --version &> /dev/null; then
+            ui_error "Git still won't run ($(command -v git || echo 'not found')). Check that your shell uses Homebrew's Git."
+            return 1
+        fi
     elif [[ "$OS" == "linux" ]]; then
         require_sudo
         local -a git_cmd=()
@@ -4940,7 +4972,14 @@ main() {
         exit 2
     fi
 
-    show_install_plan "$detected_checkout"
+    local final_git_dir=""
+    if [[ "$INSTALL_METHOD" == "git" ]]; then
+        final_git_dir="$GIT_DIR"
+        if [[ -z "$GIT_DIR_EXPLICIT" && -n "$detected_checkout" ]]; then
+            final_git_dir="$detected_checkout"
+        fi
+    fi
+    show_install_plan "$detected_checkout" "$final_git_dir"
 
     if [[ "$DRY_RUN" == "1" ]]; then
         ui_success "Dry run complete (no changes made)"
@@ -4965,12 +5004,7 @@ main() {
 
     ui_stage "Installing OpenClaw"
 
-    local final_git_dir=""
     if [[ "$INSTALL_METHOD" == "git" ]]; then
-        final_git_dir="$GIT_DIR"
-        if [[ -z "$GIT_DIR_EXPLICIT" && -n "$detected_checkout" ]]; then
-            final_git_dir="$detected_checkout"
-        fi
         install_openclaw_from_git "$final_git_dir"
         if npm list -g openclaw &>/dev/null; then
             retire_npm_owner_after_git_install || return $?

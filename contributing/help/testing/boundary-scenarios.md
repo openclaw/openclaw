@@ -8,45 +8,34 @@ read_when:
 
 ## Scenario contracts
 
-Use focused integration tests through production owners with fixed external I/O
-fixtures. Keep independent unit contracts. Apply the
-[test value gate](https://github.com/openclaw/openclaw/blob/main/.agents/skills/test-audit/SKILL.md)
-and [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#proof-policy).
+Select cases by the wrong outcome a caller could observe. Combine dimensions
+only when their interaction changes that outcome. For example:
 
-- Name the caller-visible contract, credible regression, and proof limits. Use
-  independent expected values and the caller's interface. Exact bytes, storage,
-  call counts, and ordering belong when they protect storage, billing, delivery,
-  or protocol contracts.
-- Work in vertical slices: failing behavior, coherent repair, passing proof.
-  A regression must fail on the original defect, not fixture setup; report
-  unavailable baseline proof. Refactor under green tests; check distinct
-  contracts before replacing redundant tests.
-- Capture final serialized requests and resolved routing after real assembly:
-  instructions, tools/order, input prefix, parameters, cache identity, endpoint,
-  and auth mode. Warm-prefix reuse shares one preparation owner; document
-  permitted differences. Standalone summaries need an intentional contract.
-- Keep a paid provider result or never request it. Preflight predictable failures
-  before calling. Distinguish not sent, uncertain, completed, and persisted;
-  reconcile uncertainty. Exactly-once claims need proof retries cannot duplicate
-  effects. Inject relevant failures and assert physical requests/usage, including
-  rejected results. Local processing errors must not silently buy another call;
-  preserve valid results without bypassing redaction, cancellation, or authority.
-- Prove recovery through its diagnostic consumer with a sanitized reason/outcome.
-  Warn on unexpected degradation; expected recovery may use a documented
-  structured outcome. Persist replay decisions, reconstruct, and exercise the
-  next request. Cover relevant compaction, switching, and concurrent edits;
-  transient errors must not become permanent bans.
-- Exercise defaults across affected routes, auth modes, capabilities, and stored
-  states through execution's eligibility owner. Cover supported and unsupported
-  cases, not copied capability tables or precomputed flags.
-- Support cost/performance claims with comparable request counts, input/cached/
-  output tokens, and latency; name model, route, and conditions. Live cache or
-  billing claims need live evidence; label estimates. Unrelated edits do not
-  require paid benchmarks.
+- Test equivalent prefixes at the resolver. Exercise delivery for account or
+  thread differences that change the destination.
+- Keep an actual restart for a persistence failure. Queue order in memory
+  cannot prove recovery after the process exits.
 
-Use synthetic content; keep credentials out of captures. Select failure cases
-from the changed contract. Many private controls suggest fragmented ownership,
-not a need for more test-only exports.
+Use independent expectations and synthetic data. Keep credentials out of captures.
+Check exact bytes, counts and ordering for storage, billing, delivery and protocol contracts.
+
+- Requests: inspect the serialized request after real assembly, including instructions,
+  tool order, prefix, parameters, cache identity, routing, endpoint and auth.
+  Share warm-prefix preparation. Document allowed differences and justify separate summaries.
+- Paid work: preflight predictable failures. Keep a paid result or avoid the call.
+  Distinguish unsent, uncertain, completed and persisted work. Reconcile uncertainty.
+  Inject relevant failures, including rejection. Verify physical requests and usage.
+  Prove retries don’t duplicate effects. Local errors must not silently buy another
+  call or bypass redaction, cancellation or authority.
+- Recovery: check the diagnostic consumer’s sanitized reason and outcome. Warn on
+  unexpected degradation. Document expected recovery. Persist replay decisions,
+  reconstruct and exercise the next request. Cover relevant compaction, switching
+  and concurrent edits. Transient errors must not become permanent bans.
+- Defaults: exercise supported and unsupported decisions through the eligibility
+  owner. Vary routes, auth, capabilities and stored states that affect the decision.
+- Performance: compare requests, input/cached/output tokens and latency under
+  matched model, route and conditions. Label estimates. Live cache or billing
+  claims need live evidence. Unrelated edits don’t require paid benchmarks.
 
 ## SecretRef registry regression contract
 

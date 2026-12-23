@@ -596,6 +596,7 @@ export function ApplicationShell(props: {
           prop:custodianSuppressed={view().activeRoute === "custodian"}
           prop:firstUse={view().firstUse}
           prop:pageSessionKey={(props.host.shellRevision(), props.host.activeSessionKey)}
+          prop:onNavigate={props.host.shellNavigation.navigate}
           prop:getPrimaryChatPane={view().callbacks.getPrimaryChatPane}
           prop:pageAgentId={view().selectedAgentId}
           prop:pageRouteId={view().activeRoute}

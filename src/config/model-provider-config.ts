@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderRouteOverridePresence } from "../plugin-sdk/provider-model-types.js";
+import { mergeProviderModelRows } from "./model-provider-rows.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
@@ -34,7 +35,11 @@ export function resolveMergedModelProviderModels<T extends { id: string }>(param
       continue;
     }
     const existing = models.get(modelId);
-    models.set(modelId, existing ? { ...model, ...existing } : model);
+    if (!existing) {
+      models.set(modelId, model);
+      continue;
+    }
+    models.set(modelId, mergeProviderModelRows(existing, model));
   }
   return models;
 }
