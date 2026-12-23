@@ -159,6 +159,7 @@ function ReadAloudPlayback(props: {
         }
       } finally {
         if (isCurrent()) {
+          playback.stop();
           resolving = false;
         }
       }

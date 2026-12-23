@@ -245,12 +245,13 @@ it("lets the trusted agent create and message workers as the owner however its t
   const issued = new Set<string>();
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
+  const parameters = new Map<string, Record<string, unknown>>();
   const prompts = new Map<string, string>();
   let wakeStep = 0;
   const guidance = `${marker}_GUIDANCE`;
   registerProofModelScript(
     marker,
-    async ({ prompt, modelInput, result, output, tools: available, sessionCreateParameters }) => {
+    async ({ prompt, modelInput, result, output, tools: available, toolParameters }) => {
       if (!available.length) {
         return { text: "Worker session" };
       }
@@ -258,7 +259,10 @@ it("lets the trusted agent create and message workers as the owner however its t
       tools.set(step, available);
       prompts.set(step, modelInput);
       if (step === "CREATE" || step === "PEER") {
-        expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
+        expect(toolParameters.sessions_create).not.toHaveProperty("properties.asUser");
+      }
+      if (step === "CREATE" || step === "RELAY") {
+        parameters.set(step, toolParameters);
       }
       if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
@@ -461,6 +465,20 @@ it("lets the trusted agent create and message workers as the owner however its t
   await vi.waitFor(() => expect(prompts.has("NEXT")).toBe(true), { timeout: 20_000 });
   await expectProofIdle();
   await start(restricted, `${marker}_RELAY`);
+  const coordinator = parameters.get("CREATE");
+  const peer = parameters.get("RELAY");
+  expect(coordinator).toHaveProperty("sessions_send.properties.mode");
+  expect(coordinator).toHaveProperty("sessions_yield.properties.message");
+  for (const field of [
+    "sessions_create.properties.message",
+    "sessions_send.properties.timeoutSeconds",
+    "sessions_send.properties.label",
+    "sessions_send.properties.agentId",
+    "sessions_yield.properties.waitFor",
+  ]) {
+    expect(coordinator).not.toHaveProperty(field);
+    expect(peer).toHaveProperty(field);
+  }
   const correct = start(orchestrator, `${marker}_CORRECT`);
   await correct;
   expect(results.get("CHANGE")).toMatchObject({
