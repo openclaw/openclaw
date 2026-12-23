@@ -360,8 +360,9 @@ export default definePluginEntry({
           return;
         }
         const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
+        const agentIds = listAgentIds(config);
         const historyAgents: string[] = [];
-        for (const id of listAgentIds(config)) {
+        for (const id of agentIds) {
           const search = resolveMemorySearchSourceConfig(config, id);
           if (search.enabled && search.sources.includes("sessions")) {
             historyAgents.push(id);
@@ -380,11 +381,12 @@ export default definePluginEntry({
           }
         }
         const requestId = randomUUID();
-        if (historyAgents.length) {
-          const { admitMemoryHistoryImport } =
-            await import("openclaw/plugin-sdk/memory-host-search");
-          await admitMemoryHistoryImport({ requestId, agentIds: historyAgents });
-        }
+        const { admitMemoryHistoryImport } = await import("openclaw/plugin-sdk/memory-host-search");
+        await admitMemoryHistoryImport({
+          requestId,
+          agentIds: historyAgents,
+          initialAgentIds: agentIds,
+        });
         await api.runtime.config.mutateConfigFile({
           baseHash: snapshot.hash,
           afterWrite: { mode: "auto" },

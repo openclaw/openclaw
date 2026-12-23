@@ -43,7 +43,11 @@ import {
   readSessionResetRecallCutoff,
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
-import { openMemoryHistoryReader, type MemoryHistoryOpenParams } from "./memory-host-search.js";
+import {
+  openMemoryHistoryReader,
+  openMemoryHistoryRecovery,
+  type MemoryHistoryOpenParams,
+} from "./memory-host-search.js";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "./plugin-entry.js";
 import { createPluginStateRuntimeStoresForTests } from "./plugin-state-test-runtime.js";
 
@@ -211,7 +215,8 @@ it("reads selected raw history without embedding secrets while honoring source s
             expect(groupLines).toEqual(["User: The group board is violet."]);
           } else {
             expect(await reader.listSources()).not.toContain(groupPath);
-            await expect(reader.open(groupPath)).rejects.toThrow("not visible");
+            await expect(reader.isEligible(groupPath)).resolves.toBe(false);
+            await expect(reader.open(groupPath)).resolves.toBeNull();
           }
         } else {
           await expect(reader.listSources()).resolves.toEqual([]);
@@ -230,7 +235,19 @@ it("reads selected raw history without embedding secrets while honoring source s
       using _ = { [Symbol.dispose]: () => privateReader.close() };
       expect(await privateReader.listSources()).toContain(sourcePath);
       expect(await privateReader.listSources()).not.toContain(groupPath);
-      await expect(privateReader.open(groupPath)).rejects.toThrow("not visible");
+      await expect(privateReader.open(groupPath)).resolves.toBeNull();
+      const recovery = await withMemoryOperatorRequest(
+        { ...cfg, memory: { search: { sources: ["memory"], rememberAcrossConversations: true } } },
+        () =>
+          openMemoryHistoryRecovery({
+            agentId: "main",
+            context: { authority: { kind: "operator", scopes: [] }, assertCurrent() {} },
+          }),
+      );
+      using _recoveryOwner = { [Symbol.dispose]: () => recovery.close() };
+      await expect(recovery.isEligible(sourcePath)).resolves.toBe(true);
+      await expect(recovery.isEligible(groupPath)).resolves.toBe(false);
+      expect("open" in recovery).toBe(false);
     } finally {
       setActiveDegradedSecretOwners([]);
     }
@@ -458,6 +475,17 @@ it("refuses unadmitted, session-only and typed operator claims before global his
         },
       }),
     ).rejects.toThrow("destination conversation");
+    await expect(
+      openMemoryHistoryRecovery({
+        agentId: "main",
+        context: {
+          authority: { kind: "operator", scopes: ["operator.admin"] },
+          assertCurrent() {},
+        },
+      }),
+    ).rejects.toThrow(
+      /gateway request scope|instance binding|operator authority|authenticated operator/u,
+    );
     const f = await historyImport(audience);
     try {
       await expect(
@@ -729,6 +757,61 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       expect(f.complete).toHaveBeenCalledTimes(1);
       expect((await f.claims()).total).toBe(1);
       expect((await f.checkpoint()).body).toBe("");
+    } finally {
+      await f.stop();
+    }
+  }));
+
+it("skips an unfinished group source after selection narrows to private-only", () =>
+  withChildAudience(true, async ({ audience, root, write, storePath }) => {
+    const key = "agent:main:discord:group:partial-visibility";
+    const entry = {
+      ...root,
+      sessionId: randomUUID(),
+      lifecycleRevision: randomUUID(),
+      chatType: "group" as const,
+      updatedAt: Date.now(),
+    };
+    write(key, entry);
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionKey: key, sessionId: entry.sessionId, storePath },
+      {
+        messages: Array.from({ length: 25 }, (_, n) => ({
+          message: {
+            role: "user",
+            content: "Group harbor fact " + n,
+            timestamp: 1800000000000 + n,
+            __openclaw: { senderIsOwner: true },
+          },
+        })),
+        touchSessionEntry: true,
+        updateMode: "none",
+      },
+    );
+    const f = await historyImport(audience);
+    try {
+      f.complete
+        .mockImplementationOnce(f.complete.getMockImplementation()!)
+        .mockRejectedValueOnce(new Error("extraction interrupted"));
+      await expect(f.run()).rejects.toThrow("extraction interrupted");
+      expect((await f.claims()).total).toBe(24);
+      const before = (await f.service.history({}, f.tool)).mutations;
+      const current = f.api.runtime.config.current({ clone: true });
+      f.api.runtime.config.current = () => ({
+        ...current,
+        memory: {
+          search: {
+            enabled: true,
+            sources: ["memory"],
+            rememberAcrossConversations: true,
+            experimental: { sessionMemory: false },
+          },
+        },
+      });
+      f.complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      expect(f.complete).not.toHaveBeenCalled();
+      expect((await f.service.history({}, f.tool)).mutations).toEqual(before);
     } finally {
       await f.stop();
     }

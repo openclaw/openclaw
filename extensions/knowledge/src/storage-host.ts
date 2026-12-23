@@ -85,6 +85,8 @@ export const operations = {
   planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
     s.planConversations(input, a),
   historyImportProgress: (s: Storage, a: Access) => s.historyImportProgress(a),
+  historyPublicationSource: (s: Storage, a: Access, input: { requestId: string }) =>
+    s.historyPublicationSource(a, input.requestId),
   finishConversation: (
     s: Storage,
     a: Access,
@@ -143,7 +145,14 @@ export const operations = {
   recall: (s: Storage, a: Access, input: In<Storage["recall"]>) => s.recall(input, a, "agent"),
   connections: (s: Storage, a: Access, input: In<Storage["connections"]>) =>
     s.connections(input, a),
-  resume: (s: Storage, a: Access, input: { requestId: string }) => s.resume(a, input.requestId),
+  resume: (
+    s: Storage,
+    a: Access,
+    input: {
+      requestId: string;
+      historySource?: NonNullable<ReturnType<Storage["historyPublicationSource"]>>;
+    },
+  ) => s.resumePublication(a, input.requestId, input.historySource),
   revision: (
     s: Storage,
     a: Access,

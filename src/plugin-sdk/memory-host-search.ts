@@ -83,12 +83,14 @@ export type MemoryHistoryReader = {
   assertCurrent(): void;
   close(): void;
   listSources(): Promise<string[]>;
+  isEligible(sourcePath: string): Promise<boolean>;
   open(sourcePath: string): Promise<MemoryHistorySource | null>;
 };
 
 export async function admitMemoryHistoryImport(params: {
   requestId: string;
   agentIds: string[];
+  initialAgentIds?: string[];
 }): Promise<void> {
   const runtime = await import("../gateway/server-methods/memory-provider.js");
   return runtime.admitMemoryHistoryImport(params);
@@ -99,4 +101,11 @@ export async function openMemoryHistoryReader(
 ): Promise<MemoryHistoryReader> {
   const runtime = await import("./memory-host-history.runtime.js");
   return runtime.openMemoryHistoryReader(params);
+}
+
+export async function openMemoryHistoryRecovery(
+  params: MemoryHistoryOpenParams,
+): Promise<Pick<MemoryHistoryReader, "signal" | "assertCurrent" | "close" | "isEligible">> {
+  const runtime = await import("./memory-host-history.runtime.js");
+  return runtime.openMemoryHistoryRecovery(params);
 }

@@ -24,7 +24,14 @@ import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
 import { StorageIngestion } from "./storage-ingestion.js";
 import type { StorageTables } from "./storage-tables.js";
-import { blocked, canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
+import {
+  blocked,
+  canonical,
+  scopeKey,
+  type JournalPlan,
+  type Plan,
+  type Row,
+} from "./storage-types.js";
 import { digest } from "./vault.js";
 
 const conversationCheckpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
@@ -262,6 +269,8 @@ export type ConversationSourceWindow = {
   complete: boolean;
 };
 
+export type HistoryPublicationSource = { requestId: string; agentId: string; sourcePath: string };
+
 type PublishedHistoryWindow = {
   through: number;
   sourceWindow: NonNullable<NonNullable<Plan["conversationWindow"]>["sourceWindow"]>;
@@ -358,6 +367,46 @@ function historyProgress(
 }
 
 export class StorageConversations extends StorageIngestion {
+  historyPublicationSource(
+    access: VaultAccess,
+    requestId: string,
+  ): HistoryPublicationSource | undefined {
+    access.assertCurrent();
+    return this.store.withDatabase((db) => {
+      const row = this.row(db, scopeKey(access.scope), requestId);
+      if (!row || row.state !== "accepted") {
+        return undefined;
+      }
+      const plan: JournalPlan = JSON.parse(row.plan);
+      if ("bulk" in plan || "duplicateOnly" in plan || !plan.conversationWindow?.sourceWindow) {
+        return undefined;
+      }
+      const sourcePath = plan.conversationWindow.sessionKey;
+      if (
+        access.scope.visibility !== "private" ||
+        plan.actor !== "agent" ||
+        plan.agentId !== access.agentId ||
+        !historySourceOwned(sourcePath, access.agentId)
+      ) {
+        throw new Error("History recovery requires its original agent's private destination.");
+      }
+      return { requestId, agentId: access.agentId, sourcePath };
+    });
+  }
+
+  resumePublication(access: VaultAccess, requestId: string, source?: HistoryPublicationSource) {
+    const saved = this.historyPublicationSource(access, requestId);
+    if (
+      saved &&
+      (source?.requestId !== saved.requestId ||
+        source.agentId !== saved.agentId ||
+        source.sourcePath !== saved.sourcePath)
+    ) {
+      throw new Error("History recovery requires current permission for its original source.");
+    }
+    return this.resume(access, requestId);
+  }
+
   async historyImportProgress(access: VaultAccess) {
     access.assertCurrent();
     if (access.scope.visibility !== "private") {

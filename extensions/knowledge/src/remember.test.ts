@@ -182,6 +182,7 @@ async function historyFixture(
     close() {},
     assertCurrent: () => access.signal.throwIfAborted(),
     listSources: async () => [sourcePath],
+    isEligible: async () => true,
     open: async (sourceId) => {
       const revision = state.revision;
       const assertUnchanged = async () => {
@@ -203,6 +204,10 @@ async function historyFixture(
   };
   reader.mockResolvedValue(sourceReader);
   afterTest(() => reader.mockRestore());
+  const recoveryReader = vi
+    .spyOn(memoryHistory, "openMemoryHistoryRecovery")
+    .mockResolvedValue(sourceReader);
+  afterTest(() => recoveryReader.mockRestore());
   const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
     const prompt: { fragments: { text: string }[] } = JSON.parse(input.messages[0]!.content);
     state.afterModel?.();
@@ -363,11 +368,25 @@ it("retains paid history lessons for their shared-store owner and preserves norm
     normalReceipt.hash,
   );
   const pending = (await f.progress()).pendingRequestId!;
+  const retained = storage.mutation(f.access, pending).receipt;
+  await expect(f.runtime.client.call("resume", f.access, { requestId: pending })).rejects.toThrow(
+    "current permission",
+  );
+  {
+    using _eligibility = vi.spyOn(f.sourceReader, "isEligible").mockResolvedValue(false);
+    await expect(f.run()).rejects.toThrow("source is excluded");
+    await expect(f.service.resume({ requestId: pending }, f.owner)).rejects.toThrow(
+      "source is excluded",
+    );
+    expect(storage.mutation(f.access, pending).receipt).toEqual(retained);
+  }
+  const other = toolContext(f.api, "research");
+  other.tool.sessionKey = "agent:research:history-import";
+  await expect(f.service.resume({ requestId: pending }, other)).rejects.toThrow("original agent");
+  expect(storage.mutation(f.access, pending).receipt).toEqual(retained);
   const copied = await f.reopen();
   const copiedReader = new KnowledgeStorage(copied);
   const accepted = pending && copiedReader.mutation(f.access, pending).receipt;
-  const other = toolContext(f.api, "research");
-  other.tool.sessionKey = "agent:research:history-import";
   await expect(
     importMemoryHistorySource({
       api: f.api,
@@ -383,12 +402,11 @@ it("retains paid history lessons for their shared-store owner and preserves norm
   await expect(f.run()).rejects.toThrow("Current history grant refused");
   expect(copiedReader.mutation(f.access, pending).receipt).toEqual(accepted);
   {
-    using _ = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
-    using open = vi
+    using _open = vi
       .spyOn(f.sourceReader, "open")
       .mockRejectedValue(new Error("source unavailable"));
-    await f.run();
-    expect(open).not.toHaveBeenCalled();
+    await expect(f.run()).rejects.toThrow("source unavailable");
+    expect(copiedReader.mutation(f.access, pending).receipt?.state).toBe("published");
   }
   expect(f.complete).toHaveBeenCalledOnce();
   expect(accepted).toMatchObject({ requestId: pending, state: "accepted" });

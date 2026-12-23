@@ -802,9 +802,29 @@ export function createKnowledgeService(
       },
       connections_detail: call("connections"),
       resume: (input, context) =>
-        use(context, "write", (runtime, access) =>
-          runtime.client.call("resume", access, { requestId: input.requestId }),
-        ),
+        use(context, "write", async (runtime, access) => {
+          const { requestId } = input;
+          const historySource = await runtime.client.call("historyPublicationSource", access, {
+            requestId,
+          });
+          if (!historySource) {
+            return runtime.client.call("resume", access, { requestId });
+          }
+          const [{ openMemoryHistoryRecovery }, { resumeHistoryPublication }] = await Promise.all([
+            import("openclaw/plugin-sdk/memory-host-search"),
+            import("./memory-history-import.js"),
+          ]);
+          const reader = await openMemoryHistoryRecovery({
+            agentId: access.agentId,
+            context: {
+              authority: { kind: "operator", scopes: [] },
+              assertCurrent: access.assertCurrent,
+              signal: access.signal,
+            },
+          });
+          using _ = { [Symbol.dispose]: () => reader.close() };
+          return resumeHistoryPublication({ runtime, access, requestId, historySource, reader });
+        }),
       revision: call("revision"),
       mutation: call("mutation"),
       history: call("history", false, () => ({

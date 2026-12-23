@@ -257,8 +257,12 @@ const historyImportAdmissions = async (assertCurrent: () => void) => {
   );
 };
 
-export async function admitMemoryHistoryImport(params: { requestId: string; agentIds: string[] }) {
-  if (params.agentIds.length === 0) {
+export async function admitMemoryHistoryImport(params: {
+  requestId: string;
+  agentIds: string[];
+  initialAgentIds?: string[];
+}) {
+  if (params.agentIds.length === 0 && !params.initialAgentIds) {
     return;
   }
   const [{ captureAmbientGatewayOperatorAuthority }, { resolveInProcessGatewayDispatch }] =
@@ -273,10 +277,13 @@ export async function admitMemoryHistoryImport(params: { requestId: string; agen
   try {
     const authority = captured.authority;
     const snapshot = authority?.recoverySnapshot;
-    if (!authority || !snapshot) {
+    if (!authority || (params.agentIds.length > 0 && !snapshot)) {
       throw new Error(
         "This connection cannot authorize a background history import. Reconnect and retry from Memory settings.",
       );
+    }
+    if (params.initialAgentIds && !authority.scopes.includes(ADMIN_SCOPE)) {
+      throw new Error("Starting a memory switch requires administrator authority.");
     }
     const agents = [...new Set(params.agentIds)];
     for (const agentId of agents) {
@@ -309,9 +316,32 @@ export async function admitMemoryHistoryImport(params: { requestId: string; agen
       assertAdmittedRunOperatorAuthority(authority);
       authority.signal?.throwIfAborted();
     };
-    await (
-      await historyImportAdmissions(assertCurrent)
-    ).register(params.requestId, { agents, snapshot }, { ttlMs: 7 * 24 * 60 * 60_000 });
+    if (agents.length && snapshot) {
+      await (
+        await historyImportAdmissions(assertCurrent)
+      ).register(params.requestId, { agents, snapshot }, { ttlMs: 7 * 24 * 60 * 60_000 });
+    }
+    if (params.initialAgentIds) {
+      const { createPluginStateKeyedStoreV2 } =
+        await import("../../plugin-state/plugin-state-store.js");
+      await createPluginStateKeyedStoreV2(
+        "knowledge",
+        { namespace: "memory-import-progress", retention: "retained" },
+        { assertCurrent },
+      ).register("switch", {
+        id: params.requestId,
+        agents: params.initialAgentIds.map((id) => ({
+          id,
+          status: "pending",
+          sources: [
+            "memory-md",
+            "lancedb",
+            "daily-notes",
+            ...(agents.includes(id) ? ["sessions"] : []),
+          ],
+        })),
+      });
+    }
   } finally {
     captured.release?.();
   }

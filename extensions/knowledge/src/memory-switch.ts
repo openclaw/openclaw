@@ -149,22 +149,9 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
     }
     const roster = new Set(stores.agents());
     const previous = saved?.id === id ? saved.agents : undefined;
-    let agents: Batch["agents"];
-    if (previous) {
-      agents = previous.filter((agent) => roster.has(agent.id));
-    } else {
-      const { resolveMemorySearchSourceConfig } =
-        await import("openclaw/plugin-sdk/memory-core-host-runtime-core");
-      const config = api.runtime.config.current({ clone: true });
-      agents = Array.from(roster, (agentId) => {
-        const options = defaultOptions("memory");
-        const search = resolveMemorySearchSourceConfig(config, agentId);
-        if (search.enabled && search.sources.includes("sessions")) {
-          options.sources.push("sessions");
-        }
-        return { id: agentId, status: "pending", sources: options.sources };
-      });
-    }
+    const agents: Batch["agents"] = previous
+      ? previous.filter((agent) => roster.has(agent.id))
+      : Array.from(roster, (id) => ({ id, status: "pending" }));
     if (retry) {
       const agentIds = agents
         .filter((agent) => agent.status === "failed" && agent.sources?.includes("sessions"))

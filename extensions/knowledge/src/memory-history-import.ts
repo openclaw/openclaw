@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   openMemoryHistoryReader,
   type MemoryHistoryPage,
+  type MemoryHistoryReader,
 } from "openclaw/plugin-sdk/memory-host-search";
 import type {
   OpenClawPluginApi,
@@ -15,7 +16,10 @@ import {
   RememberItem,
   REMEMBER_EXCERPT_MAX_BYTES,
 } from "./remember-contract.js";
-import type { ConversationSourceWindow } from "./storage-conversations.js";
+import type {
+  ConversationSourceWindow,
+  HistoryPublicationSource,
+} from "./storage-conversations.js";
 import { canonical } from "./storage-types.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
@@ -104,21 +108,48 @@ function historyPrefix() {
   };
 }
 
+export async function resumeHistoryPublication(params: {
+  runtime: StoreRuntime;
+  access: VaultAccess;
+  requestId: string;
+  historySource?: HistoryPublicationSource;
+  reader: Pick<MemoryHistoryReader, "isEligible" | "assertCurrent" | "signal">;
+}) {
+  const { runtime, access, requestId, historySource, reader } = params;
+  if (historySource && !(await reader.isEligible(historySource.sourcePath))) {
+    throw new Error(
+      "The original history source is excluded; its accepted publication is retained.",
+    );
+  }
+  return runtime.client.call(
+    "resume",
+    {
+      ...access,
+      signal: reader.signal ?? access.signal,
+      assertCurrent() {
+        access.assertCurrent();
+        reader.assertCurrent();
+      },
+    },
+    { requestId, historySource },
+  );
+}
+
 export async function importMemoryHistorySource(params: {
   api: OpenClawPluginApi;
   tool: OpenClawPluginToolContext;
   runtime: StoreRuntime;
   access: VaultAccess;
 }) {
-  const { api, tool, runtime, access } = params;
+  const { api, tool, runtime, access: destination } = params;
   const assertCurrent = () => {
-    access.signal?.throwIfAborted();
-    access.assertCurrent();
+    destination.signal?.throwIfAborted();
+    destination.assertCurrent();
     if (
       !tool.assertInvocationCurrent ||
       !tool.sessionKey ||
-      tool.agentId !== access.agentId ||
-      access.scope.visibility !== "private"
+      tool.agentId !== destination.agentId ||
+      destination.scope.visibility !== "private"
     ) {
       throw new Error(
         "History learning requires the admitted agent's private Knowledge destination.",
@@ -129,7 +160,7 @@ export async function importMemoryHistorySource(params: {
   };
   assertCurrent();
   const reader = await openMemoryHistoryReader({
-    agentId: access.agentId,
+    agentId: destination.agentId,
     context: {
       authority: {
         kind: "session",
@@ -139,24 +170,30 @@ export async function importMemoryHistorySource(params: {
         conversationRecall: tool.conversationRecall,
       },
       assertCurrent,
-      signal: access.signal,
+      signal: destination.signal,
     },
   });
   using _ = { [Symbol.dispose]: () => reader.close() };
+  const access: VaultAccess = {
+    ...destination,
+    signal: reader.signal ?? destination.signal,
+    assertCurrent() {
+      assertCurrent();
+      reader.assertCurrent();
+    },
+  };
   const call = <T>(work: () => Promise<T>) =>
-    runtime.enqueue(
-      () => {
-        assertCurrent();
-        reader.assertCurrent();
-      },
-      work,
-      { signal: reader.signal ?? access.signal },
-    );
+    runtime.enqueue(access.assertCurrent, work, { signal: access.signal });
   const progress = async () => {
     let saved = await call(() => runtime.client.call("historyImportProgress", access));
     if (saved.pendingRequestId) {
       const requestId = saved.pendingRequestId;
-      const receipt = await call(() => runtime.client.call("resume", access, { requestId }));
+      const historySource = await call(() =>
+        runtime.client.call("historyPublicationSource", access, { requestId }),
+      );
+      const receipt = await call(() =>
+        resumeHistoryPublication({ runtime, access, requestId, historySource, reader }),
+      );
       if (receipt.state !== "published") {
         throw new Error(
           "The original history publication is still pending; retry its original receipt.",

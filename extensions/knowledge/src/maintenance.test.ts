@@ -105,12 +105,13 @@ const page = (service: any, context: any, title: any, type = "company") =>
   service.save_page({ requestId: randomUUID(), title, type, body: "Page.\n" }, context);
 
 it.each([
-  [false, false],
-  [true, false],
-  [true, true],
+  [false, false, true],
+  [true, false, true],
+  [true, true, true],
+  [false, false, false],
 ])(
-  "preserves accepted import sources after activation (initial read fails: %s, history selected: %s)",
-  async (readFails, historySelected) => {
+  "preserves accepted import sources after activation (read fails: %s, history: %s, saved batch: %s)",
+  async (readFails, historySelected, savedBatch) => {
     const { host, boot } = await fixture({ enabled: false });
     const id = randomUUID();
     host.host.config.agents.list.push({ id: "added-later" });
@@ -141,19 +142,23 @@ it.each([
     host.api.on = on;
     host.api.registerGatewayMethod = register;
     host.api.runtime.agent.runCommandFromIngress = run;
-    const lookup = vi.fn().mockResolvedValue({
-      id,
-      agents: [
-        { id: "main", status: "imported" },
-        {
-          id: "ops",
-          status: readFails ? "failed" : "importing",
-          ...(historySelected ? { sources: ["memory-md", "daily-notes", "sessions"] } : {}),
-        },
-        { id: "removed", status: "pending" },
-        { id: "idle", status: "pending" },
-      ],
-    });
+    const lookup = vi.fn().mockResolvedValue(
+      savedBatch
+        ? {
+            id,
+            agents: [
+              { id: "main", status: "imported" },
+              {
+                id: "ops",
+                status: readFails ? "failed" : "importing",
+                ...(historySelected ? { sources: ["memory-md", "daily-notes", "sessions"] } : {}),
+              },
+              { id: "removed", status: "pending" },
+              { id: "idle", status: "pending" },
+            ],
+          }
+        : undefined,
+    );
     if (readFails) {
       lookup.mockRejectedValueOnce(new Error("Storage unavailable"));
     }
@@ -183,7 +188,9 @@ it.each([
       await request("retry");
     }
     await scheduler.fire("knowledge-memory-import");
-    expect(run.mock.calls.map(([request]) => request.agentId)).toEqual(["ops", "idle"]);
+    expect(run.mock.calls.map(([request]) => request.agentId)).toEqual(
+      savedBatch ? ["ops", "idle"] : ["main", "ops", "idle", "added-later"],
+    );
     for (const [request] of run.mock.calls) {
       const importRequest = request.toolBindings.knowledge_memory_import_progress;
       expect(importRequest.requestId).toBe(id);

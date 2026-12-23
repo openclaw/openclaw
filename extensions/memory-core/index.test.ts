@@ -385,59 +385,69 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  it("starts history import from saved memory settings while a reload is pending", async () => {
-    const registerGatewayMethod = vi.fn();
-    const workspace = tempDirs.make("memory-import-");
-    const runtime = createPluginRuntimeMock();
-    vi.mocked(runtime.agent.resolveAgentWorkspaceDir).mockReturnValue(workspace);
-    captureCapability({ config: indexConfig("memory-core"), runtime, registerGatewayMethod });
-    const start = registerGatewayMethod.mock.calls.find(
-      ([name]) => name === "memory.knowledgeImport.start",
-    )?.[1];
-    const saved: OpenClawConfig = {
-      ...indexConfig("memory-core"),
-      memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
-    };
-    readForWrite.mockResolvedValueOnce({
-      snapshot: {
-        valid: true,
-        hash: "saved",
-        runtimeConfig: saved,
-      },
-    });
-    const respond = vi.fn();
-    await start({
-      context: {
-        getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
-        configRevisionProjector: { projectRawHash: (hash: string) => hash },
-      },
-      params: { baseHash: "saved" },
-      respond,
-    });
-    expect(runtime.agent.resolveAgentWorkspaceDir).toHaveBeenCalledWith(saved, "main");
-    expect(admitHistory).toHaveBeenCalledWith({
-      requestId: expect.any(String),
-      agentIds: ["main", "research"],
-    });
-    expect(runtime.config.mutateConfigFile).toHaveBeenCalledWith({
-      baseHash: "saved",
-      afterWrite: { mode: "auto" },
-      mutate: expect.any(Function),
-    });
-    expect(respond).toHaveBeenCalledWith(true, { blocked: null });
-    admitHistory.mockRejectedValueOnce(new Error("History source unavailable"));
-    readForWrite.mockResolvedValueOnce({
-      snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
-    });
-    await expect(
-      start({
-        context: { configRevisionProjector: { projectRawHash: (hash: string) => hash } },
+  it.each([false, true])(
+    "starts the saved import selection before switching (history: %s)",
+    async (history) => {
+      const registerGatewayMethod = vi.fn();
+      const workspace = tempDirs.make("memory-import-");
+      const runtime = createPluginRuntimeMock();
+      vi.mocked(runtime.agent.resolveAgentWorkspaceDir).mockReturnValue(workspace);
+      captureCapability({ config: indexConfig("memory-core"), runtime, registerGatewayMethod });
+      const start = registerGatewayMethod.mock.calls.find(
+        ([name]) => name === "memory.knowledgeImport.start",
+      )?.[1];
+      const saved: OpenClawConfig = {
+        ...indexConfig("memory-core"),
+        memory: {
+          search: {
+            sources: history ? ["sessions"] : ["memory"],
+            rememberAcrossConversations: false,
+            experimental: { sessionMemory: history },
+          },
+        },
+      };
+      readForWrite.mockResolvedValueOnce({
+        snapshot: {
+          valid: true,
+          hash: "saved",
+          runtimeConfig: saved,
+        },
+      });
+      const respond = vi.fn();
+      await start({
+        context: {
+          getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
+          configRevisionProjector: { projectRawHash: (hash: string) => hash },
+        },
         params: { baseHash: "saved" },
         respond,
-      }),
-    ).rejects.toThrow("History source unavailable");
-    expect(runtime.config.mutateConfigFile).toHaveBeenCalledTimes(1);
-  });
+      });
+      expect(runtime.agent.resolveAgentWorkspaceDir).toHaveBeenCalledWith(saved, "main");
+      expect(admitHistory).toHaveBeenCalledWith({
+        requestId: expect.any(String),
+        agentIds: history ? ["main", "research"] : [],
+        initialAgentIds: ["main", "research"],
+      });
+      expect(runtime.config.mutateConfigFile).toHaveBeenCalledWith({
+        baseHash: "saved",
+        afterWrite: { mode: "auto" },
+        mutate: expect.any(Function),
+      });
+      expect(respond).toHaveBeenCalledWith(true, { blocked: null });
+      admitHistory.mockRejectedValueOnce(new Error("History source unavailable"));
+      readForWrite.mockResolvedValueOnce({
+        snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
+      });
+      await expect(
+        start({
+          context: { configRevisionProjector: { projectRawHash: (hash: string) => hash } },
+          params: { baseHash: "saved" },
+          respond,
+        }),
+      ).rejects.toThrow("History source unavailable");
+      expect(runtime.config.mutateConfigFile).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {
     const config = indexConfig("memory-core");
