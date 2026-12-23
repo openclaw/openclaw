@@ -341,7 +341,12 @@ export function applyJobPatch(
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
-  const previousNoneDelivery = job.delivery?.mode === "none" ? job.delivery : undefined;
+  const previousNoneDelivery =
+    job.sessionTarget === "main" &&
+    job.payload.kind !== "agentTurn" &&
+    job.delivery?.mode === "none"
+      ? job.delivery
+      : undefined;
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;

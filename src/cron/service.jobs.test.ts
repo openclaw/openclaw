@@ -220,6 +220,24 @@ it.each<[AgentPatch, string[], true | undefined]>([
 
 const options = { configuredChannels: ["reef", "discord"] };
 
+it("clears an inherited primary destination when converting through a main-session reminder", () => {
+  const current = agentJob({ mode: "none", channel: "discord", to: "old-room" });
+  applyJobPatch(
+    current,
+    { sessionTarget: "main", payload: { kind: "systemEvent", text: "reminder" } },
+    options,
+  );
+  expect(current.delivery).toBeUndefined();
+  applyJobPatch(
+    current,
+    { sessionTarget: "isolated", payload: agentPayload(), delivery: { mode: "announce" } },
+    options,
+  );
+  expect(current.delivery).toMatchObject({ mode: "announce" });
+  expect(current.delivery?.channel).toBeUndefined();
+  expect(current.delivery?.to).toBeUndefined();
+});
+
 it("preserves explicit empty caps and leaves transport-only jobs capless", () => {
   const noTools = agentInput({
     sessionTarget: "session:project-alpha",
