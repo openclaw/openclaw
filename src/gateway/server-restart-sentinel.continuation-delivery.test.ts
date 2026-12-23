@@ -12,6 +12,7 @@ import {
   assignSessionOwner,
   captureSessionRecipientAuthority,
   deleteSessionEntryLifecycle,
+  loadSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
@@ -471,40 +472,98 @@ describe("restart recovery of queued continuation deliveries", () => {
     expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
+  type StoredRequester = {
+    sessionId: string;
+    lifecycleRevision?: string;
+    ownerColumns?: { type: string | null; id: string | null };
+  };
+
+  // The notice check reads the owner columns itself, so these cases need a stored row.
+  async function storeRequester({ ownerColumns, ...current }: StoredRequester): Promise<void> {
+    const sessionKey = "agent:main:main";
+    const scope = { agentId: "main", env: testState.env, sessionKey };
+    await upsertSessionEntryCore(scope, { ...current, updatedAt: 2 });
+    const database = openOpenClawAgentDatabase({ agentId: "main", env: testState.env });
+    if (ownerColumns) {
+      const { changes } = database.db
+        .prepare(
+          "UPDATE session_nodes SET owner_actor_type = ?, owner_actor_id = ? WHERE session_key = ?",
+        )
+        .run(ownerColumns.type, ownerColumns.id, sessionKey);
+      expect(Number(changes)).toBe(1);
+    }
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      agentId: "main",
+      entry: loadSessionEntry(scope),
+      store: {},
+      storePath: database.path,
+      canonicalKey: sessionKey,
+      storeKeys: [sessionKey],
+      legacyKey: undefined,
+    });
+  }
+
+  const undecodableOwners = [
+    { label: "a type but no id", ownerColumns: { type: "human", id: null } },
+    { label: "an id but no type", ownerColumns: { type: null, id: "alice" } },
+    { label: "an unknown type", ownerColumns: { type: "martian", id: "alice" } },
+    { label: "a blank id", ownerColumns: { type: "human", id: " " } },
+  ];
+
+  it.each<{
+    name: string;
+    expected: { sessionId: string; lifecycleRevision?: string; ownerAbsent: true };
+    current: StoredRequester;
+    delivered: number;
+  }>([
     {
       name: "delivers once to the unchanged ownerless requester",
-      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
       current: { sessionId: "ownerless-s1" },
       delivered: 1,
     },
     {
       name: "delivers once to the unchanged ownerless requester with a revision",
-      expected: { sessionId: "ownerless-s1", lifecycleRevision: "r1", ownerAbsent: true as const },
+      expected: { sessionId: "ownerless-s1", lifecycleRevision: "r1", ownerAbsent: true },
       current: { sessionId: "ownerless-s1", lifecycleRevision: "r1" },
       delivered: 1,
     },
     {
       name: "refuses an ownerless requester replaced after the notice was written",
-      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
       current: { sessionId: "ownerless-s2" },
       delivered: 0,
     },
     {
       name: "refuses an ownerless requester that gained an owner",
-      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
       current: {
         sessionId: "ownerless-s1",
-        owner: { actor: { type: "human" as const, id: "alice" } },
+        ownerColumns: { type: "human", id: "alice" },
       },
       delivered: 0,
     },
     {
       name: "refuses an ownerless requester that gained a revision",
-      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
       current: { sessionId: "ownerless-s1", lifecycleRevision: "r2" },
       delivered: 0,
     },
+    ...undecodableOwners.flatMap(({ label, ownerColumns }) =>
+      [undefined, "r1"].map((lifecycleRevision) => {
+        const current = {
+          sessionId: "ownerless-s1",
+          ...(lifecycleRevision ? { lifecycleRevision } : {}),
+        };
+        return {
+          name: `refuses a requester whose owner now has ${label}${lifecycleRevision ? ", with a revision" : ""}`,
+          expected: { ...current, ownerAbsent: true as const },
+          current: { ...current, ownerColumns },
+          delivered: 0,
+        };
+      }),
+    ),
   ])("interrupted spawn notice $name", async ({ expected, current, delivered }) => {
     const { buildContinuationSpawnInterruptedNotice } =
       await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
@@ -525,16 +584,7 @@ describe("restart recovery of queued continuation deliveries", () => {
       retryCount: 0,
     });
     const entry = JSON.parse(storedEntry);
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      agentId: "main",
-      entry: { ...current, updatedAt: 2 },
-      store: {},
-      storePath: "/tmp/sessions.json",
-      canonicalKey: "agent:main:main",
-      storeKeys: ["agent:main:main"],
-      legacyKey: undefined,
-    });
+    await storeRequester(current);
     await deliverQueuedSessionDelivery({
       deps: {} as never,
       stateDir: testState.stateDir,
@@ -544,56 +594,55 @@ describe("restart recovery of queued continuation deliveries", () => {
   });
 
   it.each([
-    { name: "delivers to the unchanged ownerless source", owner: undefined, delivered: 1 },
+    { name: "delivers to the unchanged ownerless source", ownerColumns: undefined, delivered: 1 },
     {
       name: "refuses an ownerless source that gained an owner",
-      owner: { actor: { type: "human" as const, id: "alice" } },
+      ownerColumns: { type: "human", id: "alice" },
       delivered: 0,
     },
-  ])("post-compaction queue-entry interrupted notice $name", async ({ owner, delivered }) => {
-    const { enqueueQueueEntryInterruptedNotice } =
-      await import("../auto-reply/reply/post-compaction-delegate-acceptance.js");
-    const { loadPendingSessionDeliveries } =
-      await import("../infra/session-delivery-queue-storage.js");
-    const { captureContinuationQueueContext } =
-      await import("../auto-reply/continuation/queue-context.js");
-    await enqueueQueueEntryInterruptedNotice({
-      entry: {
-        id: "pc-entry-ownerless",
-        kind: "postCompactionDelegate",
-        sessionKey: "agent:main:main",
-        sourceSessionId: "ownerless-s1",
-        sourceOwnerAbsent: true,
-        task: "post-compaction ownerless task",
-        createdAt: Date.now(),
-        enqueuedAt: Date.now(),
-        retryCount: 0,
-      },
-    });
-    const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
-    const noticeRow = pending.find(
-      (row) =>
-        row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-ownerless",
-    );
-    expect(noticeRow).toBeDefined();
-    mocks.enqueueSystemEvent.mockClear();
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      agentId: "main",
-      entry: { sessionId: "ownerless-s1", updatedAt: 2, ...(owner ? { owner } : {}) },
-      store: {},
-      storePath: "/tmp/sessions.json",
-      canonicalKey: "agent:main:main",
-      storeKeys: ["agent:main:main"],
-      legacyKey: undefined,
-    });
-    await deliverQueuedSessionDelivery({
-      deps: {} as never,
-      stateDir: testState.stateDir,
-      entry: noticeRow!,
-    }).catch(() => undefined);
-    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
-  });
+    ...undecodableOwners.map(({ label, ownerColumns }) => ({
+      name: `refuses a source whose owner now has ${label}`,
+      ownerColumns,
+      delivered: 0,
+    })),
+  ])(
+    "post-compaction queue-entry interrupted notice $name",
+    async ({ ownerColumns, delivered }) => {
+      const { enqueueQueueEntryInterruptedNotice } =
+        await import("../auto-reply/reply/post-compaction-delegate-acceptance.js");
+      const { loadPendingSessionDeliveries } =
+        await import("../infra/session-delivery-queue-storage.js");
+      const { captureContinuationQueueContext } =
+        await import("../auto-reply/continuation/queue-context.js");
+      await enqueueQueueEntryInterruptedNotice({
+        entry: {
+          id: "pc-entry-ownerless",
+          kind: "postCompactionDelegate",
+          sessionKey: "agent:main:main",
+          sourceSessionId: "ownerless-s1",
+          sourceOwnerAbsent: true,
+          task: "post-compaction ownerless task",
+          createdAt: Date.now(),
+          enqueuedAt: Date.now(),
+          retryCount: 0,
+        },
+      });
+      const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+      const noticeRow = pending.find(
+        (row) =>
+          row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-ownerless",
+      );
+      expect(noticeRow).toBeDefined();
+      mocks.enqueueSystemEvent.mockClear();
+      await storeRequester({ sessionId: "ownerless-s1", ownerColumns });
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: noticeRow!,
+      }).catch(() => undefined);
+      expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
+    },
+  );
 
   it("preserves distinct durable identities for identical recovered system events", async () => {
     const createEntry = (id: string) =>

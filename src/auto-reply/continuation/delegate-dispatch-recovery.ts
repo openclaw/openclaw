@@ -2,7 +2,11 @@
 
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry, updateSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  loadSessionEntryWithOwnerAbsence,
+  updateSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
@@ -38,7 +42,6 @@ import {
   classifyPostCompactionDelegateAge,
   formatPostCompactionStaleRejection,
 } from "./post-compaction-staleness.js";
-import { captureRequesterOccurrence } from "./requester-occurrence.js";
 import type { ChainState } from "./scheduler.js";
 import {
   committedContinuationChainTokens,
@@ -404,9 +407,9 @@ export async function recoverAndReleaseStagedPostCompactionDelegates(options: {
     const storePath = resolveSessionStorePathCore(runtimeConfigSnapshot.session?.store, {
       agentId,
     });
-    let entry: ReturnType<typeof loadSessionEntry>;
+    let loaded: ReturnType<typeof loadSessionEntryWithOwnerAbsence>;
     try {
-      entry = loadSessionEntry({
+      loaded = loadSessionEntryWithOwnerAbsence({
         hydrateSkillPromptRefs: false,
         readConsistency: "latest",
         sessionKey,
@@ -418,6 +421,7 @@ export async function recoverAndReleaseStagedPostCompactionDelegates(options: {
       );
       continue;
     }
+    const { entry, ownerAbsent } = loaded;
     if (!entry?.sessionId) {
       postCompactionRecoveryLog.warn(
         `[continuation:post-compaction-recovery-session-missing] path=${storePath} session=${sessionKey} leaving staged delegates recoverable`,
@@ -466,7 +470,7 @@ export async function recoverAndReleaseStagedPostCompactionDelegates(options: {
         delegate: toSessionPostCompactionDelegate(delegate, now),
         sourceSessionId: entry.sessionId,
         ...(entry.lifecycleRevision ? { sourceLifecycleRevision: entry.lifecycleRevision } : {}),
-        ...(captureRequesterOccurrence(entry)?.ownerAbsent ? { sourceOwnerAbsent: true } : {}),
+        ...(ownerAbsent ? { sourceOwnerAbsent: true } : {}),
         sequence,
         ...(entry.compactionCount !== undefined ? { compactionCount: entry.compactionCount } : {}),
         ...(deliveryContext ? { deliveryContext } : {}),

@@ -70,7 +70,10 @@ import {
 import { resetContinuationTracer } from "../../infra/continuation-tracer.js";
 import { loadPendingSessionDeliveries } from "../../infra/session-delivery-queue-storage.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
 import {
   listCustodyRecordsForTest,
   readCustodyRecordForTest,
@@ -321,6 +324,22 @@ describe("interrupted-spawn notice for the admitted requester", () => {
     assignSessionOwner(scope, { owner, assignedBy: owner, assignedAt: Date.now() });
   }
 
+  function setOwnerColumns(type: string | null, id: string | null): void {
+    const { changes } = openOpenClawAgentDatabase({ agentId: "main" })
+      .db.prepare(
+        "UPDATE session_nodes SET owner_actor_type = ?, owner_actor_id = ? WHERE session_key = ?",
+      )
+      .run(type, id, sessionKey);
+    expect(Number(changes)).toBe(1);
+  }
+
+  const undecodableOwners = [
+    { label: "a type but no id", write: () => setOwnerColumns("human", null) },
+    { label: "an id but no type", write: () => setOwnerColumns(null, "owner") },
+    { label: "an unknown type", write: () => setOwnerColumns("martian", "owner") },
+    { label: "a blank id", write: () => setOwnerColumns("human", " ") },
+  ];
+
   async function interruptSpawn(
     options: {
       ownerSessionKey?: string;
@@ -409,6 +428,19 @@ describe("interrupted-spawn notice for the admitted requester", () => {
     });
   });
 
+  it.each(undecodableOwners)(
+    "binds by lifecycleRevision alone when the admitted owner has $label",
+    async ({ write }) => {
+      await seedRequester("life-1");
+      write();
+      const recordId = await interruptSpawn();
+      await expectOneNotice(recordId, {
+        sessionId: "admitted-session",
+        lifecycleRevision: "life-1",
+      });
+    },
+  );
+
   it.each<{
     name: string;
     lifecycleRevision?: string;
@@ -442,6 +474,15 @@ describe("interrupted-spawn notice for the admitted requester", () => {
         await upsertSessionEntryCore(scope, { lifecycleRevision: "life-2", updatedAt: Date.now() });
       },
     },
+    ...undecodableOwners.flatMap(({ label, write }) => [
+      { name: `the admitted owner has ${label} and no lifecycleRevision`, arrange: write },
+      { name: `the owner has ${label} before the notice is written`, beforeThrow: write },
+      {
+        name: `the owner has ${label} before the notice is written, with a lifecycleRevision`,
+        lifecycleRevision: "life-1",
+        beforeThrow: write,
+      },
+    ]),
   ])(
     "holds the notice when $name",
     async ({ lifecycleRevision, freshSpawn, arrange, beforeThrow }) => {

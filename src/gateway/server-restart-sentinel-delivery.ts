@@ -3,7 +3,10 @@ import {
   findContinuationResetHold,
 } from "../agents/subagents/registry/subagent-continuation-reset-retention.js";
 import { requestContinuationWake } from "../auto-reply/continuation/continuation-wake.js";
-import { matchesRequesterOccurrence } from "../auto-reply/continuation/requester-occurrence.js";
+import {
+  matchesRequesterOccurrence,
+  readRequesterOccurrenceEntry,
+} from "../auto-reply/continuation/requester-occurrence.js";
 import { reportRefusedContinuationReturn } from "../auto-reply/continuation/return-refusal.js";
 import { deliverQueuedPostCompactionDelegate } from "../auto-reply/reply/post-compaction-delegate-delivery.js";
 import type { CliDeps } from "../cli/deps.types.js";
@@ -266,7 +269,13 @@ export async function deliverQueuedSessionDeliveryCore(params: {
     params.entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") === true;
   if (
     expectedRequesterOccurrence
-      ? !matchesRequesterOccurrence(entry, expectedRequesterOccurrence)
+      ? !matchesRequesterOccurrence(
+          // The worker's entry can't tell an ownerless row from one whose owner didn't decode.
+          expectedRequesterOccurrence.ownerAbsent
+            ? readRequesterOccurrenceEntry({ agentId, sessionKey: canonicalKey, storePath })
+            : entry,
+          expectedRequesterOccurrence,
+        )
       : isInterruptedNotice
   ) {
     const recordPrefix = "continuation-spawn-interrupted:record:";

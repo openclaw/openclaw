@@ -70,6 +70,7 @@ import {
 } from "./delegate-store.js";
 import { formatDelegateTaskForSystemEvent } from "./delegate-system-event.js";
 import {
+  loadRequesterSessionEntry,
   matchesRequesterOccurrence,
   resolveClaimedRequesterOccurrence,
 } from "./requester-occurrence.js";
@@ -234,6 +235,9 @@ export async function dispatchToolDelegates(
   const liveOwnerEntryForRecovery = params.persistBeforeTerminalCommit
     ? ownerSession.load()
     : undefined;
+  const liveRequesterForRecovery = params.persistBeforeTerminalCommit
+    ? loadRequesterSessionEntry(sessionKey, ctx.ownerAgentId)
+    : undefined;
   const acceptedRunCache = new Map<
     string,
     Awaited<ReturnType<typeof readSubagentRunDurableWithRetry>>
@@ -369,7 +373,7 @@ export async function dispatchToolDelegates(
     }
     if (
       !liveOwnerEntryForRecovery ||
-      !matchesRequesterOccurrence(liveOwnerEntryForRecovery, occurrence)
+      !matchesRequesterOccurrence(liveRequesterForRecovery, occurrence)
     ) {
       return true;
     }

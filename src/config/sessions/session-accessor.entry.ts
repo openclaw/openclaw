@@ -77,6 +77,7 @@ export {
   loadExactSessionEntryFromStoreReadOnly,
   loadExactSessionEntryReadOnly,
   loadSessionEntry,
+  loadSessionEntryWithOwnerAbsence,
   loadSessionEntryByIdReadOnly,
   loadSessionEntryReadOnly,
   patchSessionEntryCore,

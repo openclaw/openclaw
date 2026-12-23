@@ -2,7 +2,7 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import { loadSessionEntryWithOwnerAbsence } from "../../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
@@ -15,7 +15,10 @@ export type RequesterOccurrence = {
   ownerAbsent?: true;
 };
 
-type OccurrenceEntry = Partial<Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "owner">>;
+/** `ownerAbsent` comes from the stored row; without it the owner is unknown, never absent. */
+export type RequesterOccurrenceEntry = Partial<
+  Pick<SessionEntry, "sessionId" | "lifecycleRevision">
+> & { ownerAbsent?: boolean };
 
 type OccurrenceState = {
   persistedChainState?: {
@@ -28,40 +31,57 @@ type OccurrenceState = {
 export function loadRequesterSessionEntry(
   sessionKey: string,
   ownerAgentId?: string,
-): SessionEntry | undefined {
+): RequesterOccurrenceEntry | undefined {
   const config = getRuntimeConfig();
   const agentId = resolveSessionAgentId({
     sessionKey,
     config,
     agentId: parseAgentSessionKey(sessionKey) ? undefined : ownerAgentId,
   });
-  return loadSessionEntry({
+  return readRequesterOccurrenceEntry({
     agentId,
-    hydrateSkillPromptRefs: false,
-    readConsistency: "latest",
     sessionKey,
     storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
   });
 }
 
+export function readRequesterOccurrenceEntry(scope: {
+  agentId?: string;
+  sessionKey: string;
+  storePath: string;
+}): RequesterOccurrenceEntry | undefined {
+  const { entry, ownerAbsent } = loadSessionEntryWithOwnerAbsence({
+    ...scope,
+    hydrateSkillPromptRefs: false,
+    readConsistency: "latest",
+  });
+  return (
+    entry && {
+      sessionId: entry.sessionId,
+      ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
+      ownerAbsent,
+    }
+  );
+}
+
 export function captureRequesterOccurrence(
-  entry: OccurrenceEntry | undefined,
+  entry: RequesterOccurrenceEntry | undefined,
 ): RequesterOccurrence | undefined {
-  if (!entry?.sessionId || (!entry.lifecycleRevision && entry.owner)) {
+  if (!entry?.sessionId || (!entry.lifecycleRevision && !entry.ownerAbsent)) {
     return undefined;
   }
   return {
     sessionId: entry.sessionId,
     ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
-    ...(entry.owner ? {} : { ownerAbsent: true as const }),
+    ...(entry.ownerAbsent ? { ownerAbsent: true as const } : {}),
   };
 }
 
 export function matchesRequesterOccurrence(
-  entry: OccurrenceEntry | undefined,
+  entry: RequesterOccurrenceEntry | undefined,
   occurrence: RequesterOccurrence,
 ): boolean {
-  if (!entry?.sessionId || (occurrence.ownerAbsent && entry.owner)) {
+  if (!entry?.sessionId || (occurrence.ownerAbsent && !entry.ownerAbsent)) {
     return false;
   }
   return isSameSessionOccurrence(

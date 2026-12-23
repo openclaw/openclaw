@@ -97,6 +97,7 @@ export {
   loadExactSessionEntry,
   loadExactSessionEntryCandidates,
   loadSessionEntry,
+  loadSessionEntryWithOwnerAbsence,
 } from "./session-accessor.sqlite-entry-admitted-read.js";
 
 export function listSessionEntryRows(scope: SessionEntryListScope = {}): SessionEntrySummary[] {

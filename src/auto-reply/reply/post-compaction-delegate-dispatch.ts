@@ -28,7 +28,7 @@ import {
   POST_COMPACTION_DELEGATE_TTL_MS,
 } from "../continuation/post-compaction-staleness.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
-import { captureRequesterOccurrence } from "../continuation/requester-occurrence.js";
+import { loadRequesterSessionEntry } from "../continuation/requester-occurrence.js";
 import type { ContinuationSignal } from "../continuation/signal.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
 import {
@@ -469,6 +469,16 @@ export async function dispatchPostCompactionDelegates(
   if (releasedCompactionDelegates.length > 0 && !sourceEntry?.sessionId) {
     throw new Error("Post-compaction delegate source session owner is unavailable.");
   }
+  let sourceOwnerAbsent = false;
+  if (sourceEntry && !sourceEntry.owner) {
+    try {
+      const stored = loadRequesterSessionEntry(params.sessionKey, ownerAgentId);
+      sourceOwnerAbsent =
+        stored?.sessionId === sourceEntry.sessionId && stored?.ownerAbsent === true;
+    } catch {
+      // An unreadable row leaves the owner unproven, which holds any interrupted notice.
+    }
+  }
   const enqueueResults = await Promise.allSettled(
     releasedCompactionDelegates.map(async (delegate, sequence) => {
       const enqueueParams: PostCompactionDelegateEnqueueParams = {
@@ -477,9 +487,7 @@ export async function dispatchPostCompactionDelegates(
         ...(sourceEntry?.lifecycleRevision
           ? { sourceLifecycleRevision: sourceEntry.lifecycleRevision }
           : {}),
-        ...(captureRequesterOccurrence(sourceEntry)?.ownerAbsent
-          ? { sourceOwnerAbsent: true }
-          : {}),
+        ...(sourceOwnerAbsent ? { sourceOwnerAbsent: true } : {}),
         delegate,
         sequence,
         compactionCount: params.compactionCount,

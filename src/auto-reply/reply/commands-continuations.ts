@@ -1,7 +1,7 @@
 // Continuation (karmaterminal): /continuations lists the session's live continuation elections and
 // cancels the ones the owner names: the explicit "stop the search" that /new and /reset never
 // perform implicitly.
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { RequesterOccurrenceEntry } from "../continuation/requester-occurrence.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import { resolveCommandSourceSessionKey } from "./command-source-session-key.js";
 import type { CommandHandler } from "./commands-types.js";
@@ -36,8 +36,7 @@ async function listLiveElections(
     { subagentRuns },
     { getRuntimeConfig },
     { resolveSessionStorePathCore },
-    { loadSessionEntry },
-    { matchesRequesterOccurrence, resolveClaimedRequesterOccurrence },
+    { matchesRequesterOccurrence, readRequesterOccurrenceEntry, resolveClaimedRequesterOccurrence },
   ] = await Promise.all([
     import("../continuation/custody/custody-store.js"),
     import("../continuation/delegate-flow-store.js"),
@@ -48,27 +47,12 @@ async function listLiveElections(
     import("../../agents/subagents/registry/subagent-registry-memory.js"),
     import("../../config/config.js"),
     import("../../config/sessions/paths.js"),
-    import("../../config/sessions/session-accessor.js"),
     import("../continuation/requester-occurrence.js"),
   ]);
-  let currentOwnerEntry:
-    | Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "owner">
-    | undefined;
+  let currentOwnerEntry: RequesterOccurrenceEntry | undefined;
   try {
     const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId });
-    const loaded = loadSessionEntry({
-      hydrateSkillPromptRefs: false,
-      readConsistency: "latest",
-      sessionKey,
-      storePath,
-    });
-    if (loaded?.sessionId) {
-      currentOwnerEntry = {
-        sessionId: loaded.sessionId,
-        ...(loaded.lifecycleRevision ? { lifecycleRevision: loaded.lifecycleRevision } : {}),
-        ...(loaded.owner ? { owner: loaded.owner } : {}),
-      };
-    }
+    currentOwnerEntry = readRequesterOccurrenceEntry({ sessionKey, storePath });
   } catch {
     currentOwnerEntry = undefined;
   }
