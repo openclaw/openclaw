@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { anthropicTextTurn } from "../../test/anthropic-text-turn.test-support.js";
-import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesItem } from "../../test/helpers/openai-responses-item.test-support.js";
 import {
   writeOpenAiResponsesSse,
@@ -118,7 +118,14 @@ async function startSuite() {
     createListener: () =>
       createServer((request, response) => {
         void (async () => {
-          const body = await readRequestText(request);
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) {
+            chunks.push(Buffer.from(chunk));
+          }
+          const sent = Buffer.concat(chunks);
+          const body = (
+            request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(sent) : sent
+          ).toString("utf8");
           const { model, tools } = JSON.parse(body) as { model: string; tools?: unknown[] };
           const effect = {
             command: `echo ran >> ${effects}${scenario.toolOutlivesRun ? "; sleep 60" : ""}${scenario.toolStaysInBackground ? "; sleep 45" : ""}`,
@@ -233,6 +240,35 @@ async function startSuite() {
     workspace: state.workspaceDir,
     model: { primary: refusingPrimaryRef, fallbacks },
   });
+  const expires = Date.UTC(2036, 0, 1);
+  const accountId = "synthetic-account";
+  const access = [
+    { alg: "none" },
+    {
+      "https://api.openai.com/auth": { chatgpt_account_id: accountId },
+      exp: Math.floor(expires / 1000),
+    },
+  ]
+    .map((value) => Buffer.from(JSON.stringify(value)).toString("base64url"))
+    .concat("synthetic")
+    .join(".");
+  await state.writeAuthProfiles(
+    {
+      version: 1,
+      profiles: {
+        "openai:synthetic": {
+          type: "oauth",
+          provider: "openai",
+          access,
+          refresh: "synthetic-refresh",
+          expires,
+          accountId,
+        },
+      },
+      order: { openai: ["openai:synthetic"] },
+    },
+    "answered",
+  );
   const token = randomUUID();
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
@@ -269,7 +305,19 @@ async function startSuite() {
       providers: {
         [PRIMARY]: provider(PRIMARY),
         [BACKUP]: provider(BACKUP),
-        openai: provider(ANSWERING_PRIMARY),
+        openai: {
+          baseUrl: `http://127.0.0.1:${claim.port}/backend-api/codex`,
+          api: "openai-chatgpt-responses",
+          auth: "oauth",
+          agentRuntime: { id: "openclaw" },
+          request: { allowPrivateNetwork: true },
+          models: [
+            {
+              ...provider(ANSWERING_PRIMARY).models[0],
+              api: "openai-chatgpt-responses",
+            },
+          ],
+        },
         [REFUSING_PRIMARY]: refusingProvider(REFUSING_PRIMARY),
         [REFUSING_BACKUP]: refusingProvider(REFUSING_BACKUP),
       },
@@ -498,7 +546,7 @@ it.each([
 );
 
 it(
-  "does not answer again when a final answer came with the tool call",
+  "does not answer again when a ChatGPT-login refusal follows a final answer sent with a tool",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
   async () => {
     const outcome = await runSilentTurn({
@@ -508,7 +556,7 @@ it(
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([ANSWERING_PRIMARY, ANSWERING_PRIMARY]);
-    expect(outcome.shown).toContain(EARLIER_ANSWER);
+    expect(JSON.stringify(outcome.history).split(EARLIER_ANSWER)).toHaveLength(2);
     expect(outcome.shown).not.toContain(ANSWER);
   },
 );
