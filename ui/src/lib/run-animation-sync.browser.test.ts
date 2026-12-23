@@ -38,17 +38,22 @@ describe.skipIf(!hasBrowserLayout)("run animation sync", () => {
     expect(new Set(times).size).toBe(1);
   });
 
-  it("shows each step of rings and claw on time, in the same few moments", async () => {
-    start("session-run-spinner");
-    vi.advanceTimersByTime(90);
-    await taken(start("chat-reading-indicator", '<svg><path class="claw-icon__jaw"></path></svg>'));
+  it.each([
+    { marks: ["session-run-spinner"], changes: 12 },
+    { marks: ["chat-reading-indicator"], changes: 6 },
+    { marks: ["session-run-spinner", "chat-reading-indicator"], changes: 12 },
+  ])("shows each step of $marks on time, in $changes moments", async ({ marks, changes }) => {
+    for (const mark of marks) {
+      vi.advanceTimersByTime(90);
+      await taken(start(mark, '<svg><path class="claw-icon__jaw"></path></svg>'));
+    }
     const animations = document.getAnimations();
-    expect(animations).toHaveLength(2);
+    expect(animations).toHaveLength(marks.length);
     const look = () =>
       animations
         .map(({ effect }) => getComputedStyle((effect as KeyframeEffect).target!))
         .map(({ opacity, transform }) => `${opacity} ${transform}`)
-        .join();
+        .join(" ");
     const lookAt = (time: number) => {
       const held = animations.map(({ currentTime }) => currentTime);
       animations.forEach((animation) => (animation.currentTime = time));
@@ -65,7 +70,7 @@ describe.skipIf(!hasBrowserLayout)("run animation sync", () => {
       moments += Number(next !== shown);
       shown = next;
     }
-    expect(moments).toBe(12);
+    expect(moments).toBe(changes);
   });
 
   it("leaves smooth and one-off animations to CSS", async () => {
