@@ -20,7 +20,7 @@ function invokePatch(underlying: StreamFn, options: Parameters<StreamFn>[2] = {}
 
 describe("streamWithPayloadPatch", () => {
   it.each(["undefined", "null", "same"] as const)(
-    "reapplies only opted-in constraints after an in-place hook returns %s",
+    "respects payload replacement when a hook edits in place and returns %s",
     async (kind) => {
       for (const asynchronous of [false, true]) {
         for (const edit of ["valid", "invalid", "unrestricted"]) {
@@ -48,10 +48,16 @@ describe("streamWithPayloadPatch", () => {
             edit === "unrestricted" ? undefined : (payload) => payload.field !== "valid",
           );
           expect(result instanceof Promise).toBe(asynchronous);
-          expect((await result) ?? body).toEqual({
-            field: edit === "invalid" ? "default" : edit,
-            extra: true,
-          });
+          const replacement = await result;
+          const transmitted = replacement === undefined ? body : replacement;
+          expect(transmitted).toEqual(
+            kind === "null"
+              ? null
+              : {
+                  field: edit === "invalid" ? "default" : edit,
+                  extra: true,
+                },
+          );
         }
       }
     },
@@ -79,7 +85,11 @@ describe("streamWithPayloadPatch", () => {
         },
       },
     );
-    expect((await result) ?? payload).toEqual({ messages: [], extra: true });
+    const replacement = await result;
+    expect(replacement === undefined ? payload : replacement).toEqual({
+      messages: [],
+      extra: true,
+    });
   });
 });
 

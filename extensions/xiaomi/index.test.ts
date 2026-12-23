@@ -185,6 +185,18 @@ it("only supplies missing upper aliases on eligible MiMo chat models", async () 
     })?.thinkingLevelMap;
   expect(normalize(base)).toEqual({ max: "max", xhigh: "max" });
   expect(base.thinkingLevelMap).toBeUndefined();
+  expect(normalize({ ...base, compat: { reasoningEffortMap: { max: "high" } } })).toEqual({
+    xhigh: "max",
+  });
+  expect(normalize({ ...base, compat: { reasoningEffortMap: { xhigh: "high" } } })).toEqual({
+    max: "max",
+  });
+  expect(
+    normalize({
+      ...base,
+      compat: { reasoningEffortMap: { max: "high" }, supportedReasoningEfforts: ["high", "max"] },
+    }),
+  ).toEqual({ xhigh: "max" });
   expect(normalize({ ...base, thinkingLevelMap: { max: null } })).toEqual({
     max: null,
     xhigh: "high",
@@ -199,7 +211,11 @@ it("only supplies missing upper aliases on eligible MiMo chat models", async () 
     { ...base, id: "mimo-v2.6-pro-ultraspeed", provider: "xiaomi-token-plan" },
     { ...base, compat: { supportedReasoningEfforts: ["low"] } },
     { ...base, compat: { supportsReasoningEffort: false } },
-    { ...base, compat: { reasoningEffortMap: { max: "high" } } },
+    { ...base, compat: { reasoningEffortMap: { max: "high", xhigh: "high" } } },
+    {
+      ...base,
+      compat: { reasoningEffortMap: { max: "high" }, supportedReasoningEfforts: ["high"] },
+    },
     { ...base, thinkingLevelMap: { high: null, max: null } },
     { ...base, thinkingLevelMap: { xhigh: "high", max: "high" } },
   ] satisfies Model[]) {

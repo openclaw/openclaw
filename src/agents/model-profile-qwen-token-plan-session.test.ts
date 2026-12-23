@@ -1,5 +1,8 @@
 import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
-import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
+import {
+  streamOpenAICompletions,
+  streamSimpleOpenAICompletions,
+} from "@openclaw/ai/internal/openai";
 import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
@@ -43,7 +46,7 @@ beforeAll(async () => {
   providerPolicySource = { providers: providers.map((entry) => ({ provider: entry })) };
 });
 
-function captureRequests() {
+function captureRequests(direct = false) {
   const requests: Request[] = [];
   streamMocks.streamSimple.mockImplementation((wireModel, context, options) => {
     assert(wireModel.api === "openai-completions");
@@ -56,8 +59,14 @@ function captureRequests() {
         });
       },
     });
+    const model = { ...wireModel, api: "openai-completions" as const };
     return runWithAiTransportHost(host, () =>
-      streamSimpleOpenAICompletions({ ...wireModel, api: "openai-completions" }, context, options),
+      direct
+        ? streamOpenAICompletions(model, context, {
+            ...options,
+            reasoningEffort: options?.reasoning,
+          })
+        : streamSimpleOpenAICompletions(model, context, options),
     );
   });
   return requests;
@@ -66,6 +75,10 @@ function captureRequests() {
 it.each([
   ["xiaomi", "mimo-v2.6-pro", "max", {}, "max", "max", "max"],
   ["xiaomi-token-plan", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "max"],
+  ["xiaomi", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "max", { max: "high" }],
+  ["xiaomi", "mimo-v2.5", "max", {}, "max", "max", "high", { max: "high" }],
+  ["xiaomi-token-plan", "mimo-v2.5", "max", {}, "max", "max", "max", { xhigh: "high" }],
+  ["xiaomi-token-plan", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "high", { xhigh: "high" }],
   ["xiaomi", "mimo-v2.6-pro-ultraspeed", "low", {}, "low", "low", "high"],
   ["xiaomi", "mimo-v2.6-pro", undefined, { high: null }, "medium", "medium", undefined],
   ["xiaomi-token-plan", "mimo-v2.6-flash", "low", { high: null }, "low", "low", undefined],
@@ -73,8 +86,17 @@ it.each([
   ["xiaomi", "mimo-v2.6-pro", "max", { max: null, high: null }, "xhigh", "medium", undefined],
   ["xiaomi-token-plan", "mimo-v2.5-pro", "off", {}, "off", "off", undefined],
 ] as const)(
-  "selects %s/%s preference %s with map %j as %s, projects %s and sends %s",
-  async (providerId, id, level, thinkingLevelMap, effective, sessionLevel, effort) => {
+  "selects %s/%s preference %s with map %j as %s, projects %s and sends %s (#%#)",
+  async (
+    providerId,
+    id,
+    level,
+    thinkingLevelMap,
+    effective,
+    sessionLevel,
+    effort,
+    reasoningEffortMap?: Record<string, string>,
+  ) => {
     const plugin = requireRegisteredProvider(providers, providerId);
     const route = { provider: providerId, modelId: id };
     const row = makeProviderModelFixture<"openai-completions">({
@@ -84,6 +106,7 @@ it.each([
       baseUrl: "https://example.test/v1",
       reasoning: true,
       thinkingLevelMap,
+      compat: reasoningEffortMap ? { reasoningEffortMap } : undefined,
     });
     const model = plugin.normalizeResolvedModel?.({ ...route, model: row }) ?? row;
     const selection = resolveThinkingSelectionForModel({
@@ -115,7 +138,6 @@ it.each([
     assert(wrapped);
     session.agent.streamFn = wrapped;
     await session.prompt("hello");
-    expect(session.thinkingLevel).toBe(sessionLevel);
     expect(requests).toHaveLength(1);
     const [request] = requests;
     assert(request);
@@ -129,8 +151,41 @@ it.each([
     } else {
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
+    expect(session.thinkingLevel).toBe(sessionLevel);
   },
 );
+
+it("keeps the direct GLM thinking switch when the account has no scalar effort", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "glm-5.2",
+    api: "openai-completions",
+    provider: "zai",
+    baseUrl: "https://api.z.ai/api/paas/v4",
+    reasoning: true,
+    compat: { supportsReasoningEffort: false },
+  });
+  const requests = captureRequests(true);
+  const wrapped = zai.wrapSimpleCompletionStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: "high",
+    streamFn: streamMocks.streamSimple,
+  });
+  assert(wrapped);
+  const response = await wrapped(
+    model,
+    { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+    { apiKey: "fixture", reasoning: "high" },
+  );
+  expect((await response.result()).stopReason).toBe("stop");
+  expect(requests).toHaveLength(1);
+  const [request] = requests;
+  assert(request);
+  const body: unknown = await request.json();
+  expect(body).toMatchObject({ thinking: { type: "enabled", clear_thinking: false } });
+  expect(body).not.toHaveProperty("reasoning_effort");
+});
 
 it.each([
   { requested: "high", mapped: false, effective: "high" },

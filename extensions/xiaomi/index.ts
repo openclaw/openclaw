@@ -1,3 +1,4 @@
+import { clampThinkingLevel, resolveOpenAIModelReasoningEfforts } from "openclaw/plugin-sdk/llm";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   OpenClawConfig,
@@ -82,10 +83,8 @@ function normalizeMiMoModel({ model }: { model: ProviderRuntimeModel }) {
     !model.reasoning ||
     model.api !== "openai-completions" ||
     !isMiMoRoute(model.provider, model.id) ||
-    compat?.supportsReasoningEffort === false ||
-    compat?.supportedReasoningEfforts != null ||
+    resolveOpenAIModelReasoningEfforts({ compat })?.includes("max") === false ||
     compat?.thinkingFormat ||
-    compat?.reasoningEffortMap ||
     compat?.thinkingLevels ||
     compat?.defaultThinkingLevel ||
     (thinkingLevelMap?.max !== undefined && thinkingLevelMap.xhigh !== undefined)
@@ -96,7 +95,21 @@ function normalizeMiMoModel({ model }: { model: ProviderRuntimeModel }) {
   if (thinkingLevelMap?.[xhigh] === null) {
     return normalized;
   }
-  return { ...normalized, thinkingLevelMap: { xhigh, max: "max", ...thinkingLevelMap } };
+  const needsXhigh =
+    thinkingLevelMap?.xhigh === undefined && clampThinkingLevel(model, "xhigh") !== "xhigh";
+  const needsMax =
+    thinkingLevelMap?.max === undefined && clampThinkingLevel(model, "max") !== "max";
+  if (!needsXhigh && !needsMax) {
+    return normalized;
+  }
+  return {
+    ...normalized,
+    thinkingLevelMap: {
+      ...thinkingLevelMap,
+      ...(needsXhigh ? { xhigh } : {}),
+      ...(needsMax ? { max: "max" } : {}),
+    },
+  };
 }
 
 function wrapMiMoStream({

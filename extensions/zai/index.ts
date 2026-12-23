@@ -85,11 +85,11 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         if (reasoningEffort) {
           if (effort) {
             payload.reasoning_effort = effort;
+            delete payload.thinking;
+            delete payload.enable_thinking;
           } else {
             delete payload.reasoning_effort;
           }
-          delete payload.thinking;
-          delete payload.enable_thinking;
         }
         if (preserveThinking) {
           payload.thinking = { type: "enabled", clear_thinking: false };
