@@ -87,4 +87,12 @@ struct ChatUserMessageDisclosurePolicyTests {
         let link = start + String(repeating: "a", count: 1393 - start.utf16.count) + ")"
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(link + "forecast for Saturday") == link)
     }
+
+    @Test func `word boundaries survive a surrogate pair crossing the height limit`() {
+        let start = String(repeating: "a", count: 699) + "🥾"
+        let text = start + String(repeating: " forecast", count: 100)
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == start + String(
+            repeating: " forecast",
+            count: 77))
+    }
 }

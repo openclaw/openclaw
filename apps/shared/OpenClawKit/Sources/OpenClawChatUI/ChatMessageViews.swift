@@ -812,14 +812,15 @@ enum ChatUserMessageDisclosurePolicy {
         while String.Index(end, within: text) == nil {
             units.formIndex(before: &end)
         }
-        if finishWord, !text[end].isWhitespace,
-           let offset = units.index(units.startIndex, offsetBy: self.collapsedCharacterLimit, limitedBy: end),
-           let start = String.Index(offset, within: text)
-        {
-            let tail = text[start..<end]
-            if let space = tail.lastIndex(where: \.isWhitespace) {
+        if finishWord, !text[end].isWhitespace {
+            let excerpt = text[..<end]
+            if let space = excerpt.lastIndex(where: \.isWhitespace),
+               units.distance(from: units.startIndex, to: space) >= self.collapsedCharacterLimit
+            {
                 end = space
-            } else if text[..<end].contains("]("), let close = tail.lastIndex(of: ")") {
+            } else if excerpt.contains("]("), let close = excerpt.lastIndex(of: ")"),
+                      units.distance(from: units.startIndex, to: close) >= self.collapsedCharacterLimit
+            {
                 end = text.index(after: close)
             }
         }
