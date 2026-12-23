@@ -35,6 +35,17 @@ it.each([
   },
 );
 
+it("does not offer native or managed search on a tool-free model", () => {
+  expect(resolveNativeWebSearchRoute({ ...model, modelSupportsTools: false })).toEqual({
+    kind: "unavailable",
+    reason: "model_tools_disabled",
+  });
+  const tools = [createStubTool("web_search")];
+  expect(
+    applyModelProviderToolPolicy(tools, { ...model, modelCompat: { supportsTools: false } }),
+  ).toEqual([]);
+});
+
 it.each([
   { config: { tools: { web: { search: { enabled: false } } } }, reason: "globally_disabled" },
   { config: { tools: { deny: ["web_search"] } }, reason: "tool_policy_denied" },

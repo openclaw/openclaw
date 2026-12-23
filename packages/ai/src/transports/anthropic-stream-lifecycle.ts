@@ -102,6 +102,30 @@ function isHostedSearchTool(tool: NonNullable<MessageCreateParams["tools"]>[numb
   );
 }
 
+function canOmitRejectedSearch(body: MessageCreateParams): boolean {
+  if (
+    body.messages.at(-1)?.role !== "user" ||
+    (body.tool_choice && body.tool_choice.type !== "auto")
+  ) {
+    return false;
+  }
+  const pending = new Set<string>();
+  for (const message of body.messages) {
+    if (message.role !== "assistant" || typeof message.content === "string") {
+      continue;
+    }
+    for (const block of message.content) {
+      if (block.type === "server_tool_use" && block.name === "web_search") {
+        pending.add(block.id);
+      }
+      if (block.type === "web_search_tool_result") {
+        pending.delete(block.tool_use_id);
+      }
+    }
+  }
+  return pending.size === 0;
+}
+
 function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
   const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
   return Number.isInteger(index) && index < sentMessages - 1 ? `messages.${index}` : undefined;
@@ -186,17 +210,10 @@ export async function runAnthropicStreamLifecycle(params: {
           hostedSearch &&
           retry.search &&
           !prepared.options?.signal?.aborted &&
-          (!wireBody.tool_choice || wireBody.tool_choice.type === "auto") &&
-          isWebSearchDisabledError(error)
+          isWebSearchDisabledError(error) &&
+          canOmitRejectedSearch(wireBody)
         ) {
-          const last = wireBody.messages.at(-1);
-          if (
-            last?.role === "user" &&
-            (typeof last.content === "string" ||
-              !last.content.some((block) => block.type === "tool_result"))
-          ) {
-            return send({ ...retry, search: false });
-          }
+          return send({ ...retry, search: false });
         }
         const required = prepared.isOAuthToken ? readRequiredClaudeCodeVersion(error) : undefined;
         if (retry.version && required && raiseClaudeCodeVersionFloor(required)) {

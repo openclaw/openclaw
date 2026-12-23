@@ -1,7 +1,10 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { expect, it, vi } from "vitest";
 import { providerToolResultObserver } from "../provider-options.js";
-import { captureAnthropicExchange } from "../provider-transport-parity.test-support.js";
+import {
+  captureAnthropicExchange,
+  context as clientToolContext,
+} from "../provider-transport-parity.test-support.js";
 import { restorePausedSearchReplay } from "./anthropic-search-replay.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
@@ -285,6 +288,52 @@ it.each(["provider", "transport"] as const)(
     expect(ok.requests).toHaveLength(2);
     expect(ok.requests[0]?.payload.tools).toEqual(expect.arrayContaining([tool]));
     expect(ok.requests[1]?.payload.tools).toEqual([expect.objectContaining({ name: "lookup" })]);
+    for (const pendingSearch of [false, true]) {
+      const requestTool = {
+        type: "tool_use",
+        name: "lookup",
+        id: "toolu_local",
+        input: { query: "docs" },
+      };
+      const blocks = pendingSearch ? [use, requestTool] : [requestTool];
+      const first = await captureAnthropicExchange(profile, {
+        onPayloadPatch,
+        leadingResponses: pendingSearch ? [] : [disabled],
+        events: [
+          anthropicMessageStart({ id: "mixed" }),
+          ...blocks.flatMap((block, index) => [start(index, block), stop(index)]),
+          anthropicMessageDelta({ stop_reason: "tool_use" }),
+          { type: "message_stop" },
+        ],
+      });
+      expect(first.terminal.stopReason).toBe("toolUse");
+      const follow = await captureAnthropicExchange(profile, {
+        onPayloadPatch,
+        context: {
+          ...clientToolContext,
+          messages: [
+            ...clientToolContext.messages,
+            first.terminal,
+            {
+              role: "toolResult",
+              toolCallId: "toolu_local",
+              toolName: "lookup",
+              content: [{ type: "text", text: "Found docs" }],
+              isError: false,
+              timestamp: 2,
+            },
+          ],
+        },
+        leadingResponses: [disabled],
+      });
+      expect(follow.terminal.stopReason).toBe(pendingSearch ? "error" : "stop");
+      expect(follow.requests).toHaveLength(pendingSearch ? 1 : 2);
+      if (!pendingSearch) {
+        expect(follow.requests[1]?.payload.tools).toEqual([
+          expect.objectContaining({ name: "lookup" }),
+        ]);
+      }
+    }
     for (const [message, status, forced, count] of [
       ["Invalid model parameter.", 400, false, 1],
       ["Web search is not enabled for your organization.", 403, false, 1],
