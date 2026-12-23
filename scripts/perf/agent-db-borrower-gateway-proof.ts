@@ -1,4 +1,3 @@
-// Synthetic borrower custody through a real dev Gateway, its WebSocket API, and maintenance owner.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -96,7 +95,6 @@ try {
   await writer.request("chat.inject", { sessionKey: key, message: "Synthetic borrower seed" });
   const databaseOptions = { agentId: "main", env: process.env };
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);
-  // Runtime writers live in workers; admit this process-local borrower fixture through the same owner.
   const cached = await withOpenClawAgentDatabaseRuntime(databaseOptions, (database) => database);
   const retained = retainOpenClawAgentDatabaseReadOnly(databaseOptions);
   assert(retained.found);

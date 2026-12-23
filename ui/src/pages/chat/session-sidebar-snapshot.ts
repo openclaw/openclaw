@@ -47,7 +47,6 @@ export async function accessSidebarSnapshot<Model>(
     }
     const previous =
       incoming && records.find((record) => record.sessionKey === incoming.sessionKey);
-    // Tabs share this transaction: an unchanged projection needs no second write.
     const pendingWrite =
       incoming &&
       previous?.projectionVersion === incoming.projectionVersion &&
@@ -68,7 +67,6 @@ export async function accessSidebarSnapshot<Model>(
         store.delete(record.sessionKey);
         continue;
       }
-      // Decode the requested presentation only; envelopes bound the other scopes.
       const admitted = record.sessionKey === key ? validate(record.model) : undefined;
       if (admitted === null) {
         store.delete(record.sessionKey);

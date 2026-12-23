@@ -1,23 +1,28 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { constants, DatabaseSync, StatementSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { sqliteDatabaseAdmissionState } from "../infra/sqlite-database-admission-context.js";
 import { runSqliteSchemaReadSnapshotSync } from "../infra/sqlite-pinned-read-snapshot.js";
 import { admitSqliteSchema, runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { listUpdateRuns } from "../infra/update-run-reader.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import * as stateAdmission from "./openclaw-state-db-admission.js";
 import {
   getStateSchemaVersionAdmission,
   publishStateSchemaVersionAdmission,
 } from "./openclaw-state-db-admission.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import { markCurrentStateSchemaVersion } from "./openclaw-state-db-maintenance.js";
 import { withExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
@@ -80,6 +85,25 @@ const read = (database: DatabaseSync, published?: number) =>
   runSqliteReadOperationSync(database, () => readStateSchemaContentVersion(database, published));
 
 describe("shared-state content version facts", () => {
+  it("does not publish a delayed zero header over a sibling's completed bootstrap", () => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("state-bootstrap-publication-") };
+    const pathname = path.join(env.OPENCLAW_STATE_DIR, "state.sqlite");
+    const reader = openNodeSqliteDatabase(pathname);
+    databases.push(reader);
+    admitSqliteSchema(reader);
+    const remember = stateAdmission.rememberStateSchemaVersionAdmission;
+    using publication = vi.spyOn(stateAdmission, "rememberStateSchemaVersionAdmission");
+    publication.mockImplementationOnce((...args) => {
+      openOpenClawStateDatabase({ path: pathname, env });
+      remember(...args);
+    });
+    expect(readStateSchemaContentVersion(reader)).toBe(0);
+    expect(reader.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    });
+    expect(readStateSchemaContentVersion(reader)).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  });
+
   it.each(["absent table", "absent row", "present row"] as const)(
     "reads the previous writer with content metadata (%s) without caching row values",
     (content) => {
@@ -313,11 +337,50 @@ it("publishes migration-owned content markers through rollback and authorizer ch
   expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
 });
 
+describe("repeated schema admission", () => {
+  it("keeps admission facts bounded while Doctor rereads a held state database", () => {
+    const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("state-doctor-reads-") } };
+    const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(options).db);
+    const nativeOptions = { ...options, allowNativeRead: true as const };
+    const readFacts = () => sqliteDatabaseAdmissionState.connections.get(db)!.facts;
+    const inspect = (count: number) => {
+      for (let index = 0; index < count; index += 1) {
+        expect(listUpdateRuns({}, nativeOptions, openDoctorStateSchemaReadAdmission)).toEqual([]);
+      }
+    };
+    inspect(2);
+    const settled = readFacts().size;
+    inspect(200);
+    expect(readFacts().size).toBe(settled);
+  });
+
+  it("reads the version of an old snapshot after newer admissions replace it", () => {
+    const pathname = path.join(tempDirs.make("state-old-snapshot-"), "state.sqlite");
+    const writer = openDatabase({ pathname, marker: 11 });
+    writer.exec("PRAGMA journal_mode=WAL");
+    const reader = openNodeSqliteDatabase(pathname);
+    databases.push(reader);
+    admitSqliteSchema(reader);
+    runSqliteSchemaReadSnapshotSync(reader, () => {
+      reader.prepare("SELECT value_json FROM config_machine_state").all();
+      const update = writer.prepare("UPDATE config_machine_state SET value_json = ?");
+      for (let marker = 12; marker < 212; marker += 1) {
+        writer.exec(`CREATE TABLE generation_${marker} (value INTEGER)`);
+        update.run(String(marker));
+        admitSqliteSchema(writer);
+        publishStateSchemaVersionAdmission(writer, { userVersion: 7, contentVersion: marker });
+      }
+      expect(readStateSchemaContentVersion(reader)).toBe(11);
+    });
+    expect(readStateSchemaContentVersion(writer)).toBe(211);
+    expect(readStateSchemaContentVersion(reader)).toBe(211);
+  });
+});
+
 async function createDeferredState() {
   const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("state-publication-worker-") } };
   const { db } = openOpenClawStateDatabase(options);
   const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, options);
-  // Model completed content migration while the running legacy updater retains its version floor.
   db.prepare(
     "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
   ).run("state.schema.contentVersion", String(OPENCLAW_STATE_SCHEMA_VERSION), Date.now());
@@ -345,7 +408,6 @@ describe("shared state schema publication worker", () => {
       });
       sql.expectIdle();
 
-      // Use persisted times, not fake worker clocks or a real grace-period wait.
       const finishedAtMs = Date.now() - 10 * 60_000;
       db.prepare(
         "UPDATE update_runs SET status = 'succeeded', phase = 'finished', finished_at_ms = ?, updated_at_ms = ? WHERE run_id = ?",
@@ -364,7 +426,6 @@ describe("shared state schema publication worker", () => {
       sql.clear();
       expect(await reconcileOpenClawStateSchemaPublicationAsync(options)).toBeUndefined();
       sql.expectIdle();
-      // Keep the original connection: reopening would hide a missing fact publication.
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
         user_version: OPENCLAW_STATE_SCHEMA_VERSION,
       });

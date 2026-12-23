@@ -44,7 +44,11 @@ import {
   formatTelegramGroupThreadReply,
 } from "./bot-message-dispatch-payload.js";
 import { pushToolProgress, retainProgressDraft } from "./bot-message-dispatch-progress.js";
-import { deduplicateBlockSentMedia, trackBlockMedia } from "./bot-message-dispatch.media-dedup.js";
+import {
+  deduplicateBlockSentMedia,
+  recognizeBlockSentMedia,
+  trackBlockMedia,
+} from "./bot-message-dispatch.media-dedup.js";
 import type {
   TelegramDispatchTurn as Turn,
   TelegramReplyStateSlice,
@@ -137,6 +141,8 @@ export function createReplyState(): TelegramReplyStateSlice {
     reasoningStepState: createTelegramReasoningStepState(),
     bufferedFinalSettlement: undefined,
     sentBlockMediaUrls: new Set<string>(),
+    sentBlockMediaCopies: new Map<string, string[]>(),
+    failedMediaUrls: new Set<string>(),
     splitReasoningOnNextStream: false,
   };
 }
@@ -200,7 +206,6 @@ async function settleTerminalNoVisibleDelivery(
   if (options?.abandonBufferedFinal) {
     resetReasoningStepState(turn);
   } else if (info.kind === "final") {
-    // A terminal callback must drain the buffered answer before the next step can reset it.
     await flushBufferedFinalAnswer(turn);
   }
   return toTelegramReplyDeliveryResult(turn, false);
@@ -242,7 +247,6 @@ async function adoptProgressDraft(
   await stream.flush();
   const messageId = stream.messageId();
   const text = stream.lastDeliveredText();
-  // Only a confirmed provider receipt can transfer custody, never staged draft intent.
   if (
     typeof messageId !== "number" ||
     !Number.isFinite(messageId) ||
@@ -256,8 +260,6 @@ async function adoptProgressDraft(
   if (!adopt(retainProgressDraft(turn, stream))) {
     return false;
   }
-  // The retained draft now owns the card. Detach it from this turn so final
-  // cleanup and late lane callbacks cannot edit or delete it.
   turn.answerLane.stream = undefined;
   turn.finalHandoff = "progress-continuation";
   resetLaneState(turn, turn.answerLane);
@@ -301,10 +303,13 @@ async function deliverReplyWithNormalization(
   if (!normalizedPayload) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
-  const deduped =
-    info.kind === "final"
-      ? deduplicateBlockSentMedia(normalizedPayload, turn.sentBlockMediaUrls)
-      : normalizedPayload;
+  if (info.kind === "final") {
+    await recognizeBlockSentMedia(turn, normalizedPayload);
+  }
+  const deduped = deduplicateBlockSentMedia(
+    normalizedPayload,
+    new Set([...turn.failedMediaUrls, ...(info.kind === "final" ? turn.sentBlockMediaUrls : [])]),
+  );
   if (!deduped) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
@@ -312,8 +317,7 @@ async function deliverReplyWithNormalization(
   const effectivePayload = controls.payload;
   const onMediaAccepted =
     info.kind === "block"
-      ? (mediaUrls: readonly string[]) =>
-          trackBlockMedia(turn.sentBlockMediaUrls, effectivePayload, mediaUrls)
+      ? (mediaUrls: readonly string[]) => trackBlockMedia(turn, effectivePayload, mediaUrls)
       : undefined;
   if (
     shouldSuppressLocalTelegramExecApprovalPrompt({
@@ -354,7 +358,6 @@ async function deliverReplyWithNormalization(
     turn.previewLifecycle.beginFinalDelivery();
   }
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
-    // ACP identity notices finish dispatch but must not replace the answer preview.
     await turn.materializeAnswerLaneBeforeRotation();
     const result = await sendPayload(turn, effectivePayload, {
       durable: true,
@@ -389,8 +392,6 @@ async function deliverReplyWithNormalization(
       turn.reasoningStepState.shouldBufferFinalAnswer()
     ) {
       const settlement = createDeferred<LivePreviewDeliveryResult>();
-      // The coordinator admits only one buffered answer. Settle defensively before replacing
-      // its paired promise so an unexpected rebuffer can never orphan turn finalization.
       settleBufferedFinalAsNotVisible(turn);
       turn.bufferedFinalSettlement = {
         visibleReplySent: false,
@@ -446,9 +447,6 @@ async function deliverReplyWithNormalization(
       info.kind === "block" &&
       effectivePayload.isCompactionNotice === true
     ) {
-      // Compaction notices are standalone messages. Held as an interim answer, the
-      // final would replace them; let past the hold, they would stream into the
-      // progress card and be deleted with it.
       const delivery = await sendPayload(turn, effectivePayload);
       return toTelegramReplyDeliveryResult(turn, delivery.visibleReplySent);
     }
@@ -507,8 +505,6 @@ async function deliverReplyWithNormalization(
       turn.progressCompositor.resetActivity();
     }
     const isAskUserPayload = effectivePayload.channelData?.askUser !== undefined;
-    // Only declared chunks extend a preview. Finals, media and replacement snapshots
-    // keep their own text even when they do not share the previous answer prefix.
     const canStreamBlock =
       info.kind === "block" &&
       segment.lane === "answer" &&
@@ -591,7 +587,6 @@ async function deliverReplyWithNormalization(
   if (info.kind === "final") {
     await turn.answerLane.stream?.stop();
     await turn.reasoningLane.stream?.stop();
-    // Stop both lanes before flushing so the final answer remains the last visible send.
     await flushBufferedFinalAnswer(turn);
   }
   if (split.suppressedReasoningOnly && !reply.hasMedia) {

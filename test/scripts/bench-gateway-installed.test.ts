@@ -265,7 +265,6 @@ it("retains signed profile samples and rejects malformed capture data", async ()
   await writeJson(capture.attachmentPath, attachment);
   const file = path.join(capture.directory, `CPU.20260918.000000.${process.pid}.0.001.cpuprofile`);
   const profile = {
-    // Native profile timestamps have their own origin, independent of hrtime.
     startTime: 7_000_001_000_000,
     endTime: 7_000_001_010_000,
     nodes: [1, 2].map((id) => ({ id, callFrame: { functionName: "fixture" } })),
@@ -430,7 +429,6 @@ it.for(["single", "paired"] as const)(
     expectSettled(report);
     expect(report.outerSettlement.outcome).toBe("passed");
     if (candidate) {
-      // A fresh pair followed by four established ABBA blocks.
       const pair = ["baseline", "candidate"];
       const expectedArms = [
         ...pair,

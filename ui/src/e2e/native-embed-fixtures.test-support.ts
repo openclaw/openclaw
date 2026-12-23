@@ -9,7 +9,6 @@ import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import { createNativeDeviceSettingsSnapshot } from "../test-helpers/native-device-settings.ts";
 import { cronJob, cronList, cronRuns } from "./cron-fixtures.test-support.ts";
 
-// WEB-1 uses the existing device contract; its macOS snapshot remains unchanged.
 export async function installExistingNativeDeviceSettings(page: Page): Promise<void> {
   await page.addInitScript((snapshot) => {
     Object.assign(window, { __OPENCLAW_NATIVE_DEVICE_SETTINGS__: snapshot });

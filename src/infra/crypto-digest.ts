@@ -14,7 +14,6 @@ export function sha256Base64UrlPrefix(input: DigestInput, length: number): strin
   return sha256Base64Url(input).slice(0, length);
 }
 
-/** Matches the streaming helper's symlink-following path contract. */
 export function sha256FileSync(filePath: string): string {
   const descriptor = openSync(filePath, "r");
   try {
@@ -24,7 +23,6 @@ export function sha256FileSync(filePath: string): string {
   }
 }
 
-/** Streams a file, optionally stopping at an inclusive byte offset. */
 export async function sha256File(filePath: string, end?: number): Promise<string> {
   const digest = createHash("sha256");
   try {

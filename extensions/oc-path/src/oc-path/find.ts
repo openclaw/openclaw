@@ -1,12 +1,3 @@
-/**
- * `findOcPaths` — multi-match verb. `*` matches one sub-segment;
- * `**` matches zero or more (recursive). Returns concrete OcPaths
- * preserving the input pattern's slot shape, so each result is
- * pipeable into `resolveOcPath` / `setOcPath`.
- *
- * @module @openclaw/oc-path/find
- */
-
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { isMap, isScalar, isSeq, type Document, type Node, type Pair } from "yaml";
 import type { AstBlock, AstItem, MdAst } from "./ast.js";
@@ -49,7 +40,6 @@ interface OcPathMatch {
 
 export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[] {
   const subs = patternSubs(pattern);
-  // Fast-path: no expansion needed — pure literals just resolve.
   const needsExpansion = subs.some(
     (s) =>
       s.value === WILDCARD_SINGLE ||
@@ -117,8 +107,6 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
 
 function patternSubs(pattern: OcPath): readonly SlotSub[] {
   const out: SlotSub[] = [];
-  // Bracket-aware split so dots inside `[k=1.0]` or `{a.b,c}` aren't
-  // treated as sub-segment delimiters.
   for (const slot of ["section", "item", "field"] as const) {
     const value = pattern[slot];
     if (value !== undefined) {
@@ -135,9 +123,6 @@ function repackSlotSubs(
   slotSubs: readonly SlotSub[],
   kind: OcAst["kind"],
 ): OcPath {
-  // Subs arrive in slot order, but a mid-path `**` matching zero
-  // segments skips a slot boundary; compact sub-runs into the first
-  // available slots so emitted paths keep the nesting contract.
   let runs: string[][] = [];
   let runSlot: Slot | undefined;
   for (const { slot, value } of slotSubs) {
@@ -156,7 +141,6 @@ function repackSlotSubs(
       runs = runs.slice(0, firstValueRun);
       for (let start = 0; start < values.length; start += MAX_SUB_SEGMENTS_PER_SLOT) {
         const lastSlot = runs.length === 2;
-        // Keep excess tokens in the last slot; traversal limits remain independent.
         runs.push(values.slice(start, lastSlot ? undefined : start + MAX_SUB_SEGMENTS_PER_SLOT));
         if (lastSlot) {
           break;
@@ -174,8 +158,6 @@ function repackSlotSubs(
   };
 }
 
-// Per-kind ops the dispatcher uses to drive recursion. Each kind's
-// walker fills these in; the dispatcher handles every segment shape.
 interface WalkOps<T extends object, Child extends object = T> {
   enumerate(
     node: T,
@@ -215,7 +197,6 @@ function dispatchSeg<T extends object, Child extends object>(
     context.onMatch(walked);
     return;
   }
-  // Different recursive routes can reach the same node and remaining pattern.
   const remaining = subs.slice(i);
   let key: string;
   if (context.kind === "jsonc" || context.kind === "yaml") {
@@ -224,7 +205,6 @@ function dispatchSeg<T extends object, Child extends object>(
       walked.map(({ value }) => unquoteSeg(value)),
     ]);
   } else if (context.kind === "jsonl") {
-    // Preserve the complete physical-line slot; later slots share value-path semantics.
     const firstSlot = walked[0]?.slot;
     const firstChange = walked.findIndex(({ slot }) => slot !== firstSlot);
     const boundary = firstChange < 0 ? walked.length : firstChange;
@@ -236,7 +216,6 @@ function dispatchSeg<T extends object, Child extends object>(
   } else {
     key = JSON.stringify([remaining, walked]);
   }
-  // Alias cycles revisit the same node with the same remaining pattern on the active branch.
   const cycleKey = JSON.stringify(["active", remaining.map(({ value }) => value)]);
   const visited = context.visited.get(memoIdentity) ?? new Set<string>();
   if (visited.has(key) || visited.has(cycleKey)) {
@@ -270,7 +249,6 @@ function dispatchSeg<T extends object, Child extends object>(
   }
 
   if (cur.value === WILDCARD_RECURSIVE) {
-    // Terminal Markdown item walkers also need the consumed-child match.
     ops.walk(node, subs, i + 1, walked, context);
     visited.add(cycleKey);
     for (const m of ops.enumerate(node)) {
@@ -301,7 +279,6 @@ function dispatchSeg<T extends object, Child extends object>(
 const jsoncOps: WalkOps<JsoncValue> = {
   *enumerate(node, matches) {
     if (node.kind === "object") {
-      // Duplicate keys: yield only the last (effective) occurrence of each key.
       const entries = node.entries;
       const lastIndex = new Map(entries.map((e, idx) => [e.key, idx]));
       for (const [idx, e] of entries.entries()) {
@@ -355,7 +332,6 @@ const jsoncOps: WalkOps<JsoncValue> = {
   },
 };
 
-// First slot is a line address; subsequent slots descend into its JSONC value.
 function walkJsonl(
   ast: JsonlAst,
   subs: readonly SlotSub[],
@@ -393,7 +369,6 @@ const jsonlOps: WalkOps<JsonlAst, JsonlLine> = {
     return jsonlOps.lookup(ast, seg);
   },
   *predicate(ast, pred) {
-    // JSONL line predicates treat null as absent; JSONC child predicates stringify it.
     yield* jsonlOps.enumerate(
       ast,
       (line) =>
@@ -401,7 +376,6 @@ const jsonlOps: WalkOps<JsonlAst, JsonlLine> = {
         evaluatePredicate(jsoncChildFieldText(line.value, pred.key, null), pred),
     );
   },
-  // Union alternatives revisit the file; consumed line slots descend into JSONC.
   walk(child, subs, i, walked, context) {
     if (child.kind === "jsonl") {
       walkJsonl(child, subs, i, walked, context);
@@ -418,7 +392,6 @@ const jsonlOps: WalkOps<JsonlAst, JsonlLine> = {
   },
 };
 
-/** Document of the YAML AST being walked by `findOcPaths`; reset after each walk. */
 let yamlDoc: Document | undefined;
 
 const yamlOps: WalkOps<Node> = {
@@ -532,7 +505,6 @@ function walkMd(
   }
   const cur = expectDefined(subs[i], "Markdown walk index checked above");
 
-  // Frontmatter sentinel short-circuits regular dispatch.
   if (level.kind === "root" && walked.length === 0 && cur.value === "[frontmatter]") {
     walkMdFrontmatter(level.ast, subs, i, context);
     return;
@@ -588,8 +560,6 @@ function walkMdItemField(
         matches ||= key.toLowerCase() === unquoteSeg(alternative).toLowerCase();
       }
     }
-    // A field is a leaf: every other selector must be able to consume zero segments.
-    // Classify each union once instead of expanding combinations of recursive alternatives.
     if (canSkip) {
       recursive ??= sub;
     } else {
@@ -613,8 +583,6 @@ function blockSlugCounts(items: readonly AstItem[]): Map<string, number> {
   return counts;
 }
 
-// `mdOps` only handles root / block levels. Item-level dispatch is
-// terminal and runs inline in `walkMd` (see `walkMdItemField`).
 const mdOps: WalkOps<MdLevel> = {
   *enumerate(level, matches) {
     if (level.kind === "root") {
@@ -627,8 +595,6 @@ const mdOps: WalkOps<MdLevel> = {
       return;
     }
     if (level.kind === "block") {
-      // Disambiguate duplicate slugs via `#N` ordinal so each emitted
-      // path round-trips through resolveOcPath to its own item.
       const counts = blockSlugCounts(level.block.items);
       for (const [idx, item] of level.block.items.entries()) {
         const child = { kind: "item" as const, item };
@@ -680,8 +646,6 @@ const mdOps: WalkOps<MdLevel> = {
     if (concrete === null) {
       return null;
     }
-    // Preserve the positional token in keySub so the resolver
-    // re-evaluates positionally on round-trip.
     const item = expectDefined(
       level.block.items[Number(concrete)],
       "resolved Markdown position is in bounds",
@@ -724,7 +688,12 @@ function jsoncChildFieldText(
   if (v.kind === "string") {
     return v.value;
   }
-  if (v.kind === "number" || v.kind === "boolean") {
+  if (v.kind === "number") {
+    // Unsafe plain integers keep their source text; everything else compares by
+    // its normalized String(value) reading, so `1e3` still matches `[id=1000]`.
+    return v.raw ?? String(v.value);
+  }
+  if (v.kind === "boolean") {
     return String(v.value);
   }
   return v.kind === "null" ? nullText : null;

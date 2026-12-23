@@ -3,10 +3,9 @@ import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { pathForRoute } from "../../../app-route-paths.ts";
 import { stampSessionTitleLabel } from "../../../components/markdown-link-display.ts";
+import { unescapeMarkdownText } from "../../../components/markdown.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
 
-// Only named links to this installation's chat route become draft chips.
-// Escaped punctuation in a sidebar title is literal, never a second link.
 const namedLink = /\[((?:\\[^\r\n]|[^[\]\\\r\n])+)\]\((\/[^()<\s?]*\?session=[^()<>\s&#]+)\)/gu;
 
 const sessionMarker = "/chat?session=";
@@ -51,7 +50,7 @@ export function sessionLinkDecorations(text: string, basePath: string) {
       }
       return [
         Decoration.replace({
-          widget: new SessionChip(label.replace(/\\([!-/:-@[-`{-~])/gu, "$1")),
+          widget: new SessionChip(unescapeMarkdownText(label)),
         }).range(match.index, match.index + token.length),
       ];
     }),
@@ -65,8 +64,6 @@ export function composerSessionExtension(input: HTMLTextAreaElement, basePath: s
       if (!tr.docChanged) {
         return previous;
       }
-      // No marker means only a changed span (including its boundaries) can introduce one.
-      // A marker inside a fence still needs a full parse when another line changes.
       if (previous === null) {
         let found = false;
         tr.changes.iterChangedRanges((_from, _to, start, end) => {

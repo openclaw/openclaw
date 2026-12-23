@@ -2,7 +2,6 @@ import { createServer } from "node:http";
 import type { Model, StreamFn } from "@openclaw/ai";
 import { expect } from "vitest";
 
-// Loaded hosted runners can delay the first real loopback request beyond the shared timeout.
 export const COLD_RUNNER_HTTP_TEST_TIMEOUT_MS = 300_000;
 
 export async function expectOpenAITransportRequestPolicy(transport: {
@@ -63,7 +62,6 @@ export async function expectOpenAITransportRequestPolicy(transport: {
     }
 
     expect(eventTypes).toContain("error");
-    // The SDK advertises request timeouts in whole seconds on the wire.
     expect(capturedTimeouts).toEqual(["1"]);
   } finally {
     await new Promise<void>((resolve, reject) => {

@@ -28,7 +28,6 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
     const reply = (role: string, extra: Record<string, unknown> = {}) =>
       JSON.stringify({ type: "message", message: { role, content: "x", ...extra } });
     db.exec("BEGIN");
-    // Slow first week: 6,000 replies timed by `durationMs`, 20,000..25,999 ms.
     session("slow", START + 7 * DAY);
     for (let index = 0; index < 6_000; index += 1) {
       event.run(
@@ -39,7 +38,6 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
         "assistant",
       );
     }
-    // Fast last week: 6,000 replies 1 s after their question, timed by the user event.
     session("fast", END);
     for (let index = 0; index < 6_000; index += 1) {
       const at = START + 7 * DAY + index * 60_000;
@@ -52,7 +50,6 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
         "assistant",
       );
     }
-    // Past the 12 h bound: not a timed turn.
     event.run(
       "fast",
       12_000,
@@ -60,7 +57,6 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
       END - 1,
       "assistant",
     );
-    // Cold archival keeps the row and its role but drops the body: outside p95, never read.
     session("cold", END);
     db.prepare(
       "INSERT INTO transcript_events (session_id, seq, created_at, message_role, event_utf8_bytes, navigation_json) VALUES ('cold', 0, ?, 'assistant', 64, ?)",
@@ -85,10 +81,7 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
       endMs: END,
       rows: [["fast"], ["slow"]],
     });
-    // 12,000 timed turns: the sample is all 6,000 fast ones and the 4,000 newest slow ones
-    // (22,000..25,999 ms). Its p95 is 25,499 ms; the exact p95 of the range is 25,399 ms.
     expect(result).toEqual({ kind: "latency", range: 25_499, rows: [1_000, 25_699] });
-    // A population naming every session of the range samples the same 10,000 turns.
     expect(
       readUsageLatencyInDatabase(db, {
         kind: "latency",
@@ -98,7 +91,6 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
         rows: [],
       }),
     ).toEqual({ kind: "latency", range: 25_499, rows: [] });
-    // A range of 10,000 or fewer timed turns is exact.
     expect(
       readUsageLatencyInDatabase(db, {
         kind: "latency",
@@ -108,7 +100,6 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
         rows: [],
       }),
     ).toEqual({ kind: "latency", range: 25_699, rows: [] });
-    // Sessions without transcript events (deleted) or bodies (cold-stored) are outside p95.
     expect(
       readUsageLatencyInDatabase(db, {
         kind: "latency",
@@ -130,7 +121,6 @@ it("never returns a whole compressed body from a SQL function", async () => {
     db.prepare(
       "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES ('big', 'agent:main:dashboard:big', ?, ?, ?)",
     ).run(START, END, END);
-    // A compressed 3.9 MB question, then 100 untimed replies that each read its timestamp.
     const question = JSON.stringify({
       type: "message",
       message: { role: "user", content: "x".repeat(3_900_000), timestamp: START },
@@ -185,8 +175,6 @@ it("never returns a whole compressed body from a SQL function", async () => {
         }),
       );
     }
-    // Every reply stores four scalar fields in one compressed body; the SQL payload reader
-    // must decode once per row rather than once for timestamp, duration, and rewrite status.
     const reader = new DatabaseSync(path, { readOnly: true });
     const longest: number[] = [];
     let payloadFieldCalls = 0;
@@ -204,7 +192,6 @@ it("never returns a whole compressed body from a SQL function", async () => {
         return value as never;
       })) as typeof reader.function;
     try {
-      // Reply n waited n s.
       expect(
         readUsageLatencyInDatabase(reader, {
           kind: "latency",
@@ -216,21 +203,18 @@ it("never returns a whole compressed body from a SQL function", async () => {
     } finally {
       reader.close();
     }
-    // Two p95 reads (range + exact session); each sees 100 reply rows and one inherited-cut
-    // check on the compressed question.
     expect(payloadFieldCalls).toBe(202);
     expect(longest.length).toBeGreaterThan(0);
     expect(Math.max(...longest)).toBeLessThan(1_024);
   });
 });
 
-it("stops compressed range decoding at the 10,000-turn sample across sessions", async () => {
+it.each([1, 101])("bounds compressed p95 decoding for %i sessions", async (count) => {
   await withOpenClawTestState({ label: "usage-latency-compressed-sample" }, async () => {
     const { db, path } = openOpenClawAgentDatabase({ agentId: "main" });
-    const sessionCount = 101;
-    const repliesPerSession = 100;
+    const repliesPerSession = 10_100 / count;
     const sessionIds = Array.from(
-      { length: sessionCount },
+      { length: count },
       (_, index) => `sample-${String(index).padStart(3, "0")}`,
     );
     const node = db.prepare(
@@ -312,7 +296,6 @@ it("stops compressed range decoding at the 10,000-turn sample across sessions", 
     } finally {
       reader.close();
     }
-    // SQLite steps one lookahead row while filling the ordered sample.
     expect(payloadFieldCalls).toBeLessThanOrEqual(10_001);
   });
 });

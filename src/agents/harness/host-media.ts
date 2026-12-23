@@ -6,9 +6,9 @@ import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import { bindHarnessReplyMedia } from "./reply-media.js";
 
-/** Bind media capabilities to the same captured attempt policy and host lifetime. */
 export function bindHarnessMedia(params: {
   attempt: Partial<EmbeddedRunAttemptParams>;
+  inputAudio?: boolean;
   config?: OpenClawConfig;
   assertActive: () => void;
   signal: AbortSignal;
@@ -40,7 +40,6 @@ export function bindHarnessMedia(params: {
     attempt.promptMode !== "none" &&
     (!attempt.permissionMode || attempt.permissionMode === "full") &&
     !resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId: attempt.agentId });
-  // Selection supplies its already-resolved policy before handing the capability to the plugin.
   let inputReadAllowed = false;
   const prepareInputAttachments: AgentHarnessHostCapabilities["prepareInputAttachments"] =
     inputWorkspaceDir && inputTimeoutMs !== undefined
@@ -72,6 +71,7 @@ export function bindHarnessMedia(params: {
           return result;
         }
       : undefined;
+  let prepareInputAudio: AgentHarnessHostCapabilities["prepareInputAudio"];
   let prepareContextMedia: AgentHarnessHostCapabilities["prepareContextMedia"];
   if (attempt.workspaceDir && attempt.model) {
     const contextMedia = {
@@ -104,6 +104,21 @@ export function bindHarnessMedia(params: {
       assertActive();
       attempt.abortSignal?.throwIfAborted();
     };
+    if (params.inputAudio) {
+      prepareInputAudio = async () => {
+        assertCurrent();
+        const { prepareHarnessInputAudio } = await import("./context-media-runtime.js");
+        const media = await resolveInputAttachmentMedia();
+        assertCurrent();
+        const clips = await prepareHarnessInputAudio({
+          ...contextMedia,
+          media,
+          signal: params.signal,
+        });
+        assertCurrent();
+        return clips;
+      };
+    }
     prepareContextMedia = async (request) => {
       assertCurrent();
       const { prepareHarnessContextMedia } = await import("./context-media-runtime.js");
@@ -129,6 +144,7 @@ export function bindHarnessMedia(params: {
       resolveInputAttachmentMedia,
       fitCurrentInput,
       ...(prepareContextMedia ? { prepareContextMedia } : {}),
+      ...(prepareInputAudio ? { prepareInputAudio } : {}),
       ...(prepareInputAttachments ? { prepareInputAttachments } : {}),
       ...(prepareReplyMedia ? { prepareReplyMedia } : {}),
     },

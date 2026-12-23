@@ -6,7 +6,7 @@ read_when:
 title: "Voice wake"
 ---
 
-Wake words are **one global list owned by the Gateway** — there are no per-node custom lists. Any node or app UI can edit the list; the Gateway persists the change and broadcasts it to every connected client.
+Wake words are **one global list owned by the Gateway**. You can edit it from any node or app, and every connected client gets the change. There are no per-node lists.
 
 - **Control UI**: wake-word editor under **Settings → Talk**.
 - **macOS**: local Voice Wake enable/disable toggle. Requires macOS 26+; see [Voice wake (macOS)](/platforms/mac/voicewake) for runtime/PTT details.
@@ -15,7 +15,7 @@ Wake words are **one global list owned by the Gateway** — there are no per-nod
 
 ## Storage
 
-Wake words and routing rules live in the Gateway state database, `~/.openclaw/state/openclaw.sqlite` by default (override with `OPENCLAW_STATE_DIR`), under the `config_machine_state` keys `voicewake.triggers` and `voicewake.routing`. The state keys and the Gateway methods below name the wake-word list `triggers`. Legacy `settings/voicewake.json` and `settings/voicewake-routing.json` are `openclaw doctor --fix` migration inputs only — runtime never reads them.
+Wake words and routing rules live in the Gateway state database, `~/.openclaw/state/openclaw.sqlite` by default (override the state directory with `OPENCLAW_STATE_DIR`). To import old `settings/voicewake.json` and `settings/voicewake-routing.json` files, run `openclaw doctor --fix`.
 
 ## Protocol
 
@@ -26,11 +26,11 @@ Wake words and routing rules live in the Gateway state database, `~/.openclaw/st
 | `voicewake.get` | none                     | `{ triggers: string[] }` |
 | `voicewake.set` | `{ triggers: string[] }` | `{ triggers: string[] }` |
 
-`voicewake.set` normalizes input: trims whitespace, drops empty entries, keeps at most 32 triggers, and truncates each to 64 UTF-16 code units without splitting surrogate pairs. An empty result falls back to the built-in defaults (`openclaw`, `claude`, `computer`).
+`voicewake.set` trims whitespace, drops empty entries, keeps at most 32 triggers, and truncates each to 64 characters. An empty result restores the defaults (`openclaw`, `claude`, `computer`).
 
 ### Routing (trigger to target)
 
-Routing is **read-only**. There is no supported RPC, CLI command, or settings UI to create or edit routes. Existing routes imported by Doctor from legacy `settings/voicewake-routing.json` remain in use; the legacy file is a migration input, not an editable runtime configuration. Doctor preserves existing stored routing and archives the original file bytes for inspection.
+Routing is **read-only**. There is no RPC, CLI command, or settings UI to create or edit routes. Routes imported by Doctor from legacy `settings/voicewake-routing.json` stay in use.
 
 | Method                  | Params | Result                               |
 | ----------------------- | ------ | ------------------------------------ |
@@ -53,7 +53,7 @@ Each route `target` supports exactly one of:
 - `{ "agentId": "main" }`
 - `{ "sessionKey": "agent:main:main" }`
 
-Limits: at most 32 routes, trigger text at most 64 characters. Route triggers are normalized for matching and duplicate detection by lowercasing, stripping leading/trailing punctuation from each word, and collapsing whitespace (`"Hey, Bot!!"` and `"hey bot"` match and count as duplicates) — this is a stricter normalization than the plain trim used for the global trigger list above.
+Limits: at most 32 routes, trigger text at most 64 characters. Route triggers match case-insensitively, ignoring punctuation around words and extra whitespace (`"Hey, Bot!!"` and `"hey bot"` match and count as duplicates).
 
 ### Events
 
@@ -62,13 +62,11 @@ Limits: at most 32 routes, trigger text at most 64 characters. Route triggers ar
 | `voicewake.changed`         | `{ triggers: string[] }`             |
 | `voicewake.routing.changed` | `{ config: VoiceWakeRoutingConfig }` |
 
-`voicewake.changed` broadcasts trigger-list changes to every WebSocket client with read scope (macOS app, WebChat, and similar) and to every connected node. A node also gets both events as initial snapshot pushes right after it connects. `voicewake.routing.changed` carries the read-only routing snapshot on node connection; there is no supported routing writer or on-change broadcast.
+`voicewake.changed` goes to every client with read scope and every connected node. A node also gets both events when it connects. `voicewake.routing.changed` is sent only then.
 
 ## Client behavior
 
-- **macOS**: calls `voicewake.set`/`voicewake.get` and listens for `voicewake.changed` to stay in sync with other clients.
-- **iOS**: calls `voicewake.set`/`voicewake.get` and listens for `voicewake.changed` to keep local wake-word detection responsive.
-- **Android**: calls `voicewake.set`/`voicewake.get`, listens for `voicewake.changed`, and advertises `voiceWake` while enabled. Recognition stays on-device and can continue in the background while the node foreground service holds microphone access; a cold background start waits until the app is visible. It pauses while Talk, manual dictation, voice-note capture, or message speech owns audio.
+On Android, recognition stays on-device and can continue in the background while the app holds microphone access. If Android starts the app in the background, wake-word listening waits until you open it. It pauses during Talk, dictation, voice-note recording, and message playback.
 
 ## Related
 

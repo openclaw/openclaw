@@ -1,12 +1,10 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
+import { isExplicitCliSelection } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
-import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
-import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
-import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -14,13 +12,22 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
-import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
+import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
-import { formatThinkingLevelClampNotice } from "../thinking.shared.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import {
+  buildFallbackNotice,
+  resolveFallbackNoticeAudience,
+  resolveFallbackTransition,
+} from "../fallback-state.js";
+import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
@@ -40,12 +47,12 @@ import type {
 import { buildRunEntrySelection } from "./agent-runner-run-params.js";
 import {
   buildModelResolveContext,
+  buildRunEntryThinking,
   mintReplyMessageActionTurnCapability,
   resolveModelFallbackOptions,
   resolveRunFastModeForFallbackCandidate,
-  resolveRunThinkingForFallbackCandidate,
 } from "./agent-runner-utils.js";
-import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
+import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
@@ -55,10 +62,8 @@ import {
   type SourceReplyDeliveryRuntimeOptions,
 } from "./source-reply-delivery-runtime.js";
 
-/** Runs the provider/model fallback candidates while preserving cross-candidate delivery state. */
 export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
-  let previousModelProfile = turn.followupRun.run.preparedModelProfile;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
     | undefined;
@@ -78,20 +83,21 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const sourceReplyDeliveryRuntime = turn.followupRun.strandedReplyRetry
     ? inheritedDeliveryRuntime.withFixedMode(turn.followupRun.run, "message_tool_only")
     : inheritedDeliveryRuntime;
-  sourceReplyDeliveryRuntime.track(turn.followupRun.run);
-  if (turn.opts) {
-    sourceReplyDeliveryRuntime.track(turn.opts);
-  }
+  using _ = sourceReplyDeliveryRuntime.trackTurn(turn.followupRun.run, turn.opts);
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
-  const runLane = turn.followupRun.run.scheduledAutomation
+  const queuedRun = turn.followupRun.run;
+  const eventExecution = queuedRun.internalEventExecution;
+  const runLane = queuedRun.scheduledAutomation
     ? CommandLane.CronNested
-    : turn.followupRun.run.internalEventExecution
-      ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
-        ? CommandLane.RestartRecovery
-        : CommandLane.CronNested
-      : CommandLane.Main;
+    : eventExecution && queuedRun.inputProvenance?.sourceTool === "restart"
+      ? CommandLane.RestartRecovery
+      : (eventExecution?.handoffLane ?? CommandLane.Main);
+  const runContext = getAgentRunContext(params.runId);
+  if (runContext) {
+    runContext.replyLane = runLane;
+  }
   let queuedUserMessagePersistedAcrossFallback = false;
   const messageToolDeliveryState: MessageToolDeliveryState = {
     toolCallIds: new Set(),
@@ -124,32 +130,62 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const sessionThinkLevel = speedEntry?.thinkingLevel;
-  return params.timing.measure("model_fallback", () =>
+  const beforePrompt =
+    eventExecution &&
+    scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
+  const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
+  const { effectiveRun, runtimeConfig } = params;
+  const trigger = resolveReplyRunTrigger(turn);
+  const pinnedHarnessId = resolveSessionPinnedHarnessId(runtimeSessionEntry);
+  const resolveRuntimeOverride = (provider: string) =>
+    resolveSessionRuntimeOverrideForProvider({
+      provider,
+      entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
+      cfg: runtimeConfig,
+    });
+  const explicitCli =
+    trigger === "user" &&
+    isExplicitCliSelection({
+      modelOverrideSource: effectiveRun.modelOverrideSource,
+      runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
+        ? "user"
+        : speedEntry?.agentRuntimeOverrideSource,
+      config: runtimeConfig,
+      provider: effectiveRun.provider,
+      model: effectiveRun.model,
+      agentId: effectiveRun.agentId,
+      authProfileId: effectiveRun.authProfileId,
+      sessionRuntimeOverride: resolveRuntimeOverride(effectiveRun.provider),
+      pinnedHarnessId,
+    });
+  const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
+      goalUsage: params.state.goalUsage,
       preparedRunAdmission: params.preparedRunAdmission,
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
-        onDispatch: () => turn.followupRun.run.internalEventExecution?.onStarted(params.runId),
+        onDispatch: () => eventExecution?.onStarted(params.runId),
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
-        modelSelectionLocked: turn.followupRun.run.modelSelectionLocked,
+        modelSelectionLocked: explicitCli || queuedRun.modelSelectionLocked,
         context: buildModelResolveContext({
           run: turn.followupRun.run,
           replyRoute: turn.followupRun,
           sessionCtx: turn.sessionCtx,
           hasRepliedRef: turn.opts?.hasRepliedRef,
-          trigger: resolveReplyRunTrigger(turn),
+          trigger,
         }),
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
         sessionEntry: turn.getActiveSessionEntry(),
-        pinnedHarnessId: resolveSessionPinnedHarnessId(
-          params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-        ),
+        pinnedHarnessId,
+      },
+      thinking: {
+        ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),
+        runtimeSessionEntry,
       },
       identity: {
         runId: params.runId,
@@ -166,12 +202,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           kind: "measured",
           run: (prepare) => params.timing.measure("fallback_prepare_harness", prepare),
         },
-        resolveRuntimeOverride: (provider) =>
-          resolveSessionRuntimeOverrideForProvider({
-            provider,
-            entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-            cfg: params.runtimeConfig,
-          }),
+        resolveRuntimeOverride,
         resolveAuthProfileId: (provider, model) =>
           resolveRunAuthProfile(
             resolveFallbackCandidateRun(params.effectiveRun, provider, model),
@@ -198,6 +229,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         reconcile: params.clearRecoveredAutoFallbackPrimaryProbe,
       },
       onAcceptedTerminal: () => {
+        markReplyRunStep(turn.replyOperation, "accepted-turn-finalization");
         params.commitTerminalOutcome();
         return turn.replyOperation
           ? beginReplyOperationFinalizationWork(turn.replyOperation, RUN_STALE_TAKEOVER_MS)
@@ -227,8 +259,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         const useCliExecution = runOptions.route.kind === "cli";
         const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
-        // CLI prompts are fixed to their session binding, so dispatch must publish that
-        // same stable mode or a valid assistant reply can be silently suppressed.
         const candidateSourceReplyDeliveryMode =
           sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution
             ? (candidateRun.cliSessionBindingFacts?.sourceReplyDeliveryMode ?? "automatic")
@@ -238,15 +268,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         if (candidateSourceReplyDeliveryMode && applySourceReplyDeliveryModeBeforeInvocation) {
           sourceReplyDeliveryRuntime.applyMode(candidateRun, candidateSourceReplyDeliveryMode);
         }
-        const candidateAgentRuntime = resolveCandidateAgentRuntime({
-          cfg: params.runtimeConfig,
-          provider,
-          modelId: model,
-          agentId: turn.followupRun.run.agentId,
-          sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-          agentRuntime: runOptions.agentHarnessRuntimeOverride,
-        });
+        const { plan } = runOptions;
+        const candidateAgentRuntime = plan.runtime;
         assertCronRuntimeAuthorityCandidate({
           authority: candidateRun.scheduledAutomation?.job.runtimeAuthority,
           candidateRuntime: candidateAgentRuntime,
@@ -265,36 +288,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               runOptions.route.kind === "cli" ? runOptions.route.backend : provider,
           });
         }
-        const thinkingModel = findModelInCatalog(
-          turn.followupRun.run.thinkingCatalog ?? [],
-          provider,
-          model,
-        );
-        const preparedModelProfile = prepareCandidateModelProfile({
-          provider,
-          modelId: model,
-          wireModelId: thinkingModel?.id,
-          modelParams: thinkingModel?.params,
-          runtime: candidateAgentRuntime,
-          policy: resolveProviderModelProfilePolicy({ provider }),
-          previous: previousModelProfile,
-        });
-        previousModelProfile = preparedModelProfile;
-        const queuedRun = turn.followupRun.run;
-        const candidateThinking = resolveRunThinkingForFallbackCandidate({
-          cfg: params.runtimeConfig,
-          provider,
-          modelId: model,
-          catalog: queuedRun.thinkingCatalog,
-          agentId: queuedRun.agentId,
-          agentRuntime: candidateAgentRuntime,
-          run: queuedRun,
-          sessionThinkLevel,
-          preparedModelProfile,
-          sessionKey: queuedRun.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-        });
-        const candidateThinkLevel = candidateThinking.level;
+        const candidateThinkLevel = plan.thinkLevel;
         const candidateFastMode = resolveRunFastModeForFallbackCandidate({
           run: candidateRun,
           config: params.runtimeConfig,
@@ -314,11 +308,59 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           agentRuntime: candidateAgentRuntime,
           cliExecution: useCliExecution,
         });
+        const route = runOptions.modelRoutingProvenance;
+        const onBlockReply = turn.opts?.onBlockReply;
+        if (
+          onBlockReply &&
+          !isInternalMessageChannel(turn.opts?.providerNoticeDeliveryChannel) &&
+          route.stage === "fallback" &&
+          !route.selectionChanged &&
+          runOptions.previousAttempts?.length &&
+          ((!useCliExecution && candidateAgentRuntime === "openclaw") ||
+            !getAgentRunContext(params.runId)?.transcriptContinuation) &&
+          !shouldPreserveUserFacingSessionStateForInputProvenance(queuedRun.inputProvenance)
+        ) {
+          const audience = resolveFallbackNoticeAudience(runtimeConfig, turn);
+          if (audience.visible) {
+            const notice = {
+              selectedProvider: fallbackOrigin?.provider ?? route.requestedProvider,
+              selectedModel: fallbackOrigin?.model ?? route.requestedModel,
+              activeProvider: provider,
+              activeModel: model,
+              attempts: runOptions.previousAttempts.map((attempt) => ({
+                ...attempt,
+                reason: attempt.reason ?? ("unknown" as const),
+              })),
+              cfg: runtimeConfig,
+              includeErrorDetails: audience.includeErrorDetails,
+            };
+            const transition = resolveFallbackTransition({
+              ...notice,
+              state: turn.getActiveSessionEntry(),
+            });
+            const text =
+              transition.fallbackActive && transition.stateChanged && buildFallbackNotice(notice);
+            if (text && text !== params.state.liveFallbackNotice) {
+              try {
+                const payload = markReplyPayloadForSourceSuppressionDelivery({
+                  text,
+                  isFallbackNotice: true,
+                });
+                const delivery = await deliverBlockReply(() => onBlockReply(payload));
+                if (delivery.outcome === "delivered" || hasBlockReplyDeliveryCustody(delivery)) {
+                  params.state.liveFallbackNotice = text;
+                }
+              } catch {
+                params.runAbortSignal?.throwIfAborted();
+              }
+            }
+          }
+        }
         const runStart = params.createAgentRunStartCallbacks();
         let announcedFallback = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
-            const route = runOptions.modelRoutingProvenance;
+            runOptions.observeMeteredPhase?.(info.phase);
             const origin = fallbackOrigin ?? {
               provider: route.requestedProvider,
               model: route.requestedModel,
@@ -369,7 +411,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             turn,
             messageActionTurnCapability,
             candidateRun,
-            preparedModelProfile,
+            preparedModelProfile: plan.preparedModelProfile,
             provider,
             model,
             candidateThinkLevel,
@@ -391,13 +433,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             notifyAgentRunStart: runStart.notifyAgentRunStart,
             notifyScheduledExecutionStarted: async (lifecycleBackstop, resolveSessionKey) => {
               try {
-                await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
-                  params.runId,
-                );
+                if (beforePrompt) {
+                  await eventExecution?.beforeStart?.();
+                } else {
+                  await eventExecution?.beforeScheduledStart?.(params.runId);
+                }
                 params.runAbortSignal?.throwIfAborted();
                 turn.followupRun.run.internalEventExecution?.assertCurrent?.();
                 const automation = turn.followupRun.run.scheduledAutomation;
-                // Embedded execution resolves its current key after admission; CLI keeps its captured key.
                 const sessionKey = resolveSessionKey();
                 if (automation && sessionKey) {
                   automation.onExecutionStarted?.({
@@ -442,7 +485,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             const candidate = await runEmbeddedFallbackCandidate({
               ...common,
               candidateAgentRuntime,
-              candidateThinkingExplicit: candidateThinking.thinkingExplicit,
+              candidateThinkingExplicit: plan.thinkingExplicit,
               getLifecycleGeneration: () => params.state.lifecycleGeneration,
               onLifecycleGeneration: (generation) => {
                 params.state.lifecycleGeneration = generation;
@@ -469,22 +512,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           ) {
             result.meta.agentMeta.requestedFastMode = candidateFastMode.fastMode;
           }
-          const thinking = result.meta.requestShaping?.thinking ?? candidateThinkLevel;
-          const thinkingClamp = formatThinkingLevelClampNotice({
-            requested: candidateThinking.requestedLevel,
-            effective: thinking,
-            provider: result.meta.agentMeta?.provider ?? provider,
-            model: result.meta.agentMeta?.model ?? model,
-          });
-          if (thinkingClamp) {
-            result = {
-              ...result,
-              meta: {
-                ...result.meta,
-                requestShaping: { ...result.meta.requestShaping, thinking, thinkingClamp },
-              },
-            };
-          }
           params.state.bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
             result.meta?.systemPromptReport,
           );
@@ -496,7 +523,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           }
         }
       },
-    }),
+    });
+  return await params.timing.measure("model_fallback", () =>
+    withScheduledNoticePrompt(params.runId, beforePrompt, runCandidates),
   );
 }
 

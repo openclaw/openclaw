@@ -1,7 +1,6 @@
 import type { ElementHandle, Locator, Page } from "playwright";
 import { controlUiE2eWaitTimeoutMs } from "./control-ui-e2e-readiness.ts";
 
-/** Click once native pointer routing has caught up with the entire iframe layout. */
 export async function clickBoardWidgetControl(page: Page, control: Locator): Promise<void> {
   const deadline = Date.now() + controlUiE2eWaitTimeoutMs;
   const target = await control.elementHandle();
@@ -39,7 +38,6 @@ export async function clickBoardWidgetControl(page: Page, control: Locator): Pro
     for (let frame = await target.ownerFrame(); frame?.parentFrame(); frame = frame.parentFrame()) {
       elements.push(await frame.frameElement());
     }
-    // Offscreen child frames can suspend rAF, including Playwright's stability wait.
     for (const element of elements.toReversed()) {
       await element.scrollIntoViewIfNeeded({ timeout: Math.max(1, deadline - Date.now()) });
     }
@@ -61,7 +59,6 @@ export async function clickBoardWidgetControl(page: Page, control: Locator): Pro
       );
     await target.waitForElementState("enabled", { timeout: controlUiE2eWaitTimeoutMs });
     for (;;) {
-      // A stationary pointer and :hover can both retain the pre-resize routing decision.
       await page.mouse.move(0, 0);
       const before = await layout();
       await pointer.evaluate((state) => state.reset());
@@ -91,8 +88,6 @@ export async function clickBoardWidgetControl(page: Page, control: Locator): Pro
       await Promise.all([pointer.dispose(), ...elements.map((element) => element.dispose())]);
     }
   }
-  // Keep the acknowledged position: another locator action can scroll or move the
-  // pointer while a cross-origin frame's compositor is still applying its resize.
   await page.mouse.down();
   await page.mouse.up();
 }

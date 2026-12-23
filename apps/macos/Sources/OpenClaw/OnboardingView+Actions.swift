@@ -111,6 +111,7 @@ extension OnboardingView {
     func finish(openPrimaryDashboard: Bool = true) -> Bool {
         guard !finishState.didFinish else { return false }
         finishState.didFinish = true
+        let firstArrival = !state.onboardingSeen
         aiSetup.clearCompletedHandoffIfOwned()
         OnboardingController.markComplete()
         OnboardingController.shared.close()
@@ -127,7 +128,7 @@ extension OnboardingView {
         } else {
             .custodianOnboarding
         }
-        dashboardHandoffOpener(handoff)
+        dashboardHandoffOpener(firstArrival && handoff == .chat ? .welcome : handoff)
         return true
     }
 }

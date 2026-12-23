@@ -1,29 +1,35 @@
-import {
-  collectNestedErrorCandidates,
-  extractErrorCode,
-} from "@openclaw/normalization-core/error-coercion";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { formatCliCommand } from "../cli/command-format.js";
+import { formatErrorMessage } from "./errors.js";
 import {
   classifyGatewayStorageFailure,
   isSqliteCorruptionError,
 } from "./sqlite-error-diagnostics.js";
 import { SqliteIntegrityError } from "./sqlite-integrity.js";
+import { UnsafeTempDirectoryError } from "./tmp-openclaw-dir.js";
 
 export function formatDoctorStateRepairFailure(problem: string, recovery: string): string {
   return `Doctor cannot repair this state: ${problem}. ${recovery}`;
 }
 
-/** Shared diagnosis for a refused state inspection; callers own the operation prefix. */
 export function describeUnreadableStateDatabase(
   path: string,
   reason: string,
   options?: ErrorOptions,
 ): { problem: string; recovery: string } {
-  const corrupted = collectNestedErrorCandidates(options?.cause).some(
-    (cause) =>
-      isSqliteCorruptionError(cause) ||
-      /^SQLITE_(?:CORRUPT|NOTADB)(?:_|$)/u.test(extractErrorCode(cause) ?? "") ||
-      (cause instanceof SqliteIntegrityError && cause.findings !== undefined),
+  const causes = collectNestedErrorCandidates(options?.cause);
+  const unsafeTempDirectory = causes.find(
+    (cause): cause is UnsafeTempDirectoryError => cause instanceof UnsafeTempDirectoryError,
   );
+  if (unsafeTempDirectory) {
+    return {
+      problem: `shared state database inspection found no safe temp directory for ${path}`,
+      recovery: `${unsafeTempDirectory.message} Then rerun the command. The database was left unchanged.`,
+    };
+  }
+  const corrupted =
+    isSqliteCorruptionError(options?.cause) ||
+    causes.some((cause) => cause instanceof SqliteIntegrityError && cause.findings !== undefined);
   if (!corrupted) {
     const ioFailure = classifyGatewayStorageFailure(options?.cause) === "SQLITE_IOERR";
     return {
@@ -38,6 +44,28 @@ export function describeUnreadableStateDatabase(
     recovery:
       "Stop OpenClaw processes, then restore this file from a verified backup; the unreadable database was left unchanged.",
   };
+}
+
+export function formatStartupStateDatabaseCorruption(
+  path: string,
+  reason: string,
+  refusal = "OpenClaw cannot start",
+): string {
+  return `${refusal}: shared state database ${path} is corrupt: ${reason}. Stop OpenClaw processes and preserve the database together with any -wal and -shm files. If only its indexes are damaged, ${formatCliCommand("openclaw doctor --fix")} rebuilds them. Otherwise restore a verified backup: ${formatCliCommand("openclaw backup restore <archive> --target <fresh-directory>")} stages it so you can move the database into place. The database was left unchanged.`;
+}
+
+export async function withUpdateStateCorruptionContext<T>(
+  path: string,
+  read: () => Promise<T>,
+): Promise<T> {
+  return await read().catch((error: unknown) => {
+    throw isSqliteCorruptionError(error)
+      ? new Error(
+          formatStartupStateDatabaseCorruption(path, formatErrorMessage(error), "Update refused"),
+          { cause: error },
+        )
+      : error;
+  });
 }
 
 export class DoctorUnreadableStateDatabaseError extends Error {

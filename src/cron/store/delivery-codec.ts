@@ -1,4 +1,3 @@
-/** JSON codec for cron delivery configuration and explicit destination clears. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CronDelivery } from "../types.js";
 
@@ -15,14 +14,12 @@ export function hasCanonicalCronDeliveryMode(delivery: unknown): boolean {
   );
 }
 
-/** Unrepaired definitions remain readable; execution and authored writes require a mode. */
 export function assertCanonicalCronDeliveryMode(delivery: unknown): void {
   if (!hasCanonicalCronDeliveryMode(delivery)) {
     throw new Error(CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE);
   }
 }
 
-/** Encodes explicitly undefined failure overrides as durable JSON null values. */
 export function deliveryToJson(delivery: CronDelivery): Record<string, unknown> {
   const failureDestination = delivery.failureDestination;
   if (!failureDestination) {
@@ -38,7 +35,6 @@ export function deliveryToJson(delivery: CronDelivery): Record<string, unknown> 
   };
 }
 
-/** Restores JSON null overrides as present-but-undefined runtime properties. */
 function deliveryFromJson(value: unknown): CronDelivery | undefined {
   if (!isRecord(value) || !hasCanonicalCronDeliveryMode(value)) {
     return undefined;

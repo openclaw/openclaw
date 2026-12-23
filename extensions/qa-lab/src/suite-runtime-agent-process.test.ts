@@ -35,7 +35,6 @@ import { QA_CHILD_STDERR_TAIL_BYTES, QA_CHILD_STDOUT_MAX_BYTES } from "./child-o
 import { runQaCli } from "./qa-cli-process.js";
 import {
   forceMemoryIndex,
-  findManagedDreamingCronJob,
   runAgentPrompt,
   startAgentRun,
   waitForAgentHistoryReply,
@@ -282,23 +281,6 @@ describe("qa suite runtime agent process helpers", () => {
         target: "dm:qa-operator",
         threadId: "topic-42",
       });
-    }
-  });
-
-  it("finds managed dreaming cron jobs across legacy and current payload contracts", () => {
-    const name = "Memory Dreaming Promotion";
-    const marker = "__openclaw_memory_core_short_term_promotion_dream__";
-    for (const contract of [
-      { id: "legacy", payload: { kind: "systemEvent", text: marker } },
-      {
-        id: "current",
-        payload: { kind: "agentTurn", message: marker, lightContext: true },
-        sessionTarget: "isolated",
-        delivery: { mode: "none" },
-      },
-    ]) {
-      const job = { name, ...contract };
-      expect(findManagedDreamingCronJob([{ id: "other", name: "Other" }, job])).toBe(job);
     }
   });
 

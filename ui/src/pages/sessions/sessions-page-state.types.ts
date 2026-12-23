@@ -24,6 +24,7 @@ export type SessionsPageState = TranscriptSearchState & {
   roster: Promise<null> | null;
   loading: boolean;
   refreshing: boolean;
+  preparingArchivedDelete: boolean;
   error: unknown;
   activeMinutes: string;
   limit: string;
@@ -31,6 +32,8 @@ export type SessionsPageState = TranscriptSearchState & {
   includeUnknown: boolean;
   statusFilter: SessionArchivedFilter;
   searchQuery: string;
+  deviceFilter: string | null;
+  deviceOptions: readonly { value: string; label: string }[];
   groupFilter: string | null;
   ownerFilter: string | null;
   ownerOptions: readonly SessionOwnerOption[];

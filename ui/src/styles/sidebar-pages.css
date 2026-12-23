@@ -1,4 +1,3 @@
-/* Page entries paint around the link and pin. */
 .sidebar-pages__entry {
   --sidebar-pages-pin-width: 28px;
 
@@ -10,8 +9,6 @@
     box-shadow var(--duration-fast) ease;
 }
 
-/* Match the session lists' 2px rhythm so adjacent hover/current fills read as
-   separate rows instead of merging into one block. */
 .sidebar-pages__entry + .sidebar-pages__entry {
   margin-block-start: 2px;
 }
@@ -28,8 +25,6 @@
   background: var(--surface-selected-hover);
 }
 
-/* Page links take the session rows' rhythm: 30px fill, 15px muted icon, 13px
-   title, and the same lead column (the 1px transparent border is part of the inset). */
 .sidebar-pages__entry .nav-item {
   min-height: var(--sidebar-session-row-floor, 30px);
   padding-inline-start: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset) - 1px);

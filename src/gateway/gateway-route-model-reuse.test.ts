@@ -18,6 +18,7 @@ import {
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 const PROVIDERS = ["route-proof-stable", "route-proof-dynamic"] as const;
 const PLUGIN_ID = "route-model-proof";
@@ -26,8 +27,6 @@ type Counts = Record<string, { resolve: number; prepare: number }>;
 const byProvider = <T>(value: (provider: string) => T, suffix = "") =>
   Object.fromEntries(PROVIDERS.map((provider) => [`${provider}${suffix}`, value(provider)]));
 
-// This fixture records calls through the public provider and Gateway APIs. Its
-// model output remains deterministic; observation never changes routing policy.
 async function writeProviderProbe(pluginDir: string, signal: AbortSignal) {
   signal.throwIfAborted();
   await fs.mkdir(pluginDir, { recursive: true });
@@ -173,16 +172,7 @@ it(
         signal.throwIfAborted();
         const capacityModels = Array.from({ length: 65 }, (_, index) => capacityModelId(index));
         const modelIds = ["warmup", "stable", "dynamic", ...capacityModels];
-        const definitions = modelIds.map((id) => ({
-          id,
-          name: id,
-          api: "openai-responses" as const,
-          reasoning: false,
-          input: ["text" as const],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 128_000,
-          maxTokens: 1024,
-        }));
+        const definitions = modelIds.map((id) => buildOpenAiResponsesTestModel(id, 128_000, 1024));
         const cfg = {
           gateway: {
             port: gateway.port,
@@ -268,11 +258,8 @@ it(
         );
         signal.throwIfAborted();
         const request = createFixtureRequest(client, signal);
-        // Measure reuse after startup publication has settled its runtime facts.
         const refreshCatalog = () =>
           request("models.list", { agentId: "main", view: "all", refresh: true });
-        // A startup publication can supersede this refresh; follow the documented
-        // one-retry contract for retryable catalog supersession, as the Control UI does.
         await refreshCatalog().catch((error: unknown) => {
           if (
             !isGatewayProtocolResponseError(error) ||
@@ -362,7 +349,6 @@ it(
           await turn(PROVIDERS[1], "dynamic"),
           await turn(PROVIDERS[1], "dynamic"),
         ] as const;
-        // Keep eviction boundaries ordered; only independent middle keys share the Gateway.
         await turn(PROVIDERS[0], capacityModelId(0));
         for (let index = 1; index < 63; index += 4) {
           const batch = await Promise.allSettled(
@@ -391,7 +377,6 @@ it(
         for (const model of updatedDefinitions) {
           model.maxTokens = 2048;
         }
-        // config.patch acknowledges a hot write only after runtime application.
         await request(
           "config.patch",
           {

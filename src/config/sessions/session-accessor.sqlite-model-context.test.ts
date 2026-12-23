@@ -1,19 +1,16 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
-import {
-  readSqliteDatabaseScopedWriteToken,
-  sqliteSessionIdWriteScope,
-} from "../../infra/sqlite-database-admission.js";
-import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
-import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
+import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
+import * as admission from "../../infra/sqlite-database-admission.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
@@ -25,37 +22,15 @@ import { readSessionTranscriptBoundedActiveContextCore } from "./session-accesso
 import {
   readSessionTranscriptContextMessages,
   readSessionTranscriptModelContext,
+  validateSessionTranscriptContextVersion,
 } from "./session-accessor.sqlite-model-context.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
-import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
-import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
+import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
-import * as navigationPages from "./session-model-context-pages.js";
-
-const receiptHook = vi.hoisted(() => ({
-  beforePageReceipt: undefined as (() => void) | undefined,
-}));
-vi.mock("../../infra/sqlite-database-admission.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../infra/sqlite-database-admission.js")>();
-  return {
-    ...actual,
-    readSqliteDatabaseScopedWriteToken: (
-      ...args: Parameters<typeof actual.readSqliteDatabaseScopedWriteToken>
-    ) => {
-      if (JSON.stringify(args[1]).includes("model-context-page:")) {
-        const write = receiptHook.beforePageReceipt;
-        receiptHook.beforePageReceipt = undefined;
-        write?.();
-      }
-      return actual.readSqliteDatabaseScopedWriteToken(...args);
-    },
-  };
-});
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -140,7 +115,6 @@ it("retains accepted background artifacts across bounded placement and compactio
         );
       }
       if (round === 0) {
-        // An ordinary append refreshes the warm navigation cache before recovery places the result.
         await manager.appendCustomEntryAsync("recovery-checkpoint", {});
       }
     }
@@ -177,8 +151,6 @@ it("retains accepted background artifacts across bounded placement and compactio
       next,
     ]);
     const tail = { maxBytes: 16384, maxEvents: 2 };
-    // The second model-context read reuses the navigation cache after the source's physical row
-    // left its retained suffix.
     for (const read of [
       () => SessionManager.openBoundedAsync(scope, tail),
       () => SessionManager.openModelContextAsync(scope, { limits: tail }),
@@ -297,170 +269,270 @@ it("keeps stored and subsequent model contexts detached from caller mutations", 
     expect(JSON.stringify(loadTranscriptEventsSync(scope))).toBe(stored);
   }));
 
-const userMessage = (id: string, parentId: string | null, content: string, timestamp: number) => ({
-  type: "message",
-  id,
-  parentId,
-  message: { role: "user", content, timestamp },
-});
+it("reuses only unchanged model context without page receipts", () =>
+  withOpenClawTestState({ label: "context-without-receipts" }, async (state) => {
+    const scope = await seedScope(state, "receipts");
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "hello", timestamp: 1 },
+    });
+    using _ = vi.spyOn(admission, "readSqliteDatabaseScopedWriteToken").mockReturnValue(undefined);
+    const read = () =>
+      readSessionTranscriptModelContext(scope, undefined, { maxBytes: 4096, maxEvents: 1 });
+    const first = read();
+    expect(first.events.length).toBeGreaterThan(0);
+    const sql = observeHostDataSql();
+    try {
+      expect(read()).toEqual(first);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+      runOpenClawAgentWriteTransaction(
+        (database) => touchTranscriptMutationInTransaction(database, scope.sessionId),
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(read().version?.updatedAt).not.toBe(first.version?.updatedAt);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(true);
+    } finally {
+      sql.restore();
+    }
+  }));
 
-function observeNavigationScans() {
-  const observed = { scanned: 0 };
-  const original = navigationPages.readModelContextNavigationPages;
-  const spy = vi
-    .spyOn(navigationPages, "readModelContextNavigationPages")
-    .mockImplementation((params) =>
-      original({
-        ...params,
-        *readRows(after, through) {
-          for (const row of params.readRows(after, through)) {
-            observed.scanned += 1;
-            yield row;
-          }
-        },
-      }),
-    );
-  return { observed, restore: () => spy.mockRestore() };
-}
+it("retains model context navigation snapshots across interleaved sessions on one connection", () =>
+  withOpenClawTestState({ label: "interleaved-navigation-lru" }, async (state) => {
+    const scopeA = await seedScope(state, "interleaved-a");
+    const scopeB = await seedScope(state, "interleaved-b");
+    await appendTranscriptMessage(scopeA, {
+      message: { role: "user", content: "hello A", timestamp: 1 },
+    });
+    await appendTranscriptMessage(scopeB, {
+      message: { role: "user", content: "hello B", timestamp: 2 },
+    });
+    const limits = { maxBytes: 4096, maxEvents: 2 };
+    const firstA = readSessionTranscriptModelContext(scopeA, undefined, limits);
+    const firstB = readSessionTranscriptModelContext(scopeB, undefined, limits);
+    expect(firstA.events.length).toBeGreaterThan(1);
+    expect(firstB.events.length).toBeGreaterThan(1);
 
-function openConcurrentWriter(scope: Parameters<typeof resolveSqliteTranscriptScope>[0]) {
-  const resolved = resolveSqliteTranscriptScope(scope);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  const writer = openNodeSqliteDatabase(database.path);
-  admitSqliteSchema(writer);
-  const rewrite = (seq: number, before: object, event: object) =>
-    runSqliteImmediateTransactionSync(writer, () =>
-      rewriteSqliteTranscriptEventRowsInTransaction({ ...database, db: writer }, resolved, [
-        { seq, expectedEventJson: JSON.stringify(before), event },
-      ]),
-    );
-  return { database, writer, rewrite };
-}
+    const sql = observeHostDataSql();
+    try {
+      expect(readSessionTranscriptModelContext(scopeA, undefined, limits)).toEqual(firstA);
+      expect(readSessionTranscriptModelContext(scopeB, undefined, limits)).toEqual(firstB);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+    } finally {
+      sql.restore();
+    }
+  }));
 
-it("keeps navigation warm after prompt recording but reads real edits and replacements", () =>
-  withOpenClawTestState({ label: "annotation-navigation" }, async (state) => {
-    const scope = await seedScope(state, "annotation-navigation");
-    const header = { type: "session", id: scope.sessionId, version: 3 };
-    const events = Array.from({ length: 1100 }, (_, index) =>
-      userMessage(`q-${index}`, index ? `q-${index - 1}` : null, `Question ${index}`, index),
-    );
-    await replaceTranscriptEvents(scope, [header, ...events]);
-    const database = openOpenClawAgentDatabase(
-      toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
-    );
-    const generation = () => readTranscriptGenerationInTransaction(database, scope.sessionId)!;
-    const { observed, restore } = observeNavigationScans();
-    const read = () => {
-      observed.scanned = 0;
-      return readSessionTranscriptModelContext(scope, undefined, { maxEvents: 2, maxBytes: 8192 });
+it("reuses fixed prepared SQL across varying model-context batch sizes and tool-result omissions", () =>
+  withOpenClawTestState({ label: "fixed-model-context-sql" }, async (state) => {
+    const seedTurns = async (sessionId: string, turns: number) => {
+      const scope = await seedScope(state, sessionId);
+      const events: Record<string, unknown>[] = [{ type: "session", id: sessionId, version: 3 }];
+      let parentId: string | null = null;
+      for (let i = 0; i < turns; i++) {
+        const userId = `u-${i}`;
+        const assistantId = `a-${i}`;
+        const toolId = `t-${i}`;
+        events.push(
+          {
+            type: "message",
+            id: userId,
+            parentId,
+            message: { role: "user", content: `prompt ${i}`, timestamp: i * 3 + 1 },
+          },
+          {
+            type: "message",
+            id: assistantId,
+            parentId: userId,
+            message: {
+              ...makeAgentAssistantMessage({
+                content: [{ type: "toolCall", id: `call-${i}`, name: "read", arguments: {} }],
+                timestamp: i * 3 + 2,
+              }),
+              providerReplay: {
+                type: "openai-responses-compaction",
+                encryptedContent: `checkpoint-${i}`,
+              },
+            },
+          },
+          {
+            type: "message",
+            id: toolId,
+            parentId: assistantId,
+            message: {
+              role: "toolResult",
+              toolCallId: `call-${i}`,
+              toolName: "read",
+              content: [
+                { type: "text", text: `marker-${i}-` + "x".repeat(i === turns - 1 ? 64 : 1800) },
+              ],
+              isError: false,
+              timestamp: i * 3 + 3,
+            },
+          },
+        );
+        parentId = toolId;
+      }
+      await replaceTranscriptEvents(scope, events);
+      return scope;
     };
-    const rewriteLast = async (before: object, event: object) =>
-      expect(
-        await rewriteTranscriptEventRowsExact(scope, {
-          expectedGeneration: generation(),
-          rows: [{ seq: 1100, expectedEventJson: JSON.stringify(before), event }],
+
+    const small = await seedTurns("fixed-sql-small", 3);
+    const medium = await seedTurns("fixed-sql-medium", 4);
+    const large = await seedTurns("fixed-sql-large", 6);
+    const db = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptScope(small))).db;
+    enableNodeSqliteKyselyStatementCache(requireNativeSqliteDatabase(db));
+
+    const extractToolTexts = (events: unknown[]) =>
+      events.flatMap((event) => {
+        if (!event || typeof event !== "object" || !("message" in event)) {
+          return [];
+        }
+        const message = (
+          event as {
+            message?: { role?: string; toolCallId?: string; content?: Array<{ text?: string }> };
+          }
+        ).message;
+        if (message?.role !== "toolResult") {
+          return [];
+        }
+        return [[message.toolCallId, message.content?.[0]?.text ?? ""] as const];
+      });
+    const hasProviderReplay = (events: unknown[]) =>
+      events.some(
+        (event) =>
+          event &&
+          typeof event === "object" &&
+          "message" in event &&
+          Boolean((event as { message?: { providerReplay?: unknown } }).message?.providerReplay),
+      );
+
+    const sql = observeHostDataSql();
+    const [prepareMock] = sql.calls;
+    assert(prepareMock);
+    const countPreparedBatchSql = () =>
+      prepareMock.mock.calls.filter(
+        ([sqlText]) =>
+          typeof sqlText === "string" &&
+          sqlText.includes('from "transcript_events"') &&
+          sqlText.includes('"seq" in (SELECT value FROM json_each(?))'),
+      ).length;
+    try {
+      // Two reads warm the two-hit prepared-statement cache across distinct batch shapes.
+      const smallContext = readSessionTranscriptModelContext(small, undefined, {
+        maxBytes: 4200,
+        maxEvents: 30,
+        toolResultOverflow: "omit",
+      });
+      const mediumContext = readSessionTranscriptModelContext(medium, undefined, {
+        maxBytes: 5200,
+        maxEvents: 30,
+        toolResultOverflow: "omit",
+      });
+      const warmedPreparedCount = countPreparedBatchSql();
+      const smallTools = extractToolTexts(smallContext.events);
+      const mediumTools = extractToolTexts(mediumContext.events);
+      expect(warmedPreparedCount).toBeGreaterThan(0);
+      expect(hasProviderReplay(smallContext.events)).toBe(false);
+      expect(hasProviderReplay(mediumContext.events)).toBe(false);
+      expect(smallTools.some(([, text]) => text.includes("omitted"))).toBe(true);
+      expect(mediumTools.some(([, text]) => text.includes("omitted"))).toBe(true);
+      expect(smallTools.at(-1)?.[1]).toContain("marker-2-");
+      expect(mediumTools.at(-1)?.[1]).toContain("marker-3-");
+
+      const largeContext = readSessionTranscriptModelContext(large, undefined, {
+        maxBytes: 6800,
+        maxEvents: 30,
+        toolResultOverflow: "omit",
+      });
+      const largeTools = extractToolTexts(largeContext.events);
+      expect(hasProviderReplay(largeContext.events)).toBe(false);
+      expect(largeTools.filter(([, text]) => text.includes("omitted")).length).toBeGreaterThan(
+        smallTools.filter(([, text]) => text.includes("omitted")).length,
+      );
+      expect(largeTools.at(-1)?.[1]).toContain("marker-5-");
+
+      // Third session with a different batch size and more omissions reuses the cached statements.
+      expect(countPreparedBatchSql()).toBe(warmedPreparedCount);
+      expect(sql.queries.some((query) => query.includes("CASE seq WHEN"))).toBe(false);
+      expect(sql.queries.some((query) => query.includes("json_extract("))).toBe(true);
+    } finally {
+      sql.restore();
+    }
+  }));
+
+it("validates linear active suffix appends without scanning the full transcript history", () =>
+  withOpenClawTestState({ label: "fast-prefix-context-validation" }, async (state) => {
+    const scope = await seedScope(state, "fast-prefix-session");
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      {
+        type: "message",
+        id: "m1",
+        parentId: null,
+        message: { role: "user", content: "first", timestamp: 1 },
+      },
+      {
+        type: "message",
+        id: "m2",
+        parentId: "m1",
+        message: makeAgentAssistantMessage({
+          content: [{ type: "text", text: "second" }],
+          timestamp: 2,
         }),
-      ).toBeTruthy();
-    try {
-      const before = read();
-      expect(observed.scanned).toBeGreaterThanOrEqual(1101);
-      expect(read().events).toEqual(before.events);
-      expect(observed.scanned).toBe(0);
-      const last = events.at(-1)!;
-      const annotated = {
-        ...last,
-        message: {
-          ...last.message,
-          __openclaw: { mirrorIdentity: "native-turn:prompt", upstreamUserText: "native prompt" },
-        },
-      };
-      const priorGeneration = generation();
-      await rewriteLast(last, annotated);
-      expect(generation()).not.toBe(priorGeneration);
-      expect(read().events.at(-1)).toMatchObject({ message: { content: "Question 1099" } });
-      expect(observed.scanned).toBeLessThanOrEqual(512);
-      expect(loadTranscriptEventsSync(scope).at(-1)).toEqual(annotated);
-      const edited = {
-        ...annotated,
-        message: { ...annotated.message, content: "Edited question" },
-      };
-      await rewriteLast(annotated, edited);
-      expect(read().events.at(-1)).toMatchObject({ message: { content: "Edited question" } });
-      await replaceTranscriptEvents(scope, [header, userMessage("replacement", null, "New", 1101)]);
-      expect(read().events.slice(1)).toMatchObject([{ id: "replacement" }]);
-    } finally {
-      restore();
-    }
-  }));
-
-it("does not label an older SQL snapshot with a newer writer receipt", () =>
-  withOpenClawTestState({ label: "navigation-snapshot-receipt" }, async (state) => {
-    const scope = await seedScope(state, "snapshot-receipt");
-    const b = userMessage("b", "a", "New branch", 2);
-    await replaceTranscriptEvents(scope, [
-      { type: "session", id: scope.sessionId, version: 3 },
-      userMessage("a", null, "Older branch", 1),
-      b,
+      },
     ]);
-    const { writer, rewrite } = openConcurrentWriter(scope);
-    const read = () =>
-      readSessionTranscriptModelContext(scope, undefined, {
-        maxEvents: 10,
-        maxBytes: 8192,
-      }).events.slice(1);
-    try {
-      expect(read()).toMatchObject([{ id: "a" }, { id: "b" }]);
-      const original = navigationPages.readModelContextNavigationPages;
-      let writes = 0;
-      const spy = vi
-        .spyOn(navigationPages, "readModelContextNavigationPages")
-        .mockImplementationOnce((params) => {
-          const receipt = () =>
-            readSqliteDatabaseScopedWriteToken(params.database, [
-              sqliteSessionIdWriteScope(scope.sessionId),
-            ]);
-          const before = receipt();
-          rewrite(2, b, { ...b, parentId: null });
-          writes++;
-          expect(receipt()).not.toBe(before);
-          return original(params);
-        });
-      expect(read()).toMatchObject([{ id: "a" }, { id: "b" }]);
-      expect(writes).toBe(1);
-      spy.mockRestore();
-      expect(read()).toMatchObject([{ id: "b" }]);
-    } finally {
-      vi.restoreAllMocks();
-      writer.close();
-    }
-  }));
+    await waitForSessionTranscriptProjection(scope);
 
-it("keeps a cold rebuild out of the cache when a rewrite lands before its page receipt", () =>
-  withOpenClawTestState({ label: "navigation-cold-receipt" }, async (state) => {
-    const scope = await seedScope(state, "cold-receipt");
-    const prompt = userMessage("prompt", null, "Prompt", 1);
-    await replaceTranscriptEvents(scope, [
-      { type: "session", id: scope.sessionId, version: 3 },
-      prompt,
-    ]);
-    const { writer, rewrite } = openConcurrentWriter(scope);
-    const { observed, restore } = observeNavigationScans();
-    const read = () =>
-      readSessionTranscriptModelContext(scope, undefined, { maxEvents: 10, maxBytes: 8192 });
+    const beforeAppend = readSessionTranscriptModelContext(scope).version;
+    await appendTranscriptMessage(scope, {
+      eventId: "m3",
+      parentId: "m2",
+      message: { role: "user", content: "third", timestamp: 3 },
+    });
+    await waitForSessionTranscriptProjection(scope);
+
+    const isUnboundedTranscriptScan = (query: string) =>
+      query.includes('from "transcript_events"') &&
+      query.includes('order by "seq" asc') &&
+      !query.includes('"seq" > ?');
+
+    const linearSql = observeHostDataSql();
     try {
-      const annotated = {
-        ...prompt,
-        message: { ...prompt.message, __openclaw: { mirrorIdentity: "native-turn:prompt" } },
-      };
-      receiptHook.beforePageReceipt = () => rewrite(1, prompt, annotated);
-      read();
-      expect(receiptHook.beforePageReceipt).toBeUndefined();
-      observed.scanned = 0;
-      read();
-      expect(observed.scanned).toBeGreaterThan(0);
+      expect(() => validateSessionTranscriptContextVersion(scope, beforeAppend)).not.toThrow();
+      expect(linearSql.queries.some(isUnboundedTranscriptScan)).toBe(false);
     } finally {
-      receiptHook.beforePageReceipt = undefined;
-      restore();
-      writer.close();
+      linearSql.restore();
     }
+
+    const beforeCompaction = readSessionTranscriptModelContext(scope).version;
+    await appendTranscriptEvent(scope, {
+      type: "compaction",
+      id: "c1",
+      parentId: "m3",
+      firstKeptEntryId: "m3",
+      summary: "summary",
+      tokensBefore: 100,
+    });
+    await waitForSessionTranscriptProjection(scope);
+
+    const compactionSql = observeHostDataSql();
+    try {
+      expect(() => validateSessionTranscriptContextVersion(scope, beforeCompaction)).toThrow(
+        /Session transcript changed/u,
+      );
+      expect(compactionSql.queries.some(isUnboundedTranscriptScan)).toBe(false);
+    } finally {
+      compactionSql.restore();
+    }
+
+    const beforeBranch = readSessionTranscriptModelContext(scope).version;
+    await appendTranscriptMessage(scope, {
+      eventId: "m4-branch",
+      parentId: "m1",
+      message: { role: "user", content: "branched", timestamp: 4 },
+    });
+    await waitForSessionTranscriptProjection(scope);
+
+    expect(() => validateSessionTranscriptContextVersion(scope, beforeBranch)).toThrow(
+      /Session transcript changed/u,
+    );
   }));

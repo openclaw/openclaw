@@ -62,7 +62,6 @@ function startNestedTool(
     const responses: Promise<unknown>[] = [];
     for (const request of requests) {
       responses.push(request.call());
-      // Admit siblings only after the manual mock loader's import has settled.
       await request.entered;
     }
     finished.resolve(

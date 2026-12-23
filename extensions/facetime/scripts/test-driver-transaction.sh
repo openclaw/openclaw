@@ -18,7 +18,6 @@ if /bin/sh "$(dirname "$0")/commit-driver-transaction.sh" \
 fi
 test -f "$target/previous"
 
-# Force the backup rename to fail without changing the installed driver.
 if /bin/sh -c '
   /usr/bin/touch "$1/.OpenClawBridge.driver.rollback.$$"
   exec /bin/sh "$2" "$3" "$4" /usr/bin/true
@@ -51,8 +50,6 @@ test "$(/usr/bin/stat -f '%Lp' "$target/Contents/Info.plist")" = "644"
 test "$(/usr/bin/stat -f '%Lp' "$target/Contents/MacOS/BlackHole")" = "755"
 test ! -e "$target/previous"
 
-# The privileged entrypoint must have no caller-artifact authority. The
-# transaction checks above covered rollback but could not catch that trust leak.
 untrusted_driver="$root/untrusted.driver"
 untrusted_digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 if /bin/sh "$(dirname "$0")/install-driver-root.sh" \

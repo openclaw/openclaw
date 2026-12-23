@@ -238,8 +238,6 @@ function readProcessBuildIdentity(source: Record<string, unknown>) {
     DiagnosticStabilityBundle["process"],
     "openclawVersion" | "buildId" | "commit"
   > = {};
-  // Preserve SemVer metadata and generated build IDs without importing paths,
-  // terminal controls, or unbounded strings from externally supplied bundles.
   for (const [field, pattern] of [
     ["openclawVersion", /^[A-Za-z0-9.+_-]{1,256}$/u],
     ["buildId", /^[A-Za-z0-9._-]{1,96}$/u],
@@ -770,13 +768,9 @@ function pruneOldBundles(dir: string, retainedFile: string): void {
     for (const entry of entries.slice(DIAGNOSTIC_STABILITY_BUNDLE_RETENTION - 1)) {
       try {
         fs.unlinkSync(entry.path);
-      } catch {
-        // Retention cleanup must not block failure handling.
-      }
+      } catch {}
     }
-  } catch {
-    // Retention cleanup must not block failure handling.
-  }
+  } catch {}
 }
 
 export function writeDiagnosticStabilityBundleForFailureSync(
@@ -810,8 +804,6 @@ export function writeDiagnosticStabilityBundleForFailureSync(
         arch: process.arch,
         node: process.versions.node,
         uptimeMs: Math.round(process.uptime() * 1000),
-        // These values were captured when the runtime loaded, before an updater
-        // could replace the installation that this failing process still runs.
         ...readProcessBuildIdentity({
           openclawVersion: VERSION,
           buildId: resolveRuntimeServiceBuildId(),

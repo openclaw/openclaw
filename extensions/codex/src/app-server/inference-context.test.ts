@@ -82,29 +82,50 @@ const rejectsMetadata = (...args: Parameters<typeof readCodexInferenceMetadata>)
   expect(() => readCodexInferenceMetadata(...args)).toThrow("metadata disagrees");
 
 describe("native inference context", () => {
-  it.each(["", "private"])("does not serialize a snapshot to retain a turn (%j)", async (text) => {
+  it.each(["", "private"])("does not parse or serialize retained history (%j)", async (text) => {
     const { context, controller, register } = fixture();
     const parent = await register(text);
     const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
-    const requestBytes = Buffer.from(JSON.stringify(request("root", parent.generation)));
+    const input = [
+      { role: "user", content: 'Synthetic text }, "model": "nested" \\ 🦞\n'.repeat(20_000) },
+    ];
+    const tools = [{ name: "inspect", description: "Synthetic schema." }];
+    const source = { ...request("root", parent.generation), input, tools };
+    const requestBytes = Buffer.from(JSON.stringify(source));
+    const parse = vi.spyOn(JSON, "parse");
     const stringify = vi.spyOn(JSON, "stringify");
+    let prepared: Awaited<ReturnType<typeof dispatch.prepare>>;
     try {
-      const prepared = await dispatch.prepare(
+      prepared = await dispatch.prepare(
         requestBytes,
         "/responses",
         {},
         controller.signal,
         "websocket",
       );
-      expect(stringify).toHaveBeenCalledTimes(text ? 1 : 0);
-      if (text) {
-        expect(JSON.parse(prepared.bytes.toString()).instructions).toBe("native base\n\nprivate");
-      } else {
-        expect(prepared.bytes).toBe(requestBytes);
-      }
+      const parsedBytes = parse.mock.calls.reduce(
+        (total, [value]) => total + Buffer.byteLength(value),
+        0,
+      );
+      const serializedBytes = stringify.mock.results.reduce(
+        (total, result) =>
+          total + (typeof result.value === "string" ? Buffer.byteLength(result.value) : 0),
+        0,
+      );
+      expect(parsedBytes).toBeLessThan(1024);
+      expect(serializedBytes).toBeLessThan(1024);
       prepared.release();
     } finally {
+      parse.mockRestore();
       stringify.mockRestore();
+    }
+    if (text) {
+      expect(JSON.parse(prepared.bytes.toString())).toEqual({
+        ...source,
+        instructions: "native base\n\nprivate",
+      });
+    } else {
+      expect(prepared.bytes).toBe(requestBytes);
     }
   });
 
@@ -131,6 +152,30 @@ describe("native inference context", () => {
       "max_output_tokens",
     );
   });
+
+  it.each([
+    ["none", 0],
+    ["medium", undefined],
+  ] as const)(
+    "sends temperature with %s reasoning only when the API accepts it",
+    async (effort, temperature) => {
+      const { context, controller, prepare } = fixture();
+      const bounded = await context.register({
+        threadId: "bounded",
+        text: "",
+        signal: controller.signal,
+        assertCurrent: () => {},
+        retainPrefix: false,
+        streamParams: { maxTokens: 37, temperature: 0 },
+      });
+      const { body } = prepare({
+        ...request("bounded", bounded.generation),
+        reasoning: { effort },
+      });
+      expect(body.max_output_tokens).toBe(37);
+      expect(body.temperature).toBe(temperature);
+    },
+  );
 
   it("reconciles native body and HTTP metadata and rejects conflicting attribution", () => {
     const nested = {
@@ -251,22 +296,42 @@ describe("native inference context", () => {
   });
 
   it("preserves parent tool declarations but uses native history after a WebSocket continuation", async () => {
-    const { context, register, prepare } = fixture();
+    const { context, controller, register, prepare } = fixture();
     const parent = await register("private");
+    const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
+    const send = async (body: JsonObject) => {
+      const prepared = await dispatch.prepare(
+        Buffer.from(JSON.stringify(body)),
+        "/responses",
+        {},
+        controller.signal,
+        "websocket",
+      );
+      prepared.release();
+    };
     const declarations = {
       type: "additional_tools",
       role: "developer",
-      tools: [{ type: "custom", name: "exec", description: "exact catalog including web.run" }],
+      tools: [{ type: "custom", name: "exec", description: "Synthetic catalog. ".repeat(20_000) }],
     };
-    prepare({
+    await send({
       ...request("root", parent.generation),
       input: [declarations, { role: "user", content: "parent task" }],
+      tools: declarations.tools,
     });
-    prepare({
-      ...request("root", parent.generation),
-      previous_response_id: "parent-response",
-      input: [{ type: "function_call_output", call_id: "call", output: "one" }],
-    });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await send({
+        ...request("root", parent.generation),
+        previous_response_id: "parent-response",
+        input: [{ type: "function_call_output", call_id: "call", output: "one" }],
+      });
+      expect(
+        parse.mock.calls.reduce((total, [value]) => total + Buffer.byteLength(value), 0),
+      ).toBeLessThan(1024);
+    } finally {
+      parse.mockRestore();
+    }
     parent.release();
     const fork = await forkContext(context);
     const history = [
@@ -279,15 +344,16 @@ describe("native inference context", () => {
       input: [{ ...declarations, tools: [] }, ...history],
     }).body;
     expect(prepared.input).toEqual([declarations, ...history]);
+    expect(prepared.tools).toEqual(declarations.tools);
     expect(prepared.tool_choice).toBe("none");
     expect(prepared).not.toHaveProperty("previous_response_id");
   });
 
-  it("falls back to native reconstruction when the global wire-prefix LRU evicts a session", async () => {
+  it("evicts fork snapshots when retained buffers and decoded instructions exceed the budget", async () => {
     const contexts = [fixture(), fixture(), fixture()] as const;
-    // Three incoming frames fit. After instruction injection the prepared frames exceed 32 MiB.
-    const payload = "x".repeat(Math.floor((32 * 1024 * 1024) / 3) - 4096);
     const text = "\u0001".repeat(4096);
+    const perSnapshot = Math.floor((32 * 1024 * 1024) / 3);
+    const payload = "x".repeat(perSnapshot - Buffer.byteLength(JSON.stringify(text)) - 4096);
     const prepareParent = async (index: 0 | 1 | 2) => {
       const { context, controller, register } = contexts[index];
       const parent = await register(text, "parent");
@@ -305,6 +371,7 @@ describe("native inference context", () => {
         controller.signal,
         "websocket",
       );
+      expect(prepared.bytes.length).toBeLessThan(perSnapshot);
       prepared.release();
       parent.release();
     };

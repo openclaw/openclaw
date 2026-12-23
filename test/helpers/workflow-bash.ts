@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 
 export function resolveWorkflowBash(): string {
-  // Ubuntu uses Bash 5; Apple's Bash 3 does not honor errexit for failed [[ ]] guards.
   for (const dir of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
     const candidate = resolve(dir, "bash");
     if (!existsSync(candidate)) {

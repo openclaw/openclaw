@@ -1,7 +1,6 @@
 import type { JSHandle, Page } from "playwright";
 import type { ApplicationContext } from "../app/context.ts";
 
-/** Caller disposes this handle and reacquires it after application context replacement. */
 export async function getControlUiContextHandle(page: Page): Promise<JSHandle<ApplicationContext>> {
   return page.evaluateHandle(() => {
     const root = document.querySelector("openclaw-app");
@@ -10,8 +9,6 @@ export async function getControlUiContextHandle(page: Page): Promise<JSHandle<Ap
       throw new Error("Control UI context consumer is unavailable");
     }
     const received: { value?: ApplicationContext } = {};
-    // ContextRequestEvent is a bubbling event with these public protocol fields.
-    // Keep the browser callback self-contained for bundled and dev-server E2E.
     target.dispatchEvent(
       Object.assign(
         new Event("context-request", {
@@ -41,7 +38,6 @@ type ContextEvaluation<Result, Arg> = Exclude<
   string
 >;
 
-/** Use the application's existing DOM context boundary without exposing its runtime. */
 export function evaluateControlUiContext<Result>(
   page: Page,
   callback: (context: ApplicationContext) => Result | Promise<Result>,

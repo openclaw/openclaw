@@ -9,11 +9,11 @@ import type {
 } from "./sqlite-wal-checkpoint.js";
 
 const VACUUM_UNIT_TARGET_MS = 25;
-// Scheduling estimates belong to the native connection lifetime, never persisted store facts.
 const vacuumPageBudgets = new WeakMap<DatabaseSync, number>();
 
 export type SqliteWalReclamationOptions = {
   maxPages?: number;
+  yieldAfterCheckpointMs?: number;
   checkpointMode?: SqliteWalCheckpointMode;
   beforeMutation?: () => void;
   onCommit?: () => void;
@@ -51,7 +51,6 @@ export function createSqliteWalReclamationResult(): SqliteWalReclamationResult {
   };
 }
 
-/** Physical page accounting for both reclamation and its read-only eligibility probe. */
 export function readSqliteFreePageCount(
   database: DatabaseSync,
   diagnostics?: Pick<SqliteWalReclamationResult, "queryMs">,
@@ -69,7 +68,6 @@ export function readSqliteFreePageCount(
   }
 }
 
-/** One online unit never waits for readers or adds vacuum frames behind a blocked checkpoint. */
 export function reclaimSqliteWalFreePages(
   database: DatabaseSync,
   runCheckpoint: (mode: SqliteWalCheckpointMode) => boolean,
@@ -77,37 +75,44 @@ export function reclaimSqliteWalFreePages(
 ): SqliteWalReclamationResult {
   const result = createSqliteWalReclamationResult();
   const checkpoint = () => {
+    let elapsed = 0;
+    const runTimedCheckpoint = (checkpointMode: SqliteWalCheckpointMode) => {
+      const startedAt = performance.now();
+      try {
+        return runCheckpoint(checkpointMode);
+      } finally {
+        elapsed += performance.now() - startedAt;
+      }
+    };
     options.beforeMutation?.();
-    const startedAt = performance.now();
     try {
       const mode = options.checkpointMode ?? "TRUNCATE";
-      let completed = runCheckpoint(mode);
+      let completed = runTimedCheckpoint(mode);
       result.checkpointCalls++;
+      result.checkpointIncomplete += Number(!completed);
       if (!completed && mode === "TRUNCATE") {
-        // Readers can prevent WAL reset after every frame has been copied.
-        // Require a fresh complete checkpoint, not an empty WAL file, before
-        // adding vacuum frames or letting disk-budget eviction proceed.
         options.beforeMutation?.();
-        completed = runCheckpoint("PASSIVE");
+        completed = runTimedCheckpoint("PASSIVE");
         result.checkpointCalls++;
+        result.checkpointIncomplete += Number(!completed);
       }
       result.checkpointCompleted = completed;
-      result.checkpointIncomplete += Number(!completed);
       return completed;
     } finally {
-      const elapsed = performance.now() - startedAt;
       result.checkpointMs += elapsed;
       result.checkpointMaxMs = Math.max(result.checkpointMaxMs, elapsed);
     }
   };
-  // PASSIVE never invokes SQLite's busy handler; checkpoint-only ticks need no policy change.
   if (options.maxPages === 0 && options.checkpointMode === "PASSIVE") {
     checkpoint();
     return result;
   }
   return runWithSqliteBusyTimeout(database, 0, () => {
-    // A zero page budget is a checkpoint-only pass; vacuum keeps its own cadence.
-    if (!checkpoint() || options.maxPages === 0) {
+    if (
+      !checkpoint() ||
+      options.maxPages === 0 ||
+      result.checkpointMs >= (options.yieldAfterCheckpointMs ?? Infinity)
+    ) {
       return result;
     }
     const before = readSqliteFreePageCount(database, result);
@@ -136,7 +141,6 @@ export function reclaimSqliteWalFreePages(
           options.onCommit?.();
         },
         {
-          // The catch below owns pre-entry lock loss as a skipped best-effort pass.
           beginLockFailureReporting: "suppress",
           busyTimeoutMs: 0,
           operationLabel: "incremental-vacuum",

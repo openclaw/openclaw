@@ -54,6 +54,7 @@ describe("login gate failure recovery", () => {
     );
     expect(pair).toBeDefined();
     pair!.click();
+    await import("./login-gate-browser-pair.tsx");
     await element.updateComplete;
     await vi.waitFor(() => expect(element.textContent).toContain("Get a code"));
   });
@@ -166,8 +167,15 @@ describe("login gate failure recovery", () => {
     const element = await mountFailure("unauthorized", Codes.AUTH_VERIFIED_USER_REQUIRED);
     expect(part(element, "failure").dataset.kind).toBe("verified-user-required");
     expectText(element, "failure-title").toBe("Verified identity required");
-    expectText(element, "failure-steps").toMatch(/trusted proxy or Tailscale/iu);
-    expectText(element, "failure-steps").toMatch(/shared Gateway token or password/iu);
+    expectText(element, "failure-summary").toBe(
+      "This Gateway requires a verified sign-in for this connection. Device and setup tokens don’t identify a person.",
+    );
+    expect(
+      Array.from(part(element, "failure-steps").querySelectorAll("li"), (step) => step.textContent),
+    ).toEqual([
+      "Open OpenClaw through your sign-in proxy or Tailscale Serve, if your Gateway is set up for it.",
+      "If you’re authorized to administer this Gateway and it accepts a shared token or password, open Change, enter it in Gateway secret, and choose Connect.",
+    ]);
     expect(part(element, "failure-docs").getAttribute("href")).toBe(
       "https://docs.openclaw.ai/gateway/operator-scopes",
     );
@@ -182,6 +190,10 @@ describe("login gate failure recovery", () => {
     const failure = part(element, "failure");
     const steps = part(failure, "failure-steps").textContent;
     expect(failure.dataset.kind).toBe("trusted-proxy");
+    expectText(failure, "failure-title").toBe("Proxy sign-in failed");
+    expectText(failure, "failure-summary").toBe(
+      "The Gateway didn’t accept this connection. If you’re already using the sign-in proxy or need its address, ask an admin for help.",
+    );
     expectText(failure, "failure-raw").toBe("unauthorized");
     expect(failure.querySelectorAll(".login-gate__failure-steps code")).toHaveLength(0);
     expect(steps).toContain("Open OpenClaw through the sign-in proxy");
@@ -191,8 +203,9 @@ describe("login gate failure recovery", () => {
     const details = failure.querySelector<HTMLDetailsElement>(".login-gate__failure-detail");
     expect(details?.open).toBe(false);
     expect(details?.querySelector("summary")?.textContent).toBe("Show details");
-    expect(details?.textContent).toContain("identity headers");
-    expect(details?.textContent).toContain("WebSocket upgrade");
+    expect(details?.querySelector("p")?.textContent).toBe(
+      "Ask an admin to check your account access and whether the Gateway trusts the proxy. The proxy must forward the identity header and any other required headers on WebSocket upgrade requests.",
+    );
     expect(steps).not.toMatch(/headers|WebSocket/iu);
     expect(steps).not.toMatch(/generate.*?token|replace.*?(?:token|password)|Gateway is running/iu);
   });
@@ -405,7 +418,6 @@ describe("login gate failure recovery", () => {
     );
   });
 
-  // OCF-495: the Gateway reports a revoked approved role as "role-upgrade".
   it.each([
     {
       requested: ["operator.read", "operator.write"],
@@ -499,7 +511,6 @@ describe("login gate failure recovery", () => {
       "If the Gateway uses a named profile, use that profile. For example: openclaw --profile work devices approve --latest",
     );
     expectText(unsafe, "failure-steps").toContain("if the device matches this browser");
-    // Only the redacted raw-error disclosure may echo the rejected id.
     expectText(unsafe, "hero").not.toContain("touch-owned");
     expectText(unsafe, "failure-steps").not.toContain("touch-owned");
   });
@@ -554,14 +565,18 @@ describe("login gate failure recovery", () => {
       Codes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
     );
     expect(element.querySelector(".login-gate__failure-refresh")).toBeNull();
+    expectText(element, "failure-title").toBe("Secure access requirements");
+    expectText(element, "failure-summary").toBe(
+      "Couldn’t connect because the Gateway requires this browser to identify itself.",
+    );
 
     const steps = Array.from(
       element.querySelectorAll<HTMLElement>(".login-gate__failure-steps li"),
       (entry) => entry.textContent?.trim(),
     );
     expect(steps).toEqual([
-      "Use HTTPS/Tailscale Serve, or open http://127.0.0.1:18789 on the computer running OpenClaw.",
-      "Don’t use a remote HTTP URL. A token or password can’t replace browser device identity.",
+      "If this page isn’t secure, use the Control UI’s HTTPS address (for example, through Tailscale Serve) or, on the computer running OpenClaw, this Gateway’s loopback address (localhost).",
+      "Changing the Gateway secret won’t help this browser identify itself. Use HTTPS instead of a remote HTTP address.",
     ]);
   });
 

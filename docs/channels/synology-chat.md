@@ -6,9 +6,7 @@ read_when:
 title: "Synology Chat"
 ---
 
-Synology Chat connects to OpenClaw through a webhook pair: a Synology Chat outgoing webhook posts inbound direct messages to the Gateway, and replies go back through a Synology Chat incoming webhook.
-
-Status: official plugin, installed separately. Direct messages only; text and hosted file sends are supported.
+Synology Chat connects to OpenClaw through two webhooks. An outgoing webhook posts direct messages to the Gateway, and replies go back through an incoming webhook. Only direct messages are supported, with text and files up to 32 MB.
 
 ## Install
 
@@ -16,46 +14,21 @@ Status: official plugin, installed separately. Direct messages only; text and ho
 openclaw plugins install @openclaw/synology-chat
 ```
 
-Local checkout (when running from a git repo):
-
-```bash
-openclaw plugins install ./path/to/local/synology-chat-plugin
-```
-
-Details: [Plugins](/tools/plugin)
+See [Plugins](/tools/plugin) for other install options.
 
 ## Quick setup
 
-1. Install the plugin (above).
-2. In Synology Chat integrations:
+1. In Synology Chat integrations:
    - Create an incoming webhook and copy its URL.
    - Create an outgoing webhook with your secret token.
-3. Point the outgoing webhook URL to your OpenClaw Gateway:
+2. Point the outgoing webhook URL to your OpenClaw Gateway:
    - `https://gateway-host/webhook/synology` by default.
    - Or your custom `channels.synology-chat.webhookPath`.
    - Record that exact externally reachable HTTPS URL as `channels.synology-chat.webhookUrl` so the NAS can retrieve hosted attachments.
-4. Finish setup in OpenClaw. Synology Chat appears in the same channel setup list in both flows:
+3. Finish setup in OpenClaw:
    - Guided: `openclaw onboard` or `openclaw channels add`
    - Direct: `openclaw channels add --channel synology-chat --token <token> --url <incoming-webhook-url> --webhook-url <public-outgoing-webhook-url>`
-5. Check `openclaw channels status --probe`, then send a DM to the Synology Chat bot. Start the Gateway if it is offline; config changes follow [hot reload](/gateway/configuration/hot-reload).
-
-Webhook auth details:
-
-- OpenClaw accepts the outgoing webhook token from `body.token`, then
-  `?token=...`, then headers.
-- Accepted header forms:
-  - `x-synology-token`
-  - `x-webhook-token`
-  - `x-openclaw-token`
-  - `Authorization: Bearer <token>`
-- Empty or missing tokens are rejected.
-- Payloads may be `application/x-www-form-urlencoded` or `application/json`; `token`, `user_id`, and `text` are required.
-
-## Inbound durability
-
-After token, sender-policy, and rate-limit checks pass, OpenClaw removes the webhook token from the stored envelope and durably queues the event before acknowledging it. The route returns `204` only after that append succeeds; a persistence failure returns `503` so Synology Chat can retry instead of silently losing the message. The durable `204` carries `x-openclaw-delivery-accepted: durable`; authentication, validation, and storage-error responses omit the marker, so reverse proxies can require it to distinguish durable acceptance from a generic response.
-
-Pending or retryable events survive a Gateway restart. Synology's stable `post_id` suppresses duplicate queue entries while the corresponding active or retained completion record exists. Delivery remains at least once across the queue-to-agent handoff, so a crash at that boundary can still replay a turn.
+4. Check `openclaw channels status --probe`, then send a DM to the Synology Chat bot. Start the Gateway if it is offline; config changes follow [hot reload](/gateway/configuration/hot-reload).
 
 Minimal config:
 
@@ -77,6 +50,25 @@ Minimal config:
 }
 ```
 
+| Key           | Purpose                                                                                             |
+| ------------- | --------------------------------------------------------------------------------------------------- |
+| `incomingUrl` | Where OpenClaw posts replies on the NAS                                                             |
+| `webhookUrl`  | The exact public HTTPS callback set in Synology Chat. Needed for attachments; text works without it |
+| `webhookPath` | The Gateway route behind it. Expose only this path on your reverse proxy, not the whole Gateway     |
+
+<a id="inbound-durability" />
+
+### Webhook requests
+
+- The token can arrive as `body.token`, `?token=...`, or one of these headers:
+  `x-synology-token`, `x-webhook-token`, `x-openclaw-token`, or
+  `Authorization: Bearer <token>`.
+- Payloads can be `application/x-www-form-urlencoded` or `application/json`.
+  `token`, `user_id`, and `text` are required.
+- `204` means the message was stored. `503` means it was not, and Synology Chat can
+  retry.
+- A crash at the wrong moment can make the agent process a message twice.
+
 ## Environment variables
 
 For the default account, you can use env vars:
@@ -95,52 +87,36 @@ Config values override env vars.
 ## DM policy and access control
 
 - Supported `dmPolicy` values: `allowlist` (default), `open`, and `disabled`. Synology Chat has no pairing flow; approve senders by adding their numeric Synology user IDs to `allowedUserIds`.
-- `allowedUserIds` accepts a list (or comma-separated string) of Synology user IDs.
-- In `allowlist` mode, an empty `allowedUserIds` list is treated as misconfiguration and the webhook route will not start.
-- `dmPolicy: "open"` allows public DMs only when `allowedUserIds` includes `"*"`; with restrictive entries, only matching users can chat. `open` with an empty `allowedUserIds` list also refuses to start the route.
-- `dmPolicy: "disabled"` blocks DMs.
-- Reply recipient binding stays on stable numeric `user_id` by default. `channels.synology-chat.dangerouslyAllowNameMatching: true` is break-glass compatibility mode that re-enables mutable username/nickname lookup for reply delivery.
+- `allowedUserIds` accepts a list (or comma-separated string).
+- If an older config uses `dmPolicy: "pairing"`, run `openclaw doctor --fix` to switch it to `allowlist` without changing `allowedUserIds`.
+- With `allowlist` or `open`, an empty `allowedUserIds` list stops the webhook route from starting.
+- `dmPolicy: "open"` allows public DMs only when `allowedUserIds` includes `"*"`; otherwise only listed users can chat.
+- Replies go to the sender's numeric `user_id`. `channels.synology-chat.dangerouslyAllowNameMatching: true` uses changeable usernames and nicknames instead; keep it off unless you need it.
 
 ## Outbound delivery
 
 Use numeric Synology Chat user IDs as targets. The `synology-chat:`, `synology_chat:`, and `synology:` prefixes are accepted. Invalid recipients are rejected before sending.
 
-Examples:
-
 ```bash
 openclaw message send --channel synology-chat --target 123456 --message "Hello from OpenClaw"
 openclaw message send --channel synology-chat --target synology-chat:123456 --message "Hello again"
-openclaw message send --channel synology-chat --target synology:123456 --message "Short prefix"
 ```
 
-Outbound text is chunked at 2000 characters, and ordinary links remain intact. Attachment captions share the same limit; longer captions continue as text messages after the attachment. Keep **Hide URL previews in conversations and channels** enabled in Synology Chat Admin Console on a supported Chat Server release.
+Outbound text is split at 2000 characters. Longer attachment captions continue as text messages after the attachment. Keep **Hide URL previews in conversations and channels** enabled in Synology Chat Admin Console on a supported Chat Server release.
 
-When Synology returns the recipient's post ID in `data.succ.user_id_post_map`, OpenClaw uses it to confirm text and attachment delivery. Split text is confirmed only when every chunk has an ID. Acknowledgments without usable recipient-matched IDs remain unconfirmed even if the message appears in Chat; OpenClaw does not invent message IDs.
+The NAS downloads attachments from a temporary OpenClaw link on `webhookUrl`, never from the original address. Links expire after ten minutes. Each account can send at most 128 MB of attachments per minute. HTML, SVG, and XML files are rejected.
 
-For attachments, OpenClaw loads the source under its guarded outbound-media policy, freezes the resulting bytes in bounded plugin-scoped SQLite state, and gives Synology a short-lived opaque HTTPS capability on the configured webhook route. The NAS receives only this OpenClaw-hosted URL, never the original remote or local media reference. Capabilities are account- and route-scoped, reusable for delayed `GET` or `HEAD` requests during their ten-minute lifetime, and expire automatically. Files are limited to 32 MB. Each account can serve at most four attachment responses concurrently and 128 MB per minute; stalled responses are closed after two minutes. Byte-range responses are not advertised.
-
-`webhookUrl` and `webhookPath` have different roles:
-
-- `webhookUrl` is the exact externally reachable HTTPS callback configured in Synology Chat. OpenClaw uses its public origin, path, and existing query string when creating attachment capabilities.
-- `webhookPath` is the internal Gateway route. A reverse proxy may map the public URL to this route, but should expose only this plugin path, not the general Gateway HTTP surface.
-- `incomingUrl` points in the opposite direction: OpenClaw uses it to post replies to the NAS.
-
-OpenClaw never derives the public URL from `Host` or `X-Forwarded-*` headers and never falls back to forwarding the original source URL. If `webhookUrl` is missing or invalid, inbound messages and outbound text continue to work, while attachment sends fail with an actionable setup error.
+If Synology does not return a post ID, delivery stays unconfirmed even when the message appears in Chat.
 
 ## Multi-account
 
-Multiple Synology Chat accounts are supported under `channels.synology-chat.accounts`.
-Each account can override token, incoming URL, public webhook URL, webhook path, DM policy, and limits.
-Direct-message sessions are isolated per account and user, so the same numeric `user_id`
-on two different Synology accounts does not share transcript state.
-Outbound sends are paced independently for each incoming webhook URL, including its token.
-Text and attachments sent to the same webhook share the 500 ms minimum interval;
-a burst on one webhook does not delay another.
-Give each enabled account a distinct `webhookPath`. OpenClaw rejects duplicate exact paths
-and refuses to start named accounts that only inherit a shared webhook path in multi-account setups.
-If you intentionally need legacy inheritance for a named account, set
-`dangerouslyAllowInheritedWebhookPath: true` on that account or at `channels.synology-chat`,
-but duplicate exact paths are still rejected. Prefer explicit per-account paths.
+Accounts go under `channels.synology-chat.accounts`. Each account can override the
+token, URLs, webhook path, DM policy, and limits, and keeps its own sessions.
+
+Give each enabled account a distinct `webhookPath`. OpenClaw rejects duplicate paths
+and does not start a named account that only inherits a shared path. To allow that
+inheritance, set `dangerouslyAllowInheritedWebhookPath: true` on the account or at
+`channels.synology-chat`; duplicate paths are still rejected.
 
 ```json5
 {
@@ -171,14 +147,9 @@ but duplicate exact paths are still rejected. Prefer explicit per-account paths.
 
 - Keep `token` secret and rotate it if leaked.
 - Keep `allowInsecureSsl: false` unless you explicitly trust a self-signed local NAS cert.
-- Inbound webhook requests are token-verified and rate-limited per sender (`rateLimitPerMinute`, default 30).
-- Invalid token checks use constant-time secret comparison and reject the request; repeated invalid-token attempts temporarily lock out the source IP.
-- Inbound message text is sanitized against known prompt-injection patterns and truncated at 4000 characters.
-- Prefer `dmPolicy: "allowlist"` for production.
-- Keep `dangerouslyAllowNameMatching` off unless you explicitly need legacy username-based reply delivery.
-- Keep `dangerouslyAllowInheritedWebhookPath` off unless you explicitly accept shared-path routing risk in a multi-account setup.
-- Reverse-proxy access logs can capture attachment capability tokens. Disable query-string logging or redact `__openclaw_synology_media_token_*` parameters, and keep application logs free of full capability URLs.
-- Hosted attachments use `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`. Files declared or named as HTML, SVG, or XML are rejected. Frozen bytes that begin as a UTF-8, UTF-16, or UTF-32 markup document after an optional encoding marker, whitespace, and comments are also rejected; literal tags later in passive text or source files do not make those files active documents.
+- Each sender is limited to `rateLimitPerMinute` messages (default 30). Repeated invalid tokens temporarily lock out the source IP.
+- Inbound text is truncated at 4000 characters.
+- Reverse-proxy access logs can capture attachment tokens. Disable query-string logging or redact `__openclaw_synology_media_token_*` parameters.
 
 ## Troubleshooting
 
@@ -199,7 +170,6 @@ but duplicate exact paths are still rejected. Prefer explicit per-account paths.
 - `Synology Chat attachments require webhookUrl`:
   - set the account's exact externally reachable HTTPS outgoing-webhook callback URL
   - confirm the reverse proxy maps only that public route to `webhookPath`
-  - text and inbound messaging remain available while attachment setup is incomplete
 
 ## Related
 

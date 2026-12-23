@@ -102,7 +102,6 @@ function buildTigerVncArgv(resources: ManagedResources): string[] {
   ];
 }
 
-/** Encodes a private MIT-MAGIC-COOKIE-1 credential in the Xauthority wire format. */
 function buildXauthorityEntry(display: number): Buffer {
   const field = (value: Buffer) => {
     const length = Buffer.alloc(2);
@@ -110,7 +109,7 @@ function buildXauthorityEntry(display: number): Buffer {
     return Buffer.concat([length, value]);
   };
   return Buffer.concat([
-    Buffer.from([0xff, 0xff]), // FamilyWild also works if the hostname changes.
+    Buffer.from([0xff, 0xff]),
     field(Buffer.alloc(0)),
     field(Buffer.from(String(display))),
     field(Buffer.from("MIT-MAGIC-COOKIE-1")),
@@ -161,7 +160,6 @@ async function readDisplaySocketNames(
   }
   let table: string;
   try {
-    // Read the Gateway's network namespace, including X servers with a private /tmp.
     table = await fs.readFile(unixSocketTable, "utf8");
   } catch {
     return names;
@@ -247,8 +245,6 @@ export function createManagedLinuxDesktop(
     },
     auth: "vnc-password" as const,
     vncPassword: active.password,
-    // Registry acquisitions outlive a process restart. Resolve the new generation's
-    // capability at observation time; a previously captured source stays retired.
     resolveAudio: () => {
       if (resources !== active) {
         return undefined;
@@ -305,7 +301,6 @@ export function createManagedLinuxDesktop(
       const display = chooseDisplayNumber(
         await readDisplaySocketNames(x11SocketDir, unixSocketTable),
       );
-      // The local X11 socket needs its own credential, independently of VNC auth.
       await fs.writeFile(xauthorityFile, buildXauthorityEntry(display), {
         mode: 0o600,
         flag: "wx",
@@ -361,7 +356,6 @@ export function createManagedLinuxDesktop(
       if (Date.now() >= deadline) {
         break;
       }
-      // ref:false keeps readiness polling from pinning an otherwise idle process alive.
       await sleepWithAbort(MANAGED_READINESS_POLL_MS, undefined, { ref: false });
     }
     assertStartupCurrent();
@@ -378,7 +372,6 @@ export function createManagedLinuxDesktop(
       const retiringAudio = audioOwner;
       const audioStopped = retiringAudio?.stop();
       void audioStopped?.catch(() => undefined);
-      // Native users must finish cleanup before their X11 and D-Bus session disappears.
       const outcomes = await Promise.allSettled(
         [...(current?.computerLeases ?? [])].map(async (lease) => {
           await lease.onStop();
@@ -386,7 +379,6 @@ export function createManagedLinuxDesktop(
         }),
       );
       const failure = outcomes.find((outcome) => outcome.status === "rejected");
-      // Capture admission closes with the desktop generation, before replacing its server.
       await audioStopped;
       if (audioOwner === retiringAudio) {
         audioOwner = undefined;
@@ -483,9 +475,6 @@ export function createManagedLinuxDesktop(
         }
       });
       const audio = await audioOwner.ready;
-      // Route applications (including D-Bus activation) only after private audio
-      // is ready. Optional setup failure preserves the pre-existing host route;
-      // the capture owner never records that fallback route.
       const env = audio.source
         ? Object.freeze({ ...active.env, ...managedLinuxAudioEnv(active.tempDir) })
         : active.env;
@@ -564,16 +553,12 @@ export function createManagedLinuxDesktop(
         if (isPairCurrent(current) && audio.failed) {
           const disableAudio = (reason: string) => {
             const retiringAudio = audioOwner ?? audio;
-            // Drop the resolved failure promise so the monitor waits for a desktop
-            // exit instead of repeatedly retrying this optional capability.
             current.audio = {
               stop: () => retiringAudio.stop(),
               unavailableReason: `Managed desktop audio unavailable: ${reason}. Healthy desktop applications remain running. Check pulseaudio and pulseaudio-utils, then restart the managed desktop if audio is needed.`,
             };
           };
           try {
-            // Retire captures before rebinding the same private route. Never revive
-            // old sources or replace healthy applications just to restore audio.
             await audio.stop();
             if (!stillOwned()) {
               return;
@@ -610,7 +595,6 @@ export function createManagedLinuxDesktop(
               continue;
             }
           }
-          // Desktop loss during pending audio work alone consumes the desktop budget.
         }
         if (!claimRestart("desktop")) {
           await stopPair(current);

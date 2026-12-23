@@ -155,7 +155,6 @@ suite.define(() => {
     expect(await stop.isVisible()).toBe(true);
     await capture("automation-after-save.png");
 
-    // The finished turn ends with its saved automation, below the final answer.
     const answer = "Done. The digest runs every Monday at 9:00 AM.";
     const final = {
       role: "assistant",
@@ -164,7 +163,6 @@ suite.define(() => {
       timestamp: Date.now(),
       __openclaw: { id: "final", seq: 5, runId },
     };
-    // The settled run reloads the Gateway's durable transcript.
     await gateway.setHistoryMessages([
       persistedText("user", "Set up a weekly digest for onboarding readiness.", {
         id: "prompt",
@@ -204,7 +202,6 @@ suite.define(() => {
     const [linkBox, cardBox, clockBox] = await Promise.all(
       [link, card, clock].map((target) => target.boundingBox()),
     );
-    // The link's overlay covers the whole card, including the clock tile.
     expect(linkBox!.width).toBeLessThan(cardBox!.width);
     expect(
       await card.evaluate((element) => {
