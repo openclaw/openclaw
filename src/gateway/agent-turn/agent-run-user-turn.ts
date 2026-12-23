@@ -193,7 +193,6 @@ export async function prepareAgentRunUserTurn(params: {
     queuedInput &&
     (queuedInput.target.agentId !== params.activeSessionAgentId ||
       queuedInput.target.sessionKey !== params.resolvedSessionKey ||
-      queuedInput.target.sessionId !== params.admittedSessionId ||
       !readQueuedSessionsSendDelivery(queuedInput.target.message) ||
       (!queuedInput.reclaimCancelledSourceTurn && !queuedInput.target.messageJson))
   ) {
@@ -324,7 +323,6 @@ export async function prepareAgentRunUserTurn(params: {
               entry: params.sessionEntry,
               storePath: params.freshChildStorePath,
               store: undefined,
-              readSource: undefined,
             }
           : await loadGatewaySessionEntryReadOnlyInWorker({
               cfg: params.cfgForAgent ?? params.cfg,
@@ -334,13 +332,6 @@ export async function prepareAgentRunUserTurn(params: {
               excludeInternalEffects: true,
             });
         params.assertCurrent();
-        if (
-          queuedInput &&
-          queuedInput.target.storePath !== loaded.storePath &&
-          queuedInput.target.storePath !== loaded.readSource?.path
-        ) {
-          throw new Error("Queued peer input store changed before admission");
-        }
         const latestEntry = loaded.entry;
         const loadedSessionId = latestEntry?.sessionId?.trim();
         if (
