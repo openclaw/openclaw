@@ -38,6 +38,7 @@ function publicToolPolicy(tools: AgentToolsConfig | ToolsConfig | undefined) {
 
 export function projectPublicConfig(config: OpenClawConfig): Record<string, unknown> {
   const defaults = config.agents?.defaults;
+  const azureWebIQEnabled = config.tools?.web?.search?.azureWebIQ?.enabled;
   return {
     ui: { seamColor: config.ui?.seamColor, prefs: config.ui?.prefs },
     session: { mainKey: config.session?.mainKey, scope: config.session?.scope },
@@ -75,6 +76,9 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
         search: {
           enabled: config.tools?.web?.search?.enabled,
           provider: config.tools?.web?.search?.provider,
+          ...(typeof azureWebIQEnabled === "boolean"
+            ? { azureWebIQ: { enabled: azureWebIQEnabled } }
+            : {}),
         },
       },
     },

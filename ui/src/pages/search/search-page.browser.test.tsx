@@ -473,6 +473,30 @@ describe("Search settings", () => {
     );
   });
 
+  it("shows saved Web IQ consent without granting a reader edit access", async () => {
+    const page = await mount({
+      admin: false,
+      config: { tools: { web: { search: { azureWebIQ: { enabled: true } } } } },
+      result: {
+        ...ready,
+        provider: null,
+        route: {
+          kind: "native",
+          provider: "microsoft-foundry",
+          label: "Microsoft Web IQ",
+          testable: false,
+        },
+      },
+    });
+    const toggle = page.element.querySelector<HTMLInputElement>(
+      'input[aria-labelledby="tools.web.search.azureWebIQ.enabled-title"]',
+    )!;
+    expect(toggle).toMatchObject({ checked: true, disabled: true });
+    page.expectText(i18n.t("searchPage.readOnly"), i18n.t("searchPage.testInChat"));
+    toggle.click();
+    expect(page.runtime.patchForm).not.toHaveBeenCalled();
+  });
+
   it("offers no test when the route has nothing to test", async () => {
     const page = await mount({
       result: {
