@@ -31,7 +31,10 @@ export type RealtimeTalkTranscript = {
   itemId?: string;
   transcriptId?: string;
   order?: number;
+  consultDelivery?: RealtimeTalkConsultDelivery;
 };
+
+export type RealtimeTalkConsultDelivery = { runId?: string };
 
 export type RealtimeTalkTranscriptItem =
   | {
@@ -345,7 +348,7 @@ export async function submitRealtimeTalkAgentControl(params: {
 export async function submitRealtimeTalkConsult(params: {
   ctx: RealtimeTalkTransportContext;
   args: unknown;
-  submit: (callId: string, result: unknown) => void | Promise<void>;
+  submit: (callId: string, result: unknown, consultRunId?: string) => void | Promise<void>;
   callId: string;
   relaySessionId?: string;
   submitAbortResult?: boolean;
@@ -358,12 +361,12 @@ export async function submitRealtimeTalkConsult(params: {
   let aborted = false;
   let submitted = false;
   let submissionCompleted = false;
-  const submitOnce = async (result: unknown): Promise<void> => {
+  const submitOnce = async (result: unknown, consultRunId?: string): Promise<void> => {
     if (submitted) {
       return;
     }
     submitted = true;
-    await submit(callId, result);
+    await submit(callId, result, consultRunId);
     submissionCompleted = true;
   };
   const submitAbortResult = async (): Promise<void> => {
@@ -429,7 +432,7 @@ export async function submitRealtimeTalkConsult(params: {
     if (params.detachSignal?.aborted) {
       return;
     }
-    await submitOnce({ result });
+    await submitOnce({ result }, run.runId);
   } catch (error) {
     if (submitted) {
       throw error;

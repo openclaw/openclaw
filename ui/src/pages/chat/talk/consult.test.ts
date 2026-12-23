@@ -123,7 +123,7 @@ describe("RealtimeTalkSession consult handoff", () => {
       callId: "call-1",
       args: { question: "Are the basement lights off?" },
     });
-    expect(submit).toHaveBeenCalledWith("call-1", { result: "Basement lights are off." });
+    expect(submit).toHaveBeenCalledWith("call-1", { result: "Basement lights are off." }, "run-1");
     expect(order).toEqual(["flush", "tool-call"]);
   });
   it("does not start a consult after aborting during the transcript flush", async () => {
@@ -297,7 +297,7 @@ describe("RealtimeTalkSession consult handoff", () => {
       }
       await vi.advanceTimersByTimeAsync(remaining);
       await consult;
-      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: text });
+      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: text }, "run-1");
     },
   );
 
@@ -324,9 +324,11 @@ describe("RealtimeTalkSession consult handoff", () => {
       timeoutMs: 120_000,
     });
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(submit).toHaveBeenCalledWith("call-1", {
-      result: "The source reply still wins.",
-    });
+    expect(submit).toHaveBeenCalledWith(
+      "call-1",
+      { result: "The source reply still wins." },
+      "run-1",
+    );
   });
 
   it("submits the no-text fallback after an empty final and completed Gateway run", async () => {
@@ -349,9 +351,11 @@ describe("RealtimeTalkSession consult handoff", () => {
       runId: "run-1",
       timeoutMs: 120_000,
     });
-    expect(submit).toHaveBeenCalledWith("call-1", {
-      result: "OpenClaw finished with no text.",
-    });
+    expect(submit).toHaveBeenCalledWith(
+      "call-1",
+      { result: "OpenClaw finished with no text." },
+      "run-1",
+    );
   });
 
   it.each([
@@ -380,7 +384,7 @@ describe("RealtimeTalkSession consult handoff", () => {
 
     await start();
 
-    expect(submit).toHaveBeenCalledWith("call-1", { error: expected });
+    expect(submit).toHaveBeenCalledWith("call-1", { error: expected }, undefined);
   });
 
   it("routes active consult steering through Gateway control endpoints", async () => {

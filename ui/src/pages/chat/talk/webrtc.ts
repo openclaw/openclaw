@@ -44,6 +44,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private closed = false;
   private responseState: "idle" | "requested" | "active" = "idle";
   private responseCreatePending = false;
+  private pendingConsultDelivery: string | undefined;
+  private consultDelivery: string | undefined;
+  private delegationDeliveryArmed = false;
+  private delegationDeliveryTurnId: string | undefined;
+  private assistantTurnOpen = false;
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
   );
@@ -234,6 +239,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.responseOutcomes.reset();
       this.responseState = "idle";
       this.responseCreatePending = false;
+      this.pendingConsultDelivery = undefined;
+      this.consultDelivery = undefined;
+      this.delegationDeliveryArmed = false;
+      this.delegationDeliveryTurnId = undefined;
+      this.assistantTurnOpen = false;
     }
   }
 
@@ -305,6 +315,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           "verbatim",
         );
         return;
+      case "delegation.context.appended":
+        this.delegationDeliveryArmed = true;
+        return;
+      case "turn.created":
+        if (event.turn?.role === "assistant") {
+          this.delegationDeliveryTurnId = this.delegationDeliveryArmed ? event.turn.id : undefined;
+          this.delegationDeliveryArmed = false;
+          this.assistantTurnOpen = true;
+        }
+        return;
       case "turn.done": {
         const role = event.turn?.role;
         if (role === "user" || role === "assistant") {
@@ -313,6 +333,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             return;
           }
           if (role === "assistant") {
+            this.assistantTurnOpen = false;
             this.ctx.callbacks.onStatus?.("listening");
           }
         }
@@ -408,6 +429,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             this.failConnection("Realtime response session limit exceeded");
           }
           this.responseState = "idle";
+          this.consultDelivery = undefined;
           if (this.responseCreatePending) {
             this.responseCreatePending = false;
             this.requestResponseCreate();
@@ -419,6 +441,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       case "conversation.item.input_audio_transcription.failed":
         if (event.type === "error" && this.responseState === "requested") {
           this.responseState = "idle";
+          this.consultDelivery = undefined;
         }
         this.ctx.callbacks.onStatus?.("error", this.extractErrorDetail(event.error));
 
@@ -444,6 +467,25 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         return false;
       }
       entry = { role, text, final, itemId };
+    }
+    // Every event of the turn that speaks a consult result is tagged, so it never shows
+    // as a caption beside the consult reply it repeats.
+    if (role === "assistant" && this.consultDelivery) {
+      entry.consultDelivery = { runId: this.consultDelivery };
+      if (final) {
+        this.consultDelivery = undefined;
+      }
+    } else if (
+      role === "assistant" &&
+      (this.delegationDeliveryTurnId !== undefined
+        ? !final || itemId === this.delegationDeliveryTurnId
+        : // The delivery's first words can arrive before its turn.created.
+          !final && this.delegationDeliveryArmed && !this.assistantTurnOpen)
+    ) {
+      entry.consultDelivery = {};
+      if (final) {
+        this.delegationDeliveryTurnId = undefined;
+      }
     }
     this.ctx.callbacks.onTranscript?.(entry);
     return !this.closed;
@@ -517,7 +559,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         args,
         signal: abortController.signal,
         detachSignal: this.consultDetachController.signal,
-        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
+        submit: (toolCallId, result, consultRunId) =>
+          this.submitToolResult(toolCallId, result, consultRunId),
       });
     } finally {
       this.consultAbortControllers.delete(abortController);
@@ -555,10 +598,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  private submitToolResult(callId: string, result: unknown): void {
+  private submitToolResult(callId: string, result: unknown, consultRunId?: string): void {
     if (this.closed) {
       return;
     }
+    this.pendingConsultDelivery = consultRunId ?? this.pendingConsultDelivery;
     this.send({
       type: "conversation.item.create",
       item: {
@@ -577,6 +621,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
     this.responseCreatePending = false;
     this.responseState = "requested";
+    this.consultDelivery = this.pendingConsultDelivery;
+    this.pendingConsultDelivery = undefined;
     this.send({ type: "response.create" });
   }
 }
