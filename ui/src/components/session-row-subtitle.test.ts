@@ -191,10 +191,8 @@ describe("resolveSidebarSessionRowSubtitle", () => {
           sidebarAgentsMode,
           sessionsShowPreview,
           sidebarLiveActivity: true,
-          sidebarTools: new Map(),
+          narration: null,
           sessionProjection: { resolveSubtitle: resolveSidebarSessionSubtitle },
-          sidebarNarrationLines: new Map(),
-          sidebarObserverDigests: new Map(),
         },
         row,
       ).subtitle;

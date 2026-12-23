@@ -353,7 +353,7 @@ console.log(JSON.stringify({ length: results.length, first: results[0], last: re
     );
     writeFixture(
       repoRoot,
-      "src/gateway/server-methods/plugin-install-web-search.ts",
+      "src/gateway/server-methods/plugin-install-provider-setup.ts",
       'import { mutateConfigFile } from "../../config/config.js";\n',
     );
 
