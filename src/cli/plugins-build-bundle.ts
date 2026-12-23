@@ -175,15 +175,18 @@ function literalProperty(node: unknown, name: string): string | undefined {
   if (!isRecord(node) || !Array.isArray(node.properties)) {
     return undefined;
   }
-  for (const property of node.properties) {
+  for (const property of node.properties.toReversed()) {
     if (
-      isRecord(property) &&
-      isRecord(property.key) &&
-      (property.key.value === name || (!property.computed && property.key.name === name)) &&
-      isRecord(property.value) &&
-      typeof property.value.value === "string"
+      !isRecord(property) ||
+      !isRecord(property.key) ||
+      (property.computed && property.key.type !== "Literal")
     ) {
-      return property.value.value;
+      return undefined;
+    }
+    if ((property.key.value ?? property.key.name) === name) {
+      return isRecord(property.value) && typeof property.value.value === "string"
+        ? property.value.value
+        : undefined;
     }
   }
   return undefined;
@@ -205,21 +208,31 @@ function hasUnbundledDynamicImport(
       current.type === "CallExpression" &&
       isRecord(current.callee) &&
       isRecord(current.callee.property) &&
-      current.callee.property.name === "createOperation" &&
-      Array.isArray(current.arguments)
+      (current.callee.property.name ?? current.callee.property.value) === "createOperation" &&
+      Array.isArray(current.arguments) &&
+      isRecord(current.arguments[0]) &&
+      current.arguments[0].type !== "Literal"
     ) {
       const handler = current.arguments[1];
       const name = literalProperty(handler, "moduleName");
-      const stem = name && pluginStateOperationStem(name);
-      if (stem) {
+      const handlerName = literalProperty(handler, "exportName");
+      if (
+        name !== undefined &&
+        (handlerName !== undefined || current.arguments[0].type === "ArrayExpression")
+      ) {
+        const stem = pluginStateOperationStem(name);
+        if (!stem || handlerName === "") {
+          throwExpectedCliError(
+            `Plugin state operations require a top-level *-operation-api filename and a nonempty export name. Received ${JSON.stringify(name)} and ${JSON.stringify(handlerName)}.`,
+          );
+        }
         const names = operationExports(stem);
         if (!names) {
           throwExpectedCliError(
             `Missing plugin state operation module ${name}. Put TypeScript operations at the package root or JavaScript beside the compiled backend entry.`,
           );
         }
-        const handlerName = literalProperty(handler, "exportName");
-        if (handlerName && !names.includes(handlerName)) {
+        if (handlerName !== undefined && !names.includes(handlerName)) {
           throwExpectedCliError(
             `Packed plugin state operation module ${name} does not export ${handlerName}. Use a named ESM export.`,
           );

@@ -143,20 +143,28 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       "openclaw.plugin.json",
       await source.readBytes("openclaw.plugin.json"),
     );
-    const sourceFamily = isTypeScriptPackageEntry(entry);
-    const operationDirectory = sourceFamily ? rootDir : path.dirname(entry);
     const operations: Record<string, string> = {};
-    for (const file of await fs.readdir(operationDirectory, { withFileTypes: true })) {
-      const stem = pluginStateOperationStem(file.name);
-      if (!stem || isTypeScriptPackageEntry(file.name) !== sourceFamily) {
-        continue;
+    for (const sourceEntry of setupEntry ? [entry, setupEntry] : [entry]) {
+      const sourceFamily = isTypeScriptPackageEntry(sourceEntry);
+      const operationDirectory = sourceFamily ? rootDir : path.dirname(sourceEntry);
+      for (const file of await fs.readdir(operationDirectory, { withFileTypes: true })) {
+        const stem = pluginStateOperationStem(file.name);
+        if (!stem || isTypeScriptPackageEntry(file.name) !== sourceFamily) {
+          continue;
+        }
+        const filename = path.join(operationDirectory, file.name);
+        if (!file.isFile()) {
+          throwExpectedCliError(
+            `Plugin state operation module ${filename} must be a regular file.`,
+          );
+        }
+        if (operations[stem] && operations[stem] !== filename) {
+          throwExpectedCliError(
+            `Conflicting plugin state operation modules: ${operations[stem]} and ${filename}.`,
+          );
+        }
+        operations[stem] = filename;
       }
-      if (!file.isFile() || operations[stem]) {
-        throwExpectedCliError(
-          `Expected one regular plugin state operation module for ${stem} in ${operationDirectory}.`,
-        );
-      }
-      operations[stem] = path.join(operationDirectory, file.name);
     }
     const files = await buildPluginBundle({
       absWorkingDir: rootDir,
