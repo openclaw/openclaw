@@ -101,7 +101,11 @@ export function formatUpdateActivationTimeoutGuidance(
   return `Inspect \`${command("openclaw update status")}\` and \`${command("openclaw doctor")}\`. Wait for the owning updater and its child processes to stop before running \`${command("openclaw update repair")}\`. The timeout does not make rollback or removal of retained update state safe.`;
 }
 
+export const UPDATE_RESTART_PENDING_GUIDANCE =
+  "The Gateway already has a restart pending. Try the update again after the Gateway restarts.";
+
 export const UPDATE_INSTALL_SKIP_GUIDANCE: Readonly<Record<string, string>> = {
+  "restart-pending": UPDATE_RESTART_PENDING_GUIDANCE,
   "external-supervisor-update-required":
     "This Gateway is managed by an external supervisor. Use your server or deployment's update workflow to update OpenClaw and restart the Gateway. The OpenClaw app and `openclaw update` cannot update this installation. No package changes or Gateway restart were attempted.",
   "container-image-install":

@@ -1,3 +1,4 @@
+import { UPDATE_RESTART_PENDING_GUIDANCE } from "../shared/update-outcome.js";
 import { normalizeUpdateChannel } from "./update-channels.js";
 import {
   FAILED_PHASE_DESCRIPTIONS,
@@ -49,6 +50,8 @@ export function renderUpdateRequestRefusal(reason: string): string {
   switch (reason) {
     case "external-supervisor-update-required":
       return "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.";
+    case "restart-pending":
+      return UPDATE_RESTART_PENDING_GUIDANCE;
     case "restart-unavailable":
       return "The Gateway can’t restart itself. Ask its operator to stop it, run `openclaw update` on the Gateway host, and start it again.";
     case "container-image-install":
@@ -79,6 +82,7 @@ const CONVERSATION_SKIPPED = new Map<string, string>([
   ],
   ["managed-service-handoff-already-running", CONVERSATION_BUSY],
   ["managed-service-handoff-unavailable", CONVERSATION_NOT_STARTED],
+  ["restart-pending", UPDATE_RESTART_PENDING_GUIDANCE],
   ["update-campaign-applying", "A scheduled update is already being applied."],
   [
     "managed-service-handoff-started",

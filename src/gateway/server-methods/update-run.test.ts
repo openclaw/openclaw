@@ -20,6 +20,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { deferGatewayRestartUntilIdle } from "../../infra/restart.js";
 import {
   createGatewayUpdateLifecycle,
   type UpdateCheckLifecycle,
@@ -268,6 +269,24 @@ it("refuses immutable activation before manager delegation, history, or preparat
       ),
     }),
   );
+});
+
+it("leaves no update to interrupt while a config restart waits for active work", async () => {
+  const restart = deferGatewayRestartUntilIdle({
+    getPendingCount: () => 1,
+    reason: "config reload: hot reload recovery",
+  });
+  try {
+    const { payload, broadcast } = await invoke({});
+    expect(payload).toMatchObject({ runId: null, ok: false, code: "restart-pending" });
+    expect(await listUpdateRunsAsync()).toEqual([]);
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(prepareUpdate).not.toHaveBeenCalled();
+  } finally {
+    restart.cancel();
+  }
+  await invoke({});
+  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
 });
 
 it("refuses before preparing a release when the Gateway may not replace its process", async () => {
