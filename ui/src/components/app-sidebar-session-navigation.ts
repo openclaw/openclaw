@@ -888,6 +888,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       : this.selectedAgentSessionResult();
   }
 
+  get sidebarPinnedMovePreview():
+    | ((row: Pick<SidebarRecentSession, "key" | "agentId" | "sessionId">) => boolean)
+    | undefined {
+    return this.sidebarSnapshot
+      ? undefined
+      : this.sessionDataContext?.sessions.sidebarPinnedMovePreview;
+  }
+
   get gatewayPinTime(): number | undefined {
     const result = this.gatewayPinWindow;
     return result === undefined ? undefined : (result?.ts ?? 0);

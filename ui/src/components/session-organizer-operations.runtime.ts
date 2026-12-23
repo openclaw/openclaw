@@ -455,6 +455,7 @@ export async function assignSessionCategory(
   }
   return patchSession(deps, currentSession, groupAssignment(session, category), scope, {
     onConfirmed: unpin,
+    previewPinnedMove: Boolean(unpin) && Boolean(currentSession.sessionId),
   });
 }
 

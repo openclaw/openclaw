@@ -70,6 +70,7 @@ export type SessionCapability = Pick<
   | "retireModelOverride"
   | "settingsPreview"
   | "sidebarRootPreview"
+  | "sidebarPinnedMovePreview"
   | "patchRowLocal"
   | "isPreparedWorkSession"
   | "reset"

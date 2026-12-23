@@ -22,6 +22,7 @@ import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indi
 import type {
   SidebarSessionProjection,
   SidebarVisibleSections,
+  SidebarPinMovePreview,
 } from "./app-sidebar-session-projection.ts";
 import "./menu-surface.ts";
 import type {
@@ -53,6 +54,7 @@ export interface SessionListHost {
     | undefined;
   readonly gatewayPinTime?: number;
   readonly gatewayPinWindow?: SessionsListResult | null;
+  readonly sidebarPinnedMovePreview?: SidebarPinMovePreview;
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly narration: Pick<SidebarNarration, "read"> | null;
   readonly sidebarLiveActivity: boolean;

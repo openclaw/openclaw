@@ -467,6 +467,12 @@ export function createSessionMutations(host: SessionMutationsHost) {
     sidebarRootPreview(this: void, row: GatewaySessionRow) {
       return placement.roots?.preview(row) ?? false;
     },
+    sidebarPinnedMovePreview(
+      this: void,
+      row: Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">,
+    ) {
+      return placement.pinnedMoves?.preview(row) ?? false;
+    },
     settingsPreview(this: void, key: string, agentId?: string) {
       const conversation = resolvePendingConversation(host.snapshot(), key, agentId);
       return conversation ? settingsPatches.read(conversation.identity) : undefined;

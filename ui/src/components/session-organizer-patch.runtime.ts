@@ -24,6 +24,7 @@ export async function patchSession(
     deferListRefresh?: boolean;
     sessionScope?: boolean;
     previewSidebarRoot?: boolean;
+    previewPinnedMove?: boolean;
     onConfirmed?: SessionPatchOptions["onConfirmed"];
     onDeferredSettled?: SessionPatchOptions["onDeferredSettled"];
     handleError?: (error: unknown) => boolean;
@@ -77,6 +78,7 @@ export async function patchSession(
         ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
         ...(refresh.deferListRefresh ? { deferListRefresh: true } : {}),
         ...(refresh.previewSidebarRoot ? { previewSidebarRoot: true } : {}),
+        ...(refresh.previewPinnedMove ? { previewPinnedMove: true } : {}),
         ...(queuedArchive || refresh.onConfirmed
           ? {
               onConfirmed: (result) => {

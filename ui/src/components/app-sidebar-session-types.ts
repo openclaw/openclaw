@@ -652,10 +652,16 @@ export function sidebarPinnedSessionRows(
   zone: SidebarPinZone,
   archiveVisibility?: ApplicationContext["sessions"]["archiveVisibility"],
   now = Date.now(),
+  isMovePreviewed?: (row: Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">) => boolean,
 ): SidebarRecentSession[] {
   return zone.entries.flatMap((entry) => {
     const row =
       entry.type === "session" && !entry.rail ? zone.sessionRows.get(entry.key) : undefined;
-    return row && isVisibleSavedPin(row, now) && !archiveVisibility?.(row.key) ? [row] : [];
+    return row &&
+      isVisibleSavedPin(row, now) &&
+      !archiveVisibility?.(row.key) &&
+      !isMovePreviewed?.(row)
+      ? [row]
+      : [];
   });
 }

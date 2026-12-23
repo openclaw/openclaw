@@ -94,7 +94,69 @@ export type SessionPlacement = {
     "hasPending" | "observe" | "clear" | "applyRow"
   >[];
   roots?: ReturnType<typeof createRootPreviews>;
+  pinnedMoves?: ReturnType<typeof createPinnedMovePreviews>;
 };
+
+/**
+ * A saved personal pin lives in sidebar preferences, not on the row, so its move
+ * preview cannot ride on the row's category patch. While the move is pending the
+ * pin stays saved; this only lets the sidebar present the row at its destination.
+ */
+function createPinnedMovePreviews(
+  host: SessionMutationsHost,
+  placement: SessionPlacement,
+  snapshot: () => ReturnType<SessionMutationsHost["snapshot"]>,
+) {
+  const pending = new Map<string, { sessionId: string; uncertain: boolean }>();
+  placement.rowPatches.push({
+    hasPending: (identity?: string) =>
+      identity === undefined ? pending.size > 0 : pending.has(identity),
+    applyRow: (row) => row,
+    clear: () => pending.clear(),
+    observe(row, names, identity) {
+      const entry = identity && pending.get(identity);
+      if (
+        identity &&
+        entry &&
+        entry.uncertain &&
+        entry.sessionId === row.sessionId &&
+        (names.includes("category") || names.includes("sidebarRoot"))
+      ) {
+        pending.delete(identity);
+      }
+    },
+  });
+  return {
+    preview(row: { key: string; agentId?: string | null; sessionId?: string }): boolean {
+      if (!pending.size || !row.sessionId) {
+        return false;
+      }
+      const conversation = resolvePendingConversation(
+        snapshot(),
+        row.key,
+        row.agentId ?? undefined,
+      );
+      const entry = conversation && pending.get(conversation.identity);
+      return Boolean(entry && entry.sessionId === row.sessionId);
+    },
+    start(target: PendingRowTarget) {
+      const entry = { sessionId: target.sessionId, uncertain: false };
+      pending.set(target.identity, entry);
+      host.notifyPendingChange();
+      return (uncertain: boolean) => {
+        if (pending.get(target.identity) !== entry) {
+          return;
+        }
+        if (uncertain) {
+          entry.uncertain = true;
+          return;
+        }
+        pending.delete(target.identity);
+        host.notifyPendingChange();
+      };
+    },
+  };
+}
 
 function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacement) {
   const pending = new Map<string, { sessionId: string; uncertain: boolean }>();
@@ -221,8 +283,11 @@ export async function runSessionPatch(
   let writeConfirmed = false;
   let permissionProjection: SessionPermissionClaim | undefined;
   let finishPreview: ((uncertain: boolean) => void) | undefined;
+  let finishPinnedMove: ((uncertain: boolean) => void) | undefined;
   const settleOptimisticPatch = (completed: boolean) => {
     finishPreview?.(false);
+    finishPinnedMove?.(false);
+    finishPinnedMove = undefined;
     owner.settleOptimisticPatch(completed, rowPatchConfirmed);
   };
   try {
@@ -259,6 +324,19 @@ export async function runSessionPatch(
     ) {
       const roots = (owner.placement.roots ??= createRootPreviews(host, owner.placement));
       finishPreview = roots.start(pendingTarget);
+    }
+    if (
+      options.previewPinnedMove &&
+      pendingTarget &&
+      options.expectedSessionId === pendingTarget.sessionId &&
+      patchParams.category !== undefined
+    ) {
+      const pinnedMoves = (owner.placement.pinnedMoves ??= createPinnedMovePreviews(
+        host,
+        owner.placement,
+        () => host.snapshot(),
+      ));
+      finishPinnedMove = pinnedMoves.start(pendingTarget);
     }
     if (Object.hasOwn(patchParams, "permissionMode")) {
       permissionProjection = host.claimPermissionProjection(
@@ -372,6 +450,8 @@ export async function runSessionPatch(
     if (uncertainPlacement) {
       finishPreview?.(true);
       finishPreview = undefined;
+      finishPinnedMove?.(true);
+      finishPinnedMove = undefined;
       owner.releaseUncertainCategory();
     }
     try {

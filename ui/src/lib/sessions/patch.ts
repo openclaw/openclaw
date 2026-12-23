@@ -50,6 +50,7 @@ export type SessionPatchOptions = {
   agentId?: string;
   expectedSessionId?: string;
   previewSidebarRoot?: true;
+  previewPinnedMove?: true;
   expectedMarkedUnreadAt?: number | null;
   ownsModelOverride?: () => boolean;
   waitFor?: Promise<unknown>;

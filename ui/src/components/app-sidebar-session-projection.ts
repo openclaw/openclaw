@@ -64,12 +64,17 @@ type RunningSubtitle = {
   until: number;
   pending: boolean;
 };
+
+export type SidebarPinMovePreview = (
+  row: Pick<SidebarRecentSession, "key" | "agentId" | "sessionId">,
+) => boolean;
 type SidebarProjectionInput = {
   rows: SidebarRecentSession[];
   route: SidebarRouteSelection;
   referencedRows?: readonly SidebarRecentSession[];
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   pinnedKeys?: ReadonlySet<string>;
+  pinnedMovePreview?: SidebarPinMovePreview;
   personalPins?: readonly SidebarRecentSession[];
   pinTime?: number;
   grouping: SidebarSessionsGrouping;
@@ -142,6 +147,7 @@ type SidebarPresentationHost = Pick<
   };
   pluginNavigation(): readonly ControlUiRegistration<ControlUiNavigationItem>[];
   sessionPinZone(): SidebarPinZone | undefined;
+  readonly sidebarPinnedMovePreview?: SidebarPinMovePreview;
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
   mainSessionRow(agentId: string): GatewaySessionRow | null;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
@@ -260,8 +266,12 @@ export class SidebarSessionProjection {
       sessionsVisible &&
         host.collapsedSessionSections.has("pinned") &&
         (zone
-          ? sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
-              .length
+          ? sidebarPinnedSessionRows(
+              zone,
+              context?.sessions.archiveVisibility,
+              host.gatewayPinTime,
+              host.sidebarPinnedMovePreview,
+            ).length
           : 0),
       host.connected,
       this.#helloPresentation.readRevision(
@@ -624,6 +634,8 @@ export class SidebarSessionProjection {
       pending.push(...session.children);
     }
     const pinnedKeys = input.pinnedKeys ?? new Set<string>();
+    const pinnedMovePreview = input.pinnedMovePreview;
+    const previewedPinMove = (row: SidebarRecentSession) => Boolean(pinnedMovePreview?.(row));
     const pinsSettled =
       input.listLoaded &&
       !input.referencedRows?.some((row) => row.loadingChildren && pinnedKeys.has(row.key));
@@ -653,7 +665,9 @@ export class SidebarSessionProjection {
       groupSidebarSessionRows(
         pinnedKeys.size > 0
           ? input.rows.filter(
-              (row) => !isListedInPinnedSection(row, pinnedKeys, input.pinTime ?? Date.now()),
+              (row) =>
+                previewedPinMove(row) ||
+                !isListedInPinnedSection(row, pinnedKeys, input.pinTime ?? Date.now()),
             )
           : input.rows,
         input,

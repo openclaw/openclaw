@@ -33,6 +33,7 @@ import {
 import type {
   SidebarSessionProjection,
   SidebarVisibleSections,
+  SidebarPinMovePreview,
 } from "./app-sidebar-session-projection.ts";
 import { projectSidebarSnoozeCatalogs } from "./app-sidebar-session-snooze-visibility.ts";
 import {
@@ -59,6 +60,8 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sessionDataContext: ApplicationContext | undefined;
   readonly sessionProjection: SidebarSessionProjection;
+  /** Placement-only preview for a pinned chat whose group move is still saving. */
+  readonly sidebarPinnedMovePreview?: SidebarPinMovePreview;
   readonly sidebarAgentsMode: "chip" | "roster";
   readonly rosterSessionSource: {
     result: SessionsListResult | null;
@@ -340,16 +343,19 @@ export function memoizedSidebarSections(
       host.sessionOwnerFilterId,
       host.sessionData.sessionsResult,
       host.gatewayPinTime,
+      host.sidebarPinnedMovePreview,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
       host.sidebarLiveActivity,
       host.sessionsShowPreview,
       host.sessionProjection.revision,
+      context?.sessions.revision,
     ],
     () => {
       const grouping = host.effectiveSessionsGrouping();
       const pinnedKeys = personalSessionPinKeys(host.sidebarEntries);
       const pinTime = host.gatewayPinTime ?? Date.now();
+      const pinnedMovePreview = host.sidebarPinnedMovePreview;
       const sections = roster?.agentIds.map<SidebarSessionSection<SidebarRecentSession>>(
         (agentId) => ({
           id: `agent:${agentId}:recent`,
@@ -363,7 +369,7 @@ export function memoizedSidebarSections(
           rows: [],
         };
         for (const row of rows) {
-          if (isListedInPinnedSection(row, pinnedKeys, pinTime)) {
+          if (isListedInPinnedSection(row, pinnedKeys, pinTime) && !pinnedMovePreview?.(row)) {
             continue;
           }
           const agentId = host.sessionNavigationAgentId(row);
@@ -382,6 +388,7 @@ export function memoizedSidebarSections(
             host.reconciledSidebarZone(rows),
             context?.sessions.archiveVisibility,
             pinTime,
+            pinnedMovePreview,
           )
         : [];
       return host.sessionProjection.project({
@@ -391,6 +398,7 @@ export function memoizedSidebarSections(
         personalPins,
         sections,
         pinnedKeys,
+        pinnedMovePreview,
         pinTime,
         grouping,
         knownGroups: grouping === "category" ? host.knownSessionGroups() : [],
