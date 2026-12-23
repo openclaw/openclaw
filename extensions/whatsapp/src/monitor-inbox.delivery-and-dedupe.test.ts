@@ -201,6 +201,38 @@ describe("web monitor inbox delivery and dedupe", () => {
     }),
   );
 
+  it("skips directory lookup for old history and shares one lookup across new DMs", async () => {
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage, {
+      cfg: { channels: { whatsapp: { dmPolicy: "allowlist", allowFrom: ["+999"] } } },
+    });
+    const { getLIDsForPNs } = sock.signalRepository.lidMapping;
+    const lookup = createDeferred<null>();
+    const hidden = (id: string) =>
+      buildNotifyMessageUpsert({
+        id,
+        remoteJid: `${id}@lid`,
+        text: "ping",
+        timestamp: 1_700_000_000,
+      });
+    try {
+      sock.ev.emit("messages.upsert", { ...hidden("111"), type: "append" });
+      await waitForInboundWorkDrained();
+      expect(getLIDsForPNs).not.toHaveBeenCalled();
+
+      getLIDsForPNs.mockReturnValue(lookup.promise);
+      sock.ev.emit("messages.upsert", hidden("222"));
+      sock.ev.emit("messages.upsert", hidden("333"));
+      sock.ev.emit("messages.upsert", dmUpsert("known", "ordinary"));
+      await waitForMessageCalls(onMessage, 1);
+      expect(inboundMessage(onMessage).payload.body).toBe("ordinary");
+      expect(getLIDsForPNs).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.resolve(null);
+      await listener.close();
+    }
+  });
+
   it("dead-letters permanently unresolved LID DMs across monitor restarts", () =>
     withRetryClock(async () => {
       const onMessage = vi.fn();

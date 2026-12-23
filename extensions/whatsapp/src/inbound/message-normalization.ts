@@ -58,9 +58,13 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     if (!mapping || !key || lidLookups.peek(key)) {
       return null;
     }
-    const startedAt = Date.now();
-    await mapping.getLIDsForPNs(phones);
-    lidLookups.check(key, startedAt);
+    lidLookups.check(key);
+    try {
+      await mapping.getLIDsForPNs(phones);
+    } catch (error) {
+      lidLookups.delete(key);
+      throw error;
+    }
     return await socketSession.resolveInboundJid(jid);
   };
   const denialLogs = createDedupeCache({ ttlMs: 60_000, maxSize: 32 });
