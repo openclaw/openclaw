@@ -1825,12 +1825,15 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const msgs = [
     "We picked tin.",
     "Actually, nothing was decided.",
+    "We picked copper.",
+    "That was just a rumour.",
+    "Yes 👍",
     "We picked brass. It's still pending approval.",
     "We picked iron. That’s a hypothetical example.",
     "Draft for review only. We chose glass for underwater legibility. We switched to steel.",
     "Rumour: the team chose oak. No change has been approved.",
-    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is pending approval. Can you send a copy?`,
-  ].map((content, i) => ({ role: "user", timestamp: 997 + i, content }));
+    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is tentative and pending approval. Can you send a copy?`,
+  ].map((content, i) => ({ role: "user", timestamp: 994 + i, content }));
   let listedAt = 1046;
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
@@ -1914,6 +1917,8 @@ it("persists observed listing activity through the plugin-harness tool surface",
   await hist(s1, { offset: 1, limit: msgs.length - 1 });
   for (const excerpt of [
     "We picked tin.",
+    "We picked copper.",
+    "Yes 👍",
     "We picked brass.",
     "We picked iron.",
     "the team chose oak",

@@ -20,9 +20,10 @@ type ConversationWindow = {
 
 function supportsCorrection(message: string, excerpt: string) {
   const disclaimer =
-    /\b(?:rumou?rs?|unconfirmed|unapproved|tentative|draft for review|hypothetical|for review only|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu;
+    /\b(?:rumou?rs?|unconfirmed|unapproved|draft for review|hypothetical|for review only|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu;
   const proposal = /\bpropos(?:al|ed)\b/iu;
-  const pending = /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending)\b/iu;
+  const pending =
+    /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending|tentative)\b/iu;
   const start = message.indexOf(excerpt);
   const prefix = message.slice(0, start).split(/[.!?]/u).at(-1) ?? "";
   const after = message.slice(start + excerpt.length);
@@ -33,7 +34,7 @@ function supportsCorrection(message: string, excerpt: string) {
     !proposal.test(statement) &&
     !message.split(/[.!?]/u).some((part) => pending.test(part) && !proposal.test(part)) &&
     !/\b(?:might|maybe|perhaps)\b/iu.test(statement) &&
-    !/^\s*(?:yes|ok(?:ay)?|sure|no)[\s.!]*$/iu.test(excerpt) &&
+    !/^\s*(?:yes|ok(?:ay)?|sure|no)[^\p{L}\p{N}]*$/iu.test(excerpt) &&
     !statement.includes("?")
   );
 }
@@ -570,10 +571,13 @@ export class ConversationScribeWork {
         ),
       );
       for (const excerpt of corrections) {
-        const source = sources.find((s) => s.text.includes(excerpt));
+        const index = sources.findIndex((s) => s.text.includes(excerpt));
+        const source = sources[index];
+        const followup = sources[index - 1]?.text ?? "";
         if (
           !source ||
           (retraction && retraction.stamp >= source.stamp) ||
+          /\b(?:that|it) (?:was|is) (?:just |only )?a rumou?r\b/iu.test(followup) ||
           !supportsCorrection(source.text, excerpt)
         ) {
           throw new Error(
