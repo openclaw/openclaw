@@ -26,7 +26,7 @@ describe("streamWithPayloadPatch", () => {
         for (const edit of ["valid", "invalid", "unrestricted"]) {
           const body = { field: "raw", extra: false };
           let result: unknown;
-          streamWithPayloadPatch(
+          await streamWithPayloadPatch(
             (wireModel, _context, options) => {
               result = options?.onPayload?.(body, wireModel);
               return createAssistantMessageEventStream();

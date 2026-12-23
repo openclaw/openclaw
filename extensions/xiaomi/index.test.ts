@@ -384,6 +384,18 @@ it("uses a configured MiMo upper alias without overriding an account exclusion",
     );
     expect(payload).not.toHaveProperty("reasoning_effort");
   }
+  const disabled = { ...base, compat: { reasoningEffortMap: { max: " NONE " } } };
+  await stream(
+    disabled,
+    { messages: [] },
+    {
+      onPayload: () => {
+        payload.thinking = { type: "enabled" };
+      },
+    },
+  );
+  expect(payload.thinking).toEqual({ type: "disabled" });
+  expect(payload).not.toHaveProperty("reasoning_effort");
 });
 
 it.each(["foreign", "enabled", "disabled"] as const)(

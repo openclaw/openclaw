@@ -49,7 +49,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
       ).allowed,
     ).toEqual([]);
   }
-  for (const alias of ["none", "off"]) {
+  for (const alias of ["none", "off", " NONE ", " oFF "]) {
     expect(
       resolveOpenAICompatibleEffortTiers({ thinkingLevelMap: { high: alias } }, "high", tiers),
     ).toMatchObject({ allowed: [], disabled: true });

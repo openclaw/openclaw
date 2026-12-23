@@ -87,6 +87,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       (payload) => {
         if (turnOff) {
           payload.thinking = { type: "disabled" };
+          delete payload.enable_thinking;
           delete payload.reasoning_effort;
           return;
         }
@@ -109,9 +110,11 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         }
       },
       ({ reasoning_effort }) =>
-        reasoning_effort !== undefined &&
-        (turnOff ||
-          (reasoningEffort !== undefined && !allowed.some((tier) => tier === reasoning_effort))),
+        turnOff ||
+        (reasoningEffort !== undefined &&
+          (!effort ||
+            (reasoning_effort !== undefined &&
+              !allowed.some((tier) => tier === reasoning_effort)))),
     );
   };
 }

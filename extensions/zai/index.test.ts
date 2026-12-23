@@ -336,7 +336,7 @@ describe("zai provider plugin", () => {
         expect(switched).toHaveProperty("thinking.type", "enabled");
         const alias = await createStreamCapture(
           {
-            model: { ...base, compat: { reasoningEffortMap: { high: "none" } } },
+            model: { ...base, compat: { reasoningEffortMap: { high: " oFF " } } },
             thinkingLevel: "high",
           },
           direct,
@@ -344,6 +344,14 @@ describe("zai provider plugin", () => {
         const aliased = alias(undefined, { onPayload: raise });
         expect(aliased).not.toHaveProperty("reasoning_effort");
         expect(aliased).toHaveProperty("thinking.type", id === "glm-5.2" ? "disabled" : "enabled");
+        const toggled = alias(undefined, {
+          onPayload: (body) => {
+            Object.assign(body as object, {
+              thinking: { type: id === "glm-5.2" ? "enabled" : "disabled" },
+            });
+          },
+        });
+        expect(toggled).toHaveProperty("thinking.type", id === "glm-5.2" ? "disabled" : "enabled");
       }
     },
   );

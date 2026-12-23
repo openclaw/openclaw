@@ -1,4 +1,5 @@
 import {
+  normalizeOpenAIReasoningEffort,
   resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
   resolveOpenAIReasoningEffortMapping,
@@ -408,6 +409,7 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
   );
 }
 
+/** @internal Shared by bundled providers with a finite set of wire efforts. */
 export function resolveOpenAICompatibleEffortTiers<
   T extends keyof NonNullable<Model["thinkingLevelMap"]>,
 >(
@@ -417,13 +419,12 @@ export function resolveOpenAICompatibleEffortTiers<
 ) {
   const map = model.thinkingLevelMap;
   const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
-  const alias =
+  const rawAlias =
     level && level !== "adaptive" && map?.[level] !== null
-      ? (
-          resolveOpenAIReasoningEffortMapping(level, resolveOpenAIReasoningEffortMap(model)) ??
-          map?.[level]
-        )?.trim()
+      ? (resolveOpenAIReasoningEffortMapping(level, resolveOpenAIReasoningEffortMap(model)) ??
+        map?.[level])
       : undefined;
+  const alias = rawAlias == null ? undefined : normalizeOpenAIReasoningEffort(rawAlias);
   const mapped = tiers.find((tier) => tier === alias);
   const disabled = alias === "none" || alias === "off";
   const allowed = disabled

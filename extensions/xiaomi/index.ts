@@ -155,9 +155,11 @@ function wrapMiMoStream({
         }
         if (!enabled) {
           delete payload.reasoning;
+          delete payload.enable_thinking;
         }
       },
-      ({ reasoning_effort }) => reasoning_effort !== undefined && !accepts(reasoning_effort),
+      ({ reasoning_effort }) =>
+        !enabled || (reasoning_effort !== undefined && !accepts(reasoning_effort)),
     );
   };
 }
