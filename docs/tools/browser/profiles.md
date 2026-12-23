@@ -135,8 +135,9 @@ yourself, take over without losing the session or the tab.
 ### When your agent asks you to sign in
 
 To see a sign-in card in chat, connect to the Gateway as an administrator. The Gateway
-must offer the Browser panel. Access to a browser dashboard alone isn’t enough. Your agent
-can request sign-in on a regular Chromium tab, not a Chrome MCP tab.
+must offer the Browser panel. Access to a browser dashboard alone isn’t enough. Ask your
+agent to use a regular Chromium tab on the host browser. Tabs routed through a paired
+node, sandbox tabs, dashboard tabs and Chrome MCP tabs don’t support sign-in requests.
 
 1. Check the domain on the card.
 2. If the card has a form, enter your details and choose **Sign in**. The Gateway processes
