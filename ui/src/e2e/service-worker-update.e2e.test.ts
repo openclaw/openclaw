@@ -504,7 +504,6 @@ describe("Control UI service-worker production update E2E", () => {
         }
         throw error;
       } finally {
-        await gateway.resolveDeferred("health");
         await context.close();
         if (swapped) {
           await server.replaceBuild(previousDir, nextDir);
