@@ -157,6 +157,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     agentSessionKey,
     sourceSessionKey,
     permissionSourceSessionKey,
+    depthSourceSessionKey,
   } = resolveCronRunSessionKeys({
     job: input.job,
     sessionKey: input.sessionKey,
@@ -205,6 +206,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       sessionKey: agentSessionKey,
       sourceSessionKey,
       permissionSourceSessionKey,
+      depthSourceSessionKey,
       skillLibrarySelections: input.job.skillLibrarySelections,
       agentId,
       nowMs: now,

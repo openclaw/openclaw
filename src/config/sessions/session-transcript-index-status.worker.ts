@@ -68,6 +68,21 @@ const admissionSeeks = createSqliteQueryCache((db) => {
     const [first, ...remaining] = scanTables.map((table) => {
       const source =
         table === "openclaw_transcript_index_pending" ? kysely.withSchema("temp") : kysely;
+      // A range scan already yields distinct IDs on these three primary keys.
+      // Event and FTS rows still need to skip over repeated IDs.
+      if (
+        table === "session_windows" ||
+        table === "session_transcript_index_state" ||
+        table === "openclaw_transcript_index_pending"
+      ) {
+        let page = source.selectFrom(table).select("session_id");
+        if (after) {
+          page = page.where("session_id", ">", after);
+        }
+        return kysely
+          .selectFrom(page.orderBy("session_id").limit(MAX_SESSIONS).as("candidate"))
+          .select("session_id");
+      }
       const keys = source.withRecursive("session_keys", (query) => {
         let firstKey = query
           .selectFrom(table)

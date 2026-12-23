@@ -1,5 +1,8 @@
+mod support;
+
 use ed25519_dalek::{Signer, SigningKey};
-use futures_util::{SinkExt, StreamExt};
+
+use futures_util::StreamExt;
 use openclaw_gateway_client::protocol::PROTOCOL_VERSION;
 use openclaw_node_host::{
     AuthenticatedSidecarChannel, CancellationToken, CommandRuntime, ConnectAuth, HandlerError,
@@ -19,14 +22,16 @@ use std::{
     },
     time::Duration,
 };
+use support::{
+    accept_node_connect, challenge_node, loopback_listener, receive_json, send_json, TestSocket,
+};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
 async fn public_runtime_completes_allowed_work_and_suppresses_wire_cancelled_effects() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let cancelled_handler_entered = Arc::new(Notify::new());
     let server_handler_entered = Arc::clone(&cancelled_handler_entered);
     let server = tokio::spawn(serve_public_runtime_authority(
@@ -91,17 +96,8 @@ async fn public_runtime_completes_allowed_work_and_suppresses_wire_cancelled_eff
 }
 
 async fn serve_public_runtime_authority(listener: TcpListener, handler_entered: Arc<Notify>) {
-    let (tcp, _) = listener.accept().await.unwrap();
-    let mut socket = accept_async(tcp).await.unwrap();
-    send_json(
-        &mut socket,
-        json!({
-            "type":"event", "event":"connect.challenge",
-            "payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}
-        }),
-    )
-    .await;
-    let connect = receive_json(&mut socket).await;
+    let (mut socket, connect) =
+        accept_node_connect(&listener, "node-nonce", 1_700_000_000_123_u64).await;
     assert_eq!(connect["params"]["client"]["mode"], "node");
     assert_eq!(connect["params"]["role"], "node");
     assert_eq!(connect["params"]["commands"], json!(["example.status"]));
@@ -125,11 +121,7 @@ async fn serve_public_runtime_authority(listener: TcpListener, handler_entered: 
     assert_eq!(allowed["method"], "node.invoke.result");
     assert_eq!(allowed["params"]["id"], "allowed");
     assert_eq!(allowed["params"]["payload"], json!({"ready":true}));
-    send_json(
-        &mut socket,
-        json!({"type":"res","id":allowed["id"],"ok":true,"payload":{"accepted":true}}),
-    )
-    .await;
+    accept_result(&mut socket, &allowed).await;
     send_json(
         &mut socket,
         json!({"type":"event","event":"node.invoke.request","payload":{
@@ -155,34 +147,15 @@ async fn serve_public_runtime_authority(listener: TcpListener, handler_entered: 
     assert_eq!(cancelled["params"]["id"], "cancelled");
     assert_eq!(cancelled["params"]["ok"], false);
     assert_eq!(cancelled["params"]["error"]["code"], "CANCELLED_BY_GATEWAY");
-    send_json(
-        &mut socket,
-        json!({"type":"res","id":cancelled["id"],"ok":true,"payload":{"accepted":true}}),
-    )
-    .await;
+    accept_result(&mut socket, &cancelled).await;
     socket.close(None).await.unwrap();
 }
 
 #[tokio::test]
 async fn runtime_rejects_buffered_invocation_after_session_retirement_is_requested() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({"type":"event","event":"connect.challenge",
-                "payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}}),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({"type":"res","id":connect["id"],"ok":true,
-                "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}}),
-        )
-        .await;
+        let mut socket = accept_session(&listener).await;
         send_json(
             &mut socket,
             json!({"type":"event","event":"node.invoke.request",
@@ -248,26 +221,11 @@ async fn runtime_rejects_buffered_invocation_after_session_retirement_is_request
 
 #[tokio::test]
 async fn wire_cancellation_during_admission_prevents_handler_construction() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let admission_started = Arc::new(Notify::new());
     let server_admission_started = Arc::clone(&admission_started);
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({"type":"event","event":"connect.challenge",
-                "payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}}),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({"type":"res","id":connect["id"],"ok":true,
-                "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}}),
-        )
-        .await;
+        let mut socket = accept_session(&listener).await;
         send_json(
             &mut socket,
             json!({"type":"event","event":"node.invoke.request",
@@ -371,24 +329,9 @@ impl SidecarCapabilityAdapter for AuthorityAdapter {
 
 #[tokio::test]
 async fn sidecar_bridge_preserves_authority_through_the_public_runtime() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({"type":"event","event":"connect.challenge",
-                "payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}}),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({"type":"res","id":connect["id"],"ok":true,
-                "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}}),
-        )
-        .await;
+        let mut socket = accept_session(&listener).await;
 
         for (id, command, params, expected) in [
             (
@@ -571,8 +514,7 @@ fn sidecar_offer(role: SidecarPeerRole) -> SidecarProtocolOffer {
 #[tokio::test]
 async fn node_protocol_fallback_uses_fresh_legacy_connect_material_and_recovers_to_v4() {
     for server_protocol in [3, 4] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let (listener, address) = loopback_listener().await;
         let server = tokio::spawn(async move {
             let (mut current, current_connect) =
                 accept_node_connect(&listener, "nonce-v4", 1_700_000_000_123).await;
@@ -597,14 +539,7 @@ async fn node_protocol_fallback_uses_fresh_legacy_connect_material_and_recovers_
                 current_connect["params"]["device"]["signature"],
                 previous_connect["params"]["device"]["signature"]
             );
-            send_json(
-                &mut previous,
-                json!({
-                    "type":"res", "id":previous_connect["id"], "ok":true,
-                    "payload":{"type":"hello-ok","protocol":server_protocol}
-                }),
-            )
-            .await;
+            send_hello(&mut previous, &previous_connect, server_protocol).await;
             send_json(
                 &mut previous,
                 json!({
@@ -627,14 +562,7 @@ async fn node_protocol_fallback_uses_fresh_legacy_connect_material_and_recovers_
             let (mut upgraded, upgraded_connect) =
                 accept_node_connect(&listener, "nonce-v4-again", 1_700_000_000_789).await;
             assert_current_connect(&upgraded_connect, "nonce-v4-again");
-            send_json(
-                &mut upgraded,
-                json!({
-                    "type":"res", "id":upgraded_connect["id"], "ok":true,
-                    "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}
-                }),
-            )
-            .await;
+            send_hello(&mut upgraded, &upgraded_connect, PROTOCOL_VERSION).await;
         });
 
         let connect = || {
@@ -669,8 +597,7 @@ async fn node_protocol_fallback_uses_fresh_legacy_connect_material_and_recovers_
 #[tokio::test]
 async fn duplex_runtime_routes_ordered_input_and_progress() {
     let fixture = lifecycle_fixture();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(serve_duplex_runtime(listener, fixture));
 
     let runtime = CommandRuntime::builder()
@@ -685,28 +612,7 @@ async fn duplex_runtime_routes_ordered_input_and_progress() {
         })
         .build()
         .unwrap();
-    let connect_runtime = runtime.clone();
-    let signing_key = SigningKey::from_bytes(&[7; 32]);
-    let public_key = signing_key.verifying_key().to_bytes();
-    let session = NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
-        move |challenge| {
-            let connect_runtime = connect_runtime.clone();
-            let signing_key = signing_key.clone();
-            async move {
-                let options = connect_runtime.activate(
-                    NodeConnectOptions::new("test", "linux").auth(ConnectAuth::token("test-token")),
-                );
-                let request = options.external_signing_request(public_key, &challenge)?;
-                let signature = signing_key.sign(request.payload().as_bytes());
-                Ok::<_, openclaw_node_host::IdentityError>(
-                    options.device(request.finish(signature.to_bytes())?),
-                )
-            }
-        },
-    )
-    .await
-    .unwrap();
+    let session = connect_with_runtime(address, &runtime).await;
 
     assert!(runtime.run(session).await.is_err());
     server.await.unwrap();
@@ -714,23 +620,9 @@ async fn duplex_runtime_routes_ordered_input_and_progress() {
 
 #[tokio::test]
 async fn duplex_input_overflow_forces_a_terminal_failure() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({"type":"event","event":"connect.challenge","payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}}),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({"type":"res","id":connect["id"],"ok":true,
-                "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}}),
-        )
-        .await;
+        let mut socket = accept_session(&listener).await;
         send_json(
             &mut socket,
             json!({"type":"event","event":"node.invoke.request","payload":{
@@ -770,23 +662,9 @@ async fn duplex_input_overflow_forces_a_terminal_failure() {
 
 #[tokio::test]
 async fn direct_dispatch_rejects_duplex_without_running_an_event_loop() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({"type":"event","event":"connect.challenge","payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}}),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({"type":"res","id":connect["id"],"ok":true,
-                "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}}),
-        )
-        .await;
+        let mut socket = accept_session(&listener).await;
         send_json(
             &mut socket,
             json!({"type":"event","event":"node.invoke.request",
@@ -797,39 +675,14 @@ async fn direct_dispatch_rejects_duplex_without_running_an_event_loop() {
         assert_eq!(result["method"], "node.invoke.result");
         assert_eq!(result["params"]["ok"], false);
         assert_eq!(result["params"]["error"]["code"], "DUPLEX_REQUIRES_RUN");
-        send_json(
-            &mut socket,
-            json!({"type":"res","id":result["id"],"ok":true,"payload":{"accepted":true}}),
-        )
-        .await;
+        accept_result(&mut socket, &result).await;
     });
 
     let runtime = CommandRuntime::builder()
         .duplex_command("example.duplex", |_context| async { Ok(Value::Null) })
         .build()
         .unwrap();
-    let connect_runtime = runtime.clone();
-    let signing_key = SigningKey::from_bytes(&[7; 32]);
-    let public_key = signing_key.verifying_key().to_bytes();
-    let session = NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
-        move |challenge| {
-            let connect_runtime = connect_runtime.clone();
-            let signing_key = signing_key.clone();
-            async move {
-                let options = connect_runtime.activate(
-                    NodeConnectOptions::new("test", "linux").auth(ConnectAuth::token("test-token")),
-                );
-                let request = options.external_signing_request(public_key, &challenge)?;
-                let signature = signing_key.sign(request.payload().as_bytes());
-                Ok::<_, openclaw_node_host::IdentityError>(
-                    options.device(request.finish(signature.to_bytes())?),
-                )
-            }
-        },
-    )
-    .await
-    .unwrap();
+    let session = connect_with_runtime(address, &runtime).await;
     let invocation = session.next_invocation().await.unwrap();
     runtime.dispatch(&session, invocation).await.unwrap();
     server.await.unwrap();
@@ -837,8 +690,7 @@ async fn direct_dispatch_rejects_duplex_without_running_an_event_loop() {
 
 #[tokio::test]
 async fn runtime_enforces_the_manifest_of_each_connection() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let first_entered = Arc::new(tokio::sync::Notify::new());
     let server_entered = Arc::clone(&first_entered);
     let server = tokio::spawn(async move {
@@ -849,22 +701,10 @@ async fn runtime_enforces_the_manifest_of_each_connection() {
         .into_iter()
         .enumerate()
         {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(tcp).await.unwrap();
-            send_json(
-                &mut socket,
-                json!({"type":"event","event":"connect.challenge",
-                    "payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}}),
-            )
-            .await;
-            let connect = receive_json(&mut socket).await;
+            let (mut socket, connect) =
+                accept_node_connect(&listener, "node-nonce", 1_700_000_000_123_u64).await;
             assert_eq!(connect["params"]["commands"], json!([advertised]));
-            send_json(
-                &mut socket,
-                json!({"type":"res","id":connect["id"],"ok":true,
-                    "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}}),
-            )
-            .await;
+            send_hello(&mut socket, &connect, PROTOCOL_VERSION).await;
 
             for (id, command) in [("denied", denied), ("allowed", advertised)] {
                 send_json(
@@ -885,12 +725,7 @@ async fn runtime_enforces_the_manifest_of_each_connection() {
                 } else {
                     assert_eq!(result["params"]["payload"], json!({"command":command}));
                 }
-                send_json(
-                    &mut socket,
-                    json!({"type":"res","id":result["id"],"ok":true,
-                        "payload":{"accepted":true}}),
-                )
-                .await;
+                accept_result(&mut socket, &result).await;
             }
             socket.close(None).await.unwrap();
         }
@@ -930,6 +765,58 @@ async fn runtime_enforces_the_manifest_of_each_connection() {
     server.await.unwrap();
 }
 
+async fn connect_with_runtime(
+    address: std::net::SocketAddr,
+    runtime: &CommandRuntime,
+) -> NodeSession {
+    let connect_runtime = runtime.clone();
+    let signing_key = SigningKey::from_bytes(&[7; 32]);
+    let public_key = signing_key.verifying_key().to_bytes();
+    NodeClient::connect(
+        NodeClientConfig::new(format!("ws://{address}")),
+        move |challenge| {
+            let connect_runtime = connect_runtime.clone();
+            let signing_key = signing_key.clone();
+            async move {
+                let options = connect_runtime.activate(
+                    NodeConnectOptions::new("test", "linux").auth(ConnectAuth::token("test-token")),
+                );
+                let request = options.external_signing_request(public_key, &challenge)?;
+                let signature = signing_key.sign(request.payload().as_bytes());
+                Ok::<_, openclaw_node_host::IdentityError>(
+                    options.device(request.finish(signature.to_bytes())?),
+                )
+            }
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn send_hello(socket: &mut TestSocket, connect: &Value, protocol: u32) {
+    send_json(
+        socket,
+        json!({"type":"res","id":connect["id"],"ok":true,
+            "payload":{"type":"hello-ok","protocol":protocol}}),
+    )
+    .await;
+}
+
+async fn accept_session(listener: &TcpListener) -> TestSocket {
+    let (mut socket, connect) =
+        accept_node_connect(listener, "node-nonce", 1_700_000_000_123).await;
+    send_hello(&mut socket, &connect, PROTOCOL_VERSION).await;
+    socket
+}
+
+async fn accept_result(socket: &mut TestSocket, result: &Value) {
+    send_json(
+        socket,
+        json!({"type":"res","id":result["id"],"ok":true,"payload":{"accepted":true}}),
+    )
+    .await;
+}
+
 async fn connect_with_command(
     address: std::net::SocketAddr,
     advertised: &'static str,
@@ -955,22 +842,10 @@ async fn connect_with_command(
 }
 
 async fn serve_duplex_runtime(listener: TcpListener, fixture: Value) {
-    let (tcp, _) = listener.accept().await.unwrap();
-    let mut socket = accept_async(tcp).await.unwrap();
-    send_json(
-        &mut socket,
-        json!({"type":"event", "event":"connect.challenge",
-            "payload":{"nonce":"node-nonce","ts":1_700_000_000_123_u64}}),
-    )
-    .await;
-    let connect = receive_json(&mut socket).await;
+    let (mut socket, connect) =
+        accept_node_connect(&listener, "node-nonce", 1_700_000_000_123_u64).await;
     assert_example_connect_surface(&connect);
-    send_json(
-        &mut socket,
-        json!({"type":"res", "id":connect["id"], "ok":true,
-            "payload":{"type":"hello-ok","protocol":PROTOCOL_VERSION}}),
-    )
-    .await;
+    send_hello(&mut socket, &connect, PROTOCOL_VERSION).await;
     send_json(
         &mut socket,
         json!({"type":"event", "event":"node.invoke.request",
@@ -1010,55 +885,15 @@ async fn serve_duplex_runtime(listener: TcpListener, fixture: Value) {
     let result = receive_json(&mut socket).await;
     assert_eq!(result["method"], "node.invoke.result");
     assert_eq!(result["params"], fixture["results"]["success"]);
-    send_json(
-        &mut socket,
-        json!({"type":"res", "id":result["id"], "ok":true,
-            "payload":{"accepted":true}}),
-    )
-    .await;
+    accept_result(&mut socket, &result).await;
 }
 
-async fn acknowledge<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>, request: &Value)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
+async fn acknowledge(socket: &mut TestSocket, request: &Value) {
     send_json(
         socket,
         json!({"type":"res", "id":request["id"], "ok":true, "payload":{"ok":true}}),
     )
     .await;
-}
-
-async fn send_json<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>, value: Value)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    socket
-        .send(Message::Text(value.to_string().into()))
-        .await
-        .unwrap();
-}
-
-async fn accept_node_connect(
-    listener: &TcpListener,
-    nonce: &str,
-    timestamp: u64,
-) -> (
-    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-    Value,
-) {
-    let (tcp, _) = listener.accept().await.unwrap();
-    let mut socket = accept_async(tcp).await.unwrap();
-    send_json(
-        &mut socket,
-        json!({
-            "type":"event", "event":"connect.challenge",
-            "payload":{"nonce":nonce,"ts":timestamp}
-        }),
-    )
-    .await;
-    let connect = receive_json(&mut socket).await;
-    (socket, connect)
 }
 
 fn assert_current_connect(connect: &Value, nonce: &str) {
@@ -1078,14 +913,6 @@ fn assert_previous_connect(connect: &Value, nonce: &str) {
     assert_eq!(connect["params"]["commands"], json!(["example.status"]));
     assert!(connect["params"]["client"].get("modelIdentifier").is_none());
     assert_eq!(connect["params"]["device"]["nonce"], nonce);
-}
-
-async fn receive_json<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>) -> Value
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let message = socket.next().await.unwrap().unwrap();
-    serde_json::from_str(message.into_text().unwrap().as_str()).unwrap()
 }
 
 fn assert_example_connect_surface(connect: &Value) {
@@ -1114,17 +941,9 @@ async fn connect_native_signed(
     rejected: bool,
 ) -> Result<NodeSession, Box<openclaw_node_host::ClientError>> {
     let expected = params.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({"type":"event","event":"connect.challenge",
-            "payload":{"nonce":"native-nonce","ts":1}}),
-        )
-        .await;
+        let mut socket = challenge_node(&listener, "native-nonce", 1).await;
         if rejected {
             let next = socket.next().await;
             assert!(
@@ -1134,12 +953,7 @@ async fn connect_native_signed(
         } else {
             let connect = receive_json(&mut socket).await;
             assert_eq!(connect["params"], expected);
-            send_json(
-                &mut socket,
-                json!({"type":"res","id":connect["id"],"ok":true,
-                "payload":{"type":"hello-ok","protocol":server_protocol}}),
-            )
-            .await;
+            send_hello(&mut socket, &connect, server_protocol).await;
         }
     });
     let connected = NodeClient::connect_signed(

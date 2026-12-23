@@ -3,6 +3,7 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as processTree from "../process/child-process-tree.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   ensureProviderLocalService,
@@ -18,10 +19,7 @@ vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawn: mocks.spawn,
 }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 let child: ChildProcess;
 let exitCode: number | null;

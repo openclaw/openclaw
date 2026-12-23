@@ -74,6 +74,10 @@
   overflow: hidden;
 }
 
+.shell--nav-resizing {
+  transition: none;
+}
+
 .control-ui-environment-stripe {
   position: fixed;
   z-index: 260;
@@ -393,10 +397,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     transparent var(--rail-header-height)
   );
 
-  .content--plugin-embed .plugin-tab-embed {
-    margin-top: var(--rail-header-height);
-  }
-
   .content:not(.content--chat, .content--custodian, .content--workboard, .content--plugin-embed) {
     margin-top: var(--rail-header-height);
     padding-top: max(
@@ -406,6 +406,12 @@ html.openclaw-native-macos.openclaw-native-web-chrome
           var(--rail-header-height)
       )
     );
+  }
+
+  .content.content--custodian,
+  .content.content--plugin-embed,
+  .content.content--systems {
+    padding-top: var(--rail-header-height);
   }
 }
 
@@ -975,18 +981,17 @@ div.shell.shell--onboarding {
   overflow-x: hidden;
   overflow-y: auto;
   margin-right: calc(-1 * var(--sidebar-pad-x));
+  padding-top: var(--sidebar-session-link-padding-block);
   padding-right: var(--sidebar-pad-x);
 }
 
-@supports selector(::-webkit-scrollbar) {
-  .sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
-    background-color: var(--scrollbar-thumb-near);
-  }
+.sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb-near);
+}
 
-  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover,
-  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:active {
-    background-color: var(--scrollbar-thumb-hover);
-  }
+.sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover,
+.sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 @supports not selector(::-webkit-scrollbar) {
@@ -1027,7 +1032,7 @@ div.shell.shell--onboarding {
 
 .sidebar-sessions {
   position: relative;
-  margin-top: var(--sidebar-session-link-padding-block);
+  margin-top: 0;
 }
 
 .sidebar-recent-session--nest {
@@ -1146,7 +1151,7 @@ div.shell.shell--onboarding {
   height: 22px;
 }
 
-.sidebar-session-tree__children > .sidebar-session-error.callout.danger {
+.sidebar-session-tree .sidebar-session-error.callout.danger {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -1160,7 +1165,16 @@ div.shell.shell--onboarding {
   line-height: 18px;
 }
 
-.sidebar-session-tree__children > .sidebar-session-error .sidebar-session-tree__show-more {
+.sidebar-session-tree .sidebar-session-error .callout__body {
+  flex-wrap: nowrap;
+  align-items: baseline;
+}
+
+.sidebar-session-tree .sidebar-session-error .callout__content {
+  flex: 0 1 auto;
+}
+
+.sidebar-session-tree .sidebar-session-error .sidebar-session-tree__show-more {
   min-height: 0;
   padding: 0;
   color: var(--text);
@@ -1733,10 +1747,6 @@ div.shell.shell--onboarding {
   display: none;
 }
 
-.sidebar-session-catalog-project > .sidebar-session-pagination--catalog {
-  padding-left: calc(var(--sidebar-text-offset) + var(--sidebar-lead));
-}
-
 .sidebar-session-pagination {
   display: flex;
   justify-content: flex-start;
@@ -1814,7 +1824,7 @@ div.shell.shell--onboarding {
   align-items: center;
   min-width: 0;
   min-height: var(--sidebar-session-row-min-height);
-  padding: 0 4px 0 var(--sidebar-session-row-inset);
+  padding-inline: var(--sidebar-session-row-inset) 4px;
   border-radius: var(--radius-md);
   color: var(--muted);
   cursor: var(--cursor-action);
@@ -1882,8 +1892,8 @@ div.shell.shell--onboarding {
   flex: 1 1 auto;
   min-width: 0;
   min-height: var(--sidebar-session-row-min-height);
-  padding: var(--sidebar-session-link-padding-block) 2px var(--sidebar-session-link-padding-block)
-    var(--sidebar-inset);
+  padding-block: var(--sidebar-session-link-padding-block);
+  padding-inline: var(--sidebar-inset) 2px;
   color: inherit;
 }
 
@@ -2730,6 +2740,10 @@ a:is(
   padding: 0;
 }
 
+.sidebar-shell__body .nav-item:not(.nav-item--child) {
+  padding-inline-start: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset) - 1px);
+}
+
 .nav-item--child {
   padding-inline-start: calc(var(--space-2) + var(--space-4));
 }
@@ -3191,7 +3205,6 @@ openclaw-sidebar-attention {
 .sidebar-identity-menu__name,
 .sidebar-identity-menu__email,
 .palette-session-settings__label,
-.palette-session-settings__secondary,
 .sidebar-issues-panel__entity,
 .sidebar-issues-panel__state {
   overflow: hidden;
@@ -3575,6 +3588,18 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
 .content > :where(:not(:first-child)) {
   margin-top: 20px;
+}
+
+.shell--settings
+  .content:not(
+    .content--chat,
+    .content--custodian,
+    .content--workboard,
+    .content--plugin-embed,
+    .content--logs-page,
+    .content--terminal-page
+  ) {
+  scrollbar-gutter: stable;
 }
 
 .content--chat,
@@ -4029,10 +4054,6 @@ html.openclaw-native-web-chrome
 
 .sidebar-session-attention__icon--error {
   color: var(--danger);
-}
-
-.sidebar-session-tree__children .sidebar-session-error.callout.danger {
-  border-radius: 0;
 }
 
 .sidebar-recent-session--naming {

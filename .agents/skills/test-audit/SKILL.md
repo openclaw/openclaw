@@ -39,6 +39,6 @@ Reject assertions that copy the subject, mocks or fixtures that supply the resul
 - Delete obsolete production seams with their tests.
 - Follow [proof policy](../openclaw-testing/SKILL.md#proof-policy); preserve active
   Vitest checkouts; run owner/sibling proof and changed checks.
-- For publication, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr).
+- For publication, follow the [local review route](../../../contributing/reference/pull-request-review-flow.md#local-review-before-a-pr).
 - Report causes, retained contracts, proof/cost, production versus test LOC,
   follow-ups. Commit/push/land only with task authority.

@@ -17,6 +17,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import * as store from "./operator-approval-store.js";
 import * as native from "./operator-approval-store.kernel.worker.js";
 import { operatorApprovalPublication } from "./operator-approval-store.publication.js";
@@ -124,13 +125,9 @@ it("keeps Allow Once executable during approval bookkeeping", async () => {
   const input = approval("allow-once");
   await store.insertOperatorApproval({ approval: input, databaseOptions });
   expect(
-    await store.resolveOperatorApproval({
-      id: input.id,
-      decision: "allow-once",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2000,
-      databaseOptions,
-    }),
+    await store.resolveOperatorApproval(
+      deviceDecision(input.id, "allow-once", "reviewer", 2000, databaseOptions),
+    ),
   ).toMatchObject({ outcome: "resolved", record: { decision: "allow-once" } });
   const assertCurrent = await commitExecAuthorizationLocked({
     agentId: "main",
@@ -363,13 +360,9 @@ it("keeps legacy callback reads between earlier and later worker mutations", asy
     databaseOptions,
     guard: { family: "native-compatibility", assertCurrent() {} },
   });
-  const resolved = store.resolveOperatorApproval({
-    id: "ordered",
-    decision: "allow-once",
-    resolver: { kind: "device", id: "reviewer" },
-    nowMs: 3000,
-    databaseOptions,
-  });
+  const resolved = store.resolveOperatorApproval(
+    deviceDecision("ordered", "allow-once", "reviewer", 3000, databaseOptions),
+  );
   const [insertResult, readResult, resolveResult] = await Promise.all([
     inserted,
     guardedRead,
@@ -528,13 +521,7 @@ it("commits verdicts during a terminal history read and rejects revoked read aut
       return result;
     });
   const resolve = (id: string) =>
-    store.resolveOperatorApproval({
-      id,
-      decision: "deny",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2000,
-      databaseOptions,
-    });
+    store.resolveOperatorApproval(deviceDecision(id, "deny", "reviewer", 2000, databaseOptions));
   const earlier = resolve("earlier");
   let current = true;
   const history = store.listTerminalOperatorApprovals({

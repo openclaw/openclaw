@@ -30,6 +30,17 @@ export const SessionsSendToolSchema = Type.Object({
   ),
 });
 
+export const WorkerReviewSendSchema = Type.Object({
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode"]).properties,
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
+  revisionOf: Type.Optional(
+    Type.String({
+      minLength: 1,
+      description: "Only for a revision request. Use the result ID supplied in this review.",
+    }),
+  ),
+});
+
 const SessionsSendDeliverySchema = Type.Object(
   {
     status: Type.Union([Type.Literal("pending"), Type.Literal("skipped")]),

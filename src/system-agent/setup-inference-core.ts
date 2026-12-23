@@ -454,6 +454,7 @@ export type SaveSetupCredentialParams = {
   profile: ProviderAuthResult["profiles"][number];
   config: OpenClawConfig;
   baseConfig: OpenClawConfig;
+  sourceConfig?: OpenClawConfig;
   agentDir: string;
   modelRef: string;
   authChoice?: string;

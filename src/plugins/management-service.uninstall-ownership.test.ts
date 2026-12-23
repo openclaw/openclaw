@@ -7,6 +7,7 @@ import { createTestConfigFileStore } from "../commands/test-runtime-config-helpe
 import { resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { recordPluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { createPluginManifestIdNormalizer } from "./plugin-manifest-id-normalizer.js";
@@ -473,22 +474,20 @@ describe("plugin management uninstall channel ownership", () => {
       env: { OPENCLAW_STATE_DIR: root },
     });
 
-    expect(mocks.commitRecords).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nextInstallRecords: {},
-        nextConfig: {
-          channels: undefined,
-          plugins: {
-            allow: ["other"],
-            entries: {
-              other: { enabled: true },
-              "pack/one": { enabled: false },
-              "pack/two": { enabled: false },
-            },
+    expectPartialCall(mocks.commitRecords, {
+      nextInstallRecords: {},
+      nextConfig: {
+        channels: undefined,
+        plugins: {
+          allow: ["other"],
+          entries: {
+            other: { enabled: true },
+            "pack/one": { enabled: false },
+            "pack/two": { enabled: false },
           },
         },
-      }),
-    );
+      },
+    });
     expect(result.pluginId).toBe("pack");
     expect(result.warnings).toContain(
       'Uninstalled package "pack" and all owned plugin entries: pack/one, pack/two.',
@@ -681,18 +680,16 @@ describe("plugin management uninstall channel ownership", () => {
     expect(result.application).toEqual({ ...finalApplication, warnings: [cleanupWarning] });
     expect(result.warnings).toContain(cleanupWarning);
     expect(result.removed).toContain("load path");
-    expect(mocks.commitRecords).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nextInstallRecords: {},
-        nextConfig: expect.objectContaining({
-          logging: { level: "debug" },
-          plugins: {
-            entries: { demo: { enabled: false } },
-            load: { paths: [unrelatedPath, addedPath] },
-          },
-        }),
+    expectPartialCall(mocks.commitRecords, {
+      nextInstallRecords: {},
+      nextConfig: expect.objectContaining({
+        logging: { level: "debug" },
+        plugins: {
+          entries: { demo: { enabled: false } },
+          load: { paths: [unrelatedPath, addedPath] },
+        },
       }),
-    );
+    });
     await expect(fs.stat(installPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await fs.stat(sourcePath)).isDirectory()).toBe(true);
   });

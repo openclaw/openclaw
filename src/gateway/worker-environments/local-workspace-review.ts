@@ -1,3 +1,4 @@
+import { captureWorktreeRegistryReadGuard } from "../../agents/worktrees/registry-read.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { resolveSessionWorktree } from "../../agents/worktrees/session-lifecycle.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -13,6 +14,7 @@ export async function readLocalWorkspaceReviewBase(params: {
   >;
   cwd: string;
   assertCurrent: () => void;
+  retainReadAuthority?: (assertOwner: () => void) => void;
 }) {
   const binding = params.entry.worktree;
   if (!binding) {
@@ -45,12 +47,15 @@ export async function readLocalWorkspaceReviewBase(params: {
     assertCurrent: params.assertCurrent,
   });
   if (!prepared) {
-    return undefined;
+    throw new Error("Local workspace review owner changed");
   }
   const { worktree, assertCurrent } = prepared;
   assertCurrent();
   if (!isPathInside(worktree.path, params.cwd)) {
     throw new Error("Local workspace review owner changed");
   }
-  return row ? { baseCommit: row.base_commit, assertCurrent } : undefined;
+  params.retainReadAuthority?.(
+    captureWorktreeRegistryReadGuard(prepared.context, "lifecycle", worktree)(worktree),
+  );
+  return { workspaceRoot: worktree.path, baseCommit: row?.base_commit, assertCurrent };
 }

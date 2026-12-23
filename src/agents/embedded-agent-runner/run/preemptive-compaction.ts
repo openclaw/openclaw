@@ -33,6 +33,11 @@ export type LlmBoundaryTokenPressure = {
   renderedChars?: number;
 };
 
+export type RequestContextObservation = {
+  previousRequest?: MeasuredRequestContext;
+  projectedPressure?: LlmBoundaryTokenPressure;
+};
+
 type TranscriptBoundaryTokenPressure = {
   estimatedPromptTokens: number;
   source: string;
@@ -211,11 +216,13 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
 export function resolvePersistedRequestAnchor(
   messages: AgentMessage[],
   model: Pick<Model, "provider" | "id" | "api">,
+  minimumAnchorIndex = 0,
 ): MeasuredRequestContext | undefined {
   const boundary = resolveProviderContextBoundary(messages, model);
   const measured = boundary ? messages[boundary.index] : undefined;
   if (
     !boundary ||
+    boundary.index < minimumAnchorIndex ||
     measured?.role !== "assistant" ||
     measured.provider !== model.provider ||
     measured.model !== model.id ||
@@ -277,6 +284,7 @@ export function resolveProjectedRequestPressure(params: {
   model?: Model;
   previousRequest?: MeasuredRequestContext;
   fixedTokenPressure?: FixedRequestTokenPressure;
+  projectedPressure?: LlmBoundaryTokenPressure;
   contextTokenBudget: number;
   reserveTokens: number;
   toolResultMaxChars?: number;
@@ -286,7 +294,8 @@ export function resolveProjectedRequestPressure(params: {
     messages: params.context.messages,
     systemPrompt: params.context.systemPrompt,
     prompt: "",
-    llmBoundaryTokenPressure: () => estimateProjectedRequestTokenPressure(params),
+    llmBoundaryTokenPressure:
+      params.projectedPressure ?? (() => estimateProjectedRequestTokenPressure(params)),
   });
 }
 

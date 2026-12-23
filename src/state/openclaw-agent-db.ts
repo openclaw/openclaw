@@ -15,10 +15,7 @@ import {
   sqlPublicationAnchor,
   type EngineConnection,
 } from "../infra/sql-connection.js";
-import {
-  readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanCloseRefusal,
-} from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
 import {
   isTerminalSqliteIntegrityError,
@@ -391,7 +388,7 @@ function* openOpenClawAgentDatabaseSteps(
           hasRevokedOpenClawAgentDatabaseValidation(pathname, validation)
             ? "revoked"
             : reuseIntegrity
-              ? (readSqliteDatabaseCleanCloseRefusal(db) ?? "no-proof")
+              ? "no-proof"
               : "lease-class";
         let verification: { verifiedAt: number } | undefined;
         if (diagnostics.integrityGateReason === "revoked") {

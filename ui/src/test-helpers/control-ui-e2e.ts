@@ -8,10 +8,7 @@ import type { Locator, Page } from "playwright";
 import type { InlineConfig, Plugin, PreviewServer, ViteDevServer } from "vite";
 import type { MigrationsMemoryPlanResult } from "../../../packages/gateway-protocol/src/schema/migrations.ts";
 import type { SessionsProcessesListResult } from "../../../packages/gateway-protocol/src/schema/session-processes.ts";
-import type {
-  SessionsCompanionResetResult,
-  SessionsDiffResult,
-} from "../../../packages/gateway-protocol/src/schema/sessions.ts";
+import type { SessionsDiffResult } from "../../../packages/gateway-protocol/src/schema/sessions.ts";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-contract.js";
 import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
@@ -162,9 +159,9 @@ export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTa
 
 export async function waitForControlUiSettingsTakeover(
   page: Page,
-  pathname = "/settings/appearance",
+  routeId: "appearance" | "profile" = "appearance",
 ): Promise<{ search: Locator; sidebar: Locator }> {
-  await waitForControlUiRoute(page, { pathname, routeId: "appearance" });
+  await waitForControlUiRoute(page, { pathname: `/settings/${routeId}`, routeId });
   const sidebar = page.locator(".settings-sidebar");
   const search = sidebar.getByRole("searchbox", { name: "Search settings" });
   await page.locator(".sidebar-shell").waitFor({ state: "hidden" });
@@ -1729,8 +1726,6 @@ function installControlUiMockGateway(
           renames: groupsState.renames,
           archiveFiltering: scenario.sessionArchiveFiltering,
         });
-      case "sessions.companion.reset":
-        return { ok: true } satisfies SessionsCompanionResetResult;
       case "sessions.diff": {
         const key =
           isRecord(params) && typeof params.sessionKey === "string"

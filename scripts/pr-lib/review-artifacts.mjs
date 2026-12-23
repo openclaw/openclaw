@@ -322,7 +322,7 @@ export function validateReviewArtifacts({
           simplification.head === stamp?.headSha &&
           isNonEmptyString(simplification.summary) &&
           simplification.evidence.length > 0,
-        "Incomplete simplification in .local/review.json: follow docs/reference/pull-request-review-flow.md#simplification-before-publication, bind this review head, and record the reduction or justified no-change result with evidence before READY or proof publication",
+        "Incomplete simplification in .local/review.json: follow contributing/reference/pull-request-review-flow.md#simplification-before-publication, bind this review head, and record the reduction or justified no-change result with evidence before READY or proof publication",
       );
     }
   }

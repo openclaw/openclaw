@@ -162,24 +162,31 @@ describe("nested compaction attempts", () => {
     watchdog.close();
   });
 
-  it("lets quiet compaction outlast the stall window while Stop still cancels it", async () => {
-    const { operation, cancel } = running();
-    operation.watchdog.attachAttempt({ assertCurrent() {} });
-    const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
-    compaction.setExecutionDeadline(10 * 60_000);
-    const summaryAt = 7 * 60_000;
-    await tickAt(operation.watchdog, summaryAt);
-    expect(cancel).not.toHaveBeenCalled();
-    compaction.close();
-    await tickAt(operation.watchdog, summaryAt + abortMs - 1);
-    expect(cancel).not.toHaveBeenCalled();
+  it.each(["parented", "standalone"] as const)(
+    "lets quiet %s compaction outlast the stall window while Stop still cancels it",
+    async (shape) => {
+      const { operation, cancel } = running();
+      if (shape === "parented") {
+        operation.watchdog.attachAttempt({ assertCurrent() {} });
+      }
+      const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      compaction.setExecutionDeadline(10 * 60_000);
+      const summaryAt = 7 * 60_000;
+      await tickAt(operation.watchdog, summaryAt);
+      expect(cancel).not.toHaveBeenCalled();
+      compaction.close();
+      await tickAt(operation.watchdog, summaryAt + 1_000);
+      expect(cancel).not.toHaveBeenCalled();
+      await tickAt(operation.watchdog, summaryAt + abortMs - 1);
+      expect(cancel).not.toHaveBeenCalled();
 
-    const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
-    next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
-    operation.abort(createAgentRunDirectAbortError("rpc"));
-    expect(operation.abortSignal.aborted).toBe(true);
-    expect(next.isCurrent()).toBe(false);
-  });
+      const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
+      operation.abort(createAgentRunDirectAbortError("rpc"));
+      expect(operation.abortSignal.aborted).toBe(true);
+      expect(next.isCurrent()).toBe(false);
+    },
+  );
 });
 
 describe("execution deadline recovery", () => {

@@ -109,7 +109,7 @@ it.each([
       }
       return scope.execute(command, executeOptions);
     });
-    let stopResult: Promise<PromiseSettledResult<void>[]> | undefined;
+    let stopResult: Promise<PromiseSettledResult<boolean>[]> | undefined;
     const settleRootWork = observeRootWork();
     try {
       await driver.run();

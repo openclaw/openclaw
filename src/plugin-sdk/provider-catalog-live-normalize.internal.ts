@@ -3,7 +3,10 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
-import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
+import {
+  resolveOpenAICompatibleModelDefaults,
+  resolveVendorModelFacts,
+} from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
@@ -274,7 +277,7 @@ export function readEligibleOpenAICompatibleLiveModelId(
   return id;
 }
 
-function readLiveModelMaxTokens(record: Record<string, unknown>) {
+export function readLiveModelMaxTokens(record: Record<string, unknown>) {
   return readLiveModelPositiveIntegerFromRecords(
     [
       record,
@@ -407,6 +410,42 @@ export function projectLiveCatalogRow({
   return selected;
 }
 
+export function resolveListedModelDefaults(id: string, record: Record<string, unknown>) {
+  const defaults = resolveOpenAICompatibleModelDefaults(id);
+  if (!defaults) {
+    return undefined;
+  }
+  const capabilities = asOptionalRecord(record.capabilities);
+  const modalities = readLiveModelStringArray(
+    [
+      record,
+      asOptionalRecord(record.architecture),
+      capabilities,
+      asOptionalRecord(record.model_info),
+    ],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  const input: ModelDefinitionConfig["input"] =
+    readLiveModelCatalogBooleanField(capabilities?.image_input, "supported") === false ||
+    (modalities.length && !modalities.includes("image"))
+      ? ["text"]
+      : defaults.input;
+  const disabled =
+    (Array.isArray(record.supported_parameters) &&
+      !record.supported_parameters.some(
+        (value) =>
+          value === "reasoning" || value === "include_reasoning" || value === "reasoning_effort",
+      )) ||
+    readLiveModelCatalogBooleanField(capabilities?.thinking, "supported") === false ||
+    readLiveModelCatalogBooleanField(record, [
+      "reasoning",
+      "supports_reasoning",
+      "supportsReasoning",
+      "thinking",
+    ]) === false;
+  return disabled ? { input, reasoning: false } : { ...defaults, input };
+}
+
 function buildOpenAICompatibleLiveModel(
   row: unknown,
   fallback: ModelProviderConfig,
@@ -469,8 +508,12 @@ function buildOpenAICompatibleLiveModel(
   ) {
     return undefined;
   }
+  const defaults =
+    chat && !exact && fallback.api === "openai-completions"
+      ? resolveListedModelDefaults(id, record)
+      : undefined;
   const template =
-    exact ?? (metadataPolicy ? undefined : findLiveModelTemplate(id, fallback.models));
+    exact ?? (metadataPolicy || defaults ? undefined : findLiveModelTemplate(id, fallback.models));
   const inputModalities = readLiveModelStringArray(
     [record, architecture, capabilities, modelInfo],
     ["input_modalities", "inputModalities", "input"],
@@ -505,18 +548,20 @@ function buildOpenAICompatibleLiveModel(
       : undefined;
   const reasoning =
     listedThinking !== false &&
-    (explicitReasoning ??
+    (defaults?.reasoning ??
+      explicitReasoning ??
       listedThinking ??
       (featureNames.some((feature) => /reason|think/.test(feature)) ||
         template?.reasoning === true ||
         (metadataPolicy !== "account" && resolveVendorModelFacts({ id })?.reasoning === true)));
   const hasListedImage = inputModalities.length ? inputModalities.includes("image") : listedImage;
   const input: ModelDefinitionConfig["input"] =
-    hasListedImage === true && listedImage !== false
+    defaults?.input ??
+    (hasListedImage === true && listedImage !== false
       ? ["text", "image"]
       : metadataPolicy === "account" && (hasListedImage === false || listedImage === false)
         ? ["text"]
-        : (template?.input ?? ["text"]);
+        : (template?.input ?? ["text"]));
 
   const discovered = {
     reasoning: configured?.reasoning ?? reasoning,
@@ -534,6 +579,9 @@ function buildOpenAICompatibleLiveModel(
 
   return {
     ...exact,
+    ...(reasoning && defaults
+      ? { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap }
+      : {}),
     id,
     name:
       readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ??

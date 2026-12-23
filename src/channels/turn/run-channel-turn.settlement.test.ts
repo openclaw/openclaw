@@ -2,12 +2,14 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, expect, it, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { attachReplyDispatchUndeliveredFallback } from "../../auto-reply/reply/reply-dispatcher.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { registerGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime-context.js";
 import { createMockGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime.test-support.js";
 import { createPendingFinalFixture } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
 import { runPreparedChannelTurn } from "./execution.js";
 import { dispatchAssembledChannelTurn } from "./lifecycle.js";
 import {
@@ -63,7 +65,18 @@ it.each([
   });
   const dispatch = createDispatcherBackedDispatch(
     () => {},
-    () => setReplyPayloadMetadata({ text: "the final answer" }, createMetadata()),
+    () => {
+      const payload = setReplyPayloadMetadata(
+        {
+          text: "the final answer",
+          mediaUrl: "https://example.test/answer.opus",
+          audioAsVoice: true,
+        },
+        createMetadata(),
+      );
+      attachReplyDispatchUndeliveredFallback(payload, buildCaptionedFinalTextFallback(payload));
+      return payload;
+    },
   );
   const run = () =>
     dispatchAssembledChannelTurn({

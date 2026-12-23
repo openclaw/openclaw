@@ -2,16 +2,17 @@ import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { ToolResultMessage } from "../../llm/types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   buildSafeToolName,
   normalizeReservedToolNames,
   safeToolNameCandidate,
   sanitizeNodeIdFragment,
+  TOOL_NAME_SEPARATOR,
 } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import {
@@ -22,6 +23,7 @@ import {
 import type { ClientToolDefinition } from "../command/shared-types.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
+import { createMcpServerToolDenyMatcher, createToolPolicyMatcher } from "../tool-policy-match.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
@@ -545,6 +547,7 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
 export function prepareSessionToolSurface(
   params: ToolSurfaceInput & {
     sessionId?: string;
+    sessionToolDenylist?: string[];
     legacyRefusalAliases?: ReadonlySet<string>;
     clientTools?: ClientToolDefinition[];
   },
@@ -736,6 +739,18 @@ export function prepareSessionToolSurface(
       unresolvedToolNames,
       reservedNodeNames: reservedNodeNames?.length ? reservedNodeNames : undefined,
     };
+  }
+  const unresolved = (params.state.pendingToolSurface ?? known)?.unresolvedToolNames;
+  if (unresolved?.length && params.sessionToolDenylist?.length) {
+    const allowed = createToolPolicyMatcher({ deny: params.sessionToolDenylist });
+    const deniedServer = createMcpServerToolDenyMatcher(params.sessionToolDenylist);
+    pinned = pinned.filter(({ name, mcpIdentity }) => {
+      if (!mcpIdentity || built.has(mcpIdentity)) {
+        return true;
+      }
+      const separator = name.indexOf(TOOL_NAME_SEPARATOR);
+      return allowed(name) && (separator < 0 || !deniedServer(name.slice(0, separator)));
+    });
   }
   return pinned.map((pin) => {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
@@ -1050,19 +1065,36 @@ export function recordToolResultPromptProjection(
   key: string,
   message: ToolResultMessage,
   cacheTtl = state.replacements.get(key)?.cacheTtl,
-): void {
-  state.replacements.set(key, {
-    cacheTtl,
-    content: cacheTtl
-      ? message.content
-      : freezeJsonSnapshot(
-          message.content.flatMap((block) =>
-            isRecord(block) && block.type === "text" && typeof block.text === "string"
-              ? [{ type: "text" as const, text: block.text }]
-              : [],
-          ),
-        ),
-  });
+): ToolResultMessage {
+  if (cacheTtl) {
+    state.replacements.set(key, { cacheTtl, content: message.content });
+    return message;
+  }
+  const checkpoint = {
+    texts: message.content.flatMap((block) =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string"
+        ? [block.text]
+        : [],
+    ),
+  };
+  normalizeTranscriptJsonValue(checkpoint, "");
+  const { texts } = checkpoint;
+  state.replacements.set(key, checkpoint);
+  let textIndex = 0;
+  return {
+    ...message,
+    content: message.content.map((block) => {
+      if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+        return block;
+      }
+      const text = texts[textIndex++]!;
+      return {
+        ...block,
+        text,
+        ...("content" in block && block.content === block.text ? { content: text } : {}),
+      };
+    }),
+  };
 }
 
 function getEmbeddedSessionPromptState(sessionId: string): EmbeddedSessionPromptState {

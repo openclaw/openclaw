@@ -252,6 +252,10 @@ const QA_STRANDED_FINAL_RETRY_FAILURE_PROMPT_RE = /qa stranded final retry failu
 export const QA_STRANDED_FINAL_RETRY_PROMPT_RE = /you did not call message\(action=send\)/i;
 const QA_STRANDED_FINAL_RETRY_FAILURE_MARKER = "QA-STRANDED-RETRY-FAIL-RAW";
 export const QA_TELEGRAM_PREPARED_DELIVERY_RE = /Telegram prepared delivery QA: (\{[^\n]+\})/u;
+export function progressExecCommand(suffix: string) {
+  return `printf '%s' 'SLACK-QA-TOOL-${suffix}' >/dev/null; sleep 5; printf '%s\\n' 'SLACK-QA-OUTPUT-${suffix}'`;
+}
+
 export const QA_CHANNEL_COMPLETION_CHECK =
   "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
 export const QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE =

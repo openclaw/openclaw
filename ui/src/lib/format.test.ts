@@ -81,7 +81,7 @@ describe("formatTimeAgo", () => {
 
   it("localizes its invalid-duration fallback", async () => {
     await i18n.setLocale("fr");
-    expect(formatTimeAgo(null)).not.toBe("unknown");
+    expect(formatTimeAgo(null)).toBe("Inconnu");
     await i18n.setLocale("en");
   });
 });

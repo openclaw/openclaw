@@ -36,6 +36,7 @@ const enChatMessageMetadata = {
       replyToMessage: "Reply to message",
       replyingTo: en.chat.messages.replyingTo,
       replyingToLabel: "Replying to",
+      replyToExternalMessage: "Reply to {channelLabel} message #{messageId}",
       originalUnavailable: "Couldn’t open the original message.",
       replyOriginalUnavailable: "Original message unavailable",
       message: en.chat.messages.message,
@@ -96,6 +97,7 @@ const enChatMessageMetadata = {
       modelChanged: "Model changed from {from} to {to}.",
       contextHandoff: "Context handoff {from} → {to}",
       contextHandoffDone: "Context handoff done",
+      contextHandoffSent: "Context handoff sent",
       contextHandoffSizes: "{before} → {after} tokens",
       contextHandoffRestored: "Returned to selected model",
       idleCompacted: "Idle compacted",
@@ -103,18 +105,6 @@ const enChatMessageMetadata = {
       movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
-      guardian: {
-        approvedSummary: "Guardian approved {action}.",
-        deniedLabel: "Guardian review ended without approval",
-        deniedSummary: "{action} · risk: {risk}\n\n{rationale}",
-        warningLabel: "Guardian warning",
-        warningFallback: "Guardian reported a warning without details.",
-        strictReviewRequiredLabel: "Guardian review required",
-        strictReviewRequiredSummary: "Guardian is reviewing this action before it can continue.",
-        requestedAction: "Requested action",
-        unknownRisk: "unknown",
-        noRationale: "No rationale was provided.",
-      },
     },
   },
 } satisfies TranslationMap;
@@ -122,9 +112,7 @@ const enChatMessageMetadata = {
 export const registerChatMessageMetadataEnglish = Object.assign(
   () => {
     Object.assign(en.chat.messages, enChatMessageMetadata.chat.messages);
-    const { guardian, ...labels } = enChatMessageMetadata.chat.systemNotice;
-    Object.assign(en.chat.systemNotice, labels);
-    Object.assign(en.chat.systemNotice.guardian, guardian);
+    Object.assign(en.chat.systemNotice, enChatMessageMetadata.chat.systemNotice);
   },
   { catalog: enChatMessageMetadata },
 );

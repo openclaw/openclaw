@@ -329,7 +329,7 @@ async function activateCandidate(
   }
   return await withPreparedSetupCredentialAccess(
     ctx,
-    staged.config,
+    staged,
     staged.authProfileId,
     verify,
     failure,

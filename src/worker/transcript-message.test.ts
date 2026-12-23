@@ -6,6 +6,7 @@ import { projectProviderError } from "../../packages/ai/src/utils/provider-error
 import {
   validateWorkerTranscriptCommitParams,
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
+  WorkerInferenceContextSchema,
   WorkerTranscriptMessageSchema,
 } from "../../packages/gateway-protocol/src/index.js";
 import { WORKER_INFERENCE_MAX_CONTEXT_MESSAGES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -147,6 +148,24 @@ function assistantWithReplay(
 }
 
 describe("worker transcript provider replay", () => {
+  it("keeps the signature format on tool calls sent back to the worker", () => {
+    const { providerReplay: _, ...message } = assistantWithReplay();
+    const call = {
+      type: "toolCall" as const,
+      id: "call_1",
+      name: "lookup",
+      arguments: {},
+      thoughtSignature: "opaque-signature",
+      thoughtSignatureFormat: "google" as const,
+    };
+    const projected = toWorkerInferenceContext({
+      messages: [{ ...message, api: "openai-completions", stopReason: "toolUse", content: [call] }],
+    });
+    assert(projected.kind === "complete");
+    expect(projected.context.messages[0]?.content).toEqual([call]);
+    expect(Value.Check(WorkerInferenceContextSchema, projected.context)).toBe(true);
+  });
+
   it("holds completed model output until pipelined input is acknowledged", async () => {
     const acknowledged = createDeferredCore();
     const started = createDeferredCore();

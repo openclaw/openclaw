@@ -75,13 +75,18 @@ it.each(["save", "enable"])(
       if (argv[0] === "git") {
         const transport =
           argv.includes("push") || argv.includes("ls-remote") || argv.includes("fetch");
+        if (transport) {
+          expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+        }
         const result = await command(
           transport
             ? argv.map((arg) =>
                 arg === "https://github.com/fixture-org/fixture-repo.git" ? bare : arg,
               )
             : argv,
-          options,
+          transport
+            ? { ...options, env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" } }
+            : options,
         );
         if (argv.includes("push") && result.code === 0) {
           branch = expectDefined(argv.at(-1)?.split(":refs/heads/")[1], "published branch");
@@ -95,6 +100,18 @@ it.each(["save", "enable"])(
       const input = options?.input;
       if (endpoint === "repos/fixture-org/fixture-repo") {
         return commandResult(JSON.stringify(fixture.repository));
+      }
+      if (
+        endpoint === `repos/fixture-org/fixture-repo/branches/${encodeURIComponent(branch)}` &&
+        argv.includes("GET")
+      ) {
+        return commandResult(
+          JSON.stringify({
+            name: branch,
+            commit: { sha: await git(bare, "rev-parse", `refs/heads/${branch}`) },
+            protected: false,
+          }),
+        );
       }
       if (endpoint?.endsWith("/git/ref/heads/main")) {
         return commandResult(JSON.stringify({ ref: "refs/heads/main", sha: base }));

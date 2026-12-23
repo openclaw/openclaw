@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createOpenClawOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { nodePairingHandlers } from "../gateway/server-methods/nodes.pairing.js";
@@ -112,13 +113,7 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
             trigger: "cron",
             jobId: stored.id,
             operationalRunInstance: admitted.operationalRunInstance,
-            toolConstructionPlan: {
-              includeBaseCodingTools: false,
-              includeShellTools: false,
-              includeChannelTools: false,
-              includeOpenClawTools: true,
-              includePluginTools: false,
-            },
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
           })
         : (
             await resolveGatewayScopedTools({
