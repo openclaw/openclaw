@@ -55,6 +55,7 @@ import type {
 import {
   readModelContextNavigationPages,
   readModelContextNavigationRevision,
+  refreshMetadataOnlyGenerations,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import {
@@ -481,6 +482,9 @@ function withTranscriptNavigationSnapshot<T>(
     sessionId !== undefined && !db.isTransaction
       ? readModelContextNavigationRevision(db, sessionId)
       : undefined;
+  if (revision !== undefined && revision !== "version-only") {
+    refreshMetadataOnlyGenerations(db);
+  }
   return runSqliteReadSnapshotSync(db, () => read(revision), {
     operationLabel: "session context snapshot read",
   });

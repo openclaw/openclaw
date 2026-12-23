@@ -29,8 +29,14 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
+import {
+  readTranscriptGenerationInTransaction,
+  touchTranscriptMutationInTransaction,
+} from "./session-accessor.sqlite-transcript-state.js";
+import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import * as navigationPages from "./session-model-context-pages.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -535,4 +541,248 @@ it("validates linear active suffix appends without scanning the full transcript 
     expect(() => validateSessionTranscriptContextVersion(scope, beforeBranch)).toThrow(
       /Session transcript changed/u,
     );
+  }));
+
+const userMessage = (id: string, parentId: string | null, content: string, timestamp: number) => ({
+  type: "message",
+  id,
+  parentId,
+  message: { role: "user", content, timestamp },
+});
+
+function observeNavigationScans() {
+  const observed = { scanned: 0 };
+  const original = navigationPages.readModelContextNavigationPages;
+  const spy = vi
+    .spyOn(navigationPages, "readModelContextNavigationPages")
+    .mockImplementation((params) =>
+      original({
+        ...params,
+        *readRows(after, through) {
+          for (const row of params.readRows(after, through)) {
+            observed.scanned += 1;
+            yield row;
+          }
+        },
+      }),
+    );
+  return { observed, restore: () => spy.mockRestore() };
+}
+
+it("keeps navigation warm after prompt recording but reads real edits and replacements", () =>
+  withOpenClawTestState({ label: "annotation-navigation" }, async (state) => {
+    const scope = await seedScope(state, "annotation-navigation");
+    const header = { type: "session", id: scope.sessionId, version: 3 };
+    const events = Array.from({ length: 1100 }, (_, index) =>
+      userMessage(`q-${index}`, index ? `q-${index - 1}` : null, `Question ${index}`, index),
+    );
+    await replaceTranscriptEvents(scope, [header, ...events]);
+    const database = openOpenClawAgentDatabase(
+      toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+    );
+    const generation = () => readTranscriptGenerationInTransaction(database, scope.sessionId)!;
+    const { observed, restore } = observeNavigationScans();
+    const read = () => {
+      observed.scanned = 0;
+      return readSessionTranscriptModelContext(scope, undefined, { maxEvents: 2, maxBytes: 8192 });
+    };
+    const rewriteLast = async (before: object, event: object) =>
+      expect(
+        await rewriteTranscriptEventRowsExact(scope, {
+          expectedGeneration: generation(),
+          rows: [{ seq: 1100, expectedEventJson: JSON.stringify(before), event }],
+        }),
+      ).toBeTruthy();
+    try {
+      const before = read();
+      expect(observed.scanned).toBeGreaterThanOrEqual(1101);
+      expect(read().events).toEqual(before.events);
+      expect(observed.scanned).toBe(0);
+      const last = events.at(-1)!;
+      const annotated = {
+        ...last,
+        message: {
+          ...last.message,
+          __openclaw: { mirrorIdentity: "native-turn:prompt", upstreamUserText: "native prompt" },
+        },
+      };
+      const priorGeneration = generation();
+      await rewriteLast(last, annotated);
+      expect(generation()).not.toBe(priorGeneration);
+      expect(read().events.at(-1)).toMatchObject({ message: { content: "Question 1099" } });
+      expect(observed.scanned).toBeLessThanOrEqual(512);
+      expect(loadTranscriptEventsSync(scope).at(-1)).toEqual(annotated);
+      const edited = {
+        ...annotated,
+        message: { ...annotated.message, content: "Edited question" },
+      };
+      await rewriteLast(annotated, edited);
+      expect(read().events.at(-1)).toMatchObject({ message: { content: "Edited question" } });
+      await replaceTranscriptEvents(scope, [header, userMessage("replacement", null, "New", 1101)]);
+      expect(read().events.slice(1)).toMatchObject([{ id: "replacement" }]);
+    } finally {
+      restore();
+    }
+  }));
+
+it("keeps navigation only across an unbroken chain of retained prompt notes", () =>
+  withOpenClawTestState({ label: "annotation-chain" }, async (state) => {
+    const scope = await seedScope(state, "annotation-chain");
+    const header = { type: "session", id: scope.sessionId, version: 3 };
+    const events = Array.from({ length: 1100 }, (_, index) =>
+      userMessage(`q-${index}`, index ? `q-${index - 1}` : null, `Question ${index}`, index),
+    );
+    await replaceTranscriptEvents(scope, [header, ...events]);
+    const database = openOpenClawAgentDatabase(
+      toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+    );
+    const { observed, restore } = observeNavigationScans();
+    const read = () => {
+      observed.scanned = 0;
+      return readSessionTranscriptModelContext(scope, undefined, { maxEvents: 2, maxBytes: 8192 });
+    };
+    type Row = (typeof events)[number];
+    type NotedRow = Row & { message: Row["message"] & { __openclaw?: { mirrorIdentity: string } } };
+    let last: NotedRow = events.at(-1)!;
+    const rewriteLast = async (change: (event: NotedRow) => NotedRow) => {
+      const event = change(last);
+      expect(
+        await rewriteTranscriptEventRowsExact(scope, {
+          expectedGeneration: readTranscriptGenerationInTransaction(database, scope.sessionId)!,
+          rows: [{ seq: 1100, expectedEventJson: JSON.stringify(last), event }],
+        }),
+      ).toBeTruthy();
+      last = event;
+    };
+    const note = (mirrorIdentity: string) =>
+      rewriteLast((event) => ({
+        ...event,
+        message: { ...event.message, __openclaw: { mirrorIdentity } },
+      }));
+    try {
+      read();
+      read();
+      expect(observed.scanned).toBe(0);
+      await note("native-turn:first");
+      await note("native-turn:second");
+      expect(read().events.at(-1)).toMatchObject({ message: { content: "Question 1099" } });
+      expect(observed.scanned).toBeLessThanOrEqual(512);
+      await note("native-turn:third");
+      await rewriteLast((event) => ({
+        ...event,
+        message: { ...event.message, content: "Edited" },
+      }));
+      await note("native-turn:fourth");
+      expect(read().events.at(-1)).toMatchObject({ message: { content: "Edited" } });
+      expect(observed.scanned).toBeGreaterThanOrEqual(1101);
+      await note("native-turn:fifth");
+      for (let index = 0; index < 128; index += 1) {
+        runOpenClawAgentWriteTransaction(
+          (writer) =>
+            navigationPages.publishMetadataOnlyGenerationChange(writer.db, "other-chat", {
+              previous: `previous-${index}`,
+              next: `next-${index}`,
+            }),
+          toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+        );
+      }
+      expect(read().events.at(-1)).toMatchObject({ message: { content: "Edited" } });
+      expect(observed.scanned).toBeGreaterThanOrEqual(1101);
+    } finally {
+      restore();
+    }
+  }));
+
+it("rebuilds navigation when a prompt note rewrite rolls back", () =>
+  withOpenClawTestState({ label: "annotation-rollback" }, async (state) => {
+    const scope = await seedScope(state, "annotation-rollback");
+    const prompt = userMessage("prompt", null, "Prompt", 1);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      prompt,
+    ]);
+    const options = toDatabaseOptions(resolveSqliteTranscriptScope(scope));
+    const database = openOpenClawAgentDatabase(options);
+    const { observed, restore } = observeNavigationScans();
+    const read = () => {
+      observed.scanned = 0;
+      return readSessionTranscriptModelContext(scope, undefined, { maxEvents: 10, maxBytes: 8192 });
+    };
+    try {
+      read();
+      read();
+      expect(observed.scanned).toBe(0);
+      const before = readTranscriptGenerationInTransaction(database, scope.sessionId);
+      expect(() =>
+        runOpenClawAgentWriteTransaction((writer) => {
+          rewriteSqliteTranscriptEventRowsInTransaction(
+            writer,
+            resolveSqliteTranscriptScope(scope),
+            [
+              {
+                seq: 1,
+                expectedEventJson: JSON.stringify(prompt),
+                event: {
+                  ...prompt,
+                  message: {
+                    ...prompt.message,
+                    __openclaw: { mirrorIdentity: "native-turn:prompt" },
+                  },
+                },
+              },
+            ],
+          );
+          throw new Error("roll back");
+        }, options),
+      ).toThrow("roll back");
+      expect(readTranscriptGenerationInTransaction(database, scope.sessionId)).toBe(before);
+      expect(read().events.slice(1)).toEqual([prompt]);
+    } finally {
+      restore();
+    }
+  }));
+
+it("rebuilds navigation after a prompt note when readers only have transcript versions", () =>
+  withOpenClawTestState({ label: "annotation-version-only" }, async (state) => {
+    const scope = await seedScope(state, "annotation-version-only");
+    const prompt = userMessage("prompt", null, "Prompt", 1);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      prompt,
+    ]);
+    const database = openOpenClawAgentDatabase(
+      toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+    );
+    using revisionReads = vi
+      .spyOn(admission, "readSqliteDatabaseWriteRevision")
+      .mockReturnValue(undefined);
+    using sharingCheck = vi
+      .spyOn(admission, "canShareSqliteDatabaseAdmissions")
+      .mockReturnValue(false);
+    const { observed, restore } = observeNavigationScans();
+    const read = () => {
+      observed.scanned = 0;
+      return readSessionTranscriptModelContext(scope, undefined, { maxEvents: 10, maxBytes: 8192 });
+    };
+    try {
+      read();
+      read();
+      expect(observed.scanned).toBe(0);
+      const annotated = {
+        ...prompt,
+        message: { ...prompt.message, __openclaw: { mirrorIdentity: "native-turn:prompt" } },
+      };
+      expect(
+        await rewriteTranscriptEventRowsExact(scope, {
+          expectedGeneration: readTranscriptGenerationInTransaction(database, scope.sessionId)!,
+          rows: [{ seq: 1, expectedEventJson: JSON.stringify(prompt), event: annotated }],
+        }),
+      ).toBeTruthy();
+      expect(read().events.slice(1)).toEqual([annotated]);
+      expect(observed.scanned).toBeGreaterThan(0);
+      expect(revisionReads).toHaveBeenCalled();
+      expect(sharingCheck).toHaveBeenCalled();
+    } finally {
+      restore();
+    }
   }));

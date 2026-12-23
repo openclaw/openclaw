@@ -1260,6 +1260,14 @@ and uncovered rewrites use the canonical reader. Content edits, resets, rewinds,
 compaction, archive changes, and deletion invalidate retained context. Schemas,
 stored formats, retention, and update behavior are unchanged.
 
+A committed metadata-only prompt rewrite publishes a SQLite admission fact
+`transcript.metadata-only-generations` linking the previous transcript generation
+to the new one (128 links per database, schema-dependent). A cached model-context
+navigation snapshot in another worker survives a generation change only when an
+unbroken chain of these links reaches the current generation; its touched pages
+still refresh through their page receipts. A missing, evicted or revoked link,
+any other rewrite, another process's write and PostgreSQL rebuild as before.
+
 Metadata-only lifecycle commits publish the resident actor's updated entry while
 retaining its transcript. Participant changes keep transcript payloads private
 until the next actor snapshot confirms the same transcript version. Reply
