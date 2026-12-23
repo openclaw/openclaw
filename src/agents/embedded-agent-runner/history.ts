@@ -13,10 +13,28 @@ import { resolveLinkedDirectPeerId } from "../../routing/session-key.js";
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 
 const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+)$/i;
+const SLACK_DECIMAL_THREAD_SUFFIX_REGEX = /^(.*):thread:\d+\.\d+$/i;
 const SESSION_HISTORY_PRELUDE = Symbol.for("openclaw.sessionHistoryPrelude");
 
-function stripThreadSuffix(value: string): string {
-  return value.match(THREAD_SUFFIX_REGEX)?.[1] ?? value;
+function stripThreadSuffix(
+  value: string,
+  provider: string,
+  identityLinks: Record<string, string[]> | undefined,
+): string {
+  const integerParent = value.match(THREAD_SUFFIX_REGEX)?.[1];
+  if (integerParent !== undefined) {
+    return integerParent;
+  }
+  if (
+    provider !== "slack" ||
+    Object.keys(identityLinks ?? {}).some(
+      (canonical) =>
+        normalizeLowercaseStringOrEmpty(canonical) === normalizeLowercaseStringOrEmpty(value),
+    )
+  ) {
+    return value;
+  }
+  return value.match(SLACK_DECIMAL_THREAD_SUFFIX_REGEX)?.[1] ?? value;
 }
 
 export function limitHistoryTurns<T extends { role?: string }>(
@@ -139,7 +157,8 @@ export function getHistoryLimitFromSessionKey(
         (candidate) =>
           candidate.kind !== "direct" ||
           candidate.userId === logicalPeerId ||
-          stripThreadSuffix(candidate.userId) === logicalPeerId,
+          stripThreadSuffix(candidate.userId, provider, config.session?.identityLinks) ===
+            logicalPeerId,
       )
     : candidates;
   const resolved = matching.length === 1 ? matching[0] : undefined;
@@ -148,7 +167,10 @@ export function getHistoryLimitFromSessionKey(
     (candidates.every((candidate) => candidate.kind === candidates[0]?.kind)
       ? candidates[0]?.kind
       : undefined);
-  const userId = resolved && (logicalPeerId ?? stripThreadSuffix(resolved.userId));
+  const rawUserId = resolved?.userId;
+  const userId =
+    resolved &&
+    (logicalPeerId ?? stripThreadSuffix(resolved.userId, provider, config.session?.identityLinks));
   const routedAccountId =
     route?.accountId ?? (candidates.length === 1 ? candidates[0]?.accountId : resolved?.accountId);
 
@@ -172,10 +194,17 @@ export function getHistoryLimitFromSessionKey(
     : undefined;
 
   if (kind === "direct") {
+    const decimalFallback =
+      provider === "slack" &&
+      !logicalPeerId &&
+      rawUserId &&
+      rawUserId !== userId &&
+      SLACK_DECIMAL_THREAD_SUFFIX_REGEX.test(rawUserId);
     const perDmLimit = userId
       ? resolveChannelEntryMatchWithFallback({
           entries: accountConfig?.dms ?? providerConfig.dms,
-          keys: [userId],
+          keys: decimalFallback ? [rawUserId] : [userId],
+          ...(decimalFallback ? { parentKeys: [userId] } : {}),
           normalizeKey: normalizeLowercaseStringOrEmpty,
         }).entry?.historyLimit
       : undefined;
