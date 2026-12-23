@@ -195,6 +195,12 @@ openclaw models list
     `US Claude Fable 5.1`, or set `params.canonicalModelId` (for example
     `claude-opus-4-8`) on the model entry.
 
+    The same lookup decides whether other models get their earlier reasoning back
+    after a tool call. If the permission is missing, OpenClaw leaves out unsigned
+    reasoning, so a model such as Kimi may repeat work. To keep it, set
+    `params.canonicalModelId` to the full model ID, such as
+    `moonshotai.kimi-k3.1`.
+
   </Accordion>
 
   <Accordion title="Service tier">
