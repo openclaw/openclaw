@@ -1284,7 +1284,7 @@ describe("secrets apply", () => {
     expect(nextConfig.plugins?.entries?.vault).toEqual({ enabled: true });
   });
 
-  it.each(["valid", "config", "config-env", "state-env", "utf16-state-env"])(
+  it.each(["valid", "config", "config-env", "state-env", "utf16-env", "utf16-appended-env"])(
     "safely rewrites config and external env files (%s bytes)",
     async (encoding) => {
       await writeProfiles({});
@@ -1303,8 +1303,10 @@ describe("secrets apply", () => {
               ? configEnvPath
               : fixture.envPath;
         let bytes = await fs.readFile(file);
-        if (encoding === "utf16-state-env") {
+        if (encoding === "utf16-env") {
           bytes = Buffer.from(`\uFEFF${bytes.toString("utf8")}`, "utf16le");
+        } else if (encoding === "utf16-appended-env") {
+          bytes = Buffer.concat([bytes, Buffer.from("TEAM=ops\r\n", "utf16le")]);
         } else {
           const marker = encoding === "config" ? "sk-openai-plaintext" : "UNRELATED=value";
           const index = bytes.indexOf(marker);
@@ -1314,7 +1316,9 @@ describe("secrets apply", () => {
         await fs.writeFile(file, bytes);
         const paths = [configPath, configEnvPath, fixture.envPath];
         const before = await Promise.all(paths.map((pathname) => fs.readFile(pathname)));
-        await expect(apply(scrubPlan())).rejects.toThrow("valid UTF-8");
+        await expect(apply(scrubPlan())).rejects.toThrow(
+          encoding.startsWith("utf16") ? "Save it as UTF-8 first" : "valid UTF-8",
+        );
         expect(await Promise.all(paths.map((pathname) => fs.readFile(pathname)))).toEqual(before);
         return;
       }

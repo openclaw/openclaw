@@ -418,6 +418,11 @@ async function projectPlanState(params: {
       const current = decodeDotEnvText(bytes);
       const scrubbed = scrubEnvRaw(current, scrubbedValues, knownSecretEnvVars);
       if (scrubbed !== current) {
+        if (bytes.includes(0)) {
+          throw new Error(
+            `File ${envPath} contains UTF-16 text, which Windows PowerShell 5.1 writes. Save it as UTF-8 first`,
+          );
+        }
         decodeUtf8Input(bytes, `File ${envPath}`);
         envRawByPath.set(envPath, scrubbed);
         changedFiles.add(envPath);

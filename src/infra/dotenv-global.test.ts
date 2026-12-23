@@ -33,25 +33,33 @@ it.each(["direct", "symlink"])("reads a %s .env file", (kind) => {
 });
 
 it.each([
-  ["UTF-16LE", Buffer.from("\uFEFFAPI_KEY=sécret\r\nOTHER_KEY=value\r\n", "utf16le")],
-  [
-    "UTF-16LE with UTF-8 lines appended",
-    Buffer.concat([
-      Buffer.from("\uFEFFAPI_KEY=sécret\r\n", "utf16le"),
-      Buffer.from("OTHER_KEY=value\r\n"),
-    ]),
-  ],
-  [
-    "UTF-8 with UTF-16LE lines appended",
-    Buffer.concat([
-      Buffer.from("API_KEY=sécret\r\n"),
-      Buffer.from("OTHER_KEY=value\r\n", "utf16le"),
-    ]),
-  ],
-])("reads a .env file saved as %s", (_encoding, contents) => {
+  ["utf8", "utf8", "utf8"],
+  ["utf16le", "utf16le", "utf16le"],
+  ["utf16le", "utf8", "utf8"],
+  ["utf8", "utf16le", "utf8"],
+  ["utf16le", "utf8", "utf16le"],
+] as const)("reads a .env file with %s, %s, then %s lines", (...encodings) => {
+  const lines = ["API_KEY=sécret\r\n", 'GREETING="Hello\r\n東京"\r\n', "CITY=上海"];
+  const byteOrderMark = encodings[0] === "utf16le" ? [0xff, 0xfe] : [];
+  const contents = Buffer.concat([
+    Buffer.from(byteOrderMark),
+    ...lines.map((line, index) => Buffer.from(line, encodings[index])),
+  ]);
   expect(readDotEnvFile({ filePath: tmpFile(".env", contents) })?.entries).toEqual([
     { key: "API_KEY", value: "sécret" },
-    { key: "OTHER_KEY", value: "value" },
+    { key: "GREETING", value: "Hello\n東京" },
+    { key: "CITY", value: "上海" },
+  ]);
+});
+
+it("keeps UTF-8 lines added to a UTF-16 .env file without a final newline", () => {
+  const contents = Buffer.concat([
+    Buffer.from("\uFEFFREGION=eu", "utf16le"),
+    Buffer.from("\nAPI_KEY=secret\n"),
+  ]);
+  expect(readDotEnvFile({ filePath: tmpFile(".env", contents) })?.entries).toEqual([
+    { key: "REGION", value: "eu" },
+    { key: "API_KEY", value: "secret" },
   ]);
 });
 
