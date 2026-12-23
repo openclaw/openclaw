@@ -430,6 +430,44 @@ describe("server-runtime-services", () => {
     );
   });
 
+  it.each(["finishes", "fails"] as const)(
+    "holds outbound recovery until the continuation boot %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const fence = await vi.importActual<
+        typeof import("../state/continuation-settlement-boot.js")
+      >("../state/continuation-settlement-boot.js");
+      hoisted.waitForContinuationBootFenceReady.mockImplementation(
+        fence.waitForContinuationBootFenceReady,
+      );
+      if (outcome === "fails") {
+        hoisted.whenContinuationCustodyReady.mockRejectedValue(
+          new Error("continuation boot failed"),
+        );
+      }
+      const log = createLog();
+      activateScheduledServicesForTest({ log });
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(1_399);
+      expect(hoisted.waitForContinuationBootFenceReady).toHaveBeenCalledOnce();
+      expect(hoisted.recoverPendingDeliveries).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      if (outcome === "finishes") {
+        await waitForFast(() => expect(hoisted.recoverPendingDeliveries).toHaveBeenCalledOnce());
+        return;
+      }
+      const held = "Delivery recovery failed: Error: continuation boot failed";
+      const heldPasses = () => log.error.mock.calls.filter(([message]) => message === held).length;
+      await waitForFast(() => expect(heldPasses()).toBe(1));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitForFast(() => expect(heldPasses()).toBe(2));
+      expect(hoisted.waitForContinuationBootFenceReady).toHaveBeenCalledTimes(2);
+      expect(hoisted.recoverPendingDeliveries).not.toHaveBeenCalled();
+      expect(hoisted.drainPendingDeliveries).not.toHaveBeenCalled();
+    },
+  );
+
   it("diagnoses legacy state once and leaves an empty outbound queue idle until enqueue", async () => {
     vi.useFakeTimers();
     const log = createLog();
