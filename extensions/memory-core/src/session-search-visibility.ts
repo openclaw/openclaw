@@ -2,6 +2,7 @@ import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-run
 import {
   readSessionResetRecallCutoff,
   loadArchivedSessionsAsync,
+  loadMemorySessionMetadataBatchAsync,
   loadMemorySearchSessionStore,
   parseUsageCountedSessionIdFromFileName,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
@@ -241,6 +242,24 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       sessionIds.add(parsedId);
     }
   }
+  const windowsById =
+    trustedAgentScope && scopedAgentId
+      ? Map.groupBy(
+          await loadMemorySessionMetadataBatchAsync({
+            agentId: scopedAgentId,
+            storePath: resolveStorePath(params.cfg.session?.store, { agentId: scopedAgentId }),
+            sessions: [...sessionIds].map((sessionId) => ({ sessionId })),
+          }),
+          (window) => window.sessionId,
+        )
+      : undefined;
+  for (const windows of windowsById?.values() ?? []) {
+    for (const window of windows) {
+      if (window.sessionKey) {
+        sessionKeys.add(window.sessionKey);
+      }
+    }
+  }
   const { store: combinedSessionStore, storePath } = await loadMemorySearchSessionStore(
     params.cfg,
     {
@@ -388,6 +407,13 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     const canonicalArchive = identity.archived
       ? archivedSessionsByName.get(hit.path.replace(/\\/g, "/").split("/").at(-1) ?? "")
       : undefined;
+    const windows = windowsById?.get(identity.stem) ?? [];
+    if (
+      privateAgentId &&
+      windows.some((window) => window.chatType && window.chatType !== "direct")
+    ) {
+      continue;
+    }
     const resolvedKeys = canonicalArchive?.sessionKey
       ? [canonicalArchive.sessionKey]
       : resolveTranscriptStemToSessionKeys({
@@ -398,7 +424,11 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     const keys = filterSessionKeysByScopedAgent({
       cfg: params.cfg,
       scopedAgentId,
-      keys: resolvedKeys,
+      keys: resolvedKeys.length
+        ? resolvedKeys
+        : windows.flatMap((window) =>
+            window.sessionKey && combinedSessionStore[window.sessionKey] ? [window.sessionKey] : [],
+          ),
     });
     if (keys.length === 0) {
       const agentWideVisibility = visibility === "agent" || visibility === "all";

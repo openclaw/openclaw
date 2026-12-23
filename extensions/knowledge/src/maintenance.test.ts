@@ -112,7 +112,7 @@ it.each([false, true])(
     host.host.config.agents.list.push({ id: "added-later" });
     const currentConfig = host.api.runtime.config.current;
     host.api.runtime.config.current = () => ({
-      ...currentConfig(),
+      ...currentConfig({ clone: true }),
       agents: {
         entries: {
           main: {},

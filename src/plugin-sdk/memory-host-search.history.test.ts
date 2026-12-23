@@ -74,6 +74,8 @@ it("reads selected raw history without embedding secrets while honoring source s
     void profileCatalog;
     write(AUDIENCE_ROOT_KEY, { ...root, updatedAt: Date.now() });
     const sourcePath = sessionPathForSessionIdentity("main", root.sessionId);
+    const earlier = { ...root, sessionId: randomUUID(), lifecycleRevision: randomUUID() };
+    const earlierPath = sessionPathForSessionIdentity("main", earlier.sessionId);
     const groupKey = "agent:main:discord:group:history-proof";
     const group = {
       ...root,
@@ -91,14 +93,17 @@ it("reads selected raw history without embedding secrets while honoring source s
         updateMode: "none",
       },
     );
-    await persistSessionTranscriptTurn(
-      { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
-      {
-        messages: [{ message: { role: "user", content: "Keep the blue notebook." } }],
-        touchSessionEntry: true,
-        updateMode: "none",
-      },
-    );
+    for (const entry of [earlier, root]) {
+      write(AUDIENCE_ROOT_KEY, { ...entry, updatedAt: Date.now() });
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionId: entry.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
+        {
+          messages: [{ message: { role: "user", content: "Keep the blue notebook." } }],
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+    }
     await withGatewayToolCallerIdentity(
       {
         agentId: "main",
@@ -156,18 +161,22 @@ it("reads selected raw history without embedding secrets while honoring source s
           (search.rememberAcrossConversations ||
             search.sources.some((source) => source === "sessions"))
         ) {
-          expect(await reader.listSources()).toContain(sourcePath);
-          const source = await reader.open(sourcePath);
-          const lines: string[] = [];
-          await expect(
-            source!.read(async (page) => {
-              lines.push(...page.lines);
-            }),
-          ).resolves.toEqual({
-            lineCount: 1,
-          });
-          expect(lines).toEqual(["User: Keep the blue notebook."]);
-          if (search.sources.some((source) => source === "sessions")) {
+          expect(await reader.listSources()).toEqual(
+            expect.arrayContaining([sourcePath, earlierPath]),
+          );
+          for (const selectedPath of [sourcePath, earlierPath]) {
+            const source = await reader.open(selectedPath);
+            const lines: string[] = [];
+            await expect(
+              source!.read(async (page) => {
+                lines.push(...page.lines);
+              }),
+            ).resolves.toEqual({
+              lineCount: 1,
+            });
+            expect(lines).toEqual(["User: Keep the blue notebook."]);
+          }
+          if (search.sources.some((sourceKind) => sourceKind === "sessions")) {
             expect(await reader.listSources()).toContain(groupPath);
             const groupSource = await reader.open(groupPath);
             const groupLines: string[] = [];

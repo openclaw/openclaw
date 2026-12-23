@@ -80,7 +80,10 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
         continue;
       }
       const options = defaultOptions("memory");
-      const search = resolveMemorySearchSourceConfig(api.runtime.config.current(), agent.id);
+      const search = resolveMemorySearchSourceConfig(
+        api.runtime.config.current({ clone: true }),
+        agent.id,
+      );
       if (search.enabled && search.sources.includes("sessions")) {
         options.sources.push("sessions");
       }
@@ -158,7 +161,10 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
         await import("openclaw/plugin-sdk/memory-core-host-runtime-core");
       const agentIds = agents
         .filter((agent) => {
-          const search = resolveMemorySearchSourceConfig(api.runtime.config.current(), agent.id);
+          const search = resolveMemorySearchSourceConfig(
+            api.runtime.config.current({ clone: true }),
+            agent.id,
+          );
           return agent.status === "failed" && search.enabled && search.sources.includes("sessions");
         })
         .map((agent) => agent.id);
