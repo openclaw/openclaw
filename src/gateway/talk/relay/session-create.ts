@@ -35,6 +35,7 @@ import {
   prepareTalkRealtimeRelayAgentControl,
 } from "./operations.js";
 import { submitFinalProviderToolResult, suppressedToolResultOptions } from "./provider-results.js";
+import { getRelayRunSpeech } from "./run-speech.js";
 import {
   pruneInactiveRelayAgentRuns,
   resetTalkRealtimeRelayContinuity,
@@ -202,6 +203,12 @@ export function createTalkRealtimeRelaySession(
   const runControl = createTalkRealtimeRunControlOwner({
     controlSource: params.controlSource,
     supportsToolCalls: params.capabilities?.supportsToolCalls,
+    onSpokenInput: (mode) => {
+      const relay = getActiveRelay();
+      if (relay && mode !== "cancel") {
+        getRelayRunSpeech(relay).activate();
+      }
+    },
     hasActiveRun: () => {
       const relay = getActiveRelay();
       return Boolean(relay && pruneInactiveRelayAgentRuns(relay) > 0);
@@ -222,8 +229,9 @@ export function createTalkRealtimeRelaySession(
       });
     },
     speak: (message) => {
-      if (getActiveRelay()) {
-        bridgeRef.current?.sendUserMessage?.(message);
+      const relay = getActiveRelay();
+      if (relay) {
+        getRelayRunSpeech(relay).speak(message);
       }
     },
     warn: (message) => {
@@ -268,7 +276,11 @@ export function createTalkRealtimeRelaySession(
     audioSink: {
       isOpen: () => Boolean(getActiveRelay()),
       sendAudio: (audio) => {
-        if (!getActiveRelay() || outputOwnership.suppressingOutput) {
+        if (
+          !getActiveRelay() ||
+          outputOwnership.suppressingOutput ||
+          getActiveRelay()?.runSpeech?.muted
+        ) {
           return;
         }
         const outputTurnId = outputOwnership.resolve(true);
@@ -424,7 +436,7 @@ export function createTalkRealtimeRelaySession(
       if (!relay || relay.voiceSessionClose) {
         return;
       }
-      if (role === "assistant" && outputOwnership.suppressingOutput) {
+      if (role === "assistant" && (outputOwnership.suppressingOutput || relay.runSpeech?.muted)) {
         return;
       }
       const previousTranscriptSeq = relay.voiceTranscriptSeq;
@@ -485,7 +497,12 @@ export function createTalkRealtimeRelaySession(
     },
     onToolCall: (toolCall) => {
       const relay = getActiveRelay();
-      if (!relay || params.controlSource === "none" || outputOwnership.suppressingOutput) {
+      if (
+        !relay ||
+        params.controlSource === "none" ||
+        outputOwnership.suppressingOutput ||
+        relay.runSpeech?.muted
+      ) {
         return;
       }
       const outputTurnId = outputOwnership.resolve(true);
@@ -662,6 +679,7 @@ export function createTalkRealtimeRelaySession(
     failSession,
   };
   relayRef.current = relay;
+  outputOwnership.onSettled = (cancelled) => relay.runSpeech?.responseDone(cancelled);
   adoptTalkRealtimeRelaySession(relay, {
     ...voiceSelection,
     voiceChangeId: params.voiceChangeId,

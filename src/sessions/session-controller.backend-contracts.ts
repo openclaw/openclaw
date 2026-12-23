@@ -13,7 +13,6 @@ import type {
 } from "../auto-reply/get-reply-options.types.js";
 import type {
   MessageInjectionRuntimeReason,
-  ReplyMessageInjectionReply,
   ReplyMessageInjectionRejectionReason,
 } from "../auto-reply/reply/message-injection-authority.js";
 import type { OriginatingChannelType } from "../auto-reply/templating.js";
@@ -57,7 +56,6 @@ export type ReplyBackendQueueMessageOptions = {
   media?: MediaFact[];
   deliveryTimeoutMs?: number;
   waitForTranscriptCommit?: boolean;
-  waitForReply?: true;
   queueIdentity?: string;
   abortSignal?: AbortSignal;
   onQueueAccepted?: (accepted: boolean) => void;
@@ -186,17 +184,10 @@ export type ReplyTurnParticipants = {
   close(): void;
 };
 
-export type ReplyBackendQueueMessageResult =
-  | {
-      reply: Promise<ReplyMessageInjectionReply>;
-      transcriptCommit?: undefined;
-      errorMessage?: undefined;
-    }
-  | {
-      transcriptCommit: "unconfirmed";
-      errorMessage: string;
-      reply?: Promise<ReplyMessageInjectionReply>;
-    };
+export type ReplyBackendQueueMessageResult = {
+  transcriptCommit: "unconfirmed";
+  errorMessage: string;
+};
 
 export type ReplyBackendMessageInjection = {
   isAvailable(): boolean;

@@ -69,8 +69,8 @@ import { runChatSendExternalDispatch } from "./chat-send-external-dispatch.js";
 import {
   createChatSendInjectionDisposition,
   finalizeAcceptedChatSendMessageInjection,
-  finalizeSteeredTalkReply,
   settleChatSendMessageInjection,
+  settleSteeredTalkConsult,
 } from "./chat-send-message-injection.js";
 import { applyChatSendReplyContextFields } from "./chat-send-reply-context.js";
 import { createChatSendReplyDispatch } from "./chat-send-reply-dispatch.js";
@@ -671,14 +671,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       if (acceptedMessageInjection || queuedFollowup.isEnqueued() || queuedFollowup.isTerminal()) {
         return;
       }
-      if (injectionDisposition.runState.steeredReply) {
-        await finalizeSteeredTalkReply({
-          ...injectionDisposition.runState.steeredReply,
-          sourceRef: admission.sourceRef,
-          context,
-          session,
-        });
-        return;
+      if (injectionDisposition.runState.injectedRunId) {
+        await settleSteeredTalkConsult(clientRunId, injectionDisposition.runState.injectedRunId);
       }
       emitServerTiming("dispatch-completed", undefined, dispatchStartedAtMs);
       const postDispatchStartedAtMs = performance.now();

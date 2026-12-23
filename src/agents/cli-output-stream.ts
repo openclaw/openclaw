@@ -554,28 +554,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       output = withCliRawFinalText(settled, finalMessageText);
-      if (
-        claudeStreamJson &&
-        !isClaudeSubagentRecord(parsed) &&
-        parsed.subtype === "success" &&
-        parsed.is_error !== true &&
-        !result.terminalFailure &&
-        !settled.errorText
-      ) {
-        const cliSessionId = pickCliSessionId(parsed, backend);
-        const userMessageIds = [
-          parsed.user_message_uuid,
-          ...(Array.isArray(parsed.user_message_uuids) ? parsed.user_message_uuids : []),
-        ].filter((id): id is string => typeof id === "string" && Boolean(id.trim()));
-        if (cliSessionId && userMessageIds.length > 0) {
-          params.onNativeCompletedReply?.({
-            text: result.text ? nextText : "",
-            terminal: !interim,
-            cliSessionId,
-            userMessageIds: [...new Set(userMessageIds)],
-          });
-        }
-      }
       if (completedInterim) {
         params.onCompletedReply?.(completedInterim, partIndex);
       }

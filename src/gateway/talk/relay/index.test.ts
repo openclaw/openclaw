@@ -15,7 +15,7 @@ import {
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
@@ -2182,6 +2182,70 @@ describe("talk realtime gateway relay", () => {
       }
     },
   );
+
+  it("orders spoken followups through playback and keeps barge-in distinct from Stop", async () => {
+    const sendUserMessage = vi.fn();
+    const fixture = await createRunRelay({
+      sendUserMessage,
+      supportsToolResultContinuation: true,
+    });
+    const request = fixture.captured.request;
+    const segment = (itemId: string, progressText: string) =>
+      emitAgentEvent({
+        runId: "run-1",
+        stream: "item",
+        data: { kind: "preamble", phase: "end", itemId, progressText },
+      });
+    consultCall(request, "checking-item", "call-1", "Start a longer task");
+    segment("before-input", "An untouched progress note");
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    request?.onTranscript?.("user", "What is the requested number?", true);
+    segment("filler", "Checking the number");
+    segment("answer", "forty-two");
+    await nextEventLoopTurn();
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    const finishResponse = (responseId: string) => {
+      providerEvent(request, "response.created", { responseId });
+      request?.onAudio(Buffer.from("audio"));
+      request?.onResponseDone?.({ status: "completed", responseId });
+    };
+    const acknowledgePlayback = () => {
+      const mark = fixture.eventsOf("mark").at(-1);
+      expect(mark?.markName).toEqual(expect.any(String));
+      acknowledgeTalkRealtimeRelayMark({
+        ...relayTarget(fixture.session),
+        markName: String(mark?.markName),
+      });
+    };
+    finishResponse("checking-response");
+    await nextEventLoopTurn();
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    acknowledgePlayback();
+    await nextEventLoopTurn();
+    expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
+      expect.stringContaining("Checking the number"),
+    ]);
+    finishResponse("filler-response");
+    expect(sendUserMessage).toHaveBeenCalledTimes(1);
+    acknowledgePlayback();
+    await nextEventLoopTurn();
+    expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
+      expect.stringContaining("Checking the number"),
+      expect.stringContaining("forty-two"),
+    ]);
+    providerEvent(request, "response.created", { responseId: "answer-response" });
+    request?.onAudio(Buffer.from("answer audio"));
+    const interrupted = fixture.cancel("barge-in");
+    expect(fixture.abortController.signal.aborted).toBe(false);
+    expect(fixture.eventsOf("clear").at(-1)?.talkEvent?.type).toBe("output.audio.done");
+    providerEvent(request, "response.cancelled", { responseId: "answer-response" });
+    await interrupted;
+    const stopped = fixture.cancel("user");
+    expect(fixture.abortController.signal.aborted).toBe(true);
+    expect(fixture.eventsOf("clear").at(-1)?.talkEvent?.type).toBe("turn.cancelled");
+    providerEvent(request, "response.cancelled");
+    await stopped;
+  });
 
   it("recovers an exact-response relay only after matching provider cancellation", async () => {
     vi.useFakeTimers();

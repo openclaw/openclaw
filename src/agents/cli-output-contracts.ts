@@ -41,13 +41,6 @@ export type CliNativeReply = {
   timestamp: number;
 };
 
-export type CliNativeCompletedReply = {
-  text: string;
-  terminal: boolean;
-  cliSessionId: string;
-  userMessageIds: readonly string[];
-};
-
 export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
   line: number;
   sourceText?: string;
@@ -166,7 +159,6 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
-  onNativeCompletedReply?: (reply: CliNativeCompletedReply) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;
   onCompaction?: (delta: CliCompactionDelta) => void;

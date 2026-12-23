@@ -16,7 +16,6 @@ import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js"
 import {
   MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
-  type ReplyMessageInjectionReply,
 } from "../../auto-reply/reply/message-injection-authority.js";
 import { emitMessageReceivedHooks } from "../../auto-reply/reply/message-received-hooks.js";
 import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecycle.js";
@@ -49,7 +48,6 @@ import {
   type ReplyMessageInjectionAttempt,
   type ReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
-import { waitForReplyMessageInjectionReply } from "../../sessions/session-controller.message-injection.js";
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import {
   getRpcSourceIdentity,
@@ -63,9 +61,7 @@ import {
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
-import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
@@ -77,92 +73,20 @@ import type { PreparedChatSendSession } from "./chat-send-session.js";
 import type { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import type { GatewayRequestContext } from "./types.js";
 
+const injectedRelayConsultLoader = createLazyImportLoader(
+  () => import("../talk/relay/injected-consult.js"),
+);
+
+export async function settleSteeredTalkConsult(runId: string, targetRunId: string): Promise<void> {
+  if (resolveClientVoiceRunBinding(runId)) {
+    const { settleInjectedRelayConsult } = await injectedRelayConsultLoader.load();
+    await settleInjectedRelayConsult(runId, targetRunId);
+  }
+}
+
 const mediaDocumentContextLoader = createLazyImportLoader(
   () => import("../../media-understanding/file-context.js"),
 );
-
-function isTalkAgentConsultInput(ctx: RuntimeMsgContext): boolean {
-  return (
-    ctx.InputProvenance?.kind === "internal_system" &&
-    ctx.InputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
-  );
-}
-
-export async function finalizeSteeredTalkReply(params: {
-  reply: Promise<ReplyMessageInjectionReply>;
-  target: ReplyMessageInjectionTarget;
-  sourceRef?: RpcSourceRef;
-  context: GatewayRequestContext;
-  session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey">;
-}): Promise<void> {
-  const { reply, target, sourceRef, context, session } = params;
-  const { agentId, clientRunId, sessionKey } = session;
-  const originalVoice = resolveClientVoiceRunBinding(target.runId);
-  const incomingVoice = resolveClientVoiceRunBinding(clientRunId);
-  const originalOwnsVoice =
-    originalVoice !== undefined &&
-    incomingVoice !== undefined &&
-    originalVoice.agentId === incomingVoice.agentId &&
-    originalVoice.voiceSessionId === incomingVoice.voiceSessionId &&
-    originalVoice.sessionKey === incomingVoice.sessionKey;
-  const expiresAt = sourceRef?.adapter.timing?.expiresAtMs;
-  const timeoutMs = expiresAt === undefined ? undefined : expiresAt - Date.now();
-  if (timeoutMs !== undefined && timeoutMs <= 0) {
-    throw new Error("The voice request timed out before an answer was available.");
-  }
-  const deadline = buildTimeoutAbortSignal({
-    timeoutMs,
-    signal: sourceRef?.input.abortSignal,
-    logTimeout: false,
-  });
-  try {
-    const result = await waitForReplyMessageInjectionReply(reply, target, deadline.signal);
-    if (sourceRef?.input.abortSignal.aborted || context.chatRunState.hasAbortMarker(clientRunId)) {
-      return;
-    }
-    const silent = result.terminal && originalOwnsVoice;
-    const terminalReply = silent
-      ? { disposition: "silent" as const }
-      : { disposition: "visible" as const, text: result.text };
-    setGatewayDedupeEntry({
-      dedupe: context.dedupe,
-      key: `chat:${clientRunId}`,
-      session: captureAgentJobSession(
-        sourceRef
-          ? {
-              ...getRpcSourceIdentity(sourceRef),
-              lifecycleGeneration: getRpcSourceLifecycleGeneration(sourceRef),
-            }
-          : undefined,
-      ),
-      entry: {
-        ts: Date.now(),
-        ok: true,
-        payload: { runId: clientRunId, status: "ok", terminalReply },
-      },
-    });
-    broadcastChatFinal({
-      context,
-      runId: clientRunId,
-      sessionKey,
-      agentId,
-      terminalEntry: sourceRef,
-      ...(!silent
-        ? {
-            suppressDisplay: true as const,
-            message: {
-              role: "assistant",
-              content: [{ type: "text", text: result.text }],
-              timestamp: Date.now(),
-              stopReason: "stop",
-            },
-          }
-        : {}),
-    });
-  } finally {
-    deadline.cleanup();
-  }
-}
 
 export async function prepareChatSendSteerDocumentContext(input: {
   steering: boolean;
@@ -496,7 +420,6 @@ export function createChatSendMessageInjectionStarter(params: {
           steeringMode: "all",
           steeringTiming: input.steer?.timing,
           isInboundUserMessage: true,
-          ...(isTalkAgentConsultInput(ctx) ? { waitForReply: true as const } : {}),
           waitForAutomation,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
@@ -717,19 +640,8 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     context.logGateway.warn(`failed to touch session after accepted steering: ${String(error)}`);
   });
   if (!context.chatRunState.hasAbortMarker(clientRunId)) {
-    const pendingReply =
-      finalization.status === "accepted" && isTalkAgentConsultInput(ctx)
-        ? finalization.outcome.reply
-        : undefined;
-    if (pendingReply) {
-      await finalizeSteeredTalkReply({
-        reply: pendingReply,
-        target: params.target,
-        sourceRef: params.sourceRef,
-        context,
-        session,
-      });
-      return true;
+    if (finalization.status === "accepted" && !finalization.aborted) {
+      await settleSteeredTalkConsult(clientRunId, params.target.runId);
     }
     setGatewayDedupeEntry({
       dedupe: context.dedupe,

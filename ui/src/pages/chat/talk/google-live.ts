@@ -1,5 +1,4 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import { isAlreadyDeliveredToolResult } from "../../../../../src/talk/agent-consult-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -487,9 +486,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
           {
             id: callId,
             name,
-            ...(this.scheduleToolResponses
-              ? { scheduling: isAlreadyDeliveredToolResult(result) ? "SILENT" : "WHEN_IDLE" }
-              : {}),
+            ...(this.scheduleToolResponses ? { scheduling: "WHEN_IDLE" } : {}),
             response:
               result && typeof result === "object" && !Array.isArray(result)
                 ? result

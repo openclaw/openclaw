@@ -150,6 +150,7 @@ export function createRelayAgentRunRegistration(
         !hasRelayAgentRunRegistrations(session, run)
       ) {
         session.activeAgentRuns.delete(params.runId);
+        session.runSpeech?.releaseRun(run);
         run.releaseVoice?.();
       }
     };

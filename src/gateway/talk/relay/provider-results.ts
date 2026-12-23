@@ -1,5 +1,7 @@
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
+import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
+import { buildRelayConsultSpeechPrompt, getRelayRunSpeech } from "./run-speech.js";
 import {
   broadcastToOwner,
   hasRelayAgentRunRegistrations,
@@ -39,6 +41,9 @@ export function broadcastToolResultToOwner(
       final: params.final,
     },
   );
+  if (params.final) {
+    session.runSpeech?.finishCall(params.callId);
+  }
 }
 
 export function completeAfterToolResultSubmissions(
@@ -84,9 +89,18 @@ export function submitFinalProviderToolResult(params: {
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
   onAccepted?: () => void;
+  silent?: boolean;
 }): void | Promise<void> {
   const epoch = params.session.toolResultEpoch;
   const providerCallId = resolveRelayProviderToolCallId(params.session, params.callId);
+  if (params.session.runSpeech?.takeRetiredProviderCall(providerCallId)) {
+    const text = readSpeakableRealtimeVoiceToolResult(params.result);
+    if (text && !params.silent && params.options?.suppressResponse !== true) {
+      params.session.runSpeech.speak(buildRelayConsultSpeechPrompt(text));
+    }
+    params.onAccepted?.();
+    return;
+  }
   if (params.session.toolCalls.isProviderCompleted(providerCallId)) {
     if (
       relaySessions.get(params.session.id) === params.session &&
@@ -100,8 +114,12 @@ export function submitFinalProviderToolResult(params: {
   if (pending) {
     return pending;
   }
+  const options = params.silent ? suppressedToolResultOptions(params.session) : params.options;
   const submit = () =>
-    params.session.bridge.submitToolResult(providerCallId, params.result, params.options);
+    getRelayRunSpeech(params.session).submit(
+      () => params.session.bridge.submitToolResult(providerCallId, params.result, options),
+      { muted: params.silent, noResponse: options?.suppressResponse === true },
+    );
   const working = params.session.pendingWorkingToolResults.get(params.callId);
   const submitAfterWorking = async () => {
     if (relaySessions.get(params.session.id) !== params.session) {

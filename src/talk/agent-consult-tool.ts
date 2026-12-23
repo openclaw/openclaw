@@ -7,17 +7,6 @@ import { isStringOption, readTrimmedStringAlias } from "../utils/string-readers.
 import type { RealtimeVoiceTool } from "./provider-types.js";
 
 export const REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME = "openclaw_agent_consult";
-
-export function buildAlreadyDeliveredToolResult(): Record<string, string> {
-  return {
-    status: "already_delivered",
-    message: "OpenClaw already delivered this consult result internally. Do not repeat it.",
-  };
-}
-
-export function isAlreadyDeliveredToolResult(result: unknown): boolean {
-  return asOptionalRecord(result)?.status === "already_delivered";
-}
 export const REALTIME_VOICE_AGENT_CONSULT_TOOL_POLICIES = [
   "safe-read-only",
   "owner",

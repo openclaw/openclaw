@@ -15,9 +15,7 @@ import {
   enqueueMessageInjection,
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
-  type ReplyMessageInjectionReply,
 } from "../auto-reply/reply/message-injection-authority.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -85,27 +83,6 @@ function usesReplyOperationToolAuthority(
 }
 
 export { canInjectReplyMessageTarget } from "./session-controller.message-injection-backend.js";
-
-export async function waitForReplyMessageInjectionReply(
-  reply: Promise<ReplyMessageInjectionReply>,
-  target: ReplyMessageInjectionTarget,
-  signal?: AbortSignal,
-): Promise<ReplyMessageInjectionReply> {
-  const result = await racePromiseWithAbortSignal(
-    Promise.race([
-      reply,
-      target[replyMessageInjectionTargetOwner].ownerSettlement.then(() => {
-        throw new Error("The agent finished before returning an answer to this voice request.");
-      }),
-    ]),
-    signal,
-  );
-  signal?.throwIfAborted();
-  if (!result.text.trim()) {
-    throw new Error("No answer was returned for this voice request.");
-  }
-  return result;
-}
 
 export function captureReplyMessageInjectionTarget(
   operation: ReplyOperation | undefined,
@@ -740,7 +717,7 @@ async function beginPreparedReplyMessageInjectionTarget(
             nativeInputIdentity,
           );
         }
-        return { status: "accepted", ...(result?.reply ? { reply: result.reply } : {}) };
+        return { status: "accepted" };
       })
       .catch(failed);
   } catch (error) {

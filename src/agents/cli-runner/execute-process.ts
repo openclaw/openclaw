@@ -273,7 +273,6 @@ export async function executeCliProcess(params: {
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
-        onNativeCompletedReply: params.events.steeredReplies.observe,
         onThinkingDelta: params.events.emitCliThinkingDelta,
         onThinkingProgress: params.events.emitCliThinkingProgress,
         onCompaction: params.events.emitCliCompaction,
@@ -499,7 +498,6 @@ export async function executeCliProcess(params: {
         sessionId: params.resolvedSessionId,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
         parsedTerminalCount: getClaudeTerminalCount,
-        steeredReplies: params.events.steeredReplies,
         consumeStdout: (chunk) => {
           // The backend's first record shows the prompt reached it.
           if (!pluginResponded) {

@@ -18,7 +18,6 @@ import type {
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
-import type { CliSteeredReplies } from "./execute-steered-replies.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
@@ -27,7 +26,6 @@ import type { PreparedCliRunContext } from "./types.js";
 export function createSteeredCliMessageInjection(params: {
   getInjection: () => CliBackendMessageInjection | undefined;
   signal: AbortSignal;
-  steeredReplies?: CliSteeredReplies;
   context: {
     params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
@@ -51,7 +49,6 @@ export function createSteeredCliMessageInjection(params: {
     let accepted = false;
     let failure: Error | undefined;
     let result: ReplyBackendQueueMessageResult | undefined;
-    let completion: ReturnType<CliSteeredReplies["register"]> | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
       const inboundContext: QueuedSteeringContext | undefined = options?.currentInboundContext;
@@ -103,14 +100,6 @@ export function createSteeredCliMessageInjection(params: {
       }
       const readPromptContext = () =>
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
-      if (options?.waitForReply) {
-        if (!params.steeredReplies) {
-          throw new Error("CLI runtime cannot observe correlated steered replies.");
-        }
-        params.signal.throwIfAborted();
-        options.abortSignal?.throwIfAborted();
-        completion = params.steeredReplies.register(params.signal, options.abortSignal);
-      }
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -146,7 +135,6 @@ export function createSteeredCliMessageInjection(params: {
         },
       );
       accepted = true;
-      completion?.bind(nativeInput);
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
         const persisted = await recorder.persistApproved({ cwd });
@@ -179,18 +167,12 @@ export function createSteeredCliMessageInjection(params: {
       failure ??= toErrorObject(error, "CLI steering completion observer failed.");
     }
     if (failure) {
-      completion?.fail(failure);
       if (!accepted) {
         throw failure;
       }
       const errorMessage = `steered CLI user turn was not settled: ${formatErrorMessage(failure)}`;
       cliBackendLog.warn(errorMessage);
       return { transcriptCommit: "unconfirmed", errorMessage };
-    }
-    if (completion) {
-      return result?.transcriptCommit === "unconfirmed"
-        ? { ...result, reply: completion.reply }
-        : { reply: completion.reply };
     }
     return result;
   };

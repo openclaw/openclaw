@@ -1,6 +1,5 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
-import { prepareCliReplyPayload } from "../../auto-reply/reply/cli-reply-payload.js";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
@@ -33,7 +32,6 @@ import type {
   CliToolUseStartDelta,
 } from "../cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "../cli-output-records.js";
-import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import type { ToolSummaryTrace } from "../embedded-agent-runner/types.js";
 import { extractToolErrorMessage, prepareToolResult } from "../embedded-agent-tool-results.js";
 import { runAgentHarnessAfterToolCallHook } from "../harness/hook-helpers.js";
@@ -42,7 +40,6 @@ import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
-import { createCliSteeredReplies } from "./execute-steered-replies.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
@@ -584,20 +581,6 @@ export function createCliEventHandlers(params: {
       assistantSource,
     );
   };
-  const prepareCompletedReplyText = (text: string) => {
-    const prepared = prepareAgentRunTerminalReply({ rawText: text });
-    return applyPluginTextReplacements(
-      prepared.text,
-      context.backendResolved.textTransforms?.output,
-    );
-  };
-  const steeredReplies = createCliSteeredReplies((text) =>
-    params.toolTracking.shouldSuppressAssistantOutput()
-      ? ""
-      : sanitizeUserFacingText(prepareCliReplyPayload(prepareCompletedReplyText(text)).text ?? "", {
-          streaming: true,
-        }),
-  );
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
@@ -607,7 +590,11 @@ export function createCliEventHandlers(params: {
       observedCliActivity = true;
     }
     assistantVisibleText = "";
-    const visibleText = prepareCompletedReplyText(text);
+    const prepared = prepareAgentRunTerminalReply({ rawText: text });
+    const visibleText = applyPluginTextReplacements(
+      prepared.text,
+      context.backendResolved.textTransforms?.output,
+    );
     if (!visibleText) {
       return;
     }
@@ -674,7 +661,6 @@ export function createCliEventHandlers(params: {
     emitCliCommentaryText,
     emitCliAssistantDelta,
     emitCliCompletedReply,
-    steeredReplies,
     emitCliThinkingDelta,
     emitCliThinkingProgress,
     hasObservedCliActivity: () => observedCliActivity,
