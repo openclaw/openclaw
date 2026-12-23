@@ -151,7 +151,7 @@ export function ImageFrame(props: {
         </span>
       </Show>
       <Show when={!pending() && hasFileActions()}>
-        <ChatLazyBoundary>
+        <ChatLazyBoundary hideError={compact()}>
           <ChatImageActions
             disabled={props.options.mediaReadAllowed === false}
             title={title()}
