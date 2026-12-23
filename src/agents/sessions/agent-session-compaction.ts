@@ -114,7 +114,7 @@ type CompactionWorkOptions = {
   minimumTail?: true;
   onSummaryReady?: () => void;
   warmSummary?: WarmCheckpointSummary;
-  resolveOutputTokens?: CompactionTransportBudget["resolveOutputTokens"];
+  transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
@@ -542,7 +542,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const cold: CheckpointRequest = async (instruction, signal, onProgress) => {
         if (!coldRequest) {
           const transport = readCompactionOutputLimit(
-            await options.resolveOutputTokens?.(model, {
+            await options.transport?.resolveOutputTokens?.(model, {
               maxTokens: coldOptions.maxTokens,
               reasoning: coldOptions.reasoning,
               hasTools: Boolean(tools?.length),
@@ -560,7 +560,11 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               coldOptions.maxTokens ?? model.maxTokens,
               coldOptions.reasoning,
             ),
-            requiredReplyTokens(window, transport) ?? 0,
+            // A rebuilt request runs the final model hook, but does not inherit
+            // the foreground call's onPayload callback.
+            options.transport?.summaryOutputMutable
+              ? 0
+              : (requiredReplyTokens(window, transport) ?? 0),
           );
           const inputTokens = (window - reservedTokens) / Math.max(1, sameRouteMeasuredScale);
           coldRequest = createColdCheckpointRequest({
@@ -845,7 +849,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             }
           : {}),
         requestBudget: this.modelWindowRequestBudget(options.transport),
-        resolveOutputTokens: options.transport?.resolveOutputTokens,
+        transport: options.transport,
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,

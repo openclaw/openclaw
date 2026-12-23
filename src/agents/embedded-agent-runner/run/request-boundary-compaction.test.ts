@@ -522,6 +522,7 @@ async function fixture(
   const prepareRequest = async (
     contextTokens?: number,
     streamOptions: Parameters<StreamFn>[2] = {},
+    estimatedPromptTokens?: number,
   ) => {
     if (!boundary) {
       throw new Error("Expected a request boundary");
@@ -535,6 +536,10 @@ async function fixture(
       contextTokens === undefined
         ? undefined
         : { requestIndex: 1, messageCount: messages.length, contextTokens },
+      undefined,
+      estimatedPromptTokens === undefined
+        ? undefined
+        : { estimatedPromptTokens, source: "transcript_estimate" },
     );
   };
   return {
@@ -1507,17 +1512,20 @@ describe("warm text compaction at the request boundary", () => {
   });
 
   it.each([
-    [0, false],
-    [1, false],
-    [0, true],
-    [1, true],
+    [0, "absent"],
+    [1, "absent"],
+    [0, "measured"],
+    [1, "measured"],
+    [0, "estimated"],
+    [1, "estimated"],
   ] as const)(
     "checks the warm summary at the transport limit plus %i tokens with hosted tools=%s",
     async (excess, hosted) => {
-      const additionalInput = hosted ? { tools: [{ type: "web_search" }] } : undefined;
-      const extra = hosted
-        ? Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN)
-        : 0;
+      const additionalInput = hosted !== "absent" ? { tools: [{ type: "web_search" }] } : undefined;
+      const extra =
+        hosted === "estimated"
+          ? Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN)
+          : 0;
       const f = await fixture({
         contextTokenBudget: 32_000,
         resolveOutputTokens: () => ({ contextWindow: 26_000, maxTokens: null, additionalInput }),
@@ -1536,7 +1544,13 @@ describe("warm text compaction at the request boundary", () => {
         ],
         prompt: "",
       });
-      await f.prepareRequest(26_000 - framed - 512 - extra + excess, { maxTokens: 512 });
+      const room = 26_000 - framed - 512 - extra + excess;
+      if (hosted === "estimated") {
+        const boundary = createFreshLlmBoundaryTokenEstimator({})({ messages: [], prompt: "" });
+        await f.prepareRequest(undefined, { maxTokens: 512 }, room + boundary);
+      } else {
+        await f.prepareRequest(room, { maxTokens: 512 });
+      }
       const warm = expectDefined(compact.mock.calls[0]?.[0], "warm summary");
       replies = ["summary"];
       const attempt = warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
@@ -1614,54 +1628,84 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
-  it("uses a fixed output override when choosing cold summary input", async () => {
-    const active: Model<"openai-completions"> = {
-      ...model,
-      api: "openai-completions",
-      provider: "vllm",
-      id: "local",
-      baseUrl: "http://localhost:8000/v1",
-      contextWindow: 10_000,
-      maxTokens: 6_000,
-      compat: { maxTokensField: "max_tokens" },
-    };
-    const history = SessionManager.inMemory();
-    for (let i = 0; i < 8; i++) {
-      await history.appendMessageAsync({
-        role: "user",
-        content: `turn ${i}`,
-        timestamp: i * 2 + 1,
-      });
-      await history.appendMessageAsync(
-        createAssistant(active, "old detail. ".repeat(200), "stop", (i + 1) * 600),
+  it.each([
+    [6_000, 6_000, false],
+    [10_000, 512, false],
+    [10_000, 10_000, true],
+  ] as const)(
+    "uses a fixed output override when choosing cold summary input (cap %i, override %i, final hook %s)",
+    async (maxTokens, override, finalHook) => {
+      const active: Model<"openai-completions"> = {
+        ...model,
+        api: "openai-completions",
+        provider: "vllm",
+        id: "local",
+        baseUrl: "http://localhost:8000/v1",
+        contextWindow: 10_000,
+        maxTokens,
+        compat: { maxTokensField: "max_tokens" },
+      };
+      const history = SessionManager.inMemory();
+      for (let i = 0; i < 8; i++) {
+        await history.appendMessageAsync({
+          role: "user",
+          content: `turn ${i}`,
+          timestamp: i * 2 + 1,
+        });
+        await history.appendMessageAsync(
+          createAssistant(active, "old detail. ".repeat(200), "stop", (i + 1) * 600),
+        );
+      }
+      await history.appendMessageAsync({ role: "user", content: "last request", timestamp: 17 });
+      const base = expectDefined(createBoundaryAwareStreamFnForModel(active), "proxy transport");
+      const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
+        (m, c, o) => base(m, c, { ...o, apiKey: "sk-test" }),
+        [{ extra_body: { max_tokens: override } }],
+        base.resolveOutputTokens,
       );
-    }
-    await history.appendMessageAsync({ role: "user", content: "last request", timestamp: 17 });
-    const base = expectDefined(createBoundaryAwareStreamFnForModel(active), "proxy transport");
-    const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
-      (m, c, o) => base(m, c, { ...o, apiKey: "sk-test" }),
-      [{ extra_body: { max_tokens: 6_000 } }],
-      base.resolveOutputTokens,
-    );
-    const f = await fixture({
-      model: active,
-      history,
-      contextTokenBudget: 10_000,
-      projectedHistory: true,
-      resolveOutputTokens: wrapped.resolveOutputTokens,
-    });
-    f.session.agent.streamFn = wrapped;
-    replies = ["summary"];
-    await expect(f.prepareRequest(9_000)).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    const sent = expectDefined(requests[0], "cold request");
-    expect(sent.max_tokens).toBe(6_000);
-    const input = JSON.stringify([sent.messages, sent.tools]);
-    expect(input).toContain("last request");
-    expect(Math.ceil(input.length / 4) + 6_000).toBeLessThanOrEqual(9_999);
-  });
+      const f = await fixture({
+        model: active,
+        history,
+        contextTokenBudget: 10_000,
+        projectedHistory: true,
+        resolveOutputTokens: wrapped.resolveOutputTokens,
+      });
+      const policy = vi.fn(async (event: unknown) => ({
+        payload: { ...(event as { payload: object }).payload, max_tokens: 512 },
+      }));
+      if (finalHook) {
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([{ hookName: "before_model_request", handler: policy }]),
+        );
+      }
+      try {
+        f.session.agent.streamFn = wrapStreamFnWithModelRequestGate(
+          wrapped,
+          { sessionId: f.session.sessionId },
+          "turn",
+        );
+        replies = ["summary"];
+        await expect(f.prepareRequest(10_001, { maxTokens })).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+        expect(requests.map(isSummaryRequest)).toEqual([true]);
+        const sent = expectDefined(requests[0], "cold request");
+        const sentLimit = finalHook ? 512 : override;
+        expect(sent.max_tokens).toBe(sentLimit);
+        if (finalHook) {
+          expect(policy.mock.calls[0]?.[0]).toMatchObject({
+            requestKind: "compaction",
+            payload: { max_tokens: override },
+          });
+        }
+        const input = JSON.stringify([sent.messages, sent.tools]);
+        expect(input).toContain("last request");
+        expect(Math.ceil(input.length / 4) + sentLimit).toBeLessThanOrEqual(9_999);
+      } finally {
+        resetGlobalHookRunner();
+      }
+    },
+  );
 
   it("reserves a larger native output allowance before sending a warm summary", async () => {
     const f = await fixture({

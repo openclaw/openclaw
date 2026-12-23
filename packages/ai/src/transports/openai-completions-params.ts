@@ -328,23 +328,29 @@ export function resolveManagedCompletionsOutput(
 ) {
   const { maxTokens, modelMaxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
-  const override = budget ? undefined : extraBody?.[getCompat(model).maxTokensField];
-  const limit = typeof override === "number" ? override : maxTokens;
-  // A proxy can lower its output cap after measuring the input. A later payload override
-  // can replace that cap, so only advertise the clamp for an unmodified limit.
+  const override = extraBody?.[getCompat(model).maxTokensField];
+  const limit = !budget && typeof override === "number" ? override : maxTokens;
+  // The encoder checks its own floor before a fixed override reaches the wire.
+  // A lower value on the active field needs room for both constraints.
+  const lowerOverride =
+    typeof override === "number" &&
+    override > 0 &&
+    limit !== undefined &&
+    override < limit &&
+    !(extraBody?.max_tokens !== undefined && extraBody.max_completion_tokens !== undefined);
   const reservation = {
     maxTokens: limit,
     contextWindow: budget?.usable,
     ...(budget &&
     limit !== undefined &&
-    extraBody?.max_tokens === undefined &&
-    extraBody?.max_completion_tokens === undefined
+    (lowerOverride ||
+      (extraBody?.max_tokens === undefined && extraBody?.max_completion_tokens === undefined))
       ? {
           outputClamp: {
             contextWindow: budget.usable,
-            minimumTokens: minimumCompletionsOutput(
-              modelMaxTokens,
-              hasTools && supportsModelTools(model),
+            minimumTokens: Math.max(
+              lowerOverride ? override : 0,
+              minimumCompletionsOutput(modelMaxTokens, hasTools && supportsModelTools(model)),
             ),
           },
         }

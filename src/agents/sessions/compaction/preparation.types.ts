@@ -19,6 +19,7 @@ export type CompactionTransportBudget = Pick<
   Readonly<{
     outputClamp?: TransportOutputClamp;
     additionalInputTokens?: number;
+    summaryOutputMutable?: boolean;
     resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   }>;
 

@@ -460,7 +460,11 @@ export function createRequestBoundaryCompaction(params: {
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
     );
-    const promptTokens = outgoing.estimatedPromptTokens + additionalInputTokens;
+    // Provider usage covers the fixed input, including hosted tools. Only an
+    // estimate from local messages still needs their declaration added here.
+    const unmeasuredInput =
+      outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
+    const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     const overWindow = promptTokens > window;
     if (!historyGuard.shouldCompact && !overWindow && conservativeInputTokens < softTriggerTokens) {
       return undefined;
@@ -470,9 +474,8 @@ export function createRequestBoundaryCompaction(params: {
       "toolResult";
     // A hook can replace the cap before transmission. Do not reject a possible
     // retry or assume a proxy will clamp the resulting, unverified request.
-    const mutable =
-      hasMutableModelPayloadHook(options?.onPayload) ||
-      getGlobalHookRunner()?.hasHooks("before_model_request");
+    const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
+    const mutable = hasMutableModelPayloadHook(options?.onPayload) || summaryOutputMutable;
     if (
       !historyGuard.shouldCompact &&
       !afterToolResult &&
@@ -504,7 +507,7 @@ export function createRequestBoundaryCompaction(params: {
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
-      conservativeInputTokens + additionalInputTokens + maxOutputTokens <=
+      conservativeInputTokens + unmeasuredInput + maxOutputTokens <=
         Math.min(contextTokens, window) &&
       deferBoundaryMaintenanceOnce(params.runId)
     ) {
@@ -604,6 +607,7 @@ export function createRequestBoundaryCompaction(params: {
                 replyTokens: mutable ? undefined : transportOutputTokens,
                 outputClamp: transport.outputClamp,
                 additionalInputTokens,
+                summaryOutputMutable,
                 resolveOutputTokens: params.resolveOutputTokens,
               },
       },
