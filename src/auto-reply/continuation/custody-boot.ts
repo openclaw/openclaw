@@ -15,6 +15,7 @@ import type { GatewayContextResolver } from "../../gateway/server-methods/types.
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { abortAbandonedSessionTransitions } from "../../state/continuation-lineage-adoption.js";
 import {
   allocateGatewayContinuationBootEpoch,
   completeContinuationBootFenceGate,
@@ -227,6 +228,7 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
             `Continuation boot held: state database missing at ${stateDbPath} while agent "${store.agentId}" has durable adoptions`,
           );
         }
+        abortAbandonedSessionTransitions(agentDb);
       }
       completeContinuationBootFenceGate();
       return { bootEpoch: null, processedAgentIds: [], processedStorePaths: [] };

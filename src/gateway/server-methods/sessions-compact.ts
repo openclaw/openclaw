@@ -44,6 +44,7 @@ import {
   abortSessionTransitionJournal,
   beginSessionTransitionJournal,
   commitSessionTransitionJournal,
+  trackOpenSessionTransition,
 } from "../../state/continuation-lineage-adoption.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -399,6 +400,8 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               }).db as DatabaseSync)
             : undefined;
           let transitionOpen = false;
+          let transcriptTrimmed = false;
+          const releaseOpenTransition = trackOpenSessionTransition(operationId);
           if (compactTransitionDb) {
             try {
               withSqliteDatabaseWriteScope(compactTransitionDb, [target.canonicalKey], () =>
@@ -462,6 +465,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                   expectedSource: target.capturedReadSource,
                 },
               });
+              transcriptTrimmed = trimResult.compacted;
               if (trimResult.compacted) {
                 await recordSessionCompacted({
                   sessionKey: target.canonicalKey,
@@ -705,7 +709,11 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             finishTransitionJournal(false);
             throw compactErr;
           } finally {
-            finishTransitionJournal(true);
+            try {
+              finishTransitionJournal(transcriptTrimmed);
+            } finally {
+              releaseOpenTransition();
+            }
           }
         },
       });
