@@ -151,7 +151,8 @@ describe("configureGatewayForSetup", () => {
     {
       container: true,
       runtimeBind: "loopback",
-      allowedOrigins: undefined,
+      storedBind: "lan" as const,
+      allowedOrigins: ["https://explicit.example.test"],
       label: "Loopback (127.0.0.1)",
     },
     {
@@ -162,12 +163,13 @@ describe("configureGatewayForSetup", () => {
     },
   ])(
     "summarizes the runtime bind without changing config: %j",
-    async ({ container, runtimeBind, allowedOrigins, label }) => {
+    async ({ container, runtimeBind, storedBind, allowedOrigins, label }) => {
       mocks.isContainerEnvironment.mockReturnValue(container);
       await withEnvAsync({ OPENCLAW_GATEWAY_BIND: runtimeBind }, async () => {
+        const bind = storedBind ?? ("loopback" as const);
         const baseConfig = {
           gateway: {
-            bind: "loopback" as const,
+            bind,
             ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
           },
         };
@@ -179,7 +181,8 @@ describe("configureGatewayForSetup", () => {
           nextConfig: baseConfig,
           quickstartGateway: defaults,
         });
-        expect(result.settings.bind).toBe("loopback");
+        expect(result.settings.bind).toBe(bind);
+        expect(result.nextConfig.gateway?.bind).toBe(bind);
         expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
       });
     },
