@@ -136,7 +136,12 @@ export function runEmbeddedAgent(
           permissionMode: grant?.permissionMode,
           sessionRoot: grant?.sessionRoot,
           ...(grant?.permissionCeiling === "read-only"
-            ? { toolsAllow: narrowToolsAllowToSenderCeiling(internalParamsInput.toolsAllow) }
+            ? {
+                toolsAllow: narrowToolsAllowToSenderCeiling(
+                  internalParamsInput.toolsAllow,
+                  internalParamsInput.agentId,
+                ),
+              }
             : {}),
           config,
           lifecycleGeneration,
@@ -250,7 +255,7 @@ async function runEmbeddedAgentForSession(
           ...params,
           // CLI backends run their own tools, so every sender ceiling holds to the allowlist.
           ...(readRunExecutionGrant(params)?.permissionCeiling
-            ? { toolsAllow: narrowToolsAllowToSenderCeiling(params.toolsAllow) }
+            ? { toolsAllow: narrowToolsAllowToSenderCeiling(params.toolsAllow, params.agentId) }
             : {}),
           sessionTarget: { ...params.sessionTarget, ...runSessionTarget },
         });

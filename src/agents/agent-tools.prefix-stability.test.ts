@@ -824,7 +824,7 @@ async function senderCeilingTools(
   });
   const toolsAllow =
     executionGrant.permissionCeiling === "read-only"
-      ? toolGrantNames(narrowToolsAllowToSenderCeiling(undefined))
+      ? toolGrantNames(narrowToolsAllowToSenderCeiling(undefined, "main"))
       : undefined;
   const tools = createOpenClawCodingTools({
     ...operator,

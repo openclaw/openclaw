@@ -59,3 +59,10 @@ export const SENDER_CEILING_TOOLS: readonly string[] = Object.freeze([
   "dispatch_action",
   "view_image",
 ]);
+
+/** Session tools a trusted coordinator keeps when a narrower session started its turn. */
+export const ORCHESTRATOR_CEILING_TOOLS: readonly string[] = Object.freeze([
+  ...SENDER_CEILING_TOOLS,
+  "sessions_create",
+  "sessions_send",
+]);
