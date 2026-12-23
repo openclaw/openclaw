@@ -1,5 +1,6 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
+import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
 import type { SessionInputLifecycleAdmission } from "../config/sessions/session-input-lifecycle.js";
 import type { SessionMessageRewriteResult } from "../config/sessions/session-message-rewrite.types.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -84,6 +85,11 @@ export type UserTurnTranscriptPersistResult = {
 export type UserTurnTranscriptTargetResolver =
   | UserTurnTranscriptTarget
   | (() => UserTurnTranscriptTarget | undefined | Promise<UserTurnTranscriptTarget | undefined>);
+
+export type UserTurnCommittedEntry = {
+  entryId: string;
+  target: SessionTranscriptRuntimeTarget;
+};
 
 export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
   prepareMentionInvitation?: (
@@ -223,7 +229,7 @@ export type UserTurnTranscriptRecorder = {
   markRuntimePersisted: (
     message?: PersistedUserTurnMessage,
     anchor?: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
-    persistence?: { appended: boolean },
+    persistence?: { appended: boolean; committed?: UserTurnCommittedEntry },
   ) => void;
   markBlocked: () => void;
   hasPersisted: () => boolean;
