@@ -15,6 +15,14 @@ export type WorkspaceFilesystemMutation =
     }
   | { kind: "remove"; dir: string; name: string }
   | { kind: "remove-empty-input"; dir: string; directory: string }
+  | {
+      kind: "stage-input";
+      dir: string;
+      sourcePath: string;
+      destination: string;
+      prepareDirectory?: string;
+      maxBytes: number;
+    }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 

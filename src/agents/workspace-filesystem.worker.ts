@@ -4,11 +4,11 @@ import path from "node:path";
 import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { FsSafeError, root as fsRoot } from "../infra/fs-safe.js";
+import { FsSafeError, openLocalFileSafely, root as fsRoot } from "../infra/fs-safe.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { STAGED_INPUT_GITIGNORE } from "../media/staged-inputs.js";
+import { STAGED_INPUT_GITIGNORE, ensureStagedInputDirectory } from "../media/staged-inputs.js";
 import { resolveUserPath } from "../utils.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
 import {
@@ -112,6 +112,7 @@ async function removeLegacyState(
 export async function executeWorkspaceFilesystemOperation(
   command: WorkspaceFilesystemCommand,
   grant: () => void,
+  signal?: AbortSignal,
 ): Promise<WorkspaceFilesystemReply> {
   try {
     const { operation, filesystem } = command;
@@ -230,6 +231,33 @@ export async function executeWorkspaceFilesystemOperation(
         for (let name = directory; name !== "."; name = path.posix.dirname(name)) {
           await root.remove(name, { force: true });
         }
+        break;
+      }
+      case "stage-input": {
+        const { sourcePath, destination, prepareDirectory, maxBytes } = operation;
+        let size: number;
+        {
+          await using source = await openLocalFileSafely({ filePath: sourcePath });
+          size = source.stat.size;
+          if (size > maxBytes) {
+            throw new FsSafeError(
+              "too-large",
+              `file exceeds limit of ${maxBytes} bytes (got ${size})`,
+            );
+          }
+        }
+        const root = await fsRoot(dir, { assertBeforeMutation: assertCurrent });
+        if (prepareDirectory) {
+          await ensureStagedInputDirectory(root, prepareDirectory, signal);
+        }
+        await root.copyIn(destination, sourcePath, {
+          clone: size >= 32 * 1024 * 1024 ? "auto" : "never",
+          maxBytes,
+          mkdir: false,
+          overwrite: false,
+          signal,
+        });
+        created = true;
         break;
       }
       case "copy": {

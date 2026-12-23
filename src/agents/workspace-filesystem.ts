@@ -30,11 +30,13 @@ export function runWorkspaceFilesystemOperation(
   operation: WorkspaceFilesystemMutation,
   guard?: WorkspaceStateGuard,
   nativeMode?: FsSafeNativeMode,
+  signal?: AbortSignal,
 ): Promise<boolean>;
 export async function runWorkspaceFilesystemOperation(
   operation: WorkspaceFilesystemOperation,
   guard?: WorkspaceStateGuard,
   nativeMode = getFsSafeNativeConfig().mode,
+  signal?: AbortSignal,
 ): Promise<boolean | LegacyWorkspaceResetResult> {
   const legacyReset = operation.kind === "legacy-reset";
   const filesystem = legacyReset
@@ -56,7 +58,7 @@ export async function runWorkspaceFilesystemOperation(
   if (!legacyReset) {
     assertCurrent();
   }
-  const authority = createWorkerMutationAuthority(assertCurrent);
+  const authority = createWorkerMutationAuthority(assertCurrent, signal);
   let reply: WorkspaceFilesystemReply;
   try {
     reply = await runFsSafeFilesystemTask(
@@ -68,7 +70,10 @@ export async function runWorkspaceFilesystemOperation(
         stateOwnerPath: guard?.stateOwnerPath,
         decision: authority.buffer,
       },
-      { onNotification: authority.onNotification },
+      {
+        onNotification: authority.onNotification,
+        signal: operation.kind === "stage-input" ? signal : undefined,
+      },
     );
     if (!legacyReset) {
       authority.throwIfRefused();

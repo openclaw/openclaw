@@ -24,7 +24,10 @@ type Runtime = {
   pool?: WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>;
   closing?: Promise<void>;
 };
-type Options = Pick<WorkerTaskOptions<FsSafeFilesystemCommand>, "onNotification" | "inputBytes">;
+type Options = Pick<
+  WorkerTaskOptions<FsSafeFilesystemCommand>,
+  "onNotification" | "inputBytes" | "signal"
+>;
 
 export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemReadCommand,
