@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
@@ -515,6 +523,47 @@ describe("published survivor schema outcome", () => {
       "unclassified baseline agent specimen: agents/main/sessions/unknown.json",
     );
   });
+
+  it("keeps SQLite files but leaves the agent trajectory directory untouched", async () => {
+    const lane = await schemaFixture();
+    const trajectories = `${lane.agentDatabase}.trajectories`;
+    mkdirSync(trajectories);
+    const log = join(trajectories, "turn.jsonl");
+    writeFileSync(log, "{}\n");
+    writeFileSync(`${lane.agentDatabase}.backup`, "backup");
+    const result = lane.prepare();
+    expect(result.status, result.stderr).toBe(0);
+    const snapshot = JSON.parse(readFileSync(lane.snapshotFile, "utf8"));
+    const database = "agents/ops/agent/openclaw-agent.sqlite";
+    expect(snapshot.agents).toContainEqual({
+      agentId: "ops",
+      databaseRelative: database,
+      requiresDatabase: true,
+      files: [
+        { relative: database, kind: "sqlite-runtime" },
+        { relative: `${database}.backup`, kind: "sqlite-runtime" },
+      ],
+    });
+    expect(readFileSync(log, "utf8")).toBe("{}\n");
+  });
+
+  it.each(["trajectories.extra", "trajectories"])(
+    "rejects an unexpected directory or symlink at openclaw-agent.sqlite.%s",
+    async (suffix) => {
+      const lane = await schemaFixture();
+      const entry = `${lane.agentDatabase}.${suffix}`;
+      if (suffix === "trajectories") {
+        symlinkSync(lane.stateDir, entry, "junction");
+      } else {
+        mkdirSync(entry);
+      }
+      const result = lane.prepare();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        `non-file baseline SQLite specimen: openclaw-agent.sqlite.${suffix}`,
+      );
+    },
+  );
 
   it("admits only the required native fixture agent and verifies its database", async () => {
     const lane = await schemaFixture("2026.9.4");
