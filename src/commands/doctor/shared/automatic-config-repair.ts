@@ -102,7 +102,7 @@ async function planConfigRepair(
     env = process.env,
     preserveImplicitPrimary = true,
     stateAppVersion,
-    onNoLegacyFetchFallback,
+    verifiedFreshFetchSource,
     onAdvisory,
   }: {
     pluginContracts: boolean;
@@ -111,7 +111,7 @@ async function planConfigRepair(
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
     stateAppVersion?: string | null;
-    onNoLegacyFetchFallback?: () => void;
+    verifiedFreshFetchSource?: boolean;
     onAdvisory?: (message: string) => void;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
@@ -122,7 +122,6 @@ async function planConfigRepair(
         snapshot.sourceConfig,
         env,
         stateAppVersion,
-        { onNoCandidate: onNoLegacyFetchFallback },
       );
       if (sourceEdit) {
         onAdvisory(sourceEdit);
@@ -176,7 +175,7 @@ async function planConfigRepair(
         googleAdaptive.config,
         env,
         stateAppVersion,
-        onNoLegacyFetchFallback,
+        verifiedFreshFetchSource,
       )
     : { config: googleAdaptive.config, changes: [], warnings: [] };
   const migrationWarnings = [
@@ -277,7 +276,7 @@ export async function planAutomaticConfigRepair(
   env: NodeJS.ProcessEnv = process.env,
   options?: {
     startupState?: { stateAppVersion?: string };
-    onNoLegacyFetchFallback?: () => void;
+    verifiedFreshFetchSource?: boolean;
     onAdvisory?: (message: string) => void;
   },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -295,7 +294,7 @@ export async function planAutomaticConfigRepair(
           env,
           preserveImplicitPrimary,
           onAdvisory: options?.onAdvisory,
-          onNoLegacyFetchFallback: options?.onNoLegacyFetchFallback,
+          verifiedFreshFetchSource: options?.verifiedFreshFetchSource,
           stateAppVersion: startupState ? (startupStateAppVersion ?? null) : undefined,
         },
         additionalMigration,

@@ -19,7 +19,6 @@ import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.j
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { requiresGatewayOnlyWebFetch } from "../plugin-sdk/provider-web-fetch-contract.js";
 import * as webFetchProviders from "../plugins/web-fetch-providers.runtime.js";
-import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
@@ -165,117 +164,117 @@ it("names the authoritative fetch edit on ordinary startup with an included lega
   });
 });
 
-it.each(["fresh", "keyless", "read-only", "include", "failed-write", "retry"] as const)(
-  "guards the first hosted-fetch decision and refresh after %s startup",
-  async (kind) => {
-    await withOpenClawTestState(
+it.each([
+  "fresh",
+  "keyless",
+  "keyless-write-failure",
+  "read-only",
+  "include",
+  "failed-write",
+  "retry",
+] as const)("guards the first hosted-fetch decision and refresh after %s startup", async (kind) => {
+  await withOpenClawTestState(
+    {
+      label: "hosted-fetch-admission",
+      env: { OPENCLAW_CONFIG_READONLY: kind === "read-only" ? "1" : undefined },
+    },
+    async (state) => {
+      if (kind !== "fresh") {
+        const db = openOpenClawStateDatabase({ env: state.env }).db;
+        db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
+          "2026.12.18",
+        );
+        await closeOpenClawStateDatabaseAsync();
+      }
+      const raw = JSON.stringify({
+        ...(kind === "retry" ? { meta: { lastTouchedVersion: "2026.12.18" } } : {}),
+        gateway: { mode: "local" },
+        tools: { web: { fetch: kind === "include" ? { $include: "fetch.json" } : {} } },
+      });
+      fs.mkdirSync(path.dirname(state.configPath), { recursive: true });
+      fs.writeFileSync(state.configPath, raw);
+      if (kind === "include") {
+        fs.writeFileSync(path.join(path.dirname(state.configPath), "fetch.json"), "{}");
+      }
+      const providers = (
+        [
+          ["high", 90],
+          ["low", 40],
+        ] as const
+      ).map(([id, order]) =>
+        createWebFetchTestProvider({
+          id,
+          pluginId: id,
+          autoDetectOrder: order,
+          credentialPath: "",
+          getConfiguredCredentialValue: () => (kind.startsWith("keyless") ? undefined : "fixture"),
+        }),
+      );
+      const guarded = kind !== "fresh" && kind !== "keyless";
+      vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
+        providers,
+      );
+      if (kind === "failed-write" || kind === "keyless-write-failure" || kind === "retry") {
+        vi.spyOn(configMutate, "transformConfigFile").mockRejectedValueOnce(
+          Object.assign(new Error("fixture write failure"), { code: "EIO" }),
+        );
+      }
+      const io = createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      });
+      const read = async () => (await io.readConfigFileSnapshot({ observe: false })).config;
+      const start = async () => {
+        const boot = await upgradeStateOnGatewayStart(state.env, () => true);
+        expect(boot?.status).toMatch(/^(current|upgraded)$/);
+        return boot?.status;
+      };
+      const early = await read();
+      const firstBoot = await start();
+      const config = await read();
+      const firstBytes = fs.readFileSync(state.configPath, "utf8");
+      expect(requiresGatewayOnlyWebFetch(config)).toBe(guarded);
+      expect(requiresGatewayOnlyWebFetch(cloneConfigWithResolutionFacts(config))).toBe(guarded);
+      if (guarded) {
+        expect(requiresGatewayOnlyWebFetch(early)).toBe(true);
+        expect(firstBytes).toBe(raw);
+      } else {
+        expect(firstBoot).toBe("upgraded");
+        expect(config.meta?.migrations?.webFetchProvider).toBe(true);
+        expect(config.tools?.web?.fetch?.provider).toBeUndefined();
+      }
+      openOpenClawStateDatabase({ env: state.env });
+      await closeOpenClawStateDatabaseAsync();
       {
-        label: "hosted-fetch-admission",
-        env: { OPENCLAW_CONFIG_READONLY: kind === "read-only" ? "1" : undefined },
-      },
-      async (state) => {
-        if (kind !== "fresh") {
-          const db = openOpenClawStateDatabase({ env: state.env }).db;
-          db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
-            "2026.12.18",
-          );
-          await closeOpenClawStateDatabaseAsync();
-        }
-        const raw = JSON.stringify({
-          ...(kind === "retry" ? { meta: { lastTouchedVersion: "2026.12.18" } } : {}),
-          gateway: { mode: "local" },
-          tools: { web: { fetch: kind === "include" ? { $include: "fetch.json" } : {} } },
-        });
-        fs.mkdirSync(path.dirname(state.configPath), { recursive: true });
-        fs.writeFileSync(state.configPath, raw);
-        if (kind === "include") {
-          fs.writeFileSync(path.join(path.dirname(state.configPath), "fetch.json"), "{}");
-        }
-        const providers = (
-          [
-            ["high", 90],
-            ["low", 40],
-          ] as const
-        ).map(([id, order]) =>
-          createWebFetchTestProvider({
-            id,
-            pluginId: id,
-            autoDetectOrder: order,
-            credentialPath: "",
-            getConfiguredCredentialValue: () => (kind === "keyless" ? undefined : "fixture"),
+        using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
+        writeCurrentStateSchemaMetadata(db, Date.now());
+      }
+      await start();
+      const restarted = await read();
+      if (kind === "retry") {
+        expect(restarted.tools?.web?.fetch?.provider).toBe("low");
+        expect(restarted.meta?.migrations?.webFetchProvider).toBe(true);
+        expect(requiresGatewayOnlyWebFetch(restarted)).toBe(false);
+        return;
+      }
+      expect(requiresGatewayOnlyWebFetch(restarted)).toBe(guarded);
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(firstBytes);
+      if (guarded) {
+        fs.writeFileSync(
+          state.configPath,
+          JSON.stringify({
+            meta: { migrations: { webFetchProvider: true } },
+            gateway: { mode: "local" },
+            tools: { web: { fetch: {} } },
           }),
         );
-        const guarded = kind !== "fresh" && kind !== "keyless";
-        vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
-          providers,
-        );
-        if (kind === "failed-write" || kind === "retry") {
-          vi.spyOn(configMutate, "transformConfigFile").mockRejectedValueOnce(
-            Object.assign(new Error("fixture write failure"), { code: "EIO" }),
-          );
-        }
-        const io = createConfigIO({
-          env: state.env,
-          configPath: state.configPath,
-          observe: false,
-          pluginValidation: "core-only",
-        });
-        const read = async () => (await io.readConfigFileSnapshot({ observe: false })).config;
-        const start = async () => {
-          const boot = await upgradeStateOnGatewayStart(state.env, () => true);
-          expect(boot?.status).toMatch(/^(current|upgraded)$/);
-        };
-        const early = await read();
-        await start();
-        expect(requiresGatewayOnlyWebFetch(early)).toBe(guarded);
-        if (kind === "fresh") {
-          const other = createConfigIO({
-            configPath: state.configPath,
-            env: { ...state.env, OPENCLAW_STATE_DIR: state.path("other-state") },
-            observe: false,
-            pluginValidation: "core-only",
-          });
-          expect(
-            requiresGatewayOnlyWebFetch(
-              (await other.readConfigFileSnapshot({ observe: false })).config,
-            ),
-          ).toBe(true);
-        }
-        const config = await read();
-        expect(requiresGatewayOnlyWebFetch(config)).toBe(guarded);
-        expect(requiresGatewayOnlyWebFetch(cloneConfigWithResolutionFacts(config))).toBe(guarded);
-        expect(fs.readFileSync(state.configPath, "utf8")).toBe(raw);
-        if (guarded) {
-          await closeOpenClawStateDatabaseAsync();
-          {
-            using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
-            writeCurrentStateSchemaMetadata(db, Date.now());
-          }
-          await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.webFetchUpgradeRouting"));
-          await start();
-          if (kind === "retry") {
-            const repaired = await read();
-            expect(repaired.tools?.web?.fetch?.provider).toBe("low");
-            expect(repaired.meta?.migrations?.webFetchProvider).toBe(true);
-            expect(requiresGatewayOnlyWebFetch(repaired)).toBe(false);
-            return;
-          }
-          expect(requiresGatewayOnlyWebFetch(await read())).toBe(true);
-          expect(fs.readFileSync(state.configPath, "utf8")).toBe(raw);
-          fs.writeFileSync(
-            state.configPath,
-            JSON.stringify({
-              meta: { migrations: { webFetchProvider: true } },
-              gateway: { mode: "local" },
-              tools: { web: { fetch: {} } },
-            }),
-          );
-          expect(requiresGatewayOnlyWebFetch(await read())).toBe(false);
-        }
-      },
-    );
-  },
-);
+        expect(requiresGatewayOnlyWebFetch(await read())).toBe(false);
+      }
+    },
+  );
+});
 
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {

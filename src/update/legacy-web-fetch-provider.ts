@@ -7,6 +7,10 @@ import {
   type SecretRef,
 } from "../config/types.secrets.js";
 import { compareOpenClawVersions } from "../config/version.js";
+import {
+  completeWebFetchProviderMigration,
+  requiresGatewayOnlyWebFetch,
+} from "../config/web-fetch-upgrade-routing.js";
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
@@ -93,16 +97,11 @@ export async function inspectLegacyWebFetchSourceEdit(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   stateAppVersion?: string | null,
-  options: { onNoCandidate?: () => void; needsSourceEdit?: () => boolean } = {},
+  needsSourceEdit?: () => boolean,
 ): Promise<string | undefined> {
-  const repair = await preserveLegacyWebFetchProvider(
-    config,
-    env,
-    stateAppVersion,
-    options.onNoCandidate,
-  );
+  const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion);
   const provider = repair.config.tools?.web?.fetch?.provider;
-  return provider && repair.changes.length && (options.needsSourceEdit?.() ?? true)
+  return provider && repair.changes.length && (needsSourceEdit?.() ?? true)
     ? describeLegacyWebFetchSourceEdit(provider)
     : repair.warnings?.[0];
 }
@@ -111,11 +110,25 @@ export async function preserveLegacyWebFetchProvider(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   stateAppVersion?: string | null,
-  onNoCandidate?: () => void,
+  verifiedFresh = false,
 ): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
   const unchanged = { config, changes: [] };
   const web = config.tools?.web;
   const fetch = web?.fetch;
+  const noFallback = () => ({
+    config: completeWebFetchProviderMigration(config),
+    changes: [
+      "Recorded that no previous web fetch fallback needs migration. No provider was selected.",
+    ],
+  });
+  if (
+    verifiedFresh &&
+    config.plugins?.enabled !== false &&
+    fetch?.enabled !== false &&
+    requiresGatewayOnlyWebFetch(config)
+  ) {
+    return noFallback();
+  }
   let eligible = shouldCheckLegacyWebFetchProvider(config, stateAppVersion);
   if (eligible === undefined) {
     const { readExistingStateWriterVersion } = await import("../state/existing-state-writer.js");
@@ -176,11 +189,7 @@ export async function preserveLegacyWebFetchProvider(
     }
     return {
       config: {
-        ...config,
-        meta: {
-          ...config.meta,
-          migrations: { ...config.meta?.migrations, webFetchProvider: true },
-        },
+        ...completeWebFetchProviderMigration(config),
         tools: { ...config.tools, web: { ...web, fetch: { ...fetch, provider } } },
       },
       changes: [
@@ -188,8 +197,5 @@ export async function preserveLegacyWebFetchProvider(
       ],
     };
   }
-  if (confirmedKeyless) {
-    onNoCandidate?.();
-  }
-  return unchanged;
+  return confirmedKeyless && !saved ? noFallback() : unchanged;
 }

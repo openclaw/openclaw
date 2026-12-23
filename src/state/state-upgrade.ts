@@ -10,10 +10,7 @@ import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automa
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
-import {
-  admitWebFetchStartup,
-  requiresGatewayOnlyWebFetch,
-} from "../config/web-fetch-upgrade-routing.js";
+import { requiresGatewayOnlyWebFetch } from "../config/web-fetch-upgrade-routing.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -163,7 +160,6 @@ export async function upgradeStateDirectory(params: {
     inventory.targets.length === 0 &&
     !inventory.legacySources &&
     !shouldCheckLegacyWebFetchProvider(snapshot.sourceConfig, inventory.stateAppVersion ?? null);
-  admitWebFetchStartup(snapshot.config, freshFetchSource);
   let fetchConfig = snapshot.config;
   let fetchRepairPending = false;
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
@@ -224,7 +220,7 @@ export async function upgradeStateDirectory(params: {
           await import("../commands/doctor/shared/automatic-config-repair.js");
         return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, {
           startupState: inventory,
-          onNoLegacyFetchFallback: () => admitWebFetchStartup(snapshot.config, true),
+          verifiedFreshFetchSource: freshFetchSource,
           onAdvisory: (message) => {
             fetchRepairPending ||= requiresGatewayOnlyWebFetch(snapshot.config);
             log.warn(`config migration: ${message}`);
@@ -239,8 +235,8 @@ export async function upgradeStateDirectory(params: {
     }
   }
   fetchRepairPending ||= Boolean(
-    configRepair?.config.tools?.web?.fetch?.provider &&
-    !snapshot.sourceConfig.tools?.web?.fetch?.provider,
+    configRepair?.config.meta?.migrations?.webFetchProvider &&
+    requiresGatewayOnlyWebFetch(snapshot.sourceConfig),
   );
   let includeRepair: LegacyConfigUpdatePlan | undefined;
   if (

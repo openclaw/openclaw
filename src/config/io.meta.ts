@@ -18,6 +18,7 @@ import { cloneConfigWithResolutionFacts } from "./resolution-facts.js";
 import { materializeSkillLibraryToolSplit } from "./skill-library-tool-split-migration.js";
 import { stampSkillWorkshopPluginMigration } from "./skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
+import { completeWebFetchProviderMigration } from "./web-fetch-upgrade-routing.js";
 
 export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "lastTouchedVersion"],
@@ -82,10 +83,7 @@ function stampWebFetchProviderMigration(cfg: OpenClawConfig, previous: unknown):
   ) {
     return cfg;
   }
-  return {
-    ...cfg,
-    meta: { ...cfg.meta, migrations: { ...cfg.meta?.migrations, webFetchProvider: true } },
-  };
+  return completeWebFetchProviderMigration(cfg);
 }
 
 export function stampConfigWriteMetadata(

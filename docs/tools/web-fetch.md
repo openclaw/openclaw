@@ -80,7 +80,7 @@ Upgrade and Doctor do not run executable secret providers to make this decision.
 
 If your config uses `$include`, is read-only, or is mounted as a single file, a managed update stops before switching releases when that fallback needs to be saved. Set `tools.web.fetch.provider` in the file or managed config source that owns your fetch settings, then retry the update. For an externally managed image, make the same change before replacing it. If you start the new Gateway without that edit, startup names the setting and provider in its warning; the valid config stays untouched, and fetch stays direct-only until you select a fallback.
 
-If a write fails, the Gateway keeps serving. It does not switch to model-hosted fetch while the previous choice is unverified. Startup or Doctor can retry if the earlier release can still be identified. After a restart, an existing hand-authored config can look identical to a failed upgrade. Both stay Gateway-first until you select a provider or explicitly record no plugin fallback with the command above.
+If a write fails, the Gateway keeps serving. It does not switch to model-hosted fetch while the previous choice is unverified. Startup or Doctor can retry if the earlier release can still be identified. A new writable profile or a verified upgrade with no previous fallback records that the migration is complete without selecting a plugin. Its normal hosted-tool policy survives restart. If history was lost before completion could be saved, the Gateway stays direct-only until you select a provider or explicitly record no plugin fallback with the command above.
 
 ## Config
 

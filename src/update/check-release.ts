@@ -133,12 +133,15 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       return withArtifactPreservingStateReads(async () => {
         const sourceEdit =
           raw &&
-          (await inspectLegacyWebFetchSourceEdit(config, env, stateAppVersion ?? null, {
-            needsSourceEdit: () =>
+          (await inspectLegacyWebFetchSourceEdit(
+            config,
+            env,
+            stateAppVersion ?? null,
+            () =>
               containsConfigIncludeDirective(parsed.parsed) ||
               resolveIsConfigReadOnly(env) ||
               Boolean(configRepairMountRefusal(configPath)),
-          }));
+          ));
         if (sourceEdit) {
           return refuse(sourceEdit);
         }

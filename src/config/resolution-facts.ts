@@ -10,7 +10,6 @@ import {
   isValidEnvSecretRefId,
   type SecretRef,
 } from "./types.secrets.js";
-import { copyWebFetchConfigSource } from "./web-fetch-upgrade-routing.js";
 
 export type ConfigResolutionFacts = ReadonlySet<string> | null;
 
@@ -65,7 +64,6 @@ export function getConfigResolutionFacts(target: unknown): ConfigResolutionFacts
 
 export function copyConfigResolutionFacts(source: unknown, target: unknown): void {
   setConfigResolutionFacts(target, getConfigResolutionFacts(source));
-  copyWebFetchConfigSource(source, target);
 }
 
 export function cloneConfigWithResolutionFacts<T>(value: T): T {

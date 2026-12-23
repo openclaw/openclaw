@@ -55,12 +55,17 @@ describe("legacy credential-ordered fetch provider migration", () => {
     [{ LATE: "last" }, "late"],
     [{}, undefined],
   ] as const)(
-    "preserves only an unambiguous credential-bearing provider",
+    "preserves the keyed fallback or records completed evaluation without selecting one",
     async (keys, expected) => {
       const result = await preserveLegacyWebFetchProvider(legacy, keys);
       expect(result.config.tools?.web?.fetch?.provider).toBe(expected);
       if (!expected) {
-        expect(result.config).toBe(legacy);
+        expect(result.config).toEqual({
+          meta: { ...legacy.meta, migrations: { webFetchProvider: true } },
+        });
+        expect((await preserveLegacyWebFetchProvider(result.config, env)).config).toBe(
+          result.config,
+        );
       }
     },
   );
@@ -116,11 +121,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
       expect(pinned.config.plugins).toBe(config.plugins);
       expect((await preserveLegacyWebFetchProvider(pinned.config, {})).config).toBe(pinned.config);
       await writeFile(file, "{}");
-      const confirmedKeyless = vi.fn();
-      expect(
-        (await preserveLegacyWebFetchProvider(config, {}, undefined, confirmedKeyless)).config,
-      ).toBe(config);
-      expect(confirmedKeyless).not.toHaveBeenCalled();
+      expect((await preserveLegacyWebFetchProvider(config, {})).config).toBe(config);
     });
   });
 
@@ -206,14 +207,8 @@ describe("legacy credential-ordered fetch provider migration", () => {
         { ...entry("reader"), getConfiguredCredentialFallback: getFallback },
         entry("firecrawl", 50),
       ]);
-      const confirmedKeyless = vi.fn();
-      const result = await preserveLegacyWebFetchProvider(
-        config,
-        keys,
-        undefined,
-        confirmedKeyless,
-      );
-      expect(confirmedKeyless).not.toHaveBeenCalled();
+      const result = await preserveLegacyWebFetchProvider(config, keys);
+      if (!expected) expect(result.config).toBe(config);
       expect(result.config.tools?.web?.fetch?.provider).toBe(expected);
       expect(result.warnings).toBeUndefined();
       expect(getFallback).not.toHaveBeenCalled();

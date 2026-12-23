@@ -6,7 +6,6 @@ import type { ReadConfigFileSnapshotInternalResult } from "./io.types.js";
 import { asResolvedSourceConfig, asRuntimeConfig } from "./materialize.js";
 import { setConfigResolutionFacts, type ConfigResolutionFacts } from "./resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
-import { bindWebFetchConfigSource } from "./web-fetch-upgrade-routing.js";
 
 export function createConfigFileSnapshot(
   params: Omit<
@@ -18,7 +17,6 @@ export function createConfigFileSnapshot(
     | "runtimeConfig"
     | "config"
   > & {
-    stateDir?: string;
     includedPaths?: readonly string[];
     sourceConfigBeforeMigrations?: OpenClawConfig;
     sourceConfig: OpenClawConfig;
@@ -33,13 +31,6 @@ export function createConfigFileSnapshot(
   const sourceConfig = asResolvedSourceConfig(params.sourceConfig);
   setDeferredPluginMigrationConfigFacts(sourceConfig, params.deferredPluginMigrations);
   const runtimeConfig = asRuntimeConfig(params.runtimeConfig);
-  if (params.valid && params.hash && params.stateDir) {
-    for (const config of [sourceConfigBeforeMigrations, sourceConfig, runtimeConfig]) {
-      if (config) {
-        bindWebFetchConfigSource(config, params.stateDir, params.path, params.hash);
-      }
-    }
-  }
   if (params.resolutionFacts !== undefined) {
     setConfigResolutionFacts(sourceConfigBeforeMigrations, params.resolutionFacts);
     setConfigResolutionFacts(sourceConfig, params.resolutionFacts);

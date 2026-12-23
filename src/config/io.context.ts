@@ -45,7 +45,6 @@ import { formatConfigIssueSummary } from "./issue-format.js";
 import { copyConfigResolutionFacts, setConfigResolutionFacts } from "./resolution-facts.js";
 import { applyConfigOverrides } from "./runtime-overrides.js";
 import { resolveShellEnvExpectedKeys } from "./shell-env-expected-keys.js";
-import { resolveStateDir } from "./state-dir.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import {
   validateConfigObjectWithPlugins,
@@ -315,7 +314,6 @@ export function createConfigIoContext(
     deps,
     pathResolution,
     configPath,
-    stateDir: resolveStateDir(deps.env, deps.homedir),
     options,
     ...(transformRecoveryCandidate ? { transformRecoveryCandidate } : {}),
     observeLoadConfigSnapshot,
