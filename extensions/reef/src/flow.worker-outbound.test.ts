@@ -16,8 +16,10 @@ import { isPermanentReefOutboundRejection, prepareReefMessageId, ReefMessageFlow
 import {
   allow,
   config,
+  envelope,
   flowStores,
   guard,
+  inbox,
   peerTrust,
   reefKeys,
   resetFlowStoresForTests,
@@ -467,6 +469,11 @@ describe("Reef worker outbound composition", () => {
     expect(await events(id)).toEqual(["proposal", "guard_verdict"]);
     expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
     await expect(send(denied.id)).rejects.toMatchObject({ reviewOutcome: "denied" });
+
+    const ack = vi.spyOn(flow.options.transport, "acknowledge");
+    const incoming = await envelope(peer, keys, prepareReefMessageId(), "review me");
+    await flow.processEntries([inbox(incoming)]);
+    expect(ack.mock.calls[0]?.[2].status).toBe("rejected");
   });
 
   it("reserves an in-flight message id without another worker request", async () => {
