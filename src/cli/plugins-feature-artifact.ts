@@ -132,6 +132,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     if (setupEntry) {
       entryPoints[setupKey] = setupEntry;
     }
+    const groups = new Map<string, Record<string, string>>([[".js", entryPoints]]);
     for (const [key, file] of Object.entries(entryPoints)) {
       if (key === "setup") {
         continue;
@@ -143,16 +144,13 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         if (!stem) {
           continue;
         }
-        const output = path.posix.join(path.posix.dirname(key), stem);
+        const extension = path.extname(name).replace(/ts$/u, "js");
+        const groupEntries = groups.get(extension) ?? {};
         const filename = path.join(directory, name);
-        if (entryPoints[output]) {
-          throwExpectedCliError(
-            `Conflicting plugin state operation modules: ${entryPoints[output]} and ${filename}.`,
-          );
-        }
         const opened = await source.open(path.relative(rootDir, filename));
         await opened.handle.close();
-        entryPoints[output] = filename;
+        groupEntries[path.posix.join(path.posix.dirname(key), stem)] = filename;
+        groups.set(extension, groupEntries);
       }
     }
     const packedPackage = {
@@ -178,15 +176,20 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       "openclaw.plugin.json",
       await source.readBytes("openclaw.plugin.json"),
     );
-    const files = await buildPluginBundle({
-      absWorkingDir: rootDir,
-      entryPoints,
-      outdir: "dist",
-      splitting: true,
-      platform: "node",
-      target: "node22",
-      external: ["openclaw", "openclaw/*"],
-    });
+    const files = [];
+    for (const [extension, group] of groups) {
+      const bundled = await buildPluginBundle({
+        absWorkingDir: rootDir,
+        entryPoints: group,
+        outdir: "dist",
+        outExtension: { ".js": extension },
+        splitting: extension !== ".cjs",
+        platform: "node",
+        target: "node22",
+        external: ["openclaw", "openclaw/*"],
+      });
+      files.push(...bundled);
+    }
     for (const file of files) {
       const relativePath = path.relative(rootDir, file.path);
       await destination.mkdir(path.dirname(relativePath));

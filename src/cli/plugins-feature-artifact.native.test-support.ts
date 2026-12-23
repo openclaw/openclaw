@@ -145,6 +145,14 @@ void describe("plugin artifact authoring", () => {
       path.join(rootDir, "dist/board-operation-api.js"),
       'export const read = () => "ready";',
     );
+    await fs.writeFile(
+      path.join(rootDir, "dist/board-operation-api.mjs"),
+      'export const read = () => "alternate";',
+    );
+    await fs.writeFile(
+      path.join(rootDir, "dist/audit-operation-api.cjs"),
+      'exports.audit = () => "audit";',
+    );
     const jsonOutput: unknown[] = [];
     defaultRuntime.writeJson = (value) => jsonOutput.push(value);
     const archive = path.join(await fs.realpath(rootDir), "draft-review.tgz");
@@ -167,10 +175,10 @@ void describe("plugin artifact authoring", () => {
     await fs.mkdir(extracted);
     await extract({ file: archive, cwd: extracted, strict: true });
     const packageRoot = path.join(extracted, "package");
-    const board = await import(
-      pathToFileURL(path.join(packageRoot, "dist/board-operation-api.js")).href
-    );
-    assert.equal(board.read(), "ready");
+    const load = (name: string) => import(pathToFileURL(path.join(packageRoot, "dist", name)).href);
+    assert.equal((await load("board-operation-api.js")).read(), "ready");
+    assert.equal((await load("board-operation-api.mjs")).read(), "alternate");
+    assert.equal((await load("audit-operation-api.cjs")).default.audit(), "audit");
     const metadata = JSON.parse(await fs.readFile(path.join(packageRoot, "package.json"), "utf8"));
     assert.equal(metadata.dependencies, undefined);
     assert.equal(metadata.scripts, undefined);

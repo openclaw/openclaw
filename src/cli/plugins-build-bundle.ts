@@ -1,9 +1,8 @@
 import { createRequire, isBuiltin } from "node:module";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse } from "acorn";
 import type { BuildOptions, BuildResult, PluginBuild } from "esbuild";
-import { pluginStateOperationStem } from "../plugins/package-entrypoints.js";
 import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { createSolidControlUiBuildPlugin } from "./plugins-build-solid.js";
 
@@ -43,6 +42,8 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message, cause });
   }
   const backend = options.platform === "node";
+  const extension = options.outExtension?.[".js"] ?? ".js";
+  const commonJs = extension === ".cjs";
   const recovery = backend
     ? "Use literal import or require paths and embed runtime resources, or use the regular package-install flow."
     : "Use literal browser imports, or provide prebuilt browser assets without package.json openclaw.controlUi.";
@@ -54,7 +55,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     result = await builder.build({
       ...options,
       bundle: true,
-      format: "esm",
+      format: commonJs ? "cjs" : "esm",
       write: false,
       metafile: true,
       minifySyntax: true,
@@ -77,7 +78,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
             build.onLoad({ filter: /.*/, namespace: "plugin-bundle" }, () => ({
               contents: [
                 `export { ${bindings} } from "${runtimeFilesImport}";`,
-                ...(backend
+                ...(backend && !commonJs
                   ? [
                       'import { createRequire } from "node:module"; export default createRequire(import.meta.url);',
                     ]
@@ -90,7 +91,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
               external: true,
               sideEffects: false,
             }));
-            if (backend) {
+            if (backend && !commonJs) {
               build.onResolve({ filter: /.*/ }, ({ path, kind }) =>
                 kind === "require-call" && isPluginBundleHostImport(path)
                   ? { path, namespace: "plugin-bundle-host" }
@@ -125,18 +126,6 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     throw cause;
   }
   const outputs = result.metafile.outputs;
-  for (const [output, { entryPoint }] of Object.entries(outputs)) {
-    if (
-      backend &&
-      entryPoint &&
-      pluginStateOperationStem(basename(output)) &&
-      result.metafile.inputs[entryPoint]?.format === "cjs"
-    ) {
-      throwExpectedCliError(
-        `Cannot preserve named handlers in CommonJS operation module ${entryPoint}. Use named ESM exports.`,
-      );
-    }
-  }
   const imports = Object.values(outputs).flatMap((output) => output.imports);
   if (imports.some((item) => item.path === runtimeFilesImport)) {
     const reason = backend
@@ -144,10 +133,8 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
       : "Control UI builds cannot use require.resolve.";
     throwExpectedCliError(`${reason} ${recovery}`);
   }
-  const outputPaths = new Map(
-    Object.entries(outputs).map(
-      ([file, output]) => [resolve(options.absWorkingDir, file), output] as const,
-    ),
+  const outputPaths = new Set(
+    Object.keys(outputs).map((file) => resolve(options.absWorkingDir, file)),
   );
   if (
     imports.some((item) =>
@@ -155,7 +142,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
         ? !backend || !isPluginBundleHostImport(item.path)
         : !outputPaths.has(resolve(options.absWorkingDir, item.path)),
     ) ||
-    (backend && result.outputFiles.some((file) => !file.path.endsWith(".js")))
+    (backend && result.outputFiles.some((file) => !file.path.endsWith(extension)))
   ) {
     throwExpectedCliError(
       backend
@@ -163,42 +150,11 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
         : "Control UI builds must bundle their browser dependencies.",
     );
   }
-  const owners = new Map<string, string[]>();
-  if (
-    backend &&
-    isRecord(options.entryPoints) &&
-    Object.hasOwn(options.entryPoints, "setup/setup")
-  ) {
-    for (const entry of ["index.js", "setup/setup.js"]) {
-      const start = resolve(options.absWorkingDir, options.outdir ?? ".", entry);
-      const directory = dirname(start);
-      const pending = new Set([start]);
-      for (const file of pending) {
-        owners.set(file, [...(owners.get(file) ?? []), directory]);
-        for (const item of outputPaths.get(file)?.imports ?? []) {
-          if (!item.external) {
-            pending.add(resolve(options.absWorkingDir, item.path));
-          }
-        }
-      }
-    }
-  }
   for (const file of result.outputFiles) {
-    const families = owners.get(file.path) ?? [dirname(file.path)];
     if (
-      file.path.endsWith(".js") &&
+      file.path.endsWith(extension) &&
       hasUnbundledDynamicImport(
         parse(file.text, { ecmaVersion: "latest", sourceType: "module" }),
-        backend
-          ? (stem) => {
-              const modules = families.map((family) =>
-                outputPaths.get(resolve(family, `${stem}.js`)),
-              );
-              return modules.some(Boolean)
-                ? modules.flatMap((mod) => mod?.exports ?? [])
-                : undefined;
-            }
-          : undefined,
         (specifier) =>
           (backend && isPluginBundleHostImport(specifier)) ||
           ((specifier.startsWith("./") || specifier.startsWith("../")) &&
@@ -213,28 +169,8 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   return result.outputFiles.toSorted((left, right) => left.path.localeCompare(right.path));
 }
 
-function literalProperty(properties: unknown[], name: string): string | null | undefined {
-  for (const property of properties.toReversed()) {
-    if (
-      !isRecord(property) ||
-      !isRecord(property.key) ||
-      (property.computed && property.key.type !== "Literal")
-    ) {
-      return undefined;
-    }
-    if ((property.key.value ?? property.key.name) === name) {
-      if (!isRecord(property.value) || property.value.type !== "Literal") {
-        return undefined;
-      }
-      return typeof property.value.value === "string" ? property.value.value : null;
-    }
-  }
-  return null;
-}
-
 function hasUnbundledDynamicImport(
   node: unknown,
-  operationExports: ((stem: string) => string[] | undefined) | undefined,
   isBundled: (specifier: string) => boolean,
 ): boolean {
   const pending: unknown[] = [node];
@@ -242,48 +178,6 @@ function hasUnbundledDynamicImport(
     const current = pending.pop();
     if (!isRecord(current)) {
       continue;
-    }
-    if (
-      operationExports &&
-      current.type === "CallExpression" &&
-      isRecord(current.callee) &&
-      isRecord(current.callee.property) &&
-      current.callee.property.type === "Identifier" &&
-      !current.callee.computed &&
-      current.callee.property.name === "createOperation" &&
-      Array.isArray(current.arguments) &&
-      isRecord(current.arguments[0]) &&
-      current.arguments[0].type === "ArrayExpression" &&
-      isRecord(current.arguments[1]) &&
-      Array.isArray(current.arguments[1].properties)
-    ) {
-      const properties = current.arguments[1].properties;
-      const name = literalProperty(properties, "moduleName");
-      const handlerName = literalProperty(properties, "exportName");
-      if (typeof name === "string" && name.includes("-operation-api")) {
-        if (handlerName === null || handlerName === "") {
-          throwExpectedCliError(
-            "Plugin state operations require moduleName and a nonempty exportName.",
-          );
-        }
-        const stem = pluginStateOperationStem(name);
-        if (!stem) {
-          throwExpectedCliError(
-            `Invalid plugin state operation module ${JSON.stringify(name)}. Use a top-level *-operation-api filename.`,
-          );
-        }
-        const names = operationExports(stem);
-        if (!names) {
-          throwExpectedCliError(
-            `Missing plugin state operation module ${name}. Put TypeScript operations at the package root or JavaScript beside the compiled backend entry.`,
-          );
-        }
-        if (handlerName !== undefined && !names.includes(handlerName)) {
-          throwExpectedCliError(
-            `Packed plugin state operation module ${name} does not export ${handlerName}. Use a named ESM export.`,
-          );
-        }
-      }
     }
     if (current.type === "ImportExpression") {
       const source = current.source;
