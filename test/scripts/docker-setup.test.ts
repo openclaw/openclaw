@@ -792,7 +792,9 @@ describe("scripts/docker/setup.sh", () => {
     });
     expect(services["openclaw-cli"]).not.toHaveProperty("init");
     const listenerPort = gateway.command[gateway.command.indexOf("--port") + 1];
+    const runtimeBind = gateway.command[gateway.command.indexOf("--bind") + 1];
     expect(listenerPort).toBe("18789");
+    expect(runtimeBind).toBe("${OPENCLAW_GATEWAY_BIND:-lan}");
     expect(gateway.ports).toContain(`\${OPENCLAW_GATEWAY_PORT:-18789}:${listenerPort}`);
     for (const name of ["openclaw-gateway", "openclaw-cli"] as const) {
       expect(services[name]).toMatchObject({ env_file: [{ path: ".env", required: false }] });
@@ -810,6 +812,7 @@ describe("scripts/docker/setup.sh", () => {
         OPENCLAW_CONFIG_DIR: "/home/node/.openclaw",
         OPENCLAW_WORKSPACE_DIR: "/home/node/.openclaw/workspace",
         OPENCLAW_GATEWAY_PORT: listenerPort,
+        OPENCLAW_GATEWAY_BIND: runtimeBind,
         OPENCLAW_GATEWAY_TOKEN: "${OPENCLAW_GATEWAY_TOKEN:-}",
       });
     }
