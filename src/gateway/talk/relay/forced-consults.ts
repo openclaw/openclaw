@@ -381,18 +381,27 @@ export function submitForcedTalkRealtimeRelayToolResult(
       maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
     });
     const nativeCalls =
-      !working &&
-      session.bridge.bridge.supportsToolResultContinuation === true &&
-      !suppressedToolResultOptions(session)
+      !working && !suppressedToolResultOptions(session)
         ? session.harness.forcedConsults
             .nativeCallIds(forcedConsult)
-            .filter((id) => !session.toolCalls.isProviderCompleted(id))
+            .filter(
+              (id) =>
+                !session.toolCalls.isProviderCompleted(id) &&
+                !session.pendingProviderToolResults.has(id),
+            )
         : [];
     const submissions =
       suppressResponse || (!working && !text)
         ? []
         : nativeCalls.length
           ? nativeCalls.map((id) => {
+              if (session.bridge.bridge.supportsToolResultContinuation !== true) {
+                return submitFinalProviderToolResult({
+                  session,
+                  callId: id,
+                  result: params.result,
+                });
+              }
               const epoch = session.toolResultEpoch;
               const send = (): void | Promise<void> => {
                 if (
@@ -446,6 +455,12 @@ export function submitForcedTalkRealtimeRelayToolResult(
     maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
   });
   const providerOptions = suppressedToolResultOptions(session);
+  const deliveredNativeCallIds = session.harness.forcedConsults
+    .nativeCallIds(forcedConsult)
+    .filter(
+      (id) =>
+        session.toolCalls.isProviderCompleted(id) || session.pendingProviderToolResults.has(id),
+    );
   const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
   const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
@@ -465,7 +480,9 @@ export function submitForcedTalkRealtimeRelayToolResult(
         return;
       }
       session.harness.forcedConsults.markDelivered(forcedConsult);
-      const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
+      const hasNativeCalls = session.harness.forcedConsults
+        .nativeCallIds(forcedConsult)
+        .some((id) => !deliveredNativeCallIds.includes(id));
       const speech =
         !suppressResponse && text && (!hasNativeCalls || providerOptions)
           ? sendForcedSpeech(session, callId, buildForcedConsultSpeechPrompt(text))
