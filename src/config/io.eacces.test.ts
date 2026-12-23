@@ -2,6 +2,8 @@ import fsNode from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { shellEscape } from "../shared/shell-quote.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createConfigIO, resetConfigRuntimeState, writeConfigFile } from "./io.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -92,5 +94,35 @@ it.skipIf(process.platform === "win32")(
     }
 
     expectPreserved(f);
+  },
+);
+
+const uid = process.getuid?.();
+it.skipIf(process.platform === "win32" || uid === 0)(
+  "reports unreadable state database permissions when the config is readable",
+  async () => {
+    const { home, stateDir, configPath } = fixture({
+      plugins: { entries: { codex: { config: { sessionCatalog: { enabled: false } } } } },
+    });
+    const env = { HOME: home, OPENCLAW_HOME: home, OPENCLAW_STATE_DIR: stateDir };
+    const databasePath = resolveOpenClawStateSqlitePath(env);
+    const databaseDir = path.dirname(databasePath);
+    fsNode.mkdirSync(databaseDir, { recursive: true, mode: 0o700 });
+    fsNode.writeFileSync(databasePath, "", { mode: 0o600 });
+
+    const logger = { error: vi.fn<(message: string) => void>(), warn: vi.fn() };
+    try {
+      fsNode.chmodSync(databasePath, 0o000);
+      const io = createConfigIO({ configPath, env, homedir: () => home, observe: false, logger });
+      const snapshot = await io.readConfigFileSnapshot();
+
+      const errors = logger.error.mock.calls.map(([message]) => message).join("\n");
+      expect(errors).toContain(`sudo chown -R ${uid} ${shellEscape(databaseDir)}`);
+      expect(errors).not.toMatch(/\bchown\b[^\n]*openclaw\.json/);
+      expect(snapshot.valid).toBe(false);
+      expect(snapshot.issues[0]?.errorCode).toBe("CONFIG_READ_FAILED");
+    } finally {
+      fsNode.chmodSync(databasePath, 0o600);
+    }
   },
 );
