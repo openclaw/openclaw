@@ -3,7 +3,7 @@ import { listen } from "./reactive/listener.ts";
 const HIDDEN_RECHECK_MS = 500;
 const PAST_CHANGE_MS = 1;
 
-type SteppedLoop = { delay: number; duration: number; changes: number[] };
+type SteppedLoop = { target: Element; delay: number; duration: number; changes: number[] };
 
 const loops = new Map<CSSAnimation, SteppedLoop>();
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -34,15 +34,14 @@ function changeTimes(effect: KeyframeEffect, duration: number): number[] {
 function advance(): void {
   const now = performance.now();
   const visible: [CSSAnimation, SteppedLoop][] = [];
-  let wait = HIDDEN_RECHECK_MS;
   for (const [animation, loop] of loops) {
-    const target = (animation.effect as KeyframeEffect | null)?.target;
-    if (animation.playState === "idle" || !target?.isConnected) {
+    if (animation.playState === "idle" || !loop.target.isConnected) {
       loops.delete(animation);
-    } else if (animation.playState === "running" && target.checkVisibility()) {
+    } else if (animation.playState === "running" && loop.target.checkVisibility()) {
       visible.push([animation, loop]);
     }
   }
+  let wait = visible.length < loops.size ? HIDDEN_RECHECK_MS : Infinity;
   for (const [animation, { delay, duration, changes }] of visible) {
     animation.currentTime = now;
     const elapsed = (((now - delay) % duration) + duration) % duration;
@@ -62,6 +61,7 @@ export function installRunAnimationSync(): void {
       if (
         !(animation instanceof CSSAnimation) ||
         !(animation.effect instanceof KeyframeEffect) ||
+        !animation.effect.target ||
         loops.has(animation)
       ) {
         continue;
@@ -78,6 +78,7 @@ export function installRunAnimationSync(): void {
       const back = changes.map((change) => there - change).toReversed();
       animation.playbackRate = 0;
       loops.set(animation, {
+        target: animation.effect.target,
         delay,
         duration: there,
         changes: direction === "alternate" ? [...changes, ...back] : changes,
