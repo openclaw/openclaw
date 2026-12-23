@@ -15,6 +15,7 @@ import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtim
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import {
@@ -34,10 +35,6 @@ import {
   setupRunAttemptTestHooks,
   tempDir,
 } from "./run-attempt-test-harness.js";
-
-type InternalDiagnosticEventPayload = Parameters<
-  Parameters<typeof onInternalDiagnosticEvent>[0]
->[0];
 
 function callTool(
   harness: ReturnType<typeof createStartedThreadHarness>,
@@ -113,7 +110,7 @@ function fakeClock() {
 }
 
 function observeDiagnostics() {
-  const events: InternalDiagnosticEventPayload[] = [];
+  const events: DiagnosticEventPayload[] = [];
   onTestFinished(onInternalDiagnosticEvent((event) => events.push(event)));
   return events;
 }
@@ -411,7 +408,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
 
   it("emits one eager audit lifecycle when runtime normalization clones a wrapped tool", async () => {
     const events = observeDiagnostics();
-    const isStart = (event: InternalDiagnosticEventPayload) =>
+    const isStart = (event: DiagnosticEventPayload) =>
       event.type === "tool.execution.started" && event.toolCallId === "call-echo-audit";
     let hasStarted = false;
     const tool = createRuntimeDynamicTool("echo");

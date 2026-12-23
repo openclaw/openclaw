@@ -15,6 +15,7 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { describe, expect, it, vi } from "vitest";
 import * as approvalBridge from "./approval-bridge.js";
 import { CodexAppServerRpcError } from "./client.js";
+import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import * as nativeHookRelay from "./native-hook-relay.js";
 import {
@@ -32,10 +33,6 @@ import {
   readCodexAppServerBinding,
   writeCodexAppServerBinding as writeRawCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
-
-type InternalDiagnosticEventPayload = Parameters<
-  Parameters<typeof onInternalDiagnosticEvent>[0]
->[0];
 
 setupRunAttemptTestHooks();
 
@@ -624,7 +621,7 @@ describe("runCodexAppServerAttempt native hook relay", () => {
   it("cleans up native hook relay state when turn/start fails", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
-    const diagnosticEvents: InternalDiagnosticEventPayload[] = [];
+    const diagnosticEvents: DiagnosticEventPayload[] = [];
     const unsubscribeDiagnostics = onInternalDiagnosticEvent((event) =>
       diagnosticEvents.push(event),
     );

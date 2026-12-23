@@ -5,7 +5,7 @@ import {
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { CodexDynamicToolCallParams } from "./protocol.js";
 
-type InternalDiagnosticEventPayload = Parameters<
+export type InternalDiagnosticEventPayload = Parameters<
   Parameters<typeof hasPendingInternalDiagnosticEvent>[0]
 >[0];
 

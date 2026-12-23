@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import {
   assertCodexNativeHookRelayAllowed,
   buildCodexNativeHookRelayConfig,
@@ -33,10 +34,6 @@ import {
   requireNativeModelSourceCapture as requireCapture,
 } from "./native-subagent-monitor.test-support.js";
 import { isJsonObject } from "./protocol.js";
-
-type InternalDiagnosticEventPayload = Parameters<
-  Parameters<typeof onInternalDiagnosticEvent>[0]
->[0];
 
 const nativeToolNames = buildCodexNativeToolNames();
 
@@ -790,7 +787,7 @@ describe("Codex native hook relay config", () => {
     async ({ reason, terminalReason }) => {
       const controller = new AbortController();
       controller.abort(reason);
-      const events: InternalDiagnosticEventPayload[] = [];
+      const events: DiagnosticEventPayload[] = [];
       const unsubscribe = onInternalDiagnosticEvent((event) => events.push(event));
       try {
         emitCodexNativePreToolUseFailureDiagnostic({

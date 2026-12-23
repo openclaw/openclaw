@@ -13,7 +13,6 @@ import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
-  type DiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import {
   initializeGlobalHookRunner,
@@ -35,10 +34,6 @@ import {
   createCodexTestToolTerminalObserver,
 } from "./test-support.js";
 
-type InternalDiagnosticEventPayload = Parameters<
-  Parameters<typeof onInternalDiagnosticEvent>[0]
->[0];
-
 export { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 
 export {
@@ -58,7 +53,8 @@ export {
   SessionManager,
   vi,
 };
-export type { EmbeddedRunAttemptParams, DiagnosticEventPayload, InternalDiagnosticEventPayload };
+export type { EmbeddedRunAttemptParams };
+export type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 
 export const THREAD_ID = "thread-1";
 export const TURN_ID = "turn-1";

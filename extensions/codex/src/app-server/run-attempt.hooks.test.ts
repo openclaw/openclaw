@@ -19,6 +19,7 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import type { CodexAppServerClient } from "./client.js";
+import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
   assistantMessage,
@@ -35,10 +36,6 @@ import {
 } from "./run-attempt-test-harness.js";
 import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
 import { createCodexTestOAuthProfile } from "./test-support.js";
-
-type InternalDiagnosticEventPayload = Parameters<
-  Parameters<typeof onInternalDiagnosticEvent>[0]
->[0];
 
 type ReplyBackend = Parameters<
   Parameters<Parameters<typeof withAdmittedSessionTurnForTest>[1]>[0]["attachBackend"]
@@ -201,7 +198,7 @@ async function heldAttempt(overrides: Partial<ReturnType<typeof createTestParams
 }
 
 function captureDiagnostics(publicOnly = false) {
-  const events: InternalDiagnosticEventPayload[] = [];
+  const events: DiagnosticEventPayload[] = [];
   const content = new Map<string, DiagnosticEventPrivateData>();
   const stop = publicOnly
     ? onInternalDiagnosticEvent((event) => events.push(event))
@@ -210,9 +207,9 @@ function captureDiagnostics(publicOnly = false) {
         content.set(event.type, privateData);
       });
   onTestFinished(stop);
-  const find = <T extends InternalDiagnosticEventPayload["type"]>(type: T) =>
+  const find = <T extends DiagnosticEventPayload["type"]>(type: T) =>
     events.find(
-      (event): event is Extract<InternalDiagnosticEventPayload, { type: T }> => event.type === type,
+      (event): event is Extract<DiagnosticEventPayload, { type: T }> => event.type === type,
     );
   return { events, content, find };
 }

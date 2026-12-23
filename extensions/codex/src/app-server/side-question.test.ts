@@ -27,6 +27,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as clientCleanup from "./attempt-client-cleanup.js";
 import { codexTestTurnIds, nativeCommandItem } from "./codex-app-server.test-fixtures.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
+import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import * as elicitationBridge from "./elicitation-bridge.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
@@ -39,10 +40,6 @@ import {
   createCodexTestModel,
   waitForHarnessRequest,
 } from "./test-support.js";
-
-type InternalDiagnosticEventPayload = Parameters<
-  Parameters<typeof onInternalDiagnosticEvent>[0]
->[0];
 
 const {
   codexHookCommand,
@@ -228,7 +225,7 @@ function elicitationRequest(id: string) {
 }
 
 function captureDiagnostics() {
-  const events: InternalDiagnosticEventPayload[] = [];
+  const events: DiagnosticEventPayload[] = [];
   const stop = onInternalDiagnosticEvent((event) => events.push(event));
   return { events, stop };
 }

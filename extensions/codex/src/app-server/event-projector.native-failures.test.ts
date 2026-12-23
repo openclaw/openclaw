@@ -25,7 +25,7 @@ import {
   forCurrentTurn,
   readAttemptTerminal,
   turnCompleted,
-  type InternalDiagnosticEventPayload,
+  type DiagnosticEventPayload,
 } from "./event-projector.test-harness.js";
 import { codexApprovalTimeoutText } from "./plugin-approval-roundtrip.js";
 
@@ -41,7 +41,7 @@ function notify(
 
 registerCodexEventProjectorTestLifecycle();
 
-const diagnosticEvents: InternalDiagnosticEventPayload[] = [];
+const diagnosticEvents: DiagnosticEventPayload[] = [];
 let unsubscribeDiagnostics: (() => void) | undefined;
 beforeEach(() => {
   diagnosticEvents.length = 0;

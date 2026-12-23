@@ -40,6 +40,7 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { InternalDiagnosticEventPayload as DiagnosticEventPayload } from "./dynamic-tool-diagnostics.js";
 import {
   handleDynamicToolCallWithTimeout,
   toCodexDynamicToolProtocolResponse,
@@ -68,10 +69,6 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
-
-type InternalDiagnosticEventPayload = Parameters<
-  Parameters<typeof onInternalDiagnosticEvent>[0]
->[0];
 
 const CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE = "openclaw";
 
@@ -612,7 +609,7 @@ describe("createCodexDynamicToolBridge", () => {
 
   it("quarantines dynamic tools with unsupported input schemas", async () => {
     vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
-    const diagnosticEvents: InternalDiagnosticEventPayload[] = [];
+    const diagnosticEvents: DiagnosticEventPayload[] = [];
     const hookContext = {
       agentId: "agent-quarantine",
       runId: "run-1",
