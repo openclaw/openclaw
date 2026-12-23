@@ -290,7 +290,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         self.continuation.yield(event)
     }
 
-    func withdrawPendingInput(sessionKey _: String, runId: String) async throws -> Bool {
+    func withdrawPendingInput(sessionKey _: String, agentID _: String?, runId: String) async throws -> Bool {
         await self.state.withdraw(runId)
     }
 

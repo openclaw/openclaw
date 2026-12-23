@@ -59,11 +59,10 @@ extension OpenClawChatGatewayTransport {
         _ = try await self.requestChatGateway(request)
     }
 
-    public func withdrawPendingInput(sessionKey: String, runId: String) async throws -> Bool {
-        let target = self.sessionTarget(for: sessionKey, overrideAgentID: nil)
+    public func withdrawPendingInput(sessionKey: String, agentID: String?, runId: String) async throws -> Bool {
         let request = OpenClawChatGatewayRequests.abortRun(
-            sessionKey: target.sessionKey,
-            agentID: target.agentID,
+            sessionKey: sessionKey,
+            agentID: agentID ?? self.sessionTarget(for: sessionKey, overrideAgentID: nil).agentID,
             runID: runId,
             discardPendingInput: true)
         let data = try await self.requestChatGateway(request)

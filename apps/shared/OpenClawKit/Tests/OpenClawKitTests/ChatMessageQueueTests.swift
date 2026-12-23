@@ -118,6 +118,40 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.isEmpty)
     }
 
+    @Test func `a send the Gateway holds for a later turn waits whatever mode it was sent with`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "/followup Check the logs")],
+            timestamp: 1,
+            idempotencyKey: "b:user")
+        model.appendMessage(message)
+        model.outboxStatesByMessageID = [message.id: .confirming]
+        model.outboxSendContextByMessageID[message.id] = (mode: .steer, waitsForReply: false)
+        model.pendingRuns = ["a"]
+        #expect(model.messageQueue.held.isEmpty)
+        let payload = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+        {"sessionKey":"agent:main:main","messages":[],
+         "inputReceipts":[{"runId":"b","state":"pending"},{"runId":"c","state":"pending","cancelled":true}]}
+        """#.utf8))
+        #expect(payload.heldInputRunIDs == ["b"])
+        model.gatewayHeldInputRunIDs = payload.heldInputRunIDs
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+    }
+
+    @Test func `a send still preparing waits even after the reply ahead ends`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let message = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Here is the photo")], timestamp: 1)
+        model.appendMessage(message)
+        model.healthOK = true
+        model.optimisticSendMessageID = message.id
+        model.optimisticSendWaitsForReply = true
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+    }
+
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {

@@ -970,7 +970,7 @@ public protocol OpenClawChatTransport: Sendable {
     func abortRun(sessionKey: String, runId: String) async throws
     /// Withdraws a waiting input that has not started, and never stops one that has. True when the Gateway
     /// dropped it.
-    func withdrawPendingInput(sessionKey: String, runId: String) async throws -> Bool
+    func withdrawPendingInput(sessionKey: String, agentID: String?, runId: String) async throws -> Bool
     func listSessions(
         limit: Int?,
         search: String?,
@@ -1073,7 +1073,7 @@ public protocol OpenClawChatTransport: Sendable {
 }
 
 extension OpenClawChatTransport {
-    public func withdrawPendingInput(sessionKey _: String, runId _: String) async throws -> Bool {
+    public func withdrawPendingInput(sessionKey _: String, agentID _: String?, runId _: String) async throws -> Bool {
         false
     }
 

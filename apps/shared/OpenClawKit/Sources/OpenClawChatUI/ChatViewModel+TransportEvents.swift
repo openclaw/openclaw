@@ -1583,6 +1583,7 @@ extension OpenClawChatViewModel {
                                 inputRunIDs: inputRunIDs)
                             let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                             try Task.checkCancellation()
+                            self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
                                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
@@ -1596,6 +1597,7 @@ extension OpenClawChatViewModel {
                         inputRunIDs: inputRunIDs)
                     let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                     try Task.checkCancellation()
+                    self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                     await confirmOutboxCommandsNow(
                         in: incoming,
                         cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
@@ -1610,6 +1612,12 @@ extension OpenClawChatViewModel {
                         + "error=\(error.localizedDescription)")
             }
         }
+    }
+
+    private func noteGatewayHeldInputs(_ payload: OpenClawChatHistoryPayload, asked: [String]) {
+        let held = payload.heldInputRunIDs.intersection(asked)
+        self.gatewayHeldInputRunIDs.subtract(asked)
+        self.gatewayHeldInputRunIDs.formUnion(held)
     }
 
     func canRefreshInvalidatedHistory(_ request: HistoryRequest) -> Bool {

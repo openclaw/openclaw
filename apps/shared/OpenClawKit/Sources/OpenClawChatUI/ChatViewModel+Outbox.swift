@@ -391,19 +391,24 @@ extension OpenClawChatViewModel {
     public func withdrawQueuedMessage(_ messageID: UUID) {
         guard self.canWithdrawQueuedMessage(messageID), let outbox,
               let commandID = self.outboxCommandIDsByMessageID[messageID] else { return }
-        let sessionKey = self.sessionKey
+        let origin = self.sessionKey
         self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
             guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }),
                   let self else { return .unavailable }
             let withdrawn: Bool
             do {
-                withdrawn = try await self.transport.withdrawPendingInput(sessionKey: sessionKey, runId: commandID)
+                withdrawn = try await self.transport.withdrawPendingInput(
+                    sessionKey: command.deliverySessionKey, agentID: command.agentID, runId: commandID)
             } catch {
-                self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                if self.sessionKey == origin {
+                    self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                }
                 return .unavailable
             }
             guard withdrawn else {
-                self.errorText = String(localized: "Too late to delete: this message already left the queue.")
+                if self.sessionKey == origin {
+                    self.errorText = String(localized: "Too late to delete: this message already left the queue.")
+                }
                 return .unavailable
             }
             return await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)

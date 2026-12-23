@@ -58,14 +58,17 @@ extension OpenClawChatViewModel {
     var messageQueue: ChatMessageQueue {
         var waiting = Set<UUID>()
         var unsent = Set<UUID>()
-        if let id = self.optimisticSendMessageID, self.optimisticSendWaitsForReply { waiting.insert(id) }
+        if let id = self.optimisticSendMessageID, self.optimisticSendWaitsForReply {
+            waiting.insert(id)
+            unsent.insert(id)
+        }
         let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
         for message in inFlight {
             let state = self.outboxStatesByMessageID[message.id]
             let context = self.outboxSendContextByMessageID[message.id]
             if state == .queued { unsent.insert(message.id) }
             if state == .queued || context?.waitsForReply == true || message.workRunID.map({
-                self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
+                self.gatewayHeldInputRunIDs.contains($0) || self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
             }) == true {
                 waiting.insert(message.id)
             }

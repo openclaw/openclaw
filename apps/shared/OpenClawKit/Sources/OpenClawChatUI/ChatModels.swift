@@ -1431,6 +1431,15 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return ids
     }
 
+    /// Inputs the Gateway still holds for a later turn, whatever queue mode they were sent with.
+    var heldInputRunIDs: Set<String> {
+        var ids = Set((self.pendingInputs?.items ?? []).compactMap { $0.state == "pending" ? $0.runId : nil })
+        ids.formUnion((self.inputReceipts ?? []).compactMap {
+            $0.state == "pending" && $0.cancelled != true ? $0.runId : nil
+        })
+        return ids
+    }
+
     func hasInputReceipt(for runID: String) -> Bool {
         self.inputReceipts?.contains { $0.runId == runID && ($0.state == "pending" || $0.state == "consumed") } == true
     }

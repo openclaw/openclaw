@@ -140,6 +140,8 @@ public final class OpenClawChatViewModel {
     /// That message takes the outbox route offline or behind another reply (`prepareLiveRoute`), so it shows in
     /// the queue from the tap.
     var optimisticSendWaitsForReply = false
+    /// Sends the Gateway reported holding for a later turn on the last outbox confirmation read.
+    var gatewayHeldInputRunIDs = Set<String>()
     /// Attachments and preparing tiles that send took. They stay in `attachments`, `preparingAttachments`
     /// and the stored draft, hidden from the composer, until the send takes them or gives them back.
     var heldAttachmentIDs: Set<UUID> = []
