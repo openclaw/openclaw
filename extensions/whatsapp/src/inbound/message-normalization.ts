@@ -146,6 +146,17 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         contextBinding,
       });
     };
+    if (
+      !group &&
+      isFromMe &&
+      (policy.account.selfChatMode === false || !policy.isSamePhone(from))
+    ) {
+      logWhatsAppVerbose(
+        options.verbose,
+        "Skipping outbound DM (fromMe); no pairing reply needed.",
+      );
+      return null;
+    }
     const ingressAccess = await resolveChannelIngress();
     const { senderAccess } = ingressAccess;
     if (group && senderAccess.decision !== "allow") {
@@ -154,13 +165,6 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
 
     if (!group) {
-      if (isFromMe && (policy.account.selfChatMode === false || !policy.isSamePhone(from))) {
-        logWhatsAppVerbose(
-          options.verbose,
-          "Skipping outbound DM (fromMe); no pairing reply needed.",
-        );
-        return null;
-      }
       if (senderAccess.decision === "block" && senderAccess.reasonCode === "dm_policy_disabled") {
         logAccessDenial(senderAccess.reasonCode);
         return null;
