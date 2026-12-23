@@ -629,7 +629,7 @@ describe("startup copy ownership", () => {
     }
     const reads = vi.spyOn(fs, "readdirSync");
     expect(
-      pruneGenerations(root, "2026.11.34", new Set(["2026.11.33"]), new Set([owned])).sort(),
+      pruneGenerations(root, "2026.11.34", new Set(["2026.11.33"]), new Set([owned])).toSorted(),
     ).toEqual(stale);
     expect(reads.mock.calls.map(([file]) => file)).toEqual([root]);
     for (const name of retained) {

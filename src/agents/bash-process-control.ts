@@ -234,7 +234,7 @@ export function captureExecRequestCancellation(
     readExecRequestOwners(session)?.some((owner) => owners.has(owner)) === true;
   const capturedSessions = initialSessions.filter(matching);
   let cancelled = false;
-  let retirement: Promise<PromiseSettledResult<void | undefined>[]> | undefined;
+  let retirement: Promise<PromiseSettledResult<void>[]> | undefined;
   return {
     owners: [...owners],
     // Ancestry selects descendants without rewriting completed model receipts.
@@ -313,5 +313,5 @@ function retireExecExitWake(session: ProcessSession) {
   removeNotifyOnExit(session);
   forgetRecordedExitWake(session);
   // H's durable finalize serializes just the notificationSettled flag, not process teardown.
-  return session.durable?.finalize();
+  return session.durable?.finalize() ?? Promise.resolve();
 }

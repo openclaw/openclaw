@@ -589,7 +589,7 @@ it("keeps distinct proxy model IDs in the requested route and configured fallbac
   };
   expect(
     resolveModelCandidateChain({ cfg, provider: "openai", model, manifestPlugins: [] }).map(
-      ({ provider, model }) => ({ provider, model }),
+      ({ provider, model: resolvedModel }) => ({ provider, model: resolvedModel }),
     ),
   ).toEqual([
     { provider: "openai", model },

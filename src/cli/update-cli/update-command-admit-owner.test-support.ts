@@ -7,9 +7,9 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { createSelectedTargetStateDatabase } from "./update-command-fresh-preview.test-support.js";
 
-export async function checkForegroundOwner<T>(
+export async function checkForegroundOwner(
   contextPath: string,
-  snapshotFiles: () => T,
+  snapshotFiles: () => unknown,
   readVerdict: () => UpdateAdmissionVerdict,
   resetOutput: () => void,
 ) {

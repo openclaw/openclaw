@@ -5,7 +5,7 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
-import { type CronAddOptions, type CronServiceDeps } from "./service/state.js";
+import type { CronAddOptions, CronServiceDeps } from "./service/state.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import type { CronJobCreate, CronRunOutcome } from "./types.js";

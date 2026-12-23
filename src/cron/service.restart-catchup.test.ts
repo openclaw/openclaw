@@ -110,7 +110,9 @@ describe("CronService restart catch-up", () => {
       cron.stop();
       await cron.start();
       expect(cron.getJob("restart-job")?.state.admissionDeferred?.retryAtMs).toBe(retryAt);
-      if (mode === "force") await cron.run("restart-job", "force");
+      if (mode === "force") {
+        await cron.run("restart-job", "force");
+      }
       vi.setSystemTime(Date.now() + 120_000);
       await onTimer(state);
       await cron.waitForIdle();

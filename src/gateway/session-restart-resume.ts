@@ -478,8 +478,8 @@ async function resumeRestartStore(
                 ],
               };
             }
-            const completed = hasCompletedRestartDelivery(selected, Boolean(orphanedRun));
-            const marker: InternalSessionEntry["resumeAfterRestart"] = completed
+            const deliveryCompleted = hasCompletedRestartDelivery(selected, Boolean(orphanedRun));
+            const marker: InternalSessionEntry["resumeAfterRestart"] = deliveryCompleted
               ? saved?.queuedInputIds.length
                 ? { ...saved, resumeTurn: false }
                 : undefined
@@ -502,7 +502,7 @@ async function resumeRestartStore(
                       ...(orphanedRun ? { sourceRunId: selected.lifecycleRunId } : {}),
                     }
                   : undefined));
-            if (!completed && !marker && !selected.mainRestartRecovery && !orphanedRun) {
+            if (!deliveryCompleted && !marker && !selected.mainRestartRecovery && !orphanedRun) {
               return { result: undefined };
             }
             const entry = {
@@ -521,16 +521,16 @@ async function resumeRestartStore(
                     event: {
                       runId: selected.lifecycleRunId,
                       ts: Date.now(),
-                      data: completed
+                      data: deliveryCompleted
                         ? { phase: "end" }
                         : { phase: "end", aborted: true, stopReason: "restart" },
                     },
                   })
-                : completed && (selected.abortedLastRun || selected.status === "killed")
+                : deliveryCompleted && (selected.abortedLastRun || selected.status === "killed")
                   ? { status: "done" as const, abortedLastRun: false }
                   : {}),
             };
-            interrupted = Boolean(orphanedRun && !marker && !completed);
+            interrupted = Boolean(orphanedRun && !marker && !deliveryCompleted);
             return {
               result: marker ? { entry, marker, parked, skip } : undefined,
               replacements:

@@ -1263,7 +1263,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         : drainGlobalSingletonLifecycleState("shared-state"),
     releaseLock: releaseLockIfHeld,
     clearStartupWatchdog: startupWatchdog.clear,
-    clearRequestWatchdogs: cleanup.clearRequestWatchdogs,
+    clearRequestWatchdogs: () => cleanup.clearRequestWatchdogs(),
     cleanupSignals,
     onSettled: (outcome) =>
       params.onProcessResourcesSettled?.(runtimeResourcesRetained ? "retained" : outcome),

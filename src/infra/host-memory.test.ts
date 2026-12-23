@@ -78,6 +78,7 @@ it.each(["/", "/pod"])("reads inherited limits without sampling working sets und
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   delete (process.versions as { bun?: string }).bun;
   vi.spyOn(process, "constrainedMemory").mockReturnValue(8192);
+  const availableMemory = vi.spyOn(process, "availableMemory");
   const parent = "/sys/fs/cgroup/slice";
   const leaf = `${parent}/service`;
   const files = new Map([
@@ -94,7 +95,7 @@ it.each(["/", "/pod"])("reads inherited limits without sampling working sets und
   expect(readProcessMemoryLimitBytes()).toBe(1024);
   files.set(`${leaf}/memory.max`, "512");
   expect(readProcessMemoryLimitBytes()).toBe(512);
-  expect(process.availableMemory).not.toHaveBeenCalled();
+  expect(availableMemory).not.toHaveBeenCalled();
   expect(os.freemem).not.toHaveBeenCalled();
   expect(reads.mock.calls.some(([file]) => /\/memory\.(?:current|stat)$/u.test(String(file)))).toBe(
     false,

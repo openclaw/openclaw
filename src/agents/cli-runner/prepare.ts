@@ -128,9 +128,9 @@ import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
 import { buildCliMcpGrantContext } from "./mcp-grant-context.js";
 import { resolveCliModelCapabilities } from "./model-capabilities.js";
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
-import {
-  type PrivateCliBackendPreparedExecution,
-  type RunCliAgentPrepareParams,
+import type {
+  PrivateCliBackendPreparedExecution,
+  RunCliAgentPrepareParams,
 } from "./prepare-execution.types.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
 import { resolveCliWorkspaceInput } from "./prepare-input.js";

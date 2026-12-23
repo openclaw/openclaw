@@ -7,7 +7,9 @@ export function admitOperatorAgent(
   authority: AdmittedRunOperatorAuthority | undefined,
   agentId: string,
 ) {
-  if (!authority) return;
+  if (!authority) {
+    return;
+  }
   assertAdmittedRunOperatorAuthority(authority);
   authority.assertCurrent();
   const agents = authority.rolePolicy?.agents;

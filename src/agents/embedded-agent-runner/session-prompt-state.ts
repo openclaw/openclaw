@@ -1,15 +1,3 @@
-import {
-  changedPromptRoutePart,
-  matchesSystemPromptModel,
-  parseSystemPromptRouteKey,
-  type ActivePromptModel,
-  type SystemPromptSeriesStatus,
-} from "./session-prompt-route.js";
-export {
-  buildSystemPromptRouteKey,
-  parseSystemPromptRouteKey,
-  type SystemPromptSeriesStatus,
-} from "./session-prompt-route.js";
 /** Transcript-backed prompt projection state cached by an embedded session lifecycle. */
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -37,6 +25,13 @@ import {
 import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
+import {
+  changedPromptRoutePart,
+  matchesSystemPromptModel,
+  parseSystemPromptRouteKey,
+  type ActivePromptModel,
+  type SystemPromptSeriesStatus,
+} from "./session-prompt-route.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "./session-prompt-update.js";
 import {
   readToolSurfaceCheckpoint,
@@ -44,6 +39,12 @@ import {
   type ToolSurface,
 } from "./session-tool-checkpoint.js";
 import { describeSessionToolDefinition, sameToolParameters } from "./session-tool-definition.js";
+
+export {
+  buildSystemPromptRouteKey,
+  parseSystemPromptRouteKey,
+  type SystemPromptSeriesStatus,
+} from "./session-prompt-route.js";
 
 export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
   /** Null means an uncertain append requires a checkpoint, including for empty state. */

@@ -327,6 +327,7 @@ export function validateSandboxBindsBeforeRestart(
     throw new Error(
       `Sandbox container "${containerName}" was not restarted. ${error instanceof Error ? error.message : String(error)} ` +
         "If a link now sits at that bind source path, put the original directory back at that path and retry.",
+      { cause: error },
     );
   }
 }

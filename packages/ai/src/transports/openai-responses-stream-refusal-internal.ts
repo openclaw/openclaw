@@ -1,11 +1,11 @@
 import { isRefusalMessageItem, isRefusalPart } from "../providers/openai-responses-message-text.js";
-import type { Api, AssistantMessage, Model } from "../types.js";
+import type { AssistantMessage, Model } from "../types.js";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
 import type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
 
 export function createResponsesRefusalTracker(
   output: AssistantMessage,
-  provider: Model<Api>["provider"],
+  provider: Model["provider"],
 ) {
   let refused = false;
   return (event: OpenAIResponsesStreamEvent) => {

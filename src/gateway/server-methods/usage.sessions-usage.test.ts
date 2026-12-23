@@ -60,7 +60,7 @@ vi.mock("../../infra/session-cost-usage.js", async () => {
   const actual = await vi.importActual<typeof import("../../infra/session-cost-usage.js")>(
     "../../infra/session-cost-usage.js",
   );
-  const loadSessionCostSummariesFromCache = vi.fn(async ({ sessions }: { sessions: unknown[] }) =>
+  const loadSummaries = vi.fn(async ({ sessions }: { sessions: unknown[] }) =>
     tokenBatch(sessions.length),
   );
   return {
@@ -77,13 +77,13 @@ vi.mock("../../infra/session-cost-usage.js", async () => {
           ]
         : [],
     ),
-    loadSessionCostSummariesFromCache,
+    loadSessionCostSummariesFromCache: loadSummaries,
     // Overview reads fold the same per-session fixture into family rows.
     loadSessionUsageOverviewFromCache: vi.fn(
       async (params: Parameters<typeof actual.loadSessionUsageOverviewFromCache>[0]) =>
         (await import("./usage.test-support.js")).overviewFromSessionSummaries(
           params,
-          loadSessionCostSummariesFromCache,
+          loadSummaries,
         ),
     ),
     loadSessionUsageTimeSeries: vi.fn(async () => ({ sessionId: "s-opus", points: [] })),

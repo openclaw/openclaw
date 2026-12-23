@@ -69,7 +69,7 @@ it.each([true, false])(
     // About 40k tokens of deferred definitions: registered, but never sent to the provider.
     const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
     const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
-    if (supportsTools !== false) {
+    if (supportsTools) {
       createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
     }
     for (let turn = 0; turn < 8; turn++) {

@@ -1,5 +1,5 @@
 import type { CliBackendPreparedExecution } from "../../plugins/cli-backend.types.js";
-import { type CliSecretInput, type RunCliAgentParams } from "./types.js";
+import type { CliSecretInput, RunCliAgentParams } from "./types.js";
 
 export type PrivateCliBackendPreparedExecution = CliBackendPreparedExecution & {
   isolatedCompletionEnforced?: true;

@@ -1,7 +1,7 @@
 import { OUTBOUND_DELIVERY_LOG_SCOPE } from "./deliver-log.js";
 import { buildPayloadSummary } from "./deliver-payload.js";
-import { type OutboundDeliveryResult } from "./deliver-types.js";
-import { type QueuedDelivery } from "./delivery-queue-storage.js";
+import type { OutboundDeliveryResult } from "./deliver-types.js";
+import type { QueuedDelivery } from "./delivery-queue-storage.js";
 import { createOutboundMessageSentEmitter, type MessageSentEvent } from "./message-sent-hook.js";
 import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
 

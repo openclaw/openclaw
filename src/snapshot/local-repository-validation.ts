@@ -1,5 +1,5 @@
-import { type SnapshotArtifactDigest } from "./manifest.js";
-import { type SnapshotDatabaseIdentity, type SnapshotManifest } from "./snapshot-provider.js";
+import type { SnapshotArtifactDigest } from "./manifest.js";
+import type { SnapshotDatabaseIdentity, SnapshotManifest } from "./snapshot-provider.js";
 export function assertArtifactMatchesManifest(
   artifactPath: string,
   artifact: SnapshotArtifactDigest,
