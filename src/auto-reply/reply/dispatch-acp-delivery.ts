@@ -77,6 +77,8 @@ export type AcpDispatchDeliveryCoordinator = Awaited<
   ReturnType<typeof createAcpDispatchDeliveryCoordinator>
 >;
 
+const ACP_MAX_SOURCE_CHARS = 24_000;
+
 export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDeliveryParams) {
   const directChannel = normalizeOptionalLowercaseString(params.ctx.Provider ?? params.ctx.Surface);
   const routedChannel = normalizeOptionalLowercaseString(params.originatingChannel);
@@ -105,6 +107,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     blockTexts: [],
     accumulatedBlockTtsText: "",
     sourceText: "",
+    sourceCursor: 0,
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
@@ -220,6 +223,16 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     }
   };
 
+  const claimSourceText = (text: string | undefined): number | undefined => {
+    const content = text?.trim();
+    const start = content ? state.sourceText.indexOf(content, state.sourceCursor) : -1;
+    if (!content || start < 0) {
+      return undefined;
+    }
+    state.sourceCursor = start + content.length;
+    return start;
+  };
+
   const deliver = async (
     kind: ReplyDispatchKind,
     payload: ReplyPayload,
@@ -266,6 +279,9 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           })
         : prepareReplyPayloadForDispatcher(params.dispatcher, kind, payload);
       if (prepared.kind === "suppress") {
+        if (kind === "block") {
+          claimSourceText(payload.text);
+        }
         if (prepared.reason === "channel_transform") {
           state.suppressionReason = prepared.reason;
           coverFinalBlockText(payload);
@@ -624,6 +640,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       const block: AcpBlockText = {
         payload: preparedPayload,
         transcriptText,
+        sourceStart: claimSourceText(transcriptText),
         source: blockSource,
         needsFinalDelivery: Boolean(preparedPayload.text),
         deliver: (sendKind, skipTts) => sendPrepared(block.payload, block, skipTts, sendKind),
@@ -654,9 +671,9 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     startReplyLifecycle: startReplyLifecycleOnce,
     deliver,
     appendSourceText: (text: string) => {
-      state.sourceText += text;
+      const remaining = Math.max(0, ACP_MAX_SOURCE_CHARS - state.sourceText.length);
+      state.sourceText += text.slice(0, remaining);
     },
-    // A non-whitespace sentinel: text on both sides of a tool call keeps the newline join.
     markSourceBoundary: () => {
       state.sourceText += "\0";
     },

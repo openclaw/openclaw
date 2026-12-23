@@ -115,28 +115,31 @@ export function getAcpBlockTranscriptText(
         : block.delivered
           ? block.payload.text
           : undefined;
-    return text ? [text] : [];
+    return text ? [{ text, sourceStart: block.sourceStart }] : [];
   });
   return joinAcpTranscriptFragments(fragments, sourceText);
 }
 
-// Block boundaries are delivery cuts; only the runtime stream knows what separated them.
-function joinAcpTranscriptFragments(fragments: string[], sourceText: string) {
+function joinAcpTranscriptFragments(
+  fragments: { text: string; sourceStart?: number }[],
+  sourceText: string,
+) {
   let joined = "";
   let previousEnd: number | undefined;
-  let cursor = 0;
-  for (const [index, text] of fragments.entries()) {
+  for (const [index, { text, sourceStart }] of fragments.entries()) {
     const content = text.trim();
-    const start = content ? sourceText.indexOf(content, cursor) : -1;
+    const start =
+      sourceStart !== undefined && sourceText.startsWith(content, sourceStart) ? sourceStart : -1;
     const gap =
-      previousEnd !== undefined && start >= 0 ? sourceText.slice(previousEnd, start) : undefined;
+      previousEnd !== undefined && start >= previousEnd
+        ? sourceText.slice(previousEnd, start)
+        : undefined;
     if (gap !== undefined && !gap.trim()) {
       joined = joined.trimEnd() + gap + content;
     } else {
       joined += index ? `\n${text}` : text;
     }
     previousEnd = start >= 0 ? start + content.length : undefined;
-    cursor = previousEnd ?? cursor;
   }
   return joined;
 }

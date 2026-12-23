@@ -399,4 +399,31 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
       "One.\nThree.",
     );
   });
+
+  it("does not take a separator from inside an undelivered block", async () => {
+    deliveryMocks.routeReply
+      .mockResolvedValueOnce({ ok: true, delivered: true, messageId: "first" })
+      .mockResolvedValueOnce({ ok: true, delivered: false, suppressed: true });
+    const coordinator = await createRoutedCoordinator();
+    coordinator.appendSourceText("One. Three. Four. Three.");
+
+    for (const text of ["One. ", "Three. Four. ", "Three."]) {
+      await coordinator.deliver("block", { text }, { skipTts: true });
+    }
+
+    await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe(
+      "One.\nThree.",
+    );
+  });
+
+  it("stops capturing the runtime stream at the ACP output limit", async () => {
+    const coordinator = await createCoordinator();
+    coordinator.appendSourceText("x".repeat(23_999));
+    coordinator.appendSourceText("One. Two.");
+
+    await coordinator.deliver("block", { text: "One. " }, { skipTts: true });
+    await coordinator.deliver("block", { text: "Two." }, { skipTts: true });
+
+    expect(coordinator.getAccumulatedTranscriptText()).toBe("One.\nTwo.");
+  });
 });

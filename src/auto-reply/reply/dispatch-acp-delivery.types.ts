@@ -34,6 +34,7 @@ export type AcpBlockText = {
   payload: ReplyPayload;
   deliver: (kind: "block" | "final", skipTts?: boolean) => Promise<boolean>;
   transcriptText?: string;
+  sourceStart?: number;
   source?: BlockReplySource;
   needsFinalDelivery: boolean;
   delivered?: "block" | "final";
@@ -44,6 +45,7 @@ export type AcpDispatchDeliveryState = {
   blockTexts: AcpBlockText[];
   accumulatedBlockTtsText: string;
   sourceText: string;
+  sourceCursor: number;
   accumulatedFinalText: string;
   accumulatedDeliveredFinalText: string;
   pendingTranscriptOutcomes: Promise<void>[];
