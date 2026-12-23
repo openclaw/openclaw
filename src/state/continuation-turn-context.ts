@@ -18,12 +18,6 @@ import {
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 
-export {
-  getActiveContinuationTurnContext,
-  runWithContinuationTurnContext,
-  type ContinuationTurnExecutionContext,
-};
-
 export type ContinuationRouteHint = {
   agentId?: string;
   sessionKey?: string;

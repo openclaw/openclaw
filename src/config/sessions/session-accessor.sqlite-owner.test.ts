@@ -295,7 +295,7 @@ describe("SQLite session owner assignment", () => {
       await import("./session-accessor.sqlite-transcript-store.js");
     const { loadTranscriptEventsFromDatabase } = await import("./session-accessor.sqlite-read.js");
     const { runWithContinuationTurnContext } =
-      await import("../../state/continuation-turn-context.js");
+      await import("../../state/continuation-turn-context-store.js");
     await withOpenClawTestState({ label: "openclaw-item6-part4-lineage-" }, async (state) => {
       setRuntimeConfigSnapshot({});
       const scope = { sessionKey: "agent:main:handover-isolation", env: state.env };
