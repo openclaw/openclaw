@@ -98,6 +98,17 @@ execution provenance and must not be passed as `channelIngress`. When a channel
 batches several admitted messages, pass their exact results in source order;
 the finalized context message id identifies the last source result.
 
+If `readStoreAllowFrom` or `useDefaultPairingStore` fails, the resolver rejects when
+it would otherwise request pairing. Keep the message pending through your ingress
+retry flow. Do not replace the failure with an empty allowlist or send a pairing
+code: a failed lookup does not establish that the sender needs approval. Configured
+allowlist access and decisions that block pairing remain unchanged.
+
+Reuse the same read promise when resolving one message again to bind its final
+context. A new message or retry starts a new resolution. The legacy
+`readChannelIngressStoreAllowFromForDmPolicy` helper still returns an empty list on
+failure; use the runtime resolver for receive paths that need retryable failures.
+
 ### Product participant identity
 
 An identity descriptor may provide `resolveParticipant(subject)`, returning
