@@ -339,9 +339,12 @@ vi.mock("../gateway/session-utils.js", () => ({
     primaryKey: key,
     target: { storeKeys: [key] },
   }),
-  resolveSessionModelRef: (_cfg: unknown, entry?: { providerOverride?: string }) => ({
+  resolveSessionModelRef: (
+    _cfg: unknown,
+    entry?: { providerOverride?: string; modelOverride?: string },
+  ) => ({
     provider: entry?.providerOverride ?? "openai",
-    model: "gpt-5.4",
+    model: entry?.modelOverride ?? "gpt-5.4",
   }),
 }));
 
@@ -825,9 +828,12 @@ describe("EmbeddedTuiBackend", () => {
     { provider: "configured", source: "the config", accepted: true },
     { provider: "cataloged", source: "the model catalog", accepted: true },
     { provider: "acme-cli", source: "a standalone CLI backend", accepted: true },
+    { provider: "acme", source: "a configured CLI route", accepted: true },
+    { provider: "acme", source: "an unrouted model", accepted: false, model: "other" },
   ])("model choice with a provider from $source: accepted=$accepted", async (testCase) => {
-    const { provider, accepted } = testCase;
+    const { provider, accepted, model = "x" } = testCase;
     getRuntimeConfigMock.mockReturnValue({
+      agents: { defaults: { models: { "acme/x": { agentRuntime: { id: "acme-cli" } } } } },
       models: { providers: { configured: { baseUrl: "http://127.0.0.1:1", models: [] } } },
     });
     loadPreparedModelCatalogMock.mockReturnValue([
@@ -837,7 +843,7 @@ describe("EmbeddedTuiBackend", () => {
       sessionId: "local-model",
       updatedAt: embeddedEventTimestamp,
       providerOverride: provider,
-      modelOverride: "x",
+      modelOverride: model,
     };
     projectSessionsPatchEntryMock.mockImplementationOnce(
       async (params: { loadGatewayModelCatalogSnapshot: () => Promise<unknown> }) => {
@@ -849,20 +855,20 @@ describe("EmbeddedTuiBackend", () => {
     registry.cliBackends.push({
       pluginId: "acme-cli",
       pluginName: "Acme CLI",
-      backend: { id: "acme-cli", config: { command: "acme" } },
+      backend: { id: "acme-cli", modelProvider: "acme", config: { command: "acme" } },
       source: "test",
     });
     const patched = withPluginRuntimeRegistryScope(registry, () =>
       new EmbeddedTuiBackend().patchSession({
         key: "agent:main:main",
-        model: `${provider}/x`,
+        model: `${provider}/${model}`,
       }),
     );
 
     if (accepted) {
       await expect(patched).resolves.toMatchObject({ ok: true, entry });
     } else {
-      await expect(patched).rejects.toThrow('Unknown provider "nosuch"');
+      await expect(patched).rejects.toThrow(`Unknown provider "${provider}"`);
     }
   });
 

@@ -20,13 +20,10 @@ import {
 import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
+import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
-import {
-  isCliProvider,
-  NO_MODEL_CONFIGURED_MESSAGE,
-  resolveThinkingDefault,
-} from "../agents/model-selection.js";
+import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
   readPreparedModelCatalog,
@@ -602,17 +599,25 @@ export class EmbeddedTuiBackend implements TuiBackend {
         if (!projected.ok || typeof opts.model !== "string") {
           return projected;
         }
-        const provider = resolveSessionModelRef(cfg, projected.entry, target.agentId)?.provider;
+        const selected = resolveSessionModelRef(cfg, projected.entry, target.agentId);
         if (
-          provider &&
-          !isKnownModelSelectionProvider({ cfg, provider, catalog }) &&
-          !isCliProvider(provider, cfg)
+          selected &&
+          !isKnownModelSelectionProvider({ cfg, provider: selected.provider, catalog }) &&
+          !resolveRunEntryCliRuntime({
+            config: cfg,
+            agentId: target.agentId,
+            provider: selected.provider,
+            model: selected.model,
+            authProfileId: projected.entry.authProfileOverride,
+            sessionRuntimeOverride: projected.entry.agentRuntimeOverride,
+            pinnedHarnessId: projected.entry.agentHarnessId,
+          }).useCliExecution
         ) {
           return {
             ok: false,
             error: errorShape(
               ErrorCodes.INVALID_REQUEST,
-              `Unknown provider "${provider}". Use /models to list providers.`,
+              `Unknown provider "${selected.provider}". Use /models to list providers.`,
             ),
           };
         }
