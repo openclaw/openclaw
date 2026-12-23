@@ -606,6 +606,20 @@ describe("embedded run detached session metadata", () => {
     },
   );
 
+  it("suspends a durable chat after a rate limit but not a progress refresh", async () => {
+    const { params, scope, seed, run } = await createRun("durable");
+    await seed();
+    failAttempt("prompt", params.sessionId);
+    await expect(
+      run({ inputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" } }),
+    ).rejects.toMatchObject({ reason: "rate_limit" });
+    await joinSuspensionWrites();
+    expect(loadSessionEntry(scope)?.quotaSuspension).toBeUndefined();
+    await expect(run({ runId: "ordinary-chat" })).rejects.toMatchObject({ reason: "rate_limit" });
+    await joinSuspensionWrites();
+    expect(loadSessionEntry(scope)?.quotaSuspension?.state).toBe("suspended");
+  });
+
   it("does not spend the candidate deferral on a detached run before durable runs", async () => {
     const { params, scope, database, seed, run } = await createRun("detached");
     const deferred: SessionSuspensionParams[] = [];

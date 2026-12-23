@@ -930,6 +930,23 @@ it.each(["cohort", "detached read"])(
   },
 );
 
+it("leaves quota recovery and its briefing for chat during progress refresh", async () => {
+  const { input, entry, agent, messages, assertActive } = createFixture();
+  input.attempt.inputProvenance = { kind: "internal_system", sourceTool: "progress_card_refresh" };
+  mocks.readEntry.mockResolvedValueOnce({
+    ...entry,
+    quotaSuspension: {
+      ...entry.quotaSuspension!,
+      state: "suspended",
+      expectedResumeBy: Date.now() - 1,
+    },
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(agent.state.messages).toEqual(messages);
+  expect(mocks.updateEntry).not.toHaveBeenCalled();
+});
+
 it.each([
   [
     false,

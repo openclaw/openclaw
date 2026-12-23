@@ -472,24 +472,6 @@ export async function createModelSelectionState(params: {
     }
     ({ provider, model } = allowedInitialSelection);
   }
-  let operatorModelOverride = false;
-  if (!params.hasModelDirective && model) {
-    const selection = modelSelectionLocked
-      ? { provider, model }
-      : resolveOperatorModelDefault({
-          cfg,
-          agentId: params.agentId,
-          manifestPlugins: runtimeModelNormalization.manifestPlugins,
-          policy: operatorAuthority?.modelPolicy,
-          model: { provider, model },
-          allows: visibilityPolicy.allows,
-        });
-    admitOperatorTurnModel(operatorAuthority, selection);
-    assertOperatorModelAllowed(operatorAuthority, selection);
-    operatorModelOverride = selection.provider !== provider || selection.model !== model;
-    ({ provider, model } = selection);
-  }
-
   let refreshProfileId: string | undefined;
   if (refresh && model) {
     const { agentId } = params;
@@ -533,7 +515,6 @@ export async function createModelSelectionState(params: {
       }
     }
     if (route) {
-      assertOperatorModelAllowed(operatorAuthority, route);
       const pin = resolveSessionAuthProfilePreference({ cfg, agentId, provider, modelId: model });
       refreshProfileId =
         pin &&
@@ -543,6 +524,25 @@ export async function createModelSelectionState(params: {
           : route.configuredFallbackProfileId;
       ({ provider, model } = route);
     }
+  }
+
+  let operatorModelOverride = false;
+  if (model && (refresh || !params.hasModelDirective)) {
+    const selection =
+      refresh || modelSelectionLocked
+        ? { provider, model }
+        : resolveOperatorModelDefault({
+            cfg,
+            agentId: params.agentId,
+            manifestPlugins: runtimeModelNormalization.manifestPlugins,
+            policy: operatorAuthority?.modelPolicy,
+            model: { provider, model },
+            allows: visibilityPolicy.allows,
+          });
+    admitOperatorTurnModel(operatorAuthority, selection);
+    assertOperatorModelAllowed(operatorAuthority, selection);
+    operatorModelOverride = selection.provider !== provider || selection.model !== model;
+    ({ provider, model } = selection);
   }
 
   if (

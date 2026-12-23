@@ -8,6 +8,7 @@ import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-ru
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
+import { suspendSession } from "../agents/session-suspension.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -324,10 +325,46 @@ describe("progress card model selection", () => {
     await refresh();
     expect(accounts()).toEqual(["openai:primary", winner, winner]);
   });
-  it.each(["notice", "pending", "denied origin", "denied fallback"])(
+  it("does not suspend the chat when Refresh is refused in cooldown", async () => {
+    await seedAccounts(["openai:only"]);
+    testState.agentConfig = { model: { primary: backup, fallbacks: [primary] } };
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    await updateAuthProfileStoreWithLock({
+      agentDir: resolveAgentDir(getRuntimeConfig(), "main"),
+      updater(store) {
+        store.usageStats = {
+          ...store.usageStats,
+          "openai:only": {
+            cooldownUntil: Date.now() + 600_000,
+            cooldownReason: "rate_limit",
+            errorCount: 1,
+          },
+        };
+        return true;
+      },
+    });
+    rejectRefresh = true;
+    await refresh();
+    await refresh();
+    await suspendSession({
+      cfg: undefined,
+      sessionId: "queue-barrier",
+      reason: "manual",
+      failedProvider: "openai",
+      failedModel: "gpt-4o",
+    });
+    expect(routes).toEqual([backup]);
+    expect(loadSessionEntry(scope())?.quotaSuspension).toBeUndefined();
+  });
+  it.each(["notice", "pending", "answered primary", "denied origin", "denied fallback"])(
     "respects operator model limits: %s",
     async (state) => {
-      if (state === "notice" || state === "denied fallback") {
+      if (state === "answered primary") {
+        await send();
+        await drain();
+        expect(routes).toEqual([primary]);
+        routes.length = 0;
+      } else if (state === "notice" || state === "denied fallback") {
         await fallback();
       } else {
         await pick(backup);
@@ -335,8 +372,8 @@ describe("progress card model selection", () => {
           await pick(primary);
         }
       }
-      const denied = state === "denied origin" || state === "denied fallback";
-      if (!denied) {
+      const allowPrimary = state === "denied origin" || state === "denied fallback";
+      if (!allowPrimary) {
         expect(loadSessionEntry(scope())?.modelOverride).toBeUndefined();
       }
       const operatorAuthority = createTestOperatorAuthority({
@@ -344,7 +381,7 @@ describe("progress card model selection", () => {
         scopes: ["operator.read", "operator.write"],
         modelPolicy: prepareOperatorModelPolicy({
           cfg: getRuntimeConfig(),
-          policy: { allow: [denied ? primary : backup] },
+          policy: { allow: [allowPrimary ? primary : backup] },
         }),
       });
       gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
@@ -355,7 +392,7 @@ describe("progress card model selection", () => {
         ),
       );
       await refresh();
-      expect(routes).toEqual(denied ? [] : [backup]);
+      expect(routes).toEqual(state === "notice" ? [backup] : []);
     },
   );
   it("uses the primary after chat recovers", async () => {

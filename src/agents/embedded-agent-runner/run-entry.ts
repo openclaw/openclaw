@@ -372,6 +372,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       return runWithModelFallback<RunEntryCandidate<T>>({
         ...selection,
         ...params.identity,
+        sessionId: progressRefresh ? undefined : params.identity.sessionId,
         operatorAuthority,
         stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback,

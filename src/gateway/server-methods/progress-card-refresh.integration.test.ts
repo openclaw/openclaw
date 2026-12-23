@@ -12,6 +12,7 @@ import {
   registerAgentRunContext,
   clearAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { ReplyBackendMessageInjectionV2 } from "../../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import {
@@ -34,6 +35,7 @@ import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { progressCardStore } from "../progress-card-store.js";
+import { createChatAbortMarker } from "../server-chat-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
@@ -288,6 +290,26 @@ describe("registered progress refresh admission", () => {
       expectNoChat(f);
     },
   );
+  it("keeps the cancellation cause on a terminal Refresh retry", async () => {
+    await using f = await createFixture({ active: false, preserveContent: true });
+    await putCard(f, "Old status");
+    const runId = acceptedRunId(await refreshCard(f, "cancelled"));
+    await f.dispatchedRecorder;
+    await f.finishDispatch();
+    f.context.chatRunState.getOrCreate(runId).abortMarker = {
+      ...createChatAbortMarker(),
+      pendingInputCancellation: { chat: chatRef(f.scope), endCause: "user-stop" },
+    };
+    const retry = await refreshCard(f, "cancelled");
+    expect(retry.mock.calls[0]?.[2]).toMatchObject({
+      message: "Chat input was cancelled: user-stop. Use a new message ID to send again.",
+      details: {
+        code: "PROGRESS_CARD_REFRESH_TERMINAL",
+        reason: "chat-input-cancelled",
+        endCause: "user-stop",
+      },
+    });
+  });
   it("deduplicates concurrent refresh bursts with distinct intents through completion", async () => {
     const intentCount = 2;
     await using f = await createFixture({ active: false, preserveContent: true });
