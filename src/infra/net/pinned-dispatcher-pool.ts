@@ -6,7 +6,7 @@ import {
 } from "../../llm/model-transport-context.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveOutboundHttpFamily, withOutboundHttpFamily } from "./outbound-http-body-metrics.js";
-import { closeDispatcher } from "./ssrf.js";
+import { closeTrackedDispatcher } from "./ssrf.js";
 
 const PROVIDER_DISPATCHER_POOL_MAX_ENTRIES = 16;
 const PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS = 60_000;
@@ -60,7 +60,14 @@ export class PinnedDispatcherPool {
     }
 
     const originDispatchers = new Set<Dispatcher>();
-    const dispatcher = params.createDispatcher((child) => originDispatchers.add(child));
+    const dispatcher = params.createDispatcher((child) => {
+      for (const tracked of originDispatchers) {
+        if (Reflect.get(tracked, "destroyed") === true) {
+          originDispatchers.delete(tracked);
+        }
+      }
+      originDispatchers.add(child);
+    });
     const dispatch = dispatcher.dispatch.bind(dispatcher);
     dispatcher.dispatch = (options, handler) => {
       const family = resolveOutboundHttpFamily();
@@ -136,7 +143,7 @@ export class PinnedDispatcherPool {
 
   private startClose(entry: PinnedDispatcherPoolEntry): Promise<void> {
     entry.closePromise ??= runInDetachedAsyncContext(() =>
-      closeDispatcher(entry.dispatcher, entry.originDispatchers),
+      closeTrackedDispatcher(entry.dispatcher, entry.originDispatchers),
     );
     return entry.closePromise;
   }

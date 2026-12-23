@@ -695,23 +695,42 @@ async function waitForDispatcherClose(
   }
 }
 
-export async function closeDispatcher(
-  dispatcher?: Dispatcher | null,
-  originDispatchers?: ReadonlySet<Dispatcher>,
-): Promise<void> {
+export async function closeDispatcher(dispatcher?: Dispatcher | null): Promise<void> {
   if (!dispatcher) {
     return;
   }
-  const candidate = dispatcher as ClosableDispatcher;
-  const destroyTracked = () => {
-    destroyDispatcher(candidate);
-    if (originDispatchers) {
-      for (const child of originDispatchers) {
-        destroyDispatcher(child as ClosableDispatcher);
-      }
-    }
-  };
   try {
-    await waitForDispatcherClose(candidate, destroyTracked);
+    await waitForDispatcherClose(dispatcher as ClosableDispatcher);
+  } catch {}
+}
+
+async function destroyTrackedDispatchers(
+  candidate: ClosableDispatcher,
+  originDispatchers: ReadonlySet<Dispatcher>,
+): Promise<void> {
+  const pending: Array<Promise<void> | void> = [destroyDispatcherAsync(candidate)];
+  for (const child of originDispatchers) {
+    if (Reflect.get(child, "destroyed") !== true) {
+      pending.push(destroyDispatcherAsync(child as ClosableDispatcher));
+    }
+  }
+  await Promise.all(pending);
+}
+
+function destroyDispatcherAsync(candidate: ClosableDispatcher): Promise<void> | void {
+  try {
+    return candidate.destroy?.();
+  } catch {}
+}
+
+export async function closeTrackedDispatcher(
+  dispatcher: Dispatcher,
+  originDispatchers: ReadonlySet<Dispatcher>,
+): Promise<void> {
+  const candidate = dispatcher as ClosableDispatcher;
+  try {
+    await waitForDispatcherClose(candidate, () =>
+      destroyTrackedDispatchers(candidate, originDispatchers),
+    );
   } catch {}
 }
