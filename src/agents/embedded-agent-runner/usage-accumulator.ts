@@ -47,7 +47,9 @@ export const mergeUsageIntoAccumulator = (
   usage: NormalizedUsage | undefined,
 ) => {
   if (usage?.costStatus) {
-    target.costStatus = usage.costStatus;
+    if (target.costStatus !== "partial" || usage.costStatus === "unavailable") {
+      target.costStatus = usage.costStatus;
+    }
     if (usage.costStatus === "unavailable") {
       target.cost = "unavailable";
     }
@@ -182,7 +184,7 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     total: usage.usageReport ? usage.total : usage.total || derivedTotal || undefined,
     ...(cost ? { cost: { ...cost } } : {}),
     ...(usage.costStatus
-      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : "complete" }
+      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : usage.costStatus }
       : {}),
   };
 };

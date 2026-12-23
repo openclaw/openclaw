@@ -172,6 +172,28 @@ it.each(["missing-catalog", "unknown-model", "native"])(
   },
 );
 
+it("reports chat search unavailable on a tool-free Claude model without hiding the independent provider probe", async () => {
+  const entry = {
+    provider: "anthropic",
+    id: "claude-sonnet-4-6",
+    api: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
+    compat: { supportsTools: false },
+  };
+  runtimeMocks.catalog.mockResolvedValue({ ...preparedWebSearchCatalog(), entries: [entry] });
+  const native = await vi.importActual<typeof import("../../agents/native-web-search.js")>(
+    "../../agents/native-web-search.js",
+  );
+  mocks.native.mockImplementation(native.resolveNativeWebSearchRoute);
+  const status = await readStatus({ modelProvider: entry.provider, modelId: entry.id });
+  expect(status?.route).toMatchObject({
+    kind: "unavailable",
+    testable: false,
+    reason: "Select a tool-capable model to search in chat.",
+  });
+  expect(status?.testProvider?.id).toBe("example");
+});
+
 it("uses the authenticated requester's existing model account decision", async () => {
   mocks.decisions.mockImplementation(({ requesterProfileId }: { requesterProfileId?: string }) => ({
     evaluateEntry: () => ({
