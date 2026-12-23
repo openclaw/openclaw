@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 
 const SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS = [
   "authorization",
+  "cookie",
   "api-key",
   "apikey",
   "subscription-key",
