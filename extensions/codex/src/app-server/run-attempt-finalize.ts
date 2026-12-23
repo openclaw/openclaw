@@ -424,104 +424,7 @@ export async function finalizeCodexAttempt(
       ]);
     }
     await settleReplyMedia(activeTurn, result, turnRuntime, runAbortController.signal);
-    const finishSettlement = () => {
-      closeSettlement();
-      const outcome = projectTerminalOutcome();
-      const {
-        effectiveTimedOut,
-        finalPromptError,
-        finalAborted,
-        turnSucceeded,
-        attemptSucceeded,
-        completedTurnStatus,
-      } = outcome;
-      terminalState.settledTurnStatus = turnSucceeded
-        ? "completed"
-        : completedTurnStatus === "failed" &&
-            !finalAborted &&
-            !effectiveTimedOut &&
-            !state.clientClosedPromptError &&
-            !resourceState.executionDisconnectError
-          ? "failed"
-          : undefined;
-      terminalState.sharedAbortAllowedAfterTerminalOutcome = shouldKeepCodexSharedAbortOpen({
-        trigger: params.trigger,
-        result,
-        attemptSucceeded,
-        explicitCancellationObserved: terminalState.explicitCancellationObserved,
-      });
-      freezeRunTerminalOutcome();
-      const modelCallFailureKind =
-        classifyCodexModelCallFailureKind({
-          error: finalPromptError,
-          timedOut: effectiveTimedOut,
-          runAborted: finalAborted,
-          abortReason: terminalState.explicitCancellationReason ?? runAbortController.signal.reason,
-          clientClosedAbort: state.clientClosedAbort,
-          formatError: formatErrorMessage,
-        }) ?? (finalAborted ? "aborted" : undefined);
-      if (modelCallFailureKind) {
-        codexModelCallDiagnostics.emitError(
-          finalPromptError ?? "codex app-server attempt interrupted",
-          {
-            failureKind: modelCallFailureKind,
-          },
-        );
-      } else if (finalPromptError) {
-        codexModelCallDiagnostics.emitError(finalPromptError);
-      } else {
-        codexModelCallDiagnostics.emitCompleted(result);
-      }
-      return outcome;
-    };
-    const hookOutcome = provisionalAnswer ? projectTerminalOutcome() : finishSettlement();
-    runAgentHarnessLlmOutputHook({
-      event: {
-        ...buildLlmOutputEvent(),
-        assistantTexts: result.assistantTexts,
-        ...(result.lastAssistant ? { lastAssistant: result.lastAssistant } : {}),
-        ...(result.attemptUsage ? { usage: result.attemptUsage } : {}),
-      },
-      ctx: hookContext,
-      hookRunner,
-    });
-    const providerRefusal = result.currentAttemptAssistant?.diagnostics?.some(
-      (diagnostic) => diagnostic.type === "provider_refusal",
-    );
-    await runCodexAgentEndHook(params, {
-      completedTurnSource:
-        providerRefusal || provisionalAnswer ? undefined : mirrorOutcome.terminalAnchor,
-      event: {
-        messages: buildCodexAgentEndMessages(params, result.messagesSnapshot, activeTurnId),
-        success: !hookOutcome.finalAborted && !hookOutcome.finalPromptError,
-        ...(hookOutcome.finalPromptError
-          ? { error: formatErrorMessage(hookOutcome.finalPromptError) }
-          : {}),
-        durationMs: Date.now() - attemptStartedAt,
-        modelIterations: result.modelIterations,
-      },
-      ctx: {
-        ...hookContext,
-        modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
-        modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
-        authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
-        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
-          .map((tool) => tool.name)
-          .filter(
-            (name) =>
-              !attemptTools.toolBridge.availableTools.some(
-                (tool) => tool.name === name && !isCodexDynamicToolCallable(tool),
-              ),
-          ),
-        compacted: (result.compactionCount ?? 0) > 0,
-        senderId: params.senderId ?? undefined,
-        foregroundPromptContext: buildEmbeddedForegroundPromptContext(
-          { ...params, agentId: sessionAgentId },
-          agentDir,
-        ),
-      },
-      hookRunner,
-    });
+    // Decide while the native writer is still admitted. Completion hooks observe the settled row.
     if (provisionalAnswer) {
       const succeeded =
         !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
@@ -553,6 +456,7 @@ export async function finalizeCodexAttempt(
       }
     }
 
+    closeSettlement();
     const {
       effectiveTimedOut,
       finalPromptError,
@@ -560,14 +464,101 @@ export async function finalizeCodexAttempt(
       promptTimeoutOutcome,
       finalAborted,
       turnSucceeded,
+      attemptSucceeded,
       completedTurnStatus,
-    } = provisionalAnswer ? finishSettlement() : hookOutcome;
+    } = projectTerminalOutcome();
+    terminalState.settledTurnStatus = turnSucceeded
+      ? "completed"
+      : completedTurnStatus === "failed" &&
+          !finalAborted &&
+          !effectiveTimedOut &&
+          !state.clientClosedPromptError &&
+          !resourceState.executionDisconnectError
+        ? "failed"
+        : undefined;
+    terminalState.sharedAbortAllowedAfterTerminalOutcome = shouldKeepCodexSharedAbortOpen({
+      trigger: params.trigger,
+      result,
+      attemptSucceeded,
+      explicitCancellationObserved: terminalState.explicitCancellationObserved,
+    });
+    freezeRunTerminalOutcome();
+    const modelCallFailureKind =
+      classifyCodexModelCallFailureKind({
+        error: finalPromptError,
+        timedOut: effectiveTimedOut,
+        runAborted: finalAborted,
+        abortReason: terminalState.explicitCancellationReason ?? runAbortController.signal.reason,
+        clientClosedAbort: state.clientClosedAbort,
+        formatError: formatErrorMessage,
+      }) ?? (finalAborted ? "aborted" : undefined);
+    if (modelCallFailureKind) {
+      codexModelCallDiagnostics.emitError(
+        finalPromptError ?? "codex app-server attempt interrupted",
+        {
+          failureKind: modelCallFailureKind,
+        },
+      );
+    } else if (finalPromptError) {
+      codexModelCallDiagnostics.emitError(finalPromptError);
+    } else {
+      codexModelCallDiagnostics.emitCompleted(result);
+    }
     const { assistantTranscriptOwned, assistantTranscriptIdempotencyKey, terminalAnchor } =
       mirrorOutcome;
     const settledTurnFinalizationEligible =
       result.assistantTexts.every((text) => !text.trim()) &&
       result.messagesSnapshot.some((message) => message.role === "toolResult") &&
       (!finalPromptError || activeProjector.settledTurnFailureFinalizationAllowed);
+    runAgentHarnessLlmOutputHook({
+      event: {
+        ...buildLlmOutputEvent(),
+        assistantTexts: result.assistantTexts,
+        ...(result.lastAssistant ? { lastAssistant: result.lastAssistant } : {}),
+        ...(result.attemptUsage ? { usage: result.attemptUsage } : {}),
+      },
+      ctx: hookContext,
+      hookRunner,
+    });
+    const providerRefusal = result.currentAttemptAssistant?.diagnostics?.some(
+      (diagnostic) => diagnostic.type === "provider_refusal",
+    );
+    await runCodexAgentEndHook(params, {
+      completedTurnSource:
+        providerRefusal ||
+        state.pluginRefreshAtCompletion ||
+        (provisionalAnswer && !assistantTranscriptOwned)
+          ? undefined
+          : terminalAnchor,
+      event: {
+        messages: buildCodexAgentEndMessages(params, result.messagesSnapshot, activeTurnId),
+        success: !finalAborted && !finalPromptError,
+        ...(finalPromptError ? { error: formatErrorMessage(finalPromptError) } : {}),
+        durationMs: Date.now() - attemptStartedAt,
+        modelIterations: result.modelIterations,
+      },
+      ctx: {
+        ...hookContext,
+        modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
+        modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
+        authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
+        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
+          .map((tool) => tool.name)
+          .filter(
+            (name) =>
+              !attemptTools.toolBridge.availableTools.some(
+                (tool) => tool.name === name && !isCodexDynamicToolCallable(tool),
+              ),
+          ),
+        compacted: (result.compactionCount ?? 0) > 0,
+        senderId: params.senderId ?? undefined,
+        foregroundPromptContext: buildEmbeddedForegroundPromptContext(
+          { ...params, agentId: sessionAgentId },
+          agentDir,
+        ),
+      },
+      hookRunner,
+    });
     state.shouldDelayNativeHookRelayUnregister =
       completedTurnStatus === "completed" &&
       !effectiveTimedOut &&

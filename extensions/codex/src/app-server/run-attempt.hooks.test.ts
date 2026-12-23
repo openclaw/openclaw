@@ -18,6 +18,7 @@ import {
   withAdmittedSessionTurnForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import {
@@ -26,6 +27,7 @@ import {
 } from "./attempt-timeouts.js";
 import type { CodexAppServerClient } from "./client.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
+import * as replyMedia from "./run-attempt-reply-media.js";
 import {
   assistantMessage,
   createCodexRuntimePlanFixture,
@@ -533,9 +535,10 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     "warning after commit",
   ] as const)("settles a provisional answer exactly once: %s", async (action) => {
     const input = createTestParams();
-    await attachSqliteSessionTarget(input, path.join(tempDir, "sessions.sqlite"), input.sessionId);
+    const storePath = path.join(tempDir, "sessions.sqlite");
+    await attachSqliteSessionTarget(input, storePath, input.sessionId);
     const warned = action !== "withdraw" && action !== "stop";
-    if (warned) {
+    if (action !== "stop") {
       input.timeoutMs = 60 * 60_000;
       vi.useFakeTimers();
       onTestFinished(() => {
@@ -543,6 +546,19 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       });
     }
     let wanted = true;
+    const mediaEntered = createDeferred<void>();
+    const releaseMedia = createDeferred<void>();
+    const settleMedia = replyMedia.settleReplyMedia;
+    const media = vi
+      .spyOn(replyMedia, "settleReplyMedia")
+      .mockImplementationOnce(async (...args) => {
+        await settleMedia(...args);
+        mediaEntered.resolve();
+        await releaseMedia.promise;
+      });
+    onTestFinished(() => {
+      media.mockRestore();
+    });
     const checkRefresh = vi.fn(() => wanted);
     const {
       agentEnd,
@@ -568,9 +584,9 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     );
     const stopped = action === "stop";
     try {
-      await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledOnce(), fastWait);
+      await mediaEntered.promise;
       expect(checkRefresh.mock.results.some(({ value }) => value === true)).toBe(true);
-      expect(mockCall(agentEnd, "agent_end")[1]).not.toHaveProperty("completedTurn");
+      expect(agentEnd).not.toHaveBeenCalled();
       if (stopped) {
         expect(abortAgentHarnessRun(params.sessionId)).toBe(true);
       } else {
@@ -600,11 +616,45 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
           }
         }
       }
+      releaseMedia.resolve();
+      await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledOnce(), fastWait);
+      const ctx = mockCall(agentEnd, "agent_end")[1] as { completedTurn?: { entryId: string } };
+      if (stopped || action === "after grace") {
+        expect(ctx).not.toHaveProperty("completedTurn");
+      } else {
+        const events = await readSessionTranscriptEvents({
+          agentId: "main",
+          sessionKey: `agent:main:${params.sessionId}`,
+          sessionId: params.sessionId,
+          storePath,
+        });
+        expect
+          .soft(ctx.completedTurn)
+          .toEqual({ sessionId: params.sessionId, entryId: expect.any(String) });
+        expect.soft(events).toContainEqual(
+          expect.objectContaining({
+            id: ctx.completedTurn?.entryId,
+            message: expect.objectContaining({
+              role: "assistant",
+              content: [{ type: "text", text: "Completed work." }],
+            }),
+          }),
+        );
+      }
+      if (action === "withdraw") {
+        await vi.advanceTimersByTimeAsync(
+          TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS + TURN_FINALIZE_DRAIN_ABORT_GRACE_MS + 1,
+        );
+      }
     } finally {
+      releaseMedia.resolve();
       releaseAgentEnd();
     }
     const result = await run;
     await turnSettled;
+    if (action === "withdraw") {
+      expect.soft(result.terminal).toEqual({ kind: "ok" });
+    }
     expect(readAttemptTerminal(result).aborted).toBe(stopped);
     expect(onAttemptAbort).toHaveBeenCalledTimes(stopped ? 1 : 0);
     expect(result.pluginRuntimeRefreshMessages).toBeUndefined();
