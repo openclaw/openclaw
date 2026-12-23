@@ -236,7 +236,7 @@ export async function installGatewayTerminalCli(params: {
       if (windows) {
         const forwarding = encodeWindowsLauncherScript({
           format: "cmd",
-          content: `${signature}setlocal DisableDelayedExpansion\r\n${quoteCmdScriptArg(launcher, context)} %*\r\n`,
+          content: `@echo off\r\n@rem OpenClaw managed terminal forwarding\r\nsetlocal DisableDelayedExpansion\r\n${quoteCmdScriptArg(launcher, context)} %*\r\n`,
         });
         if (terminalExists) {
           if (!terminalExists.isFile() || !(await snapshot(terminal))?.buffer.equals(forwarding)) {

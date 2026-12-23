@@ -46,12 +46,17 @@ it.skipIf(process.platform !== "win32").each([
     };
     const packageRoot = path.join(root, "package with % and !");
     const entrypoint = path.join(packageRoot, "openclaw.mjs");
+    const upgradedEntrypoint = path.join(packageRoot, "dist/index.js");
     if (gateway) {
-      await fs.mkdir(packageRoot);
+      await fs.mkdir(path.dirname(upgradedEntrypoint), { recursive: true });
       await fs.writeFile(path.join(packageRoot, "package.json"), '{"name":"openclaw"}');
       await fs.writeFile(
         entrypoint,
         "console.log(JSON.stringify({profile: process.env.OPENCLAW_PROFILE, args: process.argv.slice(2)}));",
+      );
+      await fs.writeFile(
+        upgradedEntrypoint,
+        "console.log(JSON.stringify({profile: process.env.OPENCLAW_PROFILE, args: process.argv.slice(2), upgraded: true}));",
       );
     } else {
       await fs.writeFile(
@@ -76,6 +81,16 @@ it.skipIf(process.platform !== "win32").each([
     );
     vi.mocked(execFileSync).mockImplementation((file, args, options) => {
       const argv = Array.from(args ?? []);
+      if (
+        path.basename(file).toLowerCase() === "reg.exe" &&
+        argv[0] === "query" &&
+        argv[1] === "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage" &&
+        argv[2] === "/v" &&
+        argv[3] === "OEMCP" &&
+        (argv.length === 4 || (argv.length === 5 && argv[4] === "/reg:64"))
+      ) {
+        return actual.execFileSync(file, argv, options);
+      }
       const script = argv.at(-1);
       if (typeof script !== "string" || !script.includes("CreateSubKey('Environment')")) {
         throw new Error("Unknown registry adapter; refusing non-fixture writes");
@@ -132,15 +147,29 @@ it.skipIf(process.platform !== "win32").each([
             : "User PATH changed",
       );
     } else {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      const profiles =
+        mode === "gateway-profile" ? [profile, "default", profile] : [profile, profile];
+      for (const [attempt, selectedProfile] of profiles.entries()) {
         if (gateway) {
           const warnings: string[] = [];
+          const selectedBefore =
+            selectedProfile !== profile ? await fs.readFile(launcher) : undefined;
           await installGatewayTerminalCli({
-            env,
-            command: { programArguments: [process.execPath, entrypoint, "gateway"] },
+            env: { ...env, OPENCLAW_PROFILE: selectedProfile },
+            command: {
+              programArguments: [
+                process.execPath,
+                attempt === 0 ? entrypoint : upgradedEntrypoint,
+                "gateway",
+              ],
+            },
             warn: (warning) => warnings.push(warning),
           });
-          expect(warnings).toEqual([]);
+          if (selectedBefore) {
+            expect(await fs.readFile(launcher)).toEqual(selectedBefore);
+          } else {
+            expect(warnings).toEqual([]);
+          }
         } else {
           expect(await installDesktopTerminalPath(launcher, env)).toContain(
             mode === "selected" ? "Terminal default unchanged" : "CLI available",
@@ -185,7 +214,11 @@ it.skipIf(process.platform !== "win32").each([
       { encoding: "utf8", env: commandEnv },
     );
     if (gateway) {
-      expect(JSON.parse(output)).toEqual({ profile, args: ["qr", "argument with spaces"] });
+      expect(JSON.parse(output)).toEqual({
+        profile,
+        args: ["qr", "argument with spaces"],
+        upgraded: true,
+      });
     } else {
       expect(output.trim()).toBe(mode === "selected" ? "operator" : "desktop");
     }
