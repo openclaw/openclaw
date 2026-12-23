@@ -13,7 +13,13 @@ import type { CronJob } from "../../api/types.ts";
 import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import { createMethodRequest, createStateWithRequest } from "./cron.test-support.ts";
 import { invalidateStaleDeliveryRoute } from "./form.ts";
-import { addCronJob, applyCronReviewOffer, cancelCronEdit, startCronEdit } from "./index.ts";
+import {
+  addCronJob,
+  applyCronReviewOffer,
+  cancelCronEdit,
+  getCronFeedback,
+  startCronEdit,
+} from "./index.ts";
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
@@ -122,6 +128,41 @@ it("Use new instructions replaces only the message", async () => {
 });
 
 describe("automation save editor ownership", () => {
+  it("sends an explicit account replacement with the reviewed revision and preserves recovery notice", async () => {
+    const stored = storedJob({ ownerProfileId: "previous-owner" });
+    const request = createMethodRequest(
+      {
+        "cron.status": { enabled: false, jobs: 1 },
+        "cron.runs": { entries: [], hasMore: false, nextOffset: null },
+      },
+      {
+        "cron.update": (params) => {
+          expect(params).toMatchObject({
+            id: stored.id,
+            expectedConfigRevision: readPublicJob(stored).configRevision,
+            executionAccount: "self",
+          });
+          expect(
+            (params as { patch: Record<string, unknown> }).patch.ownerProfileId,
+          ).toBeUndefined();
+          applyWirePatch(stored, params);
+          return { ...readPublicJob(stored), reauthorizationRequired: true };
+        },
+        "cron.get": () => readPublicJob(stored),
+        "cron.list": () => cronJobsListResponse([readPublicJob(stored)]),
+      },
+    );
+    const state = createStateWithRequest(request);
+    startCronEdit(state, readPublicJob(stored));
+    state.cronForm = {
+      ...state.cronForm,
+      ownerProfileId: "unrelated-selected-owner",
+      payloadText: "Reviewed instructions",
+    };
+    await expect(addCronJob(state, "self")).resolves.toEqual({ saved: true, jobId: stored.id });
+    expect(getCronFeedback(state, "cronNotice")).toMatch(/reauthoriz/i);
+  });
+
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {
     const stored = storedJob({
       sessionTarget: enabled ? "main" : "session:agent:main:main",

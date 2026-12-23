@@ -558,6 +558,73 @@ suite.define(() => {
       .toMatchObject({ status: "ok", accounts: ["Bob Recipient"] });
   }, 100_000);
 
+  it("saves another owner’s automation using the administrator’s account", async () => {
+    const c = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await c.newPage();
+    const alice = await c.newPage();
+    await admin.goto(new URL("automations", urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    await alice.goto(new URL("automations", urls[1]).toString());
+    await waitForControlUiGatewayReady(alice);
+    const created = await rpc<CronJob>(admin, "cron.add", {
+      name: "Administrator garden handoff",
+      agentId: "main",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      delivery: { mode: "none" },
+      payload: {
+        kind: "agentTurn",
+        message: handoffPrompt,
+        model: "handoff/echo@" + handoffAccounts[0],
+        toolsAllow: [],
+      },
+    });
+    await rpc(admin, "cron.update", {
+      id: created.id,
+      expectedConfigRevision: created.configRevision,
+      patch: { ownerProfileId: profiles[1] },
+    });
+    const transferred = await rpc<CronJob>(alice, "cron.get", { id: created.id });
+    await rpc(alice, "cron.update", {
+      id: created.id,
+      expectedConfigRevision: transferred.configRevision,
+      patch: { ownerProfileId: profiles[1] },
+    });
+    await rpc(alice, "cron.update", { id: created.id, patch: { enabled: false } });
+    const before = await rpc<CronJob>(admin, "cron.get", { id: created.id });
+    const requestsBefore = handoffRequests.length;
+    await admin.goto(
+      new URL("automations?job=" + created.id + "&tab=settings", urls[0]).toString(),
+    );
+    await waitForControlUiGatewayReady(admin);
+    const prompt = admin.locator("#cron-payload-text");
+    await prompt.waitFor();
+    await prompt.fill(handoffPrompt + " Report only changes.");
+    const saveUsingOwnAccount = admin.locator('[data-test-id="cron-save-own-account"]');
+    await saveUsingOwnAccount.click();
+    await expect
+      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: created.id })).ownerProfileId)
+      .toBe(profiles[0]);
+    const saved = await rpc<CronJob>(admin, "cron.get", { id: created.id });
+    expect(saved).toMatchObject({
+      id: created.id,
+      enabled: false,
+      schedule: before.schedule,
+      payload: {
+        kind: "agentTurn",
+        model: "handoff/echo",
+        message: handoffPrompt + " Report only changes.",
+      },
+    });
+    expect(handoffRequests).toHaveLength(requestsBefore);
+    expect(
+      await rpc(admin, "cron.run", { id: created.id, mode: "force", waitTimeoutMs: 30_000 }),
+    ).toMatchObject({ run: { status: "ok" } });
+    expect(handoffRequests.slice(requestsBefore)).toEqual(["Administrator"]);
+  });
+
   it("saves and transfers an owned automation, then denies the former owner", async () => {
     const pages: Page[] = [];
     for (let index = 0; index < people.length; index++) {

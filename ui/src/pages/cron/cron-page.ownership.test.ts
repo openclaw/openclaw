@@ -18,6 +18,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it.each([true, false, undefined])(
+  "uses Gateway account-replacement eligibility %s",
+  async (eligible) => {
+    const job = {
+      ...scheduledJob("owned"),
+      configRevision: "reviewed-revision",
+      ownerProfileId: "bob",
+      canUseOwnAccount: eligible,
+    };
+    const request = cronRpc({
+      "cron.list": () => cronListResponse([job]),
+      "cron.get": () => job,
+    });
+    const { gateway, page } = await mountOwner(request, "alice", 1, ["operator.admin"]);
+    page.selectJob(job);
+    await page.settle();
+    page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
+    await page.settle();
+    expect(page.querySelector('[data-test-id="cron-save-own-account"]') !== null).toBe(
+      eligible === true,
+    );
+    gateway.emitSnapshot({ hello: operatorHello(["operator.read", "operator.write"]) });
+    await page.settle();
+    expect(page.querySelector('[data-test-id="cron-save-own-account"]')).toBeNull();
+  },
+);
+
 it("lets a human owner edit their job but not another person's job", async () => {
   const own = { ...scheduledJob("own"), ownerProfileId: "alice" };
   const other = { ...scheduledJob("other"), ownerProfileId: "bob" };

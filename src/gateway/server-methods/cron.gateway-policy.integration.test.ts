@@ -1422,6 +1422,126 @@ async function withSharedOwner(
   );
 }
 
+it.each([{ toolsAllow: ["exec"] }, { toolsAllow: ["*"] }])(
+  "keeps separate exec-target approval when taking over $toolsAllow",
+  async ({ toolsAllow }) => {
+    await withSharedOwner(async ({ cron, rpc, admin, source, readJobs }) => {
+      const target = { version: 1, host: "gateway", ask: "always" } as const;
+      const { id } = await cron.add(
+        { ...jobInput, payload: { kind: "agentTurn", message: "Approved target", toolsAllow } },
+        { ...ownedBy("gateway-owner", source), toolsAllowExecTarget: target },
+      );
+      const before = expectDefined(
+        (await readJobs()).jobs.find((job) => job.id === id),
+        "restricted job",
+      );
+      expect(before.toolsAllowExecTargetRequirement).toMatchObject({ target });
+      await expect(rpc(admin, { id }, "cron.get")).resolves.toMatchObject({
+        canUseOwnAccount: false,
+      });
+      await expect(
+        rpc(admin, {
+          id,
+          expectedConfigRevision: resolveCronJobConfigRevision(before),
+          executionAccount: "self",
+          patch: { payload: { kind: "agentTurn", message: "Reviewed instructions", toolsAllow } },
+        }),
+      ).rejects.toThrow(/separate script or process authorization/i);
+      expect((await readJobs()).jobs.find((job) => job.id === id)).toEqual(before);
+    });
+  },
+);
+
+it.each([true, false])(
+  "explicitly replaces automation execution authority enabled=%s",
+  async (enabled) => {
+    await withSharedOwner(async ({ cron, rpc, admin, writer, tokenAdmin, source, readJobs }) => {
+      const runtimeAuthority = {
+        version: 1 as const,
+        runtimeId: "fixture-runtime",
+        namespace: "fixture-calendar",
+        payload: { account: "previous-requester" },
+      };
+      const { id } = await cron.add(
+        {
+          ...jobInput,
+          enabled,
+          payload: { kind: "agentTurn", message: "Original instructions", toolsAllow: [] },
+        },
+        { ...ownedBy("gateway-owner", source), captureRuntimeAuthority: () => runtimeAuthority },
+      );
+      const stored = async () =>
+        expectDefined(
+          (await readJobs()).jobs.find((job) => job.id === id),
+          "saved job",
+        );
+      const before = await stored();
+      await expect(rpc(admin, { id }, "cron.get")).resolves.toMatchObject({
+        canUseOwnAccount: true,
+      });
+      await expect(rpc(writer, { id }, "cron.get")).resolves.toMatchObject({
+        canUseOwnAccount: false,
+      });
+      await expect(rpc(tokenAdmin, { id }, "cron.get")).resolves.toMatchObject({
+        canUseOwnAccount: false,
+      });
+      const request = {
+        id,
+        expectedConfigRevision: resolveCronJobConfigRevision(before),
+        executionAccount: "self",
+        patch: { payload: { kind: "agentTurn", message: "Reviewed instructions" } },
+      };
+      await expect(rpc(writer, request)).rejects.toThrow(/administrator/i);
+      await expect(rpc(tokenAdmin, request)).rejects.toThrow(/administrator/i);
+      await expect(rpc(admin, { ...request, expectedConfigRevision: undefined })).rejects.toThrow(
+        /review/i,
+      );
+      await expect(
+        rpc(admin, { ...request, patch: { ownerProfileId: "another-owner" } }),
+      ).rejects.toThrow(/another owner/i);
+      await expect(rpc(admin, { ...request, expectedConfigRevision: "stale" })).rejects.toThrow(
+        /no longer matches/i,
+      );
+      expect(await stored()).toEqual(before);
+      await expect(rpc(admin, request)).resolves.toMatchObject({
+        id,
+        enabled,
+        reauthorizationRequired: true,
+      });
+      const after = await stored();
+      expect(after).toMatchObject({
+        id,
+        enabled,
+        schedule: before.schedule,
+        ownerProfileId: "gateway-owner",
+        payload: { kind: "agentTurn", message: "Reviewed instructions" },
+        useTransferredOwnerAccount: true,
+        runtimeAuthorityRecoveryRequired: true,
+        operatorSource: { source: { kind: "gateway", snapshot: { profileId: "gateway-owner" } } },
+      });
+      expect(after.state.nextRunAtMs).toBe(before.state.nextRunAtMs);
+      expect(after.runtimeAuthority).toBeUndefined();
+      expect(after.pendingOwnerProfileId).toBeUndefined();
+      expect(after.ownerTransferPending).toBeUndefined();
+      expect(after.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(after),
+      );
+      const schedule = { kind: "every", everyMs: 86_400_000 } as const;
+      await expect(
+        rpc(admin, {
+          ...request,
+          expectedConfigRevision: resolveCronJobConfigRevision(after),
+          patch: { enabled: !enabled, schedule },
+        }),
+      ).resolves.toMatchObject({ id, enabled: !enabled, schedule });
+      const rescheduled = await stored();
+      expect(rescheduled.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(rescheduled),
+      );
+    });
+  },
+);
+
 it.each([
   ["agent", "declaration", "ownerless"],
   ["agent", "update", "ownerless"],
@@ -3112,10 +3232,12 @@ it("projects a pending Shared offer for the current browser after each cached re
         ...cronJobReadView(current),
         canManage: true,
         canAcceptTransfer: true,
+        canUseOwnAccount: true,
         transferBlockedBySuspension: true,
       });
       expect(definition).not.toHaveProperty("transferBlockedBySuspension");
       expect(definition).not.toHaveProperty("canAcceptTransfer");
+      expect(definition).not.toHaveProperty("canUseOwnAccount");
       expect(resolveCronJobConfigRevision(current)).toBe(configRevision);
       expect(current).not.toHaveProperty("canAcceptTransfer");
       expect(await readJobs()).toEqual(before);

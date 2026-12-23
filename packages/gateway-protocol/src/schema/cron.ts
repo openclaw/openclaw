@@ -501,6 +501,7 @@ const CronJobResultSchema = closedObject({
   displayName: Type.Optional(CronDisplayNameSchema),
   ownerProfileId: Type.Optional(NonEmptyString),
   canManage: Type.Optional(Type.Boolean()),
+  canUseOwnAccount: Type.Optional(Type.Boolean()),
   pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
@@ -685,6 +686,7 @@ const CronJobPatchSchema = closedObject({
 export const CronUpdateParamsSchema = cronIdOrJobIdParams({
   patch: CronJobPatchSchema,
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
+  executionAccount: Type.Optional(Type.Literal("self")),
 });
 
 export const CronRemoveParamsSchema = cronIdOrJobIdParams({

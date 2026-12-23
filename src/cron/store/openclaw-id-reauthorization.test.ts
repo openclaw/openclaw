@@ -46,6 +46,28 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     operatorSource: { source: previousSource, executionRevision: "old" },
     openClawIdSuspension: { ...lineage, wasEnabled: true },
   };
+  expect(() =>
+    planCronJobMutation(
+      { version: 1, jobs: [original] },
+      {
+        kind: "update",
+        id: original.id,
+        patch: {
+          ownerProfileId: source.snapshot.profileId,
+          payload: { kind: "agentTurn", message: "Reviewed edit" },
+        },
+        options: {
+          executionAccount: "self",
+          captured: false,
+          reauthorizeOpenClawId: true,
+          operatorSourceCaptured: true,
+          operatorSource: source,
+        },
+      },
+      { nowMs: 10, defaultAgentId: "main", cronConfig: { triggers: { enabled: false } } },
+    ),
+  ).toThrow("OpenClaw ID reset review");
+  expect(original.payload).toEqual({ kind: "agentTurn", message: "test" });
   const jobs: CronStoredJob[] = [
     original,
     {

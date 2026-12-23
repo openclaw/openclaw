@@ -1,11 +1,13 @@
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import { type OperatorRefusalCause, operatorRefusalText } from "../gateway/operator-refusal.js";
+import { parseUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import {
   isUserProfileCatalogReady,
   readResidentUserProfileId,
 } from "../state/user-profile-list.js";
 import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
+import { createTrustedCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import type { CronStoredJob } from "./types.js";
 
 export class CronHumanOwnerUnavailableError extends Error {
@@ -99,19 +101,25 @@ export function resolveCronOwnerTransferRecoveryError(
   return undefined;
 }
 
-export function clearCronOwnerAccountPins(job: CronStoredJob): void {
+export function clearCronOwnerAccountPins(job: CronStoredJob, ownerProfileId?: string): void {
   delete job.inferenceBinding;
   delete job.systemEventAccount;
   if (job.payload.kind !== "agentTurn") {
     return;
   }
+  const keepReceivingAccount = (model: string) => {
+    const ref = splitTrailingAuthProfile(model);
+    return ownerProfileId &&
+      ref.profile &&
+      parseUserModelAuthProfileId(ref.profile)?.ownerProfileId === ownerProfileId
+      ? model
+      : ref.model;
+  };
   if (job.payload.model) {
-    job.payload.model = splitTrailingAuthProfile(job.payload.model).model;
+    job.payload.model = keepReceivingAccount(job.payload.model);
   }
   if (job.payload.fallbacks) {
-    job.payload.fallbacks = job.payload.fallbacks.map(
-      (model) => splitTrailingAuthProfile(model).model,
-    );
+    job.payload.fallbacks = job.payload.fallbacks.map(keepReceivingAccount);
   }
 }
 
@@ -123,4 +131,47 @@ export function retireTransferredCronAuthority(job: CronStoredJob): void {
   delete job.runtimeAuthority;
   job.runtimeAuthorityRecoveryRequired = true;
   delete job.toolsAllowProvenance;
+}
+
+export function resolveCronOwnerAccountReplacementRefusal(job: CronStoredJob): string | undefined {
+  if (job.openClawIdSuspension) {
+    return "Reauthorize the suspended automation from the OpenClaw ID reset review.";
+  }
+  if (
+    job.requiresOperatorSource ||
+    job.pluginCommand ||
+    job.toolsAllowExecTarget ||
+    job.toolsAllowExecTargetRequirement ||
+    job.streamOperatorSource ||
+    job.streamSandbox ||
+    job.schedule.kind === "stream" ||
+    job.schedule.kind === "on-exit" ||
+    job.payload.kind === "command"
+  ) {
+    return "This automation needs separate script or process authorization. Recreate it from your account using its existing approval flow.";
+  }
+  return undefined;
+}
+
+export function assertCronOwnerAccountReplacementSupported(job: CronStoredJob): void {
+  const refusal = resolveCronOwnerAccountReplacementRefusal(job);
+  if (refusal) {
+    throw new TypeError(refusal);
+  }
+}
+
+export function replaceCronOwnerAccountAuthority(job: CronStoredJob): void {
+  assertCronOwnerAccountReplacementSupported(job);
+  const needsAppAuthorization = Boolean(
+    job.runtimeAuthority || job.runtimeAuthorityRecoveryRequired,
+  );
+  clearCronOwnerAccountPins(job, job.ownerProfileId);
+  retireTransferredCronAuthority(job);
+  if (!needsAppAuthorization) {
+    delete job.runtimeAuthorityRecoveryRequired;
+  }
+  delete job.pendingOwnerProfileId;
+  delete job.ownerTransferPending;
+  job.scheduledToolPolicy = createTrustedCronScheduledToolPolicy();
+  job.useTransferredOwnerAccount = true;
 }

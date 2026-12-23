@@ -25,6 +25,7 @@ type CronJobMutationOptions = Pick<
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
 > & {
+  executionAccount?: "self";
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   watchedCommandExited?: true;

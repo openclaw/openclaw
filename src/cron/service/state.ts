@@ -658,6 +658,7 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  executionAccount?: "self";
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;

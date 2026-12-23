@@ -57,6 +57,7 @@ export function cronScriptReferencesMcp(script: string): boolean {
 
 type CronCreatorReauthorizationJob = {
   openClawIdSuspension?: CronStoredJob["openClawIdSuspension"];
+  runtimeAuthorityRecoveryRequired?: boolean;
   payload?: { kind?: unknown; toolsAllow?: string[] | undefined; script?: unknown };
   trigger?: { script?: unknown };
   scheduledToolPolicy?: unknown;
@@ -87,7 +88,7 @@ export function cronJobNeedsCreatorReauthorization(params: {
   job: CronCreatorReauthorizationJob;
 }): boolean {
   const { job } = params;
-  if (job.openClawIdSuspension) {
+  if (job.openClawIdSuspension || job.runtimeAuthorityRecoveryRequired) {
     return true;
   }
   if (job.payload?.toolsAllow === undefined || !cronJobRunAdmitsScheduledAccount(job)) {

@@ -4,11 +4,17 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
-import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
+import {
+  assertCronOwnerAccountReplacementSupported,
+  clearCronOwnerAccountPins,
+  replaceCronOwnerAccountAuthority,
+  retireTransferredCronAuthority,
+} from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -379,6 +385,9 @@ export function planCronJobMutation(
         throw new TypeError("This automation is no longer offered to you. Refresh and try again.");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (options.executionAccount === "self") {
+        assertCronOwnerAccountReplacementSupported(previousJob);
+      }
       if (previousJob.openClawIdSuspension) {
         const captured = options.operatorSource;
         const profileId = suspendedCronProfile(previousJob);
@@ -412,6 +421,15 @@ export function planCronJobMutation(
       }
       const destination = mutation.patch.ownerProfileId;
       const changingOwner = destination !== undefined && destination !== previousJob.ownerProfileId;
+      if (options.executionAccount === "self") {
+        if (
+          !options.operatorSourceCaptured ||
+          !isCronReceivingOwnerSource(options.operatorSource, destination) ||
+          !operatorScopeSatisfied("operator.admin", options.operatorSource?.snapshot.scopes ?? [])
+        ) {
+          throw new TypeError("The signed-in administrator must authorize this automation.");
+        }
+      }
       let patch = previousJob.openClawIdSuspension
         ? { enabled: previousJob.openClawIdSuspension.wasEnabled }
         : mutation.patch;
@@ -435,7 +453,11 @@ export function planCronJobMutation(
       if (options.sourceConversation) {
         nextJob.sourceConversation = options.sourceConversation;
       }
+      if (options.executionAccount === "self") {
+        replaceCronOwnerAccountAuthority(nextJob);
+      }
       if (
+        options.executionAccount !== "self" &&
         nextJob.ownerProfileId !== previousJob.ownerProfileId &&
         !canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob)
       ) {
@@ -535,7 +557,22 @@ export function planCronJobMutation(
         "Accept the transfer from the new owner’s signed-in account before authorizing app tools.",
       );
     }
-    if (!options.requireOwnerReauthorization && !changedOwner) {
+    if (options.executionAccount === "self") {
+      reconcileCronOperatorSource({
+        job: nextJob,
+        captured: options.operatorSource,
+        capturedFresh: true,
+        directGatewayCapture: options.directGatewayCapture,
+        requestedExecutionRevision,
+        capturedExecutionRevision: options.operatorSourceExecutionRevision,
+        defaultAgentId,
+      });
+      if (!isCronReceivingOwnerSource(nextJob.operatorSource?.source, nextJob.ownerProfileId)) {
+        throw new TypeError(
+          "The receiving account did not authorize this automation definition. Refresh the job and save its current settings.",
+        );
+      }
+    } else if (!options.requireOwnerReauthorization && !changedOwner) {
       const acceptingPendingOwner =
         previousJob?.ownerTransferPending === true && receivingOwnerCaptured;
       if (acceptingPendingOwner) {
@@ -594,7 +631,10 @@ export function planCronJobMutation(
     if (changedOwner) {
       delete nextJob.pendingOwnerProfileId;
     }
-    if (options.requireOwnerReauthorization || (changedOwner && !sameRecipientGrant)) {
+    if (
+      options.executionAccount !== "self" &&
+      (options.requireOwnerReauthorization || (changedOwner && !sameRecipientGrant))
+    ) {
       const hasAppAuthority = Boolean(
         previousJob?.runtimeAuthority || previousJob?.runtimeAuthorityRecoveryRequired,
       );

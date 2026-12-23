@@ -414,6 +414,7 @@ async function updateLoadedJob(params: {
     id,
     patch,
     options: {
+      executionAccount: opts?.executionAccount,
       streamSandbox: opts?.streamSandbox,
       streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,

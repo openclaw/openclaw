@@ -270,7 +270,10 @@ function cronSettingsUnchanged(form: CronFormState, job: CronJob) {
   );
 }
 
-export async function addCronJob(state: CronState): Promise<CronSaveResult> {
+export async function addCronJob(
+  state: CronState,
+  executionAccount?: "self",
+): Promise<CronSaveResult> {
   let result: CronSaveResult = { saved: false };
   await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
     const form = normalizeCronFormState(state.cronForm);
@@ -284,6 +287,9 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     }
 
     const editingJob = state.cronEditingJob;
+    if (executionAccount && !editingJob) {
+      return;
+    }
     const sourceJob = editingJob ?? state.cronCloningJob;
     const sourcePayload = sourceJob?.payload ?? null;
     const schedule =
@@ -408,7 +414,10 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           : { displayName: !name || name === editingJob.name ? null : name }
         : { name }),
       description: form.description.trim(),
-      ...(editingJob && form.ownerProfileId && form.ownerProfileId !== editingJob.ownerProfileId
+      ...(!executionAccount &&
+      editingJob &&
+      form.ownerProfileId &&
+      form.ownerProfileId !== editingJob.ownerProfileId
         ? { ownerProfileId: form.ownerProfileId }
         : {}),
       ...(!editingJob || editingJob.enabled !== form.enabled ? { enabled: form.enabled } : {}),
@@ -457,6 +466,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     }
     if (editingJob) {
       const controlsOnly =
+        !executionAccount &&
         (hostCommand ||
           (editingJob.enabled && controls.ownerProfileId === GATEWAY_OWNER_PROFILE_ID)) &&
         !schedule &&
@@ -470,6 +480,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           "save",
           isCurrent,
           reportFeedback,
+          executionAccount,
         ))
       ) {
         return;
@@ -523,12 +534,18 @@ async function updateCronJobDefinition(
   operation: "save" | "toggle",
   isCurrent: () => boolean,
   reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
+  executionAccount?: "self",
 ): Promise<boolean> {
   const form = state.cronForm;
   const selectedJob = state.cronEditingJob;
   const ownsEditor = () => state.cronEditingJob === job && state.cronForm === form;
   try {
-    const { warning, ...saved } = await patchCronJobDefinition(client, job, patch);
+    const { warning, ...saved } = await patchCronJobDefinition(
+      client,
+      job,
+      patch,
+      executionAccount,
+    );
     const updatedJob = retireSharedTransferAccess(saved);
     if (!isCurrent()) {
       return false;
@@ -548,8 +565,16 @@ async function updateCronJobDefinition(
         startCronEdit(state, updatedJob);
       }
     }
-    if (warning) {
-      reportFeedback(warning, "cronNotice");
+    const notice = [
+      executionAccount &&
+        saved.reauthorizationRequired &&
+        t("cron.form.saveUsingOwnAccountReauthorize"),
+      warning,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    if (notice) {
+      reportFeedback(notice, "cronNotice");
     }
     return true;
   } catch (error) {

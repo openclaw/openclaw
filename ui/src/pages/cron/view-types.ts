@@ -18,7 +18,8 @@ type OptionalViewProp =
   | "onRunMount"
   | "transferConflict"
   | "sharedOwnerVerificationUnavailable"
-  | "onAcceptTransfer";
+  | "onAcceptTransfer"
+  | "onSaveUsingOwnAccount";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
   Partial<Pick<CronViewProps, OptionalViewProp>> & {

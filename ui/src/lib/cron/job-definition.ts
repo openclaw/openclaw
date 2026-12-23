@@ -6,6 +6,7 @@ export function patchCronJobDefinition(
   client: GatewayBrowserClient,
   job: Pick<CronJob, "id" | "configRevision">,
   patch: Record<string, unknown>,
+  executionAccount?: "self",
 ): Promise<CronJob & { warning?: string }> {
   if (!job.configRevision) {
     throw new Error(t("cron.missingConfigRevision"));
@@ -13,6 +14,7 @@ export function patchCronJobDefinition(
   return client.request<CronJob>("cron.update", {
     id: job.id,
     expectedConfigRevision: job.configRevision,
+    ...(executionAccount ? { executionAccount } : {}),
     patch,
   });
 }

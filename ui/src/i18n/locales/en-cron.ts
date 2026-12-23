@@ -204,6 +204,11 @@ const enCron = {
         "Transfer to {name} pending. This automation needs reauthorization before the transfer can be accepted or canceled.",
       transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
       acceptTransfer: "Accept and use my account",
+      saveUsingOwnAccount: "Save and run using my account",
+      saveUsingOwnAccountHelp:
+        "Future runs use your account and permissions. Connected apps may need reauthorization. This does not run the automation now.",
+      saveUsingOwnAccountReauthorize:
+        "Saved using your account. Reauthorize connected apps from a new authenticated conversation using your account before using them.",
       cancelTransfer: "Cancel transfer",
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
       transferDraftChanged:

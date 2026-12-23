@@ -131,6 +131,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   }
   const canManageCron = (): boolean =>
     cron.cronEditingJob ? canManageJob(cron.cronEditingJob) : canCreateCron();
+  const canUseOwnAccount = (): boolean => {
+    const job = cron.cronEditingJob;
+    return Boolean(job?.configRevision && job.canUseOwnAccount === true && canCreateCron());
+  };
   const deliveryDirectory = createDeliveryConversations({
     context,
     resolveAgentId: (form) => resolveModelAgentId(cron, form),
@@ -709,11 +713,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onSettled(() => void presentation.runTask(loadCronRuns));
   }
 
-  function submitForm(): void {
+  function submitForm(executionAccount?: "self"): void {
     const view = presentation.capture();
     if (
       !presentation.isCurrent(view) ||
       !canManageCron() ||
+      (executionAccount && !canUseOwnAccount()) ||
       cron.cronTransferConflict !== undefined
     ) {
       return;
@@ -742,7 +747,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const pending = presentation.runTask(async (cronState) => {
       const editing = Boolean(cronState.cronEditingJob);
       const editedJobId = cronState.cronEditingJob?.id;
-      const result = await addCronJob(cronState);
+      const result = await addCronJob(cronState, executionAccount);
       if (!result.saved) {
         deliveryDirectory.reconcileRoute(cronState, connectionScope, editorGeneration);
         return;
@@ -804,7 +809,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       onSettled(() => ensureEditorSources(true));
       return refreshCron({ refresh: true });
     },
-    onSubmit: submitForm,
+    onSubmit: () => submitForm(),
+    get onSaveUsingOwnAccount() {
+      return canUseOwnAccount() ? () => submitForm("self") : undefined;
+    },
     get onAcceptTransfer() {
       const selected = cron.cronEditingJob;
       if (

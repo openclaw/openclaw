@@ -193,6 +193,26 @@ export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?
             <ConversationFields {...props} />
           </fieldset>
         </div>
+        {props.mode === "job" && props.canManage && props.onSaveUsingOwnAccount ? (
+          <div class="settings-group cron-editor-card">
+            <div class="settings-row cron-account-save">
+              <span class="settings-row__desc">{t("cron.form.saveUsingOwnAccountHelp")}</span>
+              <button
+                type="button"
+                class="btn"
+                data-test-id="cron-save-own-account"
+                disabled={!props.canSubmit || props.busy}
+                onClick={() => {
+                  if (!props.busy && props.canSubmit) {
+                    props.onSaveUsingOwnAccount?.();
+                  }
+                }}
+              >
+                {t("cron.form.saveUsingOwnAccount")}
+              </button>
+            </div>
+          </div>
+        ) : undefined}
         <fieldset class="cron-editor-section cron-editor-extra" disabled={formDisabled()}>
           <Advanced
             {...props}

@@ -23,7 +23,11 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
-import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
+import {
+  assertCronOwnerAccountReplacementSupported,
+  clearCronOwnerAccountPins,
+  replaceCronOwnerAccountAuthority,
+} from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
@@ -186,6 +190,37 @@ export const cronHandlers: GatewayRequestHandlers = {
     }
     const human = captureHumanCronAccess(client);
     const callerScope = readCronCallerScope(client);
+    const useOwnAccount = candidate.executionAccount === "self";
+    if (useOwnAccount) {
+      if (callerScope || !human.canReplaceAccount || !human.profileId) {
+        respondInvalidCronParams(
+          respond,
+          "cron.update",
+          "Sign in as an administrator with your own profile to use your account.",
+        );
+        return;
+      }
+      if (!candidate.expectedConfigRevision) {
+        respondInvalidCronParams(
+          respond,
+          "cron.update",
+          "Refresh the automation and review its current settings before using your account.",
+        );
+        return;
+      }
+      if (
+        normalizedPatch.ownerProfileId !== undefined &&
+        normalizedPatch.ownerProfileId !== human.profileId
+      ) {
+        respondInvalidCronParams(
+          respond,
+          "cron.update",
+          "Using your account cannot assign this automation to another owner.",
+        );
+        return;
+      }
+      normalizedPatch = { ...normalizedPatch, ownerProfileId: human.profileId };
+    }
     const jobId = resolveCronJobId(candidate);
     if (!jobId) {
       respondMissingCronJobId(respond, "cron.update");
@@ -211,6 +246,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     const { patch, passiveHost } = humanCronUpdatePatch(human, currentJob, normalizedPatch);
     const singleField = Object.keys(normalizedPatch).length === 1;
     const acceptingOwner =
+      !useOwnAccount &&
       candidate.expectedConfigRevision &&
       singleField &&
       patch.ownerProfileId &&
@@ -280,6 +316,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     const assigningSelf = changingOwner && !callerScope && human.profileId === transferTo;
     const assigningSharedOwner = assigningSelf && transferTo === GATEWAY_OWNER_PROFILE_ID;
     const takingOwnership = Boolean(
+      useOwnAccount ||
       acceptingOwner ||
       (assigningSelf && (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled)),
     );
@@ -288,7 +325,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (transferTo === GATEWAY_OWNER_PROFILE_ID) {
         expectedRevision ??= resolveCronJobConfigRevision(currentJob);
       }
-      if (changingOwner) {
+      if (changingOwner && !useOwnAccount) {
         delete definitionPatch.enabled;
       }
       if (
@@ -380,7 +417,12 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
-      if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
+      if (
+        !useOwnAccount &&
+        changingOwner &&
+        !acceptingOwner &&
+        transferTo === GATEWAY_OWNER_PROFILE_ID
+      ) {
         await assertSharedOwnerAssignment(
           human,
           jobToUpdate,
@@ -406,7 +448,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
+      if (useOwnAccount) {
+        assertCronOwnerAccountReplacementSupported(jobToUpdate);
+        replaceCronOwnerAccountAuthority(nextJob);
+      }
       if (
+        !useOwnAccount &&
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
         !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
       ) {
@@ -464,7 +511,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (refusal) {
         throw new TypeError(refusal);
       }
-      if (!personalEdit && toolOptions) {
+      if (!useOwnAccount && !personalEdit && toolOptions) {
         applyJobPatch(nextJob, definitionPatch, {
           ...toolOptions,
           defaultAgentId: context.cron.getDefaultAgentId(),
@@ -482,6 +529,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     try {
       if (
+        !useOwnAccount &&
         (takingOwnership || Boolean(offerOwnerProfileId)) &&
         (currentJob.requiresOperatorSource ||
           currentJob.runtimeAuthority ||
@@ -501,7 +549,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
-      if (!sharedOffer && ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob)) {
+      if (
+        !sharedOffer &&
+        (useOwnAccount || (touchesToolRuntime && !accountOnly) || narrowsTrustedJob)
+      ) {
         toolOptions = {
           scheduledToolPolicy:
             callerScope?.manageAll && !capture
@@ -596,7 +647,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
         expectedRevision = revision;
       }
-      const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
+      const ownerDevice = !useOwnAccount && !changingOwner && cronOwnerDeviceSource(currentJob);
       if (ownerDevice && !executionChanged) {
         ownerDeviceAction = "control";
         expectedRevision ??= resolveCronJobConfigRevision(currentJob);
@@ -768,6 +819,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       operatorCapture.operatorSource !== currentJob.operatorSource?.source;
     const updateOptions: CronUpdateOptions = {
       editorProfileId,
+      ...(useOwnAccount ? { executionAccount: "self" } : {}),
       ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
       ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
