@@ -5,7 +5,7 @@ import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
-import { FilePreviewDocument, filePreviewDocumentLink } from "./file-preview-document.tsx";
+import { FilePreviewDocument } from "./file-preview-document.tsx";
 import { ImageLightboxHost } from "./image-lightbox-context.ts";
 import {
   downloadLightboxImage,
@@ -573,6 +573,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
           externalImageUrl={externalLightboxImageUrl(currentImage() ?? props)}
           hasGallery={hasGallery()}
           kind={preview() ? "document" : props.mediaKind}
+          imageType={currentImage()?.mimeType}
           onDownloadImage={downloadCurrentImage}
           onClose={emitClose}
         >
@@ -663,7 +664,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
                           content={file.contents}
                           message={file.message}
                           markdown
-                          onClick={(event) => filePreviewDocumentLink(event, title())}
+                          relativeLinks={false}
                         />
                       </section>
                     )}

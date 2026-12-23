@@ -3,6 +3,7 @@ import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 export type ImageLightboxItem = {
   kind?: "image" | "video";
   src: string;
+  mimeType?: string;
   document?: { contents: string; message?: string };
   originalSrc?: string;
   title: string;

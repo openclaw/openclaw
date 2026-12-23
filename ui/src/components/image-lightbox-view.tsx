@@ -12,6 +12,7 @@ import {
 import { registerChatMediaEnglish } from "../i18n/locales/en-chat-media.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { showToast } from "../lib/toast.ts";
+import { lightboxImageDownloadKind } from "./image-lightbox-files.ts";
 import type { ImageLightboxItem } from "./image-lightbox.types.ts";
 import { Icon } from "./solid/icon.tsx";
 
@@ -48,6 +49,7 @@ export function LightboxChrome(props: {
   externalImageUrl: string;
   hasGallery: boolean;
   kind: "image" | "video" | "document";
+  imageType?: string;
   onDownloadImage: () => Promise<void>;
   onClose: (event?: Event) => void;
   children: JSX.Element;
@@ -77,7 +79,12 @@ export function LightboxChrome(props: {
         </div>
       </header>
       {props.children}
-      <Show when={props.kind === "image"}>
+      <Show
+        when={
+          props.kind === "image" &&
+          (props.imageType === undefined || lightboxImageDownloadKind(props.imageType))
+        }
+      >
         <openclaw-modal-actions class="lightbox-footer">
           <LightboxImageDownload
             focusableRef={props.focusableRef}

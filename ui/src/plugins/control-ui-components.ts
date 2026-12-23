@@ -129,7 +129,12 @@ export function createControlUiComponents(options: {
           return { title: file.name, src: "", document: { contents: file.contents } };
         }
         const src = URL.createObjectURL(file.image);
-        return { title: file.name, src, release: () => URL.revokeObjectURL(src) };
+        return {
+          title: file.name,
+          src,
+          mimeType: file.image.type,
+          release: () => URL.revokeObjectURL(src),
+        };
       };
       const selected = files[index];
       if (!selected) {

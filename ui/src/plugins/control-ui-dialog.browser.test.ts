@@ -38,9 +38,9 @@ it("browses a plugin item's files in order and returns focus to its dialog", asy
   const dispose = components.mountFilePreview!(container, {
     files: [
       { name: "notes.txt", contents: "# Notes" },
-      { name: "lake.png", image },
+      { name: "lake.png", image: new Blob([image]) },
       { name: "damaged.png", image: new Blob(["unreadable"], { type: "image/png" }) },
-      { name: "trail.md", contents: "# Trail" },
+      { name: "trail.md", contents: "# Trail\n\n[Notes](notes.txt)" },
     ],
     index: 1,
     returnFocusTarget: trigger,
@@ -48,11 +48,14 @@ it("browses a plugin item's files in order and returns focus to its dialog", asy
   });
   const picture = () => container.querySelector<HTMLImageElement>("img")?.naturalWidth;
   await expect.poll(picture).toBe(canvas.width);
+  expect(container.querySelector(".download-image")).toBeNull();
   const status = () => container.querySelector(".preview-document [role=status]")?.textContent;
   await userEvent.keyboard("{ArrowRight}");
   await expect.poll(status).toBe("Preview unavailable");
   await userEvent.keyboard("{ArrowRight}");
   await expect.poll(() => container.querySelector("h1")?.textContent).toBe("Trail");
+  expect(container.querySelector("article p")?.textContent).toBe("Notes");
+  expect(container.querySelector("article a")).toBeNull();
   await userEvent.keyboard("{ArrowRight}{ArrowLeft}");
   await expect.poll(status).toBe("Preview unavailable");
   await userEvent.keyboard("{ArrowLeft}");

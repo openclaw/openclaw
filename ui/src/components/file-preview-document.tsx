@@ -9,6 +9,7 @@ export function FilePreviewDocument(props: {
   content: string;
   message?: string;
   markdown?: boolean;
+  relativeLinks?: boolean;
   onClick?: JSX.EventHandler<HTMLElement, MouseEvent>;
 }) {
   const chunks = createMemo(() => chunkFileContents(props.content));
@@ -18,6 +19,7 @@ export function FilePreviewDocument(props: {
       remoteImages: false,
       codeBlockChrome: "none",
       fileLinks: false,
+      relativeLinks: props.relativeLinks,
     }),
   );
   return (
