@@ -352,10 +352,7 @@ function handleSessionsChangedEvent(
     matchesChat && typeof source?.reason === "string" && BRANCH_TOPOLOGY_REASONS.has(source.reason);
   if (resetsSelectedSession || changesBranchTopology) {
     clearRetainedReconnectReply(state);
-    invalidateChatInputHistory(state);
-    if (source?.reason === "branch-switch" || source?.reason === "rewind") {
-      delete state.chatLocalInputHistoryBySession[state.sessionKey];
-    }
+    invalidateChatInputHistory(state, source?.reason !== "fork");
     retirePendingChatLiveEvents(state);
     retirePullRequestRefreshes(state);
   }

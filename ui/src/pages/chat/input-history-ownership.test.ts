@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
+import { switchChatHistoryBranch } from "./chat-history-actions.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
@@ -70,14 +71,44 @@ it("keeps previous prompts out until a notified branch switch succeeds", async (
   expect(state.chatMessage).toBe("message 3");
 });
 
+it("cancels a pending recall when a local branch switch starts", async () => {
+  const { state, request, load } = await loadedComposer();
+  request.mockResolvedValueOnce({ sessionId: "current", messages: [clipped("old", 1)] });
+  await load();
+  const lookup = Promise.withResolvers<typeof restored>();
+  const change = Promise.withResolvers<object>();
+  vi.spyOn(state.sessions, "switchBranch").mockReturnValue(change.promise);
+  request.mockReturnValueOnce(lookup.promise);
+  const pending = state.handleChatInputHistoryKey(up);
+  await vi.waitFor(() => expect(request.mock.lastCall?.[0]).toBe("chat.message.get"));
+  const switching = switchChatHistoryBranch(state, "selected");
+  try {
+    lookup.resolve(restored);
+    expect(await pending).toBe(false);
+    expect(state.chatMessage).toBe("Ask @Sam");
+    expect(state.handleChatInputHistoryKey(up)).toBe(false);
+    recordNonTranscriptInputHistory(state, "Previous version");
+  } finally {
+    change.resolve({});
+    await switching;
+  }
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("message 1");
+});
+
 it.each([false, true])(
   "preserves the draft when history resets during recall (edited: %s)",
   async (edited) => {
     const { state, request, load } = await loadedComposer();
-    request.mockResolvedValueOnce({ sessionId: "current", messages: [], windowReset: true });
+    recordNonTranscriptInputHistory(state, "Discarded prompt");
+    request.mockResolvedValueOnce({
+      sessionId: "current",
+      messages: [nativeHistoryMessage(3)],
+      windowReset: true,
+    });
     const refresh = load();
     expect(state.handleChatInputHistoryKey(up)).toBe(true);
-    expect(state.chatMessage).toBe("message 1");
+    expect(state.chatMessage).toBe("Discarded prompt");
     if (edited) {
       state.handleChatDraftChange("My newer edit");
     }
@@ -85,6 +116,8 @@ it.each([false, true])(
     expect(state.chatMessage).toBe(edited ? "My newer edit" : "Ask @Sam");
     expect(state.chatMentions).toEqual(edited ? [] : [{ profileId: "sam", start: 4, end: 8 }]);
     expect(state.handleChatInputHistoryKey(down)).toBe(false);
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("message 3");
   },
 );
 

@@ -323,10 +323,13 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   );
 }
 
-export function invalidateChatInputHistory(state: ChatState) {
+export function invalidateChatInputHistory(state: ChatState, replaceTranscript = true) {
   const history = getAcceptedPaneHistory(state, false);
   if (history) {
     history.recallInvalidated = true;
+  }
+  if (replaceTranscript) {
+    delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
   }
   state.resetChatInputHistoryNavigation?.();
 }
@@ -541,7 +544,7 @@ export function resetChatHistoryProjection(
   agentId?: string,
   retainedHistory: unknown[] = [],
 ): void {
-  state.resetChatInputHistoryNavigation?.();
+  invalidateChatInputHistory(state);
   retireChatHistoryRead(state);
   retireInitialChatSnapshot(state);
   retirePullRequestRefreshes(state);
