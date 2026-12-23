@@ -459,7 +459,7 @@ type Readers = {
   prepareRemoteModelCatalogStartupSnapshot(): Promise<unknown>;
   loadManifestModelCatalog(params: { config: object }): Entry[];
   hasProfileDefaultOrigin?(compat: Entry["compat"]): boolean;
-  prepareProvisionalModelProfile?(params: {
+  prepareProvisionalModelProfile?: (params: {
     config: object;
     provider: string;
     modelId: string;
@@ -468,8 +468,8 @@ type Readers = {
     modelParams?: Entry["params"];
     runtime: "openclaw";
     policy: unknown;
-  }): unknown;
-  resolveProviderModelProfilePolicy?(params: { provider: string }): unknown;
+  }) => unknown;
+  resolveProviderModelProfilePolicy?: (params: { provider: string }) => unknown;
   ensurePluginRegistryLoaded(params: { config: object; scope: "all" }): Promise<void>;
   captureRuntimeConfigAsyncReader(): () => Promise<unknown>;
   normalizeThinkLevel?(level: string): string | undefined;
