@@ -2518,7 +2518,7 @@ install_node() {
 
 check_git() {
     if command -v git &> /dev/null && {
-        [[ "$OS" != macos || "$INSTALL_METHOD" != git ]] || (git --version &> /dev/null)
+        [[ "${OS:-}" != macos || "$INSTALL_METHOD" != git ]] || (git --version &> /dev/null)
     }; then
         ui_success "Git already installed"
         return 0
