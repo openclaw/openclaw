@@ -362,7 +362,15 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
     return false;
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
-  const target = scope ? { ...captured, runId: null } : captured;
+  const rowRuns = captured.runId
+    ? undefined
+    : chatAbortTargetSession(state, captured)?.activeRunIds;
+  const target =
+    rowRuns?.length === 1 && rowRuns[0]
+      ? { ...captured, runId: rowRuns[0], sessionAbortable: true }
+      : scope
+        ? { ...captured, runId: null }
+        : captured;
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   return settleChatAbortResponse(state, captured, result, stopTiming);

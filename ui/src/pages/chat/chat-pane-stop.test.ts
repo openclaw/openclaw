@@ -231,6 +231,24 @@ describe("chat pane Stop intent", () => {
     });
   });
 
+  it.each(["button", "slash"])(
+    "targets the sole active run before history loads (%s)",
+    async (via) => {
+      const { state, session, callbacks, request } = createStopFixture();
+      state.chatRunId = null;
+      if (via === "button") {
+        callbacks().onAbort?.();
+      } else {
+        await state.handleSendChat("/stop");
+      }
+      expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+        key: session.key,
+        runId: "original-run",
+        userInitiated: true,
+      });
+    },
+  );
+
   it("stops the session like /stop even with a local run and keeps the draft", async () => {
     const fixture = createStopFixture();
     fixture.callbacks().onAbort?.();

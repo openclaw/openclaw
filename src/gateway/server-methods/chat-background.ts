@@ -180,7 +180,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
     respondError(
       respond,
       ErrorCodes.UNAVAILABLE,
-      "The command could not be moved. Try again when it finishes.",
+      "Couldn’t move the request to the background. Queue your message or wait for the reply.",
     );
   }
 };
