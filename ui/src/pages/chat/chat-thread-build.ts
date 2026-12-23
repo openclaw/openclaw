@@ -523,20 +523,8 @@ export function buildChatItems(
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    const unanswered = asRecord(marker?.silentTurnInput);
-    if (
-      unanswered &&
-      !(unanswered.tools && props.showToolCalls) &&
-      !(unanswered.reasoning && props.showReasoning)
-    ) {
-      const key = `notice:no-response:${itemKey}`;
-      hideSearchMiss(msg, key);
-      items.push({
-        kind: "notice",
-        key,
-        text: t("chat.systemNotice.readWithoutResponse"),
-        timestamp: normalized.timestamp,
-      });
+    if (marker?.silentTurnInput) {
+      readNoticeContent().addUnansweredNotice(items, item, props, hideSearchMiss);
     }
     for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
       facts?.firsts.set(inline.key, msg);

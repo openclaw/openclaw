@@ -102,7 +102,6 @@ const enChatMessageMetadata = {
       contextHandoffRestored: "Returned to selected model",
       idleCompacted: "Idle compacted",
       idleCompactedTokens: "Idle compacted · {before} → {after} tokens",
-      readWithoutResponse: "Read · no response written",
       movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",

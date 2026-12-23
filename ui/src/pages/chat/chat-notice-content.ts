@@ -5,6 +5,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 
 registerChatNoticeContentEnglish();
 
@@ -188,6 +189,31 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       return { text: text.replace(/^System note: /u, "") };
   }
   return { text };
+}
+
+/** Notes that a chat read another session's message but shows nothing in response to it. */
+export function addUnansweredNotice(
+  items: ChatItem[],
+  { key: messageKey, message }: Extract<ChatItem, { kind: "message" }>,
+  shown: { showToolCalls?: boolean; showReasoning?: boolean },
+  hideSearchMiss: (message: unknown, key: string) => void,
+): void {
+  const response = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.silentTurnInput);
+  if (
+    !response ||
+    (response.tools && shown.showToolCalls) ||
+    (response.reasoning && shown.showReasoning)
+  ) {
+    return;
+  }
+  const key = `notice:no-response:${messageKey}`;
+  hideSearchMiss(message, key);
+  items.push({
+    kind: "notice",
+    key,
+    text: t("chat.systemNotice.readWithoutResponse"),
+    timestamp: safeNormalizeMessage(message)?.timestamp ?? 0,
+  });
 }
 
 export function buildGuardianNoticeItem(
