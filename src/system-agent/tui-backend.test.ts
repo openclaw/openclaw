@@ -429,6 +429,7 @@ describe("runSystemAgentTui", () => {
       [{ kind: "open-setup", target: "search" }, "search:function"],
       [{ kind: "open-setup", target: "gateway" }, "gateway:guarded"],
       [{ kind: "open-setup", target: "gateway" }, "gateway:guarded", "work"],
+      [{ kind: "open-setup", target: "gateway" }, "gateway:guarded", "default"],
     ];
 
     for (const [handoff, expected, profile] of cases) {
@@ -497,7 +498,7 @@ describe("runSystemAgentTui", () => {
       });
 
       const restartCommand = profile
-        ? "openclaw --profile work gateway restart"
+        ? `openclaw --profile ${profile} gateway restart`
         : "openclaw gateway restart";
       expect(events).toEqual([
         "disposed",

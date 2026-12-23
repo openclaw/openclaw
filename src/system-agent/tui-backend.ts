@@ -3,7 +3,7 @@ import type {
   SessionsPatchParams,
   SessionsPatchResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import {
   agentSessionKeysMatchByRequestKey,
@@ -378,7 +378,7 @@ async function runSetupHandoff(
     await runHosted(createClackPrompter(), beforePersistentEffect, runtime);
     if (handoff.target === "gateway") {
       runtime.log(
-        `Done — gateway settings saved. Run \`${formatCliCommand("openclaw gateway restart")}\` to apply them.`,
+        `Done — gateway settings saved. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`,
       );
     }
     return;
