@@ -1097,6 +1097,8 @@ for (const full of ["reads", "writer"] as const) {
         hours = 3.1;
         await waitUntil(gaveUp, 20_000);
         assert.equal(await gaveUp(), true, "every step must share one limit");
+        // Long enough to refuse the "delivered" mark as well when the writer is full.
+        await delay(1_000);
         await reads.release();
         writer?.release();
         await started;
@@ -1104,14 +1106,20 @@ for (const full of ["reads", "writer"] as const) {
         const chat = { agentId: "main", sessionKey };
         await waitUntil(async () => !hasExecYieldWake(chat));
         assert.equal(hasExecYieldWake(chat), false);
-        await waitUntil(async () => (await store.list()).length === 0);
-        assert.deepEqual(await store.list(), []);
-        await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+        if (full === "reads") {
+          await waitUntil(async () => (await store.list()).length === 0);
+          assert.deepEqual(await store.list(), []);
+          await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+        }
+        assert.deepEqual(await readRetiredOutputs(), []);
         await stop();
         t.mock.restoreAll();
         await initializeDurableProcesses();
+        await waitUntil(async () => (await store.list()).length === 0);
         await delay(1_000);
-        assert.deepEqual(await readRetiredOutputs(), []);
+        // Its record could not be closed in a full writer, so the next start delivers it, once.
+        assert.equal((await readRetiredOutputs()).length, full === "writer" ? 1 : 0);
+        assert.deepEqual(await store.list(), []);
       } finally {
         t.mock.restoreAll();
         setLoggerOverride(null);
