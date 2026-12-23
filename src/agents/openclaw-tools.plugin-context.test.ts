@@ -43,10 +43,7 @@ it("limits plugin writes to the agent workspace even when the checkout is writab
   expect(
     resolve({ ...options, sandbox: { ...sandbox, required: true } }).sandboxWorkspaceWritable,
   ).toBe(false);
-  expect(
-    resolve({ ...options, config: {}, sandbox: { ...sandbox, placement: true } })
-      .sandboxWorkspaceWritable,
-  ).toBe(false);
+  expect(resolve({ ...options, config: {}, sandbox }).sandboxWorkspaceWritable).toBe(false);
   expect(
     resolve({ ...options, sandbox: { ...sandbox, workspaceAccess: "ro" } })
       .sandboxWorkspaceWritable,
