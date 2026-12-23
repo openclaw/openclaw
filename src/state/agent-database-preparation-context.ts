@@ -9,7 +9,6 @@ export type AgentInputRecoveryAdmission = {
   prioritize?: (sessionKey: string) => void;
   deferred?: ReadonlyMap<string, () => Promise<void>> & {
     readonly pending?: ReadonlySet<Promise<void>>;
-    readonly waiting?: ReadonlyMap<string, Promise<void | { error: unknown }>>;
   };
 };
 
@@ -39,28 +38,6 @@ const inputRecovery = new AsyncContext<{
   sessionKey?: string;
   active: boolean;
 }>(Symbol("agentInputRecovery"));
-
-const execResultHandoff = new AsyncContext<{ sessionKey: string | undefined }>(
-  Symbol("execResultHandoff"),
-);
-
-// The batch timer can belong to an earlier command. Scope this marker to the current receipt.
-export function withExecResultHandoff<T extends { settled: Promise<unknown> }>(
-  sessionKey: string,
-  dispatch: () => T,
-): T {
-  const scope: { sessionKey: string | undefined } = { sessionKey };
-  const receipt = execResultHandoff.run(scope, dispatch);
-  const clear = () => {
-    scope.sessionKey = undefined;
-  };
-  void receipt.settled.then(clear, clear);
-  return receipt;
-}
-
-export function isExecResultHandoff(sessionKey: string) {
-  return execResultHandoff.getStore()?.sessionKey === sessionKey;
-}
 
 export async function withAgentInputRecovery<T>(
   owner: AgentDatabasePreparation | undefined,

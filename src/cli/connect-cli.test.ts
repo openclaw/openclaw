@@ -208,6 +208,7 @@ describe("connect cli", () => {
 
     expect(mocks.runNodeHost).toHaveBeenCalledWith({
       gatewayHost: "192.168.1.20",
+      targetConsumed: true,
       gatewayPort: 8443,
       gatewayTls: true,
       gatewayTlsFingerprint: "ab".repeat(32),
@@ -356,7 +357,7 @@ describe("connect cli", () => {
       await runConnect(["--target-file", targetFile, "--ephemeral"]);
 
       expect(mocks.runNodeHost).toHaveBeenCalledWith(
-        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true }),
+        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true, targetConsumed: true }),
       );
       await expect(fs.stat(targetFile)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readFile(neighbor, "utf8")).resolves.toBe("unrelated target");

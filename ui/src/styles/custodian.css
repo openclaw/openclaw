@@ -37,6 +37,14 @@ openclaw-custodian-page {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+.custodian--page .custodian-surface--setup-required {
+  overflow-y: auto;
+
+  & > .custodian__history {
+    height: max-content;
+  }
+}
+
 .custodian-surface--empty-error:has(> .custodian__history) {
   grid-template-rows: minmax(0, 1fr) minmax(0, max-content) auto auto;
 }

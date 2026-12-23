@@ -166,8 +166,8 @@ export function RemoteSetupBanner(props: {
       (mode === "resume" ||
         mode === "people" ||
         (mode === "upgrade" &&
-          ((status.upgrade?.state !== "available" && status.upgrade?.state !== "unavailable") ||
-            interrupted(status.upgrade.hostname))))
+          status.upgrade?.state !== "unavailable" &&
+          (status.upgrade?.state !== "available" || interrupted(status.upgrade.hostname))))
     ) {
       void open();
     }

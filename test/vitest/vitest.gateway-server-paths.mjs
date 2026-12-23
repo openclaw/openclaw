@@ -288,6 +288,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-activity-summaries.plugin-lifetime.test.ts",
   "src/gateway/session-activity-summaries.retry.test.ts",
   "src/gateway/session-activity-summaries.test.ts",
+  "src/gateway/session-ancestor-reference-access.test.ts",
   "src/gateway/session-companion-rpc.test.ts",
   "src/gateway/session-companion.test.ts",
   "src/gateway/session-control-preflights.incognito.test.ts",

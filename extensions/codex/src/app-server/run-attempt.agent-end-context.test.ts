@@ -112,6 +112,7 @@ describe("runCodexAppServerAttempt agent-end context", () => {
         expect(typeof ctx?.foregroundPromptContext?.agentDir).toBe("string");
         expect(call?.event.modelIterations).toBe(10);
         expect(ctx?.toolNames).toContain("skill_workshop");
+        expect(ctx?.agentHarnessId).toBe("codex");
         const reviewSource =
           runAgentEndSideEffectsAsync.mock.calls.at(-1)?.[0]?.completedTurnSource;
         if (outcome === "provider refusal") {

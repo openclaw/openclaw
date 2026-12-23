@@ -1,6 +1,9 @@
 {
   "id": "qwen",
   "categories": ["models"],
+  "homepage": "https://www.qwencloud.com/",
+  "privacyPolicyUrl": "https://www.qwencloud.com/legal/privacy",
+  "termsOfServiceUrl": "https://www.qwencloud.com/legal/agreement",
   "activation": {
     "onStartup": false
   },
@@ -515,6 +518,7 @@
       "provider": "qwen",
       "method": "api-key",
       "choiceId": "qwen-api-key",
+      "assistantPriority": -1,
       "appGuidedSecret": true,
       "deprecatedChoiceIds": ["modelstudio-api-key"],
       "choiceLabel": "Coding Plan API Key for Global/Intl (subscription)",

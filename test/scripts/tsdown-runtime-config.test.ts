@@ -273,6 +273,21 @@ describe("tsdown config", () => {
     expect(path.resolve(actual)).toBe(path.resolve(source));
   });
 
+  it("builds the storage, model catalog and Git workers together", () => {
+    const entries = [
+      "agents/plugin-model-catalog-read.worker",
+      "config/sessions/session-transcript-reconcile.worker",
+      "cron/store/read-only.worker",
+      "infra/git-operation.worker",
+    ];
+    const graph = runtimeGraph(entries[0]!);
+    expect(Object.keys(entrySources(graph)).toSorted()).toEqual(entries);
+    expect(graph.outputOptions).toMatchObject({
+      codeSplitting: true,
+      chunkFileNames: "standalone-storage/[name]-[hash].mjs",
+    });
+  });
+
   it("bundles SDK-owned helpers while retaining native package ownership", async () => {
     for (const [graph, bundleFsSafe, bundleHelpers] of [
       [runtimeGraph("plugins/runtime/index"), false, false],

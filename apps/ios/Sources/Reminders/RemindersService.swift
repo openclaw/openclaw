@@ -121,14 +121,18 @@ final class RemindersService: RemindersServicing {
         }
     }
 
-    private static func resolveList(
+    static func resolveList(
         store: EKEventStore,
         listId: String?,
         listName: String?) throws -> EKCalendar
     {
-        if let id = listId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
-           let calendar = store.calendar(withIdentifier: id)
-        {
+        if let id = listId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            guard let calendar = store.calendar(withIdentifier: id) else {
+                throw self.error(
+                    5,
+                    "REMINDERS_LIST_NOT_FOUND: could not resolve list id \(id). " +
+                        "Use a current ID, or omit listId to choose by name or use the default list.")
+            }
             return calendar
         }
 
