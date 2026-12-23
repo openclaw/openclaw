@@ -162,7 +162,8 @@ Archiving a session (Control UI, or `sessions.patch { key, archived: true, expec
 
 ### Run timing and one-shots
 
-- If a run starts more than three hours late, its result is not delivered. Automatic and `--due` runs count from the scheduled time or retry deadline; run-now counts from your request. Quiet hours do not count.
+- One-time (`at`) automations still deliver their answers when they start more than three hours late, including after downtime. Quiet hours still delay when they can run.
+- Recurring announcements are suppressed if a run starts more than three hours after its scheduled time or retry deadline. After a restart, recurring catch-up uses its new catch-up time, so a report missed more than three hours ago can still arrive. Set `cron.skipMissedJobs: true` to skip recurring slots missed while offline instead. Run-now counts from your request.
 - A manual run does not change the job's schedule. Running a paused future one-shot leaves it paused.
 - After a timed one-shot fails with no retries left, fix the cause and run `openclaw automations enable <jobId>` for one fresh attempt. If only delivery failed, enabling runs the job again. Enabling a completed one-shot does not rerun it; use **Run now** or set a new time.
 - Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients using a `declarationKey` can do the same with explicit `enabled: true`.
