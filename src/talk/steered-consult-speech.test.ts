@@ -10,6 +10,12 @@ describe("removeSpokenSteeredReplies", () => {
     ["a sentence inside a longer paragraph", "Added. More follows.", "Added."],
     ["a longer reply", "Added.", "Added.\n\nMore."],
     ["its surrounding code block", "```\nStart.\n\nAdded.\n\nEnd.\n```", "Added."],
+    ["the rest of its code block", "```sh\nprintf hi\n\nprintf bye\n```", "```sh\nprintf hi"],
+    [
+      "the rest of its last code block",
+      "Run:\n\n```sh\nprintf hi\n\nprintf bye\n```\n\nDone.",
+      "Run:\n\n```sh\nprintf hi",
+    ],
   ])("keeps a final that differs in %s", (_name, final, spoken) => {
     expect(removeSpokenSteeredReplies({ result: final }, [spoken])).toBeUndefined();
   });
