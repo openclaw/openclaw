@@ -431,8 +431,8 @@ export async function runAgentHarnessLifecycleAttempt(
 
   if (
     result.terminal.kind === "failed" &&
-    result.replayMetadata?.replaySafe === true &&
-    result.replayMetadata.hadPotentialSideEffects === false
+    result.replayMetadata?.replaySafe &&
+    !result.replayMetadata.hadPotentialSideEffects
   ) {
     recordAgentHarnessPreflightOwner(result.terminal.error, harness.id);
   }
