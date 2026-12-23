@@ -581,7 +581,7 @@ var isCodexDynamicToolCallParams = (() => {
         (value.instructionSources === void 0 ||
           !("instructionSources" in value) ||
           (Array.isArray(value.instructionSources) &&
-            value.instructionSources.every((unique_54, index) => check_38(unique_54)))) &&
+            value.instructionSources.every((unique_55, index) => check_24(unique_55)))) &&
         (value.itemsBackwardsCursor === void 0 ||
           !("itemsBackwardsCursor" in value) ||
           typeof value.itemsBackwardsCursor == "string" ||
@@ -594,7 +594,7 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value.modelProvider == "string" &&
         (value.multiAgentMode === void 0 ||
           !("multiAgentMode" in value) ||
-          check_62(value.multiAgentMode)) &&
+          check_64(value.multiAgentMode)) &&
         (value.reasoningEffort === void 0 ||
           !("reasoningEffort" in value) ||
           check_7(value.reasoningEffort) ||
@@ -602,13 +602,13 @@ var isCodexDynamicToolCallParams = (() => {
         (value.runtimeWorkspaceRoots === void 0 ||
           !("runtimeWorkspaceRoots" in value) ||
           (Array.isArray(value.runtimeWorkspaceRoots) &&
-            value.runtimeWorkspaceRoots.every((unique_56, index) => check_8(unique_56)))) &&
-        check_63(value.sandbox) &&
+            value.runtimeWorkspaceRoots.every((unique_57, index) => check_8(unique_57)))) &&
+        check_65(value.sandbox) &&
         (value.serviceTier === void 0 ||
           !("serviceTier" in value) ||
           typeof value.serviceTier == "string" ||
           value.serviceTier === null) &&
-        check_65(value.thread) &&
+        check_67(value.thread) &&
         (value.turnsBackwardsCursor === void 0 ||
           !("turnsBackwardsCursor" in value) ||
           typeof value.turnsBackwardsCursor == "string" ||
@@ -719,7 +719,7 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value.id == "string" &&
         Array.isArray(value.items) &&
         value.items.every((unique_3, index) => check_16(unique_3)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_60(value.itemsView)) &&
+        (value.itemsView === void 0 || !("itemsView" in value) || check_62(value.itemsView)) &&
         (value.rootTurnId === void 0 ||
           !("rootTurnId" in value) ||
           typeof value.rootTurnId == "string" ||
@@ -728,7 +728,7 @@ var isCodexDynamicToolCallParams = (() => {
           !("startedAt" in value) ||
           (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
           (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_61(value.status),
+        check_63(value.status),
       check_11 = (value) =>
         typeof value == "object" &&
         value !== null &&
@@ -1093,26 +1093,30 @@ var isCodexDynamicToolCallParams = (() => {
               !("delivery" in value) ||
               check_22(value.delivery) ||
               value.delivery === null) &&
+            (value.fileEnvironment === void 0 ||
+              !("fileEnvironment" in value) ||
+              check_23(value.fileEnvironment) ||
+              value.fileEnvironment === null) &&
             typeof value.id == "string" &&
             (value.memoryCitation === void 0 ||
               !("memoryCitation" in value) ||
-              check_23(value.memoryCitation) ||
+              check_25(value.memoryCitation) ||
               value.memoryCitation === null) &&
             (value.moderation === void 0 ||
               !("moderation" in value) ||
-              check_25(value.moderation) ||
+              check_27(value.moderation) ||
               value.moderation === null) &&
             (value.phase === void 0 ||
               !("phase" in value) ||
-              check_33(value.phase) ||
+              check_35(value.phase) ||
               value.phase === null) &&
             (value.questions === void 0 ||
               !("questions" in value) ||
               (Array.isArray(value.questions) &&
-                value.questions.every((unique_23, index) => check_34(unique_23))) ||
+                value.questions.every((unique_24, index) => check_36(unique_24))) ||
               (value.questions === null &&
                 (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_28, index) => check_34(unique_28))))) &&
+                  value.questions.every((unique_29, index) => check_36(unique_29))))) &&
             typeof value.text == "string" &&
             typeof value.type == "string" &&
             value.type === "agentMessage",
@@ -1124,12 +1128,19 @@ var isCodexDynamicToolCallParams = (() => {
             "output" in value &&
             "type" in value &&
             typeof value.id == "string" &&
+            (value.isSteer === void 0 ||
+              !("isSteer" in value) ||
+              typeof value.isSteer == "boolean") &&
+            (value.kind === void 0 ||
+              !("kind" in value) ||
+              check_37(value.kind) ||
+              value.kind === null) &&
             typeof value.name == "string" &&
             (value.namespace === void 0 ||
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_35(value.output) &&
+            check_38(value.output) &&
             typeof value.type == "string" &&
             value.type === "functionCallOutput",
           typeof value == "object" &&
@@ -1150,12 +1161,12 @@ var isCodexDynamicToolCallParams = (() => {
             (value.content === void 0 ||
               !("content" in value) ||
               (Array.isArray(value.content) &&
-                value.content.every((unique_31, index) => typeof unique_31 == "string"))) &&
+                value.content.every((unique_32, index) => typeof unique_32 == "string"))) &&
             typeof value.id == "string" &&
             (value.summary === void 0 ||
               !("summary" in value) ||
               (Array.isArray(value.summary) &&
-                value.summary.every((unique_32, index) => typeof unique_32 == "string"))) &&
+                value.summary.every((unique_33, index) => typeof unique_33 == "string"))) &&
             typeof value.type == "string" &&
             value.type === "reasoning",
           typeof value == "object" &&
@@ -1173,8 +1184,8 @@ var isCodexDynamicToolCallParams = (() => {
               value.aggregatedOutput === null) &&
             typeof value.command == "string" &&
             Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_33, index) => check_37(unique_33)) &&
-            check_38(value.cwd) &&
+            value.commandActions.every((unique_34, index) => check_40(unique_34)) &&
+            check_24(value.cwd) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
               (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -1196,8 +1207,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("scriptPath" in value) ||
               typeof value.scriptPath == "string" ||
               value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_39(value.source)) &&
-            check_40(value.status) &&
+            (value.source === void 0 || !("source" in value) || check_41(value.source)) &&
+            check_42(value.status) &&
             typeof value.type == "string" &&
             value.type === "commandExecution",
           typeof value == "object" &&
@@ -1208,9 +1219,9 @@ var isCodexDynamicToolCallParams = (() => {
             "status" in value &&
             "type" in value &&
             Array.isArray(value.changes) &&
-            value.changes.every((unique_35, index) => check_41(unique_35)) &&
+            value.changes.every((unique_36, index) => check_43(unique_36)) &&
             typeof value.id == "string" &&
-            check_43(value.status) &&
+            check_45(value.status) &&
             typeof value.type == "string" &&
             value.type === "fileChange",
           typeof value == "object" &&
@@ -1224,7 +1235,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.appContext === void 0 ||
               !("appContext" in value) ||
-              check_44(value.appContext) ||
+              check_46(value.appContext) ||
               value.appContext === null) &&
             !0 &&
             (value.durationMs === void 0 ||
@@ -1237,7 +1248,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.environmentId === null) &&
             (value.error === void 0 ||
               !("error" in value) ||
-              check_45(value.error) ||
+              check_47(value.error) ||
               value.error === null) &&
             typeof value.id == "string" &&
             (value.mcpAppResourceUri === void 0 ||
@@ -1246,7 +1257,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.mcpAppResourceUri === null) &&
             (value.mcpAppUi === void 0 ||
               !("mcpAppUi" in value) ||
-              check_46(value.mcpAppUi) ||
+              check_48(value.mcpAppUi) ||
               value.mcpAppUi === null) &&
             (value.pluginId === void 0 ||
               !("pluginId" in value) ||
@@ -1258,10 +1269,10 @@ var isCodexDynamicToolCallParams = (() => {
               value.readOnlyHint === null) &&
             (value.result === void 0 ||
               !("result" in value) ||
-              check_48(value.result) ||
+              check_50(value.result) ||
               value.result === null) &&
             typeof value.server == "string" &&
-            check_49(value.status) &&
+            check_51(value.status) &&
             typeof value.tool == "string" &&
             typeof value.type == "string" &&
             value.type === "mcpToolCall",
@@ -1276,10 +1287,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.contentItems === void 0 ||
               !("contentItems" in value) ||
               (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_38, index) => check_50(unique_38))) ||
+                value.contentItems.every((unique_39, index) => check_52(unique_39))) ||
               (value.contentItems === null &&
                 (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_40, index) => check_50(unique_40))))) &&
+                  value.contentItems.every((unique_41, index) => check_52(unique_41))))) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
               (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -1289,7 +1300,7 @@ var isCodexDynamicToolCallParams = (() => {
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_51(value.status) &&
+            check_53(value.status) &&
             (value.success === void 0 ||
               !("success" in value) ||
               typeof value.success == "boolean" ||
@@ -1311,10 +1322,10 @@ var isCodexDynamicToolCallParams = (() => {
             value.agentsStates !== null &&
             !Array.isArray(value.agentsStates) &&
             Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_41, unique_42) => External[3].test(unique_41) || !1,
+              (unique_42, unique_43) => External[3].test(unique_42) || !1,
             ) &&
             Object.entries(value.agentsStates).every(
-              ([unique_43, unique_44], _) => !External[4].test(unique_43) || check_52(unique_44),
+              ([unique_44, unique_45], _) => !External[4].test(unique_44) || check_54(unique_45),
             ) &&
             typeof value.id == "string" &&
             (value.model === void 0 ||
@@ -1330,10 +1341,10 @@ var isCodexDynamicToolCallParams = (() => {
               check_7(value.reasoningEffort) ||
               value.reasoningEffort === null) &&
             Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_45, index) => typeof unique_45 == "string") &&
+            value.receiverThreadIds.every((unique_46, index) => typeof unique_46 == "string") &&
             typeof value.senderThreadId == "string" &&
-            check_54(value.status) &&
-            check_55(value.tool) &&
+            check_56(value.status) &&
+            check_57(value.tool) &&
             typeof value.type == "string" &&
             value.type === "collabAgentToolCall",
           typeof value == "object" &&
@@ -1347,7 +1358,7 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.agentPath == "string" &&
             typeof value.agentThreadId == "string" &&
             typeof value.id == "string" &&
-            check_56(value.kind) &&
+            check_58(value.kind) &&
             (value.model === void 0 ||
               !("model" in value) ||
               typeof value.model == "string" ||
@@ -1366,16 +1377,16 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.action === void 0 ||
               !("action" in value) ||
-              check_57(value.action) ||
+              check_59(value.action) ||
               value.action === null) &&
             typeof value.id == "string" &&
             typeof value.query == "string" &&
             (value.results === void 0 ||
               !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_49, index) => !0)) ||
+              (Array.isArray(value.results) && value.results.every((unique_50, index) => !0)) ||
               (value.results === null &&
                 (!Array.isArray(value.results) ||
-                  value.results.every((unique_50, index) => !0)))) &&
+                  value.results.every((unique_51, index) => !0)))) &&
             typeof value.type == "string" &&
             value.type === "webSearch",
           typeof value == "object" &&
@@ -1385,7 +1396,7 @@ var isCodexDynamicToolCallParams = (() => {
             "path" in value &&
             "type" in value &&
             typeof value.id == "string" &&
-            check_38(value.path) &&
+            check_24(value.path) &&
             typeof value.type == "string" &&
             value.type === "imageView",
           typeof value == "object" &&
@@ -1409,7 +1420,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.failure === void 0 ||
               !("failure" in value) ||
-              check_58(value.failure) ||
+              check_60(value.failure) ||
               value.failure === null) &&
             (value.generationId === void 0 ||
               !("generationId" in value) ||
@@ -1425,7 +1436,7 @@ var isCodexDynamicToolCallParams = (() => {
             (value.inputImages === void 0 ||
               !("inputImages" in value) ||
               (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_52, index) => check_59(unique_52)))) &&
+                value.inputImages.every((unique_53, index) => check_61(unique_53)))) &&
             (value.revisedPrompt === void 0 ||
               !("revisedPrompt" in value) ||
               typeof value.revisedPrompt == "string" ||
@@ -1609,13 +1620,24 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
+        "environmentId" in value &&
+        "workspaceRoots" in value &&
+        (value.cwd === void 0 || !("cwd" in value) || check_24(value.cwd) || value.cwd === null) &&
+        typeof value.environmentId == "string" &&
+        Array.isArray(value.workspaceRoots) &&
+        value.workspaceRoots.every((unique_9, index) => check_24(unique_9)),
+      check_24 = (value) => typeof value == "string",
+      check_25 = (value) =>
+        typeof value == "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
         "entries" in value &&
         "threadIds" in value &&
         Array.isArray(value.entries) &&
-        value.entries.every((unique_9, index) => check_24(unique_9)) &&
+        value.entries.every((unique_10, index) => check_26(unique_10)) &&
         Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_10, index) => typeof unique_10 == "string"),
-      check_24 = (value) =>
+        value.threadIds.every((unique_11, index) => typeof unique_11 == "string"),
+      check_26 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -1633,24 +1655,24 @@ var isCodexDynamicToolCallParams = (() => {
           value.lineStart >= 0) &&
         typeof value.note == "string" &&
         typeof value.path == "string",
-      check_25 = (value) =>
+      check_27 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "moderated" in value &&
         (value.display === void 0 ||
           !("display" in value) ||
-          check_26(value.display) ||
+          check_28(value.display) ||
           value.display === null) &&
         typeof value.moderated == "boolean" &&
         (value.promptWellbeingResults === void 0 ||
           !("promptWellbeingResults" in value) ||
           (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_15, index) => check_32(unique_15))) ||
+            value.promptWellbeingResults.every((unique_16, index) => check_34(unique_16))) ||
           (value.promptWellbeingResults === null &&
             (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_21, index) => check_32(unique_21))))),
-      check_26 = (value) =>
+              value.promptWellbeingResults.every((unique_22, index) => check_34(unique_22))))),
+      check_28 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -1660,11 +1682,11 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             (value.annotation === void 0 ||
               !("annotation" in value) ||
-              check_27(value.annotation) ||
+              check_29(value.annotation) ||
               value.annotation === null) &&
             typeof value.mode == "string" &&
             value.mode === "show" &&
-            check_29(value.trustedContacts) &&
+            check_31(value.trustedContacts) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -1678,7 +1700,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "hide" &&
-            check_30(value.replacement) &&
+            check_32(value.replacement) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -1692,7 +1714,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "block" &&
-            check_31(value.reason) &&
+            check_33(value.reason) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -1717,8 +1739,8 @@ var isCodexDynamicToolCallParams = (() => {
               value.cyberTrustedAccess === null) &&
             (value.mode === void 0 || !("mode" in value) || !1) &&
             (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
-      check_27 = (value) =>
+        ].reduce((result, unique_12, _) => (unique_12 === !0 ? result + 1 : result), 0) === 1,
+      check_29 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -1727,11 +1749,11 @@ var isCodexDynamicToolCallParams = (() => {
             "subject" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingHelpline" &&
-            check_28(value.subject),
-        ].reduce((result, unique_12, _) => (unique_12 === !0 ? result + 1 : result), 0) === 1,
-      check_28 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_29 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_30 = (value) =>
+            check_30(value.subject),
+        ].reduce((result, unique_13, _) => (unique_13 === !0 ? result + 1 : result), 0) === 1,
+      check_30 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
+      check_31 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
+      check_32 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -1739,8 +1761,8 @@ var isCodexDynamicToolCallParams = (() => {
             "kind" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_13, _) => (unique_13 === !0 ? result + 1 : result), 0) === 1,
-      check_31 = (value) =>
+        ].reduce((result, unique_14, _) => (unique_14 === !0 ? result + 1 : result), 0) === 1,
+      check_33 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -1760,8 +1782,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("trustedAccess" in value) ||
               typeof value.trustedAccess == "boolean" ||
               value.trustedAccess === null),
-        ].reduce((result, unique_14, _) => (unique_14 === !0 ? result + 1 : result), 0) === 1,
-      check_32 = (value) =>
+        ].reduce((result, unique_15, _) => (unique_15 === !0 ? result + 1 : result), 0) === 1,
+      check_34 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -1770,44 +1792,47 @@ var isCodexDynamicToolCallParams = (() => {
         "scores" in value &&
         typeof value.inputItemId == "string" &&
         Array.isArray(value.labels) &&
-        value.labels.every((unique_16, index) => typeof unique_16 == "string") &&
+        value.labels.every((unique_17, index) => typeof unique_17 == "string") &&
         typeof value.scores == "object" &&
         value.scores !== null &&
         !Array.isArray(value.scores) &&
         Object.getOwnPropertyNames(value.scores).every(
-          (unique_17, unique_18) => External[0].test(unique_17) || !1,
+          (unique_18, unique_19) => External[0].test(unique_18) || !1,
         ) &&
         Object.entries(value.scores).every(
-          ([unique_19, unique_20], _) =>
-            !External[1].test(unique_19) ||
-            (Number.isFinite(unique_20) && (typeof unique_20 != "string" || !0)),
+          ([unique_20, unique_21], _) =>
+            !External[1].test(unique_20) ||
+            (Number.isFinite(unique_21) && (typeof unique_21 != "string" || !0)),
         ),
-      check_33 = (value) =>
+      check_35 = (value) =>
         [
           typeof value == "string" && value === "commentary",
           typeof value == "string" && value === "partial_answer",
           typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_22, _) => (unique_22 === !0 ? result + 1 : result), 0) === 1,
-      check_34 = (value) =>
+        ].reduce((result, unique_23, _) => (unique_23 === !0 ? result + 1 : result), 0) === 1,
+      check_36 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "title" in value &&
         Object.getOwnPropertyNames(value).every(
-          (unique_24, unique_25) => External[2].test(unique_24) || !1,
+          (unique_25, unique_26) => External[2].test(unique_25) || !1,
         ) &&
         (value.options === void 0 ||
           !("options" in value) ||
           (Array.isArray(value.options) &&
-            value.options.every((unique_26, index) => typeof unique_26 == "string")) ||
+            value.options.every((unique_27, index) => typeof unique_27 == "string")) ||
           (value.options === null &&
             (!Array.isArray(value.options) ||
-              value.options.every((unique_27, index) => typeof unique_27 == "string")))) &&
+              value.options.every((unique_28, index) => typeof unique_28 == "string")))) &&
         typeof value.title == "string",
-      check_35 = (value) =>
-        (Array.isArray(value) && value.every((unique_29, index) => check_36(unique_29))) ||
+      check_37 = (value) =>
+        typeof value == "string" &&
+        (value === "toolResult" || value === "delegation" || value === "automation"),
+      check_38 = (value) =>
+        (Array.isArray(value) && value.every((unique_30, index) => check_39(unique_30))) ||
         typeof value == "string",
-      check_36 = (value) =>
+      check_39 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -1861,8 +1886,8 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.encrypted_content == "string" &&
             typeof value.type == "string" &&
             value.type === "encrypted_content",
-        ].reduce((result, unique_30, _) => (unique_30 === !0 ? result + 1 : result), 0) === 1,
-      check_37 = (value) =>
+        ].reduce((result, unique_31, _) => (unique_31 === !0 ? result + 1 : result), 0) === 1,
+      check_40 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -1873,7 +1898,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             typeof value.command == "string" &&
             typeof value.name == "string" &&
-            check_38(value.path) &&
+            check_24(value.path) &&
             typeof value.type == "string" &&
             value.type === "read",
           typeof value == "object" &&
@@ -1912,21 +1937,20 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.command == "string" &&
             typeof value.type == "string" &&
             value.type === "unknown",
-        ].reduce((result, unique_34, _) => (unique_34 === !0 ? result + 1 : result), 0) === 1,
-      check_38 = (value) => typeof value == "string",
-      check_39 = (value) =>
+        ].reduce((result, unique_35, _) => (unique_35 === !0 ? result + 1 : result), 0) === 1,
+      check_41 = (value) =>
         typeof value == "string" &&
         (value === "agent" ||
           value === "userShell" ||
           value === "unifiedExecStartup" ||
           value === "unifiedExecInteraction"),
-      check_40 = (value) =>
+      check_42 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_41 = (value) =>
+      check_43 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -1934,9 +1958,9 @@ var isCodexDynamicToolCallParams = (() => {
         "kind" in value &&
         "path" in value &&
         typeof value.diff == "string" &&
-        check_42(value.kind) &&
+        check_44(value.kind) &&
         typeof value.path == "string",
-      check_42 = (value) =>
+      check_44 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -1960,14 +1984,14 @@ var isCodexDynamicToolCallParams = (() => {
               value.move_path === null) &&
             typeof value.type == "string" &&
             value.type === "update",
-        ].reduce((result, unique_36, _) => (unique_36 === !0 ? result + 1 : result), 0) === 1,
-      check_43 = (value) =>
+        ].reduce((result, unique_37, _) => (unique_37 === !0 ? result + 1 : result), 0) === 1,
+      check_45 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_44 = (value) =>
+      check_46 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -1989,35 +2013,35 @@ var isCodexDynamicToolCallParams = (() => {
           !("resourceUri" in value) ||
           typeof value.resourceUri == "string" ||
           value.resourceUri === null),
-      check_45 = (value) =>
+      check_47 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "message" in value &&
         typeof value.message == "string",
-      check_46 = (value) =>
+      check_48 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "preferredModelDisplayMode" in value &&
         "resourceUri" in value &&
-        check_47(value.preferredModelDisplayMode) &&
+        check_49(value.preferredModelDisplayMode) &&
         typeof value.resourceUri == "string",
-      check_47 = (value) =>
+      check_49 = (value) =>
         typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_48 = (value) =>
+      check_50 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "content" in value &&
         (value._meta === void 0 || !("_meta" in value) || !0) &&
         Array.isArray(value.content) &&
-        value.content.every((unique_37, index) => !0) &&
+        value.content.every((unique_38, index) => !0) &&
         (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_49 = (value) =>
+      check_51 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_50 = (value) =>
+      check_52 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2043,11 +2067,11 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.audioUrl == "string" &&
             typeof value.type == "string" &&
             value.type === "inputAudio",
-        ].reduce((result, unique_39, _) => (unique_39 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
+        ].reduce((result, unique_40, _) => (unique_40 === !0 ? result + 1 : result), 0) === 1,
+      check_53 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_52 = (value) =>
+      check_54 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -2056,8 +2080,8 @@ var isCodexDynamicToolCallParams = (() => {
           !("message" in value) ||
           typeof value.message == "string" ||
           value.message === null) &&
-        check_53(value.status),
-      check_53 = (value) =>
+        check_55(value.status),
+      check_55 = (value) =>
         typeof value == "string" &&
         (value === "pendingInit" ||
           value === "running" ||
@@ -2066,13 +2090,13 @@ var isCodexDynamicToolCallParams = (() => {
           value === "errored" ||
           value === "shutdown" ||
           value === "notFound"),
-      check_54 = (value) =>
+      check_56 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "interrupted"),
-      check_55 = (value) =>
+      check_57 = (value) =>
         typeof value == "string" &&
         (value === "spawnAgent" ||
           value === "sendInput" ||
@@ -2083,13 +2107,13 @@ var isCodexDynamicToolCallParams = (() => {
           value === "followupTask" ||
           value === "interruptAgent" ||
           value === "listAgents"),
-      check_56 = (value) =>
+      check_58 = (value) =>
         typeof value == "string" &&
         (value === "started" ||
           value === "interacted" ||
           value === "interrupted" ||
           value === "completed"),
-      check_57 = (value) =>
+      check_59 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2098,10 +2122,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.queries === void 0 ||
               !("queries" in value) ||
               (Array.isArray(value.queries) &&
-                value.queries.every((unique_47, index) => typeof unique_47 == "string")) ||
+                value.queries.every((unique_48, index) => typeof unique_48 == "string")) ||
               (value.queries === null &&
                 (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_48, index) => typeof unique_48 == "string")))) &&
+                  value.queries.every((unique_49, index) => typeof unique_49 == "string")))) &&
             (value.query === void 0 ||
               !("query" in value) ||
               typeof value.query == "string" ||
@@ -2138,8 +2162,8 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             typeof value.type == "string" &&
             value.type === "other",
-        ].reduce((result, unique_46, _) => (unique_46 === !0 ? result + 1 : result), 0) === 1,
-      check_58 = (value) =>
+        ].reduce((result, unique_47, _) => (unique_47 === !0 ? result + 1 : result), 0) === 1,
+      check_60 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2153,28 +2177,28 @@ var isCodexDynamicToolCallParams = (() => {
               (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
             typeof value.type == "string" &&
             value.type === "usageLimitExceeded",
-        ].reduce((result, unique_51, _) => (unique_51 === !0 ? result + 1 : result), 0) === 1,
-      check_59 = (value) =>
+        ].reduce((result, unique_52, _) => (unique_52 === !0 ? result + 1 : result), 0) === 1,
+      check_61 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "path" in value &&
         "sha256" in value &&
-        check_38(value.path) &&
+        check_24(value.path) &&
         typeof value.sha256 == "string",
-      check_60 = (value) =>
+      check_62 = (value) =>
         [
           typeof value == "string" && value === "notLoaded",
           typeof value == "string" && value === "summary",
           typeof value == "string" && value === "full",
-        ].reduce((result, unique_53, _) => (unique_53 === !0 ? result + 1 : result), 0) === 1,
-      check_61 = (value) =>
+        ].reduce((result, unique_54, _) => (unique_54 === !0 ? result + 1 : result), 0) === 1,
+      check_63 = (value) =>
         typeof value == "string" &&
         (value === "completed" ||
           value === "interrupted" ||
           value === "failed" ||
           value === "inProgress"),
-      check_62 = (value) =>
+      check_64 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2183,8 +2207,8 @@ var isCodexDynamicToolCallParams = (() => {
             Object.getOwnPropertyNames(value).length === 1 &&
             typeof value.custom == "string",
           typeof value == "string" && (value === "explicitRequestOnly" || value === "proactive"),
-        ].reduce((result, unique_55, _) => (unique_55 === !0 ? result + 1 : result), 0) === 1,
-      check_63 = (value) =>
+        ].reduce((result, unique_56, _) => (unique_56 === !0 ? result + 1 : result), 0) === 1,
+      check_65 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2207,7 +2231,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.networkAccess === void 0 ||
               !("networkAccess" in value) ||
-              check_64(value.networkAccess)) &&
+              check_66(value.networkAccess)) &&
             typeof value.type == "string" &&
             value.type === "externalSandbox",
           typeof value == "object" &&
@@ -2228,11 +2252,11 @@ var isCodexDynamicToolCallParams = (() => {
             (value.writableRoots === void 0 ||
               !("writableRoots" in value) ||
               (Array.isArray(value.writableRoots) &&
-                value.writableRoots.every((unique_58, index) => check_8(unique_58)))),
-        ].reduce((result, unique_57, _) => (unique_57 === !0 ? result + 1 : result), 0) === 1,
-      check_64 = (value) =>
+                value.writableRoots.every((unique_59, index) => check_8(unique_59)))),
+        ].reduce((result, unique_58, _) => (unique_58 === !0 ? result + 1 : result), 0) === 1,
+      check_66 = (value) =>
         typeof value == "string" && (value === "restricted" || value === "enabled"),
-      check_65 = (value) =>
+      check_67 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -2280,14 +2304,14 @@ var isCodexDynamicToolCallParams = (() => {
         (value.environments === void 0 ||
           !("environments" in value) ||
           (Array.isArray(value.environments) &&
-            value.environments.every((unique_59, index) => check_66(unique_59))) ||
+            value.environments.every((unique_60, index) => check_68(unique_60))) ||
           (value.environments === null &&
             (!Array.isArray(value.environments) ||
-              value.environments.every((unique_61, index) => check_66(unique_61))))) &&
+              value.environments.every((unique_62, index) => check_68(unique_62))))) &&
         typeof value.ephemeral == "boolean" &&
         (value.extra === void 0 ||
           !("extra" in value) ||
-          check_67(value.extra) ||
+          check_69(value.extra) ||
           value.extra === null) &&
         (value.forkedFromId === void 0 ||
           !("forkedFromId" in value) ||
@@ -2295,11 +2319,11 @@ var isCodexDynamicToolCallParams = (() => {
           value.forkedFromId === null) &&
         (value.gitInfo === void 0 ||
           !("gitInfo" in value) ||
-          check_68(value.gitInfo) ||
+          check_70(value.gitInfo) ||
           value.gitInfo === null) &&
         (value.historyMode === void 0 ||
           !("historyMode" in value) ||
-          check_69(value.historyMode)) &&
+          check_71(value.historyMode)) &&
         typeof value.id == "string" &&
         (value.model === void 0 ||
           !("model" in value) ||
@@ -2334,7 +2358,7 @@ var isCodexDynamicToolCallParams = (() => {
           (value.recencyAt === null && (typeof value.recencyAt != "string" || !0))) &&
         (value.section === void 0 ||
           !("section" in value) ||
-          check_70(value.section) ||
+          check_72(value.section) ||
           value.section === null) &&
         (value.sectionEnteredAt === void 0 ||
           !("sectionEnteredAt" in value) ||
@@ -2342,29 +2366,29 @@ var isCodexDynamicToolCallParams = (() => {
             (typeof value.sectionEnteredAt != "string" || !0)) ||
           (value.sectionEnteredAt === null && (typeof value.sectionEnteredAt != "string" || !0))) &&
         typeof value.sessionId == "string" &&
-        check_72(value.source) &&
-        check_76(value.status) &&
+        check_74(value.source) &&
+        check_78(value.status) &&
         (value.threadSource === void 0 ||
           !("threadSource" in value) ||
-          check_78(value.threadSource) ||
+          check_80(value.threadSource) ||
           value.threadSource === null) &&
         Array.isArray(value.turns) &&
-        value.turns.every((unique_66, index) => check_10(unique_66)) &&
+        value.turns.every((unique_67, index) => check_10(unique_67)) &&
         Number.isInteger(value.updatedAt) &&
         (typeof value.updatedAt != "string" || !0),
-      check_66 = (value) =>
+      check_68 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "cwd" in value &&
         "environmentId" in value &&
         "runtimeWorkspaceRoots" in value &&
-        check_38(value.cwd) &&
+        check_24(value.cwd) &&
         typeof value.environmentId == "string" &&
         Array.isArray(value.runtimeWorkspaceRoots) &&
-        value.runtimeWorkspaceRoots.every((unique_60, index) => check_38(unique_60)),
-      check_67 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
-      check_68 = (value) =>
+        value.runtimeWorkspaceRoots.every((unique_61, index) => check_24(unique_61)),
+      check_69 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
+      check_70 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -2380,9 +2404,9 @@ var isCodexDynamicToolCallParams = (() => {
           !("sha" in value) ||
           typeof value.sha == "string" ||
           value.sha === null),
-      check_69 = (value) =>
+      check_71 = (value) =>
         typeof value == "string" && (value === "legacy" || value === "paginated"),
-      check_70 = (value) =>
+      check_72 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -2390,11 +2414,11 @@ var isCodexDynamicToolCallParams = (() => {
         "name" in value &&
         (value.appearance === void 0 ||
           !("appearance" in value) ||
-          check_71(value.appearance) ||
+          check_73(value.appearance) ||
           value.appearance === null) &&
         typeof value.id == "string" &&
         typeof value.name == "string",
-      check_71 = (value) =>
+      check_73 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -2406,7 +2430,7 @@ var isCodexDynamicToolCallParams = (() => {
           !("icon" in value) ||
           typeof value.icon == "string" ||
           value.icon === null),
-      check_72 = (value) =>
+      check_74 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2419,15 +2443,15 @@ var isCodexDynamicToolCallParams = (() => {
             !Array.isArray(value) &&
             "subAgent" in value &&
             Object.getOwnPropertyNames(value).length === 1 &&
-            check_73(value.subAgent),
+            check_75(value.subAgent),
           typeof value == "string" &&
             (value === "cli" ||
               value === "vscode" ||
               value === "exec" ||
               value === "appServer" ||
               value === "unknown"),
-        ].reduce((result, unique_62, _) => (unique_62 === !0 ? result + 1 : result), 0) === 1,
-      check_73 = (value) =>
+        ].reduce((result, unique_63, _) => (unique_63 === !0 ? result + 1 : result), 0) === 1,
+      check_75 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2445,7 +2469,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.thread_spawn.agent_nickname === null) &&
             (value.thread_spawn.agent_path === void 0 ||
               !("agent_path" in value.thread_spawn) ||
-              check_74(value.thread_spawn.agent_path) ||
+              check_76(value.thread_spawn.agent_path) ||
               value.thread_spawn.agent_path === null) &&
             (value.thread_spawn.agent_role === void 0 ||
               !("agent_role" in value.thread_spawn) ||
@@ -2453,7 +2477,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.thread_spawn.agent_role === null) &&
             Number.isInteger(value.thread_spawn.depth) &&
             (typeof value.thread_spawn.depth != "string" || !0) &&
-            check_75(value.thread_spawn.parent_thread_id),
+            check_77(value.thread_spawn.parent_thread_id),
           typeof value == "object" &&
             value !== null &&
             !Array.isArray(value) &&
@@ -2462,10 +2486,10 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.other == "string",
           typeof value == "string" &&
             (value === "review" || value === "compact" || value === "memory_consolidation"),
-        ].reduce((result, unique_63, _) => (unique_63 === !0 ? result + 1 : result), 0) === 1,
-      check_74 = (value) => typeof value == "string",
-      check_75 = (value) => typeof value == "string",
-      check_76 = (value) =>
+        ].reduce((result, unique_64, _) => (unique_64 === !0 ? result + 1 : result), 0) === 1,
+      check_76 = (value) => typeof value == "string",
+      check_77 = (value) => typeof value == "string",
+      check_78 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -2491,14 +2515,14 @@ var isCodexDynamicToolCallParams = (() => {
             "activeFlags" in value &&
             "type" in value &&
             Array.isArray(value.activeFlags) &&
-            value.activeFlags.every((unique_65, index) => check_77(unique_65)) &&
+            value.activeFlags.every((unique_66, index) => check_79(unique_66)) &&
             typeof value.type == "string" &&
             value.type === "active",
-        ].reduce((result, unique_64, _) => (unique_64 === !0 ? result + 1 : result), 0) === 1,
-      check_77 = (value) =>
+        ].reduce((result, unique_65, _) => (unique_65 === !0 ? result + 1 : result), 0) === 1,
+      check_79 = (value) =>
         typeof value == "string" &&
         (value === "waitingOnApproval" || value === "waitingOnUserInput"),
-      check_78 = (value) => typeof value == "string";
+      check_80 = (value) => typeof value == "string";
     return (value) => check_0(value);
   })(),
   isCodexThreadStartResponse = (() => {
@@ -2945,7 +2969,7 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value.id == "string" &&
         Array.isArray(value.items) &&
         value.items.every((unique_15, index) => check_30(unique_15)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_73(value.itemsView)) &&
+        (value.itemsView === void 0 || !("itemsView" in value) || check_75(value.itemsView)) &&
         (value.rootTurnId === void 0 ||
           !("rootTurnId" in value) ||
           typeof value.rootTurnId == "string" ||
@@ -2954,7 +2978,7 @@ var isCodexDynamicToolCallParams = (() => {
           !("startedAt" in value) ||
           (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
           (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_74(value.status),
+        check_76(value.status),
       check_25 = (value) =>
         typeof value == "object" &&
         value !== null &&
@@ -3319,26 +3343,30 @@ var isCodexDynamicToolCallParams = (() => {
               !("delivery" in value) ||
               check_36(value.delivery) ||
               value.delivery === null) &&
+            (value.fileEnvironment === void 0 ||
+              !("fileEnvironment" in value) ||
+              check_37(value.fileEnvironment) ||
+              value.fileEnvironment === null) &&
             typeof value.id == "string" &&
             (value.memoryCitation === void 0 ||
               !("memoryCitation" in value) ||
-              check_37(value.memoryCitation) ||
+              check_38(value.memoryCitation) ||
               value.memoryCitation === null) &&
             (value.moderation === void 0 ||
               !("moderation" in value) ||
-              check_39(value.moderation) ||
+              check_40(value.moderation) ||
               value.moderation === null) &&
             (value.phase === void 0 ||
               !("phase" in value) ||
-              check_47(value.phase) ||
+              check_48(value.phase) ||
               value.phase === null) &&
             (value.questions === void 0 ||
               !("questions" in value) ||
               (Array.isArray(value.questions) &&
-                value.questions.every((unique_35, index) => check_48(unique_35))) ||
+                value.questions.every((unique_36, index) => check_49(unique_36))) ||
               (value.questions === null &&
                 (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_40, index) => check_48(unique_40))))) &&
+                  value.questions.every((unique_41, index) => check_49(unique_41))))) &&
             typeof value.text == "string" &&
             typeof value.type == "string" &&
             value.type === "agentMessage",
@@ -3350,12 +3378,19 @@ var isCodexDynamicToolCallParams = (() => {
             "output" in value &&
             "type" in value &&
             typeof value.id == "string" &&
+            (value.isSteer === void 0 ||
+              !("isSteer" in value) ||
+              typeof value.isSteer == "boolean") &&
+            (value.kind === void 0 ||
+              !("kind" in value) ||
+              check_50(value.kind) ||
+              value.kind === null) &&
             typeof value.name == "string" &&
             (value.namespace === void 0 ||
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_49(value.output) &&
+            check_51(value.output) &&
             typeof value.type == "string" &&
             value.type === "functionCallOutput",
           typeof value == "object" &&
@@ -3376,12 +3411,12 @@ var isCodexDynamicToolCallParams = (() => {
             (value.content === void 0 ||
               !("content" in value) ||
               (Array.isArray(value.content) &&
-                value.content.every((unique_43, index) => typeof unique_43 == "string"))) &&
+                value.content.every((unique_44, index) => typeof unique_44 == "string"))) &&
             typeof value.id == "string" &&
             (value.summary === void 0 ||
               !("summary" in value) ||
               (Array.isArray(value.summary) &&
-                value.summary.every((unique_44, index) => typeof unique_44 == "string"))) &&
+                value.summary.every((unique_45, index) => typeof unique_45 == "string"))) &&
             typeof value.type == "string" &&
             value.type === "reasoning",
           typeof value == "object" &&
@@ -3399,7 +3434,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.aggregatedOutput === null) &&
             typeof value.command == "string" &&
             Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_45, index) => check_51(unique_45)) &&
+            value.commandActions.every((unique_46, index) => check_53(unique_46)) &&
             check_5(value.cwd) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
@@ -3422,8 +3457,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("scriptPath" in value) ||
               typeof value.scriptPath == "string" ||
               value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_52(value.source)) &&
-            check_53(value.status) &&
+            (value.source === void 0 || !("source" in value) || check_54(value.source)) &&
+            check_55(value.status) &&
             typeof value.type == "string" &&
             value.type === "commandExecution",
           typeof value == "object" &&
@@ -3434,9 +3469,9 @@ var isCodexDynamicToolCallParams = (() => {
             "status" in value &&
             "type" in value &&
             Array.isArray(value.changes) &&
-            value.changes.every((unique_47, index) => check_54(unique_47)) &&
+            value.changes.every((unique_48, index) => check_56(unique_48)) &&
             typeof value.id == "string" &&
-            check_56(value.status) &&
+            check_58(value.status) &&
             typeof value.type == "string" &&
             value.type === "fileChange",
           typeof value == "object" &&
@@ -3450,7 +3485,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.appContext === void 0 ||
               !("appContext" in value) ||
-              check_57(value.appContext) ||
+              check_59(value.appContext) ||
               value.appContext === null) &&
             !0 &&
             (value.durationMs === void 0 ||
@@ -3463,7 +3498,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.environmentId === null) &&
             (value.error === void 0 ||
               !("error" in value) ||
-              check_58(value.error) ||
+              check_60(value.error) ||
               value.error === null) &&
             typeof value.id == "string" &&
             (value.mcpAppResourceUri === void 0 ||
@@ -3472,7 +3507,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.mcpAppResourceUri === null) &&
             (value.mcpAppUi === void 0 ||
               !("mcpAppUi" in value) ||
-              check_59(value.mcpAppUi) ||
+              check_61(value.mcpAppUi) ||
               value.mcpAppUi === null) &&
             (value.pluginId === void 0 ||
               !("pluginId" in value) ||
@@ -3484,10 +3519,10 @@ var isCodexDynamicToolCallParams = (() => {
               value.readOnlyHint === null) &&
             (value.result === void 0 ||
               !("result" in value) ||
-              check_61(value.result) ||
+              check_63(value.result) ||
               value.result === null) &&
             typeof value.server == "string" &&
-            check_62(value.status) &&
+            check_64(value.status) &&
             typeof value.tool == "string" &&
             typeof value.type == "string" &&
             value.type === "mcpToolCall",
@@ -3502,10 +3537,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.contentItems === void 0 ||
               !("contentItems" in value) ||
               (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_50, index) => check_63(unique_50))) ||
+                value.contentItems.every((unique_51, index) => check_65(unique_51))) ||
               (value.contentItems === null &&
                 (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_52, index) => check_63(unique_52))))) &&
+                  value.contentItems.every((unique_53, index) => check_65(unique_53))))) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
               (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -3515,7 +3550,7 @@ var isCodexDynamicToolCallParams = (() => {
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_64(value.status) &&
+            check_66(value.status) &&
             (value.success === void 0 ||
               !("success" in value) ||
               typeof value.success == "boolean" ||
@@ -3537,10 +3572,10 @@ var isCodexDynamicToolCallParams = (() => {
             value.agentsStates !== null &&
             !Array.isArray(value.agentsStates) &&
             Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_53, unique_54) => External[3].test(unique_53) || !1,
+              (unique_54, unique_55) => External[3].test(unique_54) || !1,
             ) &&
             Object.entries(value.agentsStates).every(
-              ([unique_55, unique_56], _) => !External[4].test(unique_55) || check_65(unique_56),
+              ([unique_56, unique_57], _) => !External[4].test(unique_56) || check_67(unique_57),
             ) &&
             typeof value.id == "string" &&
             (value.model === void 0 ||
@@ -3556,10 +3591,10 @@ var isCodexDynamicToolCallParams = (() => {
               check_7(value.reasoningEffort) ||
               value.reasoningEffort === null) &&
             Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_57, index) => typeof unique_57 == "string") &&
+            value.receiverThreadIds.every((unique_58, index) => typeof unique_58 == "string") &&
             typeof value.senderThreadId == "string" &&
-            check_67(value.status) &&
-            check_68(value.tool) &&
+            check_69(value.status) &&
+            check_70(value.tool) &&
             typeof value.type == "string" &&
             value.type === "collabAgentToolCall",
           typeof value == "object" &&
@@ -3573,7 +3608,7 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.agentPath == "string" &&
             typeof value.agentThreadId == "string" &&
             typeof value.id == "string" &&
-            check_69(value.kind) &&
+            check_71(value.kind) &&
             (value.model === void 0 ||
               !("model" in value) ||
               typeof value.model == "string" ||
@@ -3592,16 +3627,16 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.action === void 0 ||
               !("action" in value) ||
-              check_70(value.action) ||
+              check_72(value.action) ||
               value.action === null) &&
             typeof value.id == "string" &&
             typeof value.query == "string" &&
             (value.results === void 0 ||
               !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_61, index) => !0)) ||
+              (Array.isArray(value.results) && value.results.every((unique_62, index) => !0)) ||
               (value.results === null &&
                 (!Array.isArray(value.results) ||
-                  value.results.every((unique_62, index) => !0)))) &&
+                  value.results.every((unique_63, index) => !0)))) &&
             typeof value.type == "string" &&
             value.type === "webSearch",
           typeof value == "object" &&
@@ -3635,7 +3670,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.failure === void 0 ||
               !("failure" in value) ||
-              check_71(value.failure) ||
+              check_73(value.failure) ||
               value.failure === null) &&
             (value.generationId === void 0 ||
               !("generationId" in value) ||
@@ -3651,7 +3686,7 @@ var isCodexDynamicToolCallParams = (() => {
             (value.inputImages === void 0 ||
               !("inputImages" in value) ||
               (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_64, index) => check_72(unique_64)))) &&
+                value.inputImages.every((unique_65, index) => check_74(unique_65)))) &&
             (value.revisedPrompt === void 0 ||
               !("revisedPrompt" in value) ||
               typeof value.revisedPrompt == "string" ||
@@ -3835,13 +3870,23 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
+        "environmentId" in value &&
+        "workspaceRoots" in value &&
+        (value.cwd === void 0 || !("cwd" in value) || check_5(value.cwd) || value.cwd === null) &&
+        typeof value.environmentId == "string" &&
+        Array.isArray(value.workspaceRoots) &&
+        value.workspaceRoots.every((unique_21, index) => check_5(unique_21)),
+      check_38 = (value) =>
+        typeof value == "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
         "entries" in value &&
         "threadIds" in value &&
         Array.isArray(value.entries) &&
-        value.entries.every((unique_21, index) => check_38(unique_21)) &&
+        value.entries.every((unique_22, index) => check_39(unique_22)) &&
         Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_22, index) => typeof unique_22 == "string"),
-      check_38 = (value) =>
+        value.threadIds.every((unique_23, index) => typeof unique_23 == "string"),
+      check_39 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -3859,24 +3904,24 @@ var isCodexDynamicToolCallParams = (() => {
           value.lineStart >= 0) &&
         typeof value.note == "string" &&
         typeof value.path == "string",
-      check_39 = (value) =>
+      check_40 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "moderated" in value &&
         (value.display === void 0 ||
           !("display" in value) ||
-          check_40(value.display) ||
+          check_41(value.display) ||
           value.display === null) &&
         typeof value.moderated == "boolean" &&
         (value.promptWellbeingResults === void 0 ||
           !("promptWellbeingResults" in value) ||
           (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_27, index) => check_46(unique_27))) ||
+            value.promptWellbeingResults.every((unique_28, index) => check_47(unique_28))) ||
           (value.promptWellbeingResults === null &&
             (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_33, index) => check_46(unique_33))))),
-      check_40 = (value) =>
+              value.promptWellbeingResults.every((unique_34, index) => check_47(unique_34))))),
+      check_41 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -3886,11 +3931,11 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             (value.annotation === void 0 ||
               !("annotation" in value) ||
-              check_41(value.annotation) ||
+              check_42(value.annotation) ||
               value.annotation === null) &&
             typeof value.mode == "string" &&
             value.mode === "show" &&
-            check_43(value.trustedContacts) &&
+            check_44(value.trustedContacts) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -3904,7 +3949,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "hide" &&
-            check_44(value.replacement) &&
+            check_45(value.replacement) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -3918,7 +3963,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "block" &&
-            check_45(value.reason) &&
+            check_46(value.reason) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -3943,8 +3988,8 @@ var isCodexDynamicToolCallParams = (() => {
               value.cyberTrustedAccess === null) &&
             (value.mode === void 0 || !("mode" in value) || !1) &&
             (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_23, _) => (unique_23 === !0 ? result + 1 : result), 0) === 1,
-      check_41 = (value) =>
+        ].reduce((result, unique_24, _) => (unique_24 === !0 ? result + 1 : result), 0) === 1,
+      check_42 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -3953,11 +3998,11 @@ var isCodexDynamicToolCallParams = (() => {
             "subject" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingHelpline" &&
-            check_42(value.subject),
-        ].reduce((result, unique_24, _) => (unique_24 === !0 ? result + 1 : result), 0) === 1,
-      check_42 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_43 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_44 = (value) =>
+            check_43(value.subject),
+        ].reduce((result, unique_25, _) => (unique_25 === !0 ? result + 1 : result), 0) === 1,
+      check_43 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
+      check_44 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
+      check_45 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -3965,8 +4010,8 @@ var isCodexDynamicToolCallParams = (() => {
             "kind" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_25, _) => (unique_25 === !0 ? result + 1 : result), 0) === 1,
-      check_45 = (value) =>
+        ].reduce((result, unique_26, _) => (unique_26 === !0 ? result + 1 : result), 0) === 1,
+      check_46 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -3986,8 +4031,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("trustedAccess" in value) ||
               typeof value.trustedAccess == "boolean" ||
               value.trustedAccess === null),
-        ].reduce((result, unique_26, _) => (unique_26 === !0 ? result + 1 : result), 0) === 1,
-      check_46 = (value) =>
+        ].reduce((result, unique_27, _) => (unique_27 === !0 ? result + 1 : result), 0) === 1,
+      check_47 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -3996,44 +4041,47 @@ var isCodexDynamicToolCallParams = (() => {
         "scores" in value &&
         typeof value.inputItemId == "string" &&
         Array.isArray(value.labels) &&
-        value.labels.every((unique_28, index) => typeof unique_28 == "string") &&
+        value.labels.every((unique_29, index) => typeof unique_29 == "string") &&
         typeof value.scores == "object" &&
         value.scores !== null &&
         !Array.isArray(value.scores) &&
         Object.getOwnPropertyNames(value.scores).every(
-          (unique_29, unique_30) => External[0].test(unique_29) || !1,
+          (unique_30, unique_31) => External[0].test(unique_30) || !1,
         ) &&
         Object.entries(value.scores).every(
-          ([unique_31, unique_32], _) =>
-            !External[1].test(unique_31) ||
-            (Number.isFinite(unique_32) && (typeof unique_32 != "string" || !0)),
+          ([unique_32, unique_33], _) =>
+            !External[1].test(unique_32) ||
+            (Number.isFinite(unique_33) && (typeof unique_33 != "string" || !0)),
         ),
-      check_47 = (value) =>
+      check_48 = (value) =>
         [
           typeof value == "string" && value === "commentary",
           typeof value == "string" && value === "partial_answer",
           typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_34, _) => (unique_34 === !0 ? result + 1 : result), 0) === 1,
-      check_48 = (value) =>
+        ].reduce((result, unique_35, _) => (unique_35 === !0 ? result + 1 : result), 0) === 1,
+      check_49 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "title" in value &&
         Object.getOwnPropertyNames(value).every(
-          (unique_36, unique_37) => External[2].test(unique_36) || !1,
+          (unique_37, unique_38) => External[2].test(unique_37) || !1,
         ) &&
         (value.options === void 0 ||
           !("options" in value) ||
           (Array.isArray(value.options) &&
-            value.options.every((unique_38, index) => typeof unique_38 == "string")) ||
+            value.options.every((unique_39, index) => typeof unique_39 == "string")) ||
           (value.options === null &&
             (!Array.isArray(value.options) ||
-              value.options.every((unique_39, index) => typeof unique_39 == "string")))) &&
+              value.options.every((unique_40, index) => typeof unique_40 == "string")))) &&
         typeof value.title == "string",
-      check_49 = (value) =>
-        (Array.isArray(value) && value.every((unique_41, index) => check_50(unique_41))) ||
-        typeof value == "string",
       check_50 = (value) =>
+        typeof value == "string" &&
+        (value === "toolResult" || value === "delegation" || value === "automation"),
+      check_51 = (value) =>
+        (Array.isArray(value) && value.every((unique_42, index) => check_52(unique_42))) ||
+        typeof value == "string",
+      check_52 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -4087,8 +4135,8 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.encrypted_content == "string" &&
             typeof value.type == "string" &&
             value.type === "encrypted_content",
-        ].reduce((result, unique_42, _) => (unique_42 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
+        ].reduce((result, unique_43, _) => (unique_43 === !0 ? result + 1 : result), 0) === 1,
+      check_53 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -4138,20 +4186,20 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.command == "string" &&
             typeof value.type == "string" &&
             value.type === "unknown",
-        ].reduce((result, unique_46, _) => (unique_46 === !0 ? result + 1 : result), 0) === 1,
-      check_52 = (value) =>
+        ].reduce((result, unique_47, _) => (unique_47 === !0 ? result + 1 : result), 0) === 1,
+      check_54 = (value) =>
         typeof value == "string" &&
         (value === "agent" ||
           value === "userShell" ||
           value === "unifiedExecStartup" ||
           value === "unifiedExecInteraction"),
-      check_53 = (value) =>
+      check_55 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_54 = (value) =>
+      check_56 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -4159,9 +4207,9 @@ var isCodexDynamicToolCallParams = (() => {
         "kind" in value &&
         "path" in value &&
         typeof value.diff == "string" &&
-        check_55(value.kind) &&
+        check_57(value.kind) &&
         typeof value.path == "string",
-      check_55 = (value) =>
+      check_57 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -4185,14 +4233,14 @@ var isCodexDynamicToolCallParams = (() => {
               value.move_path === null) &&
             typeof value.type == "string" &&
             value.type === "update",
-        ].reduce((result, unique_48, _) => (unique_48 === !0 ? result + 1 : result), 0) === 1,
-      check_56 = (value) =>
+        ].reduce((result, unique_49, _) => (unique_49 === !0 ? result + 1 : result), 0) === 1,
+      check_58 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_57 = (value) =>
+      check_59 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -4214,35 +4262,35 @@ var isCodexDynamicToolCallParams = (() => {
           !("resourceUri" in value) ||
           typeof value.resourceUri == "string" ||
           value.resourceUri === null),
-      check_58 = (value) =>
+      check_60 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "message" in value &&
         typeof value.message == "string",
-      check_59 = (value) =>
+      check_61 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "preferredModelDisplayMode" in value &&
         "resourceUri" in value &&
-        check_60(value.preferredModelDisplayMode) &&
+        check_62(value.preferredModelDisplayMode) &&
         typeof value.resourceUri == "string",
-      check_60 = (value) =>
+      check_62 = (value) =>
         typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_61 = (value) =>
+      check_63 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "content" in value &&
         (value._meta === void 0 || !("_meta" in value) || !0) &&
         Array.isArray(value.content) &&
-        value.content.every((unique_49, index) => !0) &&
+        value.content.every((unique_50, index) => !0) &&
         (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_62 = (value) =>
+      check_64 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_63 = (value) =>
+      check_65 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -4268,11 +4316,11 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.audioUrl == "string" &&
             typeof value.type == "string" &&
             value.type === "inputAudio",
-        ].reduce((result, unique_51, _) => (unique_51 === !0 ? result + 1 : result), 0) === 1,
-      check_64 = (value) =>
+        ].reduce((result, unique_52, _) => (unique_52 === !0 ? result + 1 : result), 0) === 1,
+      check_66 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_65 = (value) =>
+      check_67 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -4281,8 +4329,8 @@ var isCodexDynamicToolCallParams = (() => {
           !("message" in value) ||
           typeof value.message == "string" ||
           value.message === null) &&
-        check_66(value.status),
-      check_66 = (value) =>
+        check_68(value.status),
+      check_68 = (value) =>
         typeof value == "string" &&
         (value === "pendingInit" ||
           value === "running" ||
@@ -4291,13 +4339,13 @@ var isCodexDynamicToolCallParams = (() => {
           value === "errored" ||
           value === "shutdown" ||
           value === "notFound"),
-      check_67 = (value) =>
+      check_69 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "interrupted"),
-      check_68 = (value) =>
+      check_70 = (value) =>
         typeof value == "string" &&
         (value === "spawnAgent" ||
           value === "sendInput" ||
@@ -4308,13 +4356,13 @@ var isCodexDynamicToolCallParams = (() => {
           value === "followupTask" ||
           value === "interruptAgent" ||
           value === "listAgents"),
-      check_69 = (value) =>
+      check_71 = (value) =>
         typeof value == "string" &&
         (value === "started" ||
           value === "interacted" ||
           value === "interrupted" ||
           value === "completed"),
-      check_70 = (value) =>
+      check_72 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -4323,10 +4371,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.queries === void 0 ||
               !("queries" in value) ||
               (Array.isArray(value.queries) &&
-                value.queries.every((unique_59, index) => typeof unique_59 == "string")) ||
+                value.queries.every((unique_60, index) => typeof unique_60 == "string")) ||
               (value.queries === null &&
                 (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_60, index) => typeof unique_60 == "string")))) &&
+                  value.queries.every((unique_61, index) => typeof unique_61 == "string")))) &&
             (value.query === void 0 ||
               !("query" in value) ||
               typeof value.query == "string" ||
@@ -4363,8 +4411,8 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             typeof value.type == "string" &&
             value.type === "other",
-        ].reduce((result, unique_58, _) => (unique_58 === !0 ? result + 1 : result), 0) === 1,
-      check_71 = (value) =>
+        ].reduce((result, unique_59, _) => (unique_59 === !0 ? result + 1 : result), 0) === 1,
+      check_73 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -4378,8 +4426,8 @@ var isCodexDynamicToolCallParams = (() => {
               (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
             typeof value.type == "string" &&
             value.type === "usageLimitExceeded",
-        ].reduce((result, unique_63, _) => (unique_63 === !0 ? result + 1 : result), 0) === 1,
-      check_72 = (value) =>
+        ].reduce((result, unique_64, _) => (unique_64 === !0 ? result + 1 : result), 0) === 1,
+      check_74 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -4387,13 +4435,13 @@ var isCodexDynamicToolCallParams = (() => {
         "sha256" in value &&
         check_5(value.path) &&
         typeof value.sha256 == "string",
-      check_73 = (value) =>
+      check_75 = (value) =>
         [
           typeof value == "string" && value === "notLoaded",
           typeof value == "string" && value === "summary",
           typeof value == "string" && value === "full",
-        ].reduce((result, unique_65, _) => (unique_65 === !0 ? result + 1 : result), 0) === 1,
-      check_74 = (value) =>
+        ].reduce((result, unique_66, _) => (unique_66 === !0 ? result + 1 : result), 0) === 1,
+      check_76 = (value) =>
         typeof value == "string" &&
         (value === "completed" ||
           value === "interrupted" ||
@@ -4437,7 +4485,7 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value.id == "string" &&
         Array.isArray(value.items) &&
         value.items.every((unique_0, index) => check_7(unique_0)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_53(value.itemsView)) &&
+        (value.itemsView === void 0 || !("itemsView" in value) || check_55(value.itemsView)) &&
         (value.rootTurnId === void 0 ||
           !("rootTurnId" in value) ||
           typeof value.rootTurnId == "string" ||
@@ -4446,7 +4494,7 @@ var isCodexDynamicToolCallParams = (() => {
           !("startedAt" in value) ||
           (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
           (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_54(value.status),
+        check_56(value.status),
       check_2 = (value) =>
         typeof value == "object" &&
         value !== null &&
@@ -4811,26 +4859,30 @@ var isCodexDynamicToolCallParams = (() => {
               !("delivery" in value) ||
               check_13(value.delivery) ||
               value.delivery === null) &&
+            (value.fileEnvironment === void 0 ||
+              !("fileEnvironment" in value) ||
+              check_14(value.fileEnvironment) ||
+              value.fileEnvironment === null) &&
             typeof value.id == "string" &&
             (value.memoryCitation === void 0 ||
               !("memoryCitation" in value) ||
-              check_14(value.memoryCitation) ||
+              check_16(value.memoryCitation) ||
               value.memoryCitation === null) &&
             (value.moderation === void 0 ||
               !("moderation" in value) ||
-              check_16(value.moderation) ||
+              check_18(value.moderation) ||
               value.moderation === null) &&
             (value.phase === void 0 ||
               !("phase" in value) ||
-              check_24(value.phase) ||
+              check_26(value.phase) ||
               value.phase === null) &&
             (value.questions === void 0 ||
               !("questions" in value) ||
               (Array.isArray(value.questions) &&
-                value.questions.every((unique_20, index) => check_25(unique_20))) ||
+                value.questions.every((unique_21, index) => check_27(unique_21))) ||
               (value.questions === null &&
                 (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_25, index) => check_25(unique_25))))) &&
+                  value.questions.every((unique_26, index) => check_27(unique_26))))) &&
             typeof value.text == "string" &&
             typeof value.type == "string" &&
             value.type === "agentMessage",
@@ -4842,12 +4894,19 @@ var isCodexDynamicToolCallParams = (() => {
             "output" in value &&
             "type" in value &&
             typeof value.id == "string" &&
+            (value.isSteer === void 0 ||
+              !("isSteer" in value) ||
+              typeof value.isSteer == "boolean") &&
+            (value.kind === void 0 ||
+              !("kind" in value) ||
+              check_28(value.kind) ||
+              value.kind === null) &&
             typeof value.name == "string" &&
             (value.namespace === void 0 ||
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_26(value.output) &&
+            check_29(value.output) &&
             typeof value.type == "string" &&
             value.type === "functionCallOutput",
           typeof value == "object" &&
@@ -4868,12 +4927,12 @@ var isCodexDynamicToolCallParams = (() => {
             (value.content === void 0 ||
               !("content" in value) ||
               (Array.isArray(value.content) &&
-                value.content.every((unique_28, index) => typeof unique_28 == "string"))) &&
+                value.content.every((unique_29, index) => typeof unique_29 == "string"))) &&
             typeof value.id == "string" &&
             (value.summary === void 0 ||
               !("summary" in value) ||
               (Array.isArray(value.summary) &&
-                value.summary.every((unique_29, index) => typeof unique_29 == "string"))) &&
+                value.summary.every((unique_30, index) => typeof unique_30 == "string"))) &&
             typeof value.type == "string" &&
             value.type === "reasoning",
           typeof value == "object" &&
@@ -4891,8 +4950,8 @@ var isCodexDynamicToolCallParams = (() => {
               value.aggregatedOutput === null) &&
             typeof value.command == "string" &&
             Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_30, index) => check_28(unique_30)) &&
-            check_29(value.cwd) &&
+            value.commandActions.every((unique_31, index) => check_31(unique_31)) &&
+            check_15(value.cwd) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
               (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -4914,8 +4973,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("scriptPath" in value) ||
               typeof value.scriptPath == "string" ||
               value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_30(value.source)) &&
-            check_31(value.status) &&
+            (value.source === void 0 || !("source" in value) || check_32(value.source)) &&
+            check_33(value.status) &&
             typeof value.type == "string" &&
             value.type === "commandExecution",
           typeof value == "object" &&
@@ -4926,9 +4985,9 @@ var isCodexDynamicToolCallParams = (() => {
             "status" in value &&
             "type" in value &&
             Array.isArray(value.changes) &&
-            value.changes.every((unique_32, index) => check_32(unique_32)) &&
+            value.changes.every((unique_33, index) => check_34(unique_33)) &&
             typeof value.id == "string" &&
-            check_34(value.status) &&
+            check_36(value.status) &&
             typeof value.type == "string" &&
             value.type === "fileChange",
           typeof value == "object" &&
@@ -4942,7 +5001,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.appContext === void 0 ||
               !("appContext" in value) ||
-              check_35(value.appContext) ||
+              check_37(value.appContext) ||
               value.appContext === null) &&
             !0 &&
             (value.durationMs === void 0 ||
@@ -4955,7 +5014,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.environmentId === null) &&
             (value.error === void 0 ||
               !("error" in value) ||
-              check_36(value.error) ||
+              check_38(value.error) ||
               value.error === null) &&
             typeof value.id == "string" &&
             (value.mcpAppResourceUri === void 0 ||
@@ -4964,7 +5023,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.mcpAppResourceUri === null) &&
             (value.mcpAppUi === void 0 ||
               !("mcpAppUi" in value) ||
-              check_37(value.mcpAppUi) ||
+              check_39(value.mcpAppUi) ||
               value.mcpAppUi === null) &&
             (value.pluginId === void 0 ||
               !("pluginId" in value) ||
@@ -4976,10 +5035,10 @@ var isCodexDynamicToolCallParams = (() => {
               value.readOnlyHint === null) &&
             (value.result === void 0 ||
               !("result" in value) ||
-              check_39(value.result) ||
+              check_41(value.result) ||
               value.result === null) &&
             typeof value.server == "string" &&
-            check_40(value.status) &&
+            check_42(value.status) &&
             typeof value.tool == "string" &&
             typeof value.type == "string" &&
             value.type === "mcpToolCall",
@@ -4994,10 +5053,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.contentItems === void 0 ||
               !("contentItems" in value) ||
               (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_35, index) => check_41(unique_35))) ||
+                value.contentItems.every((unique_36, index) => check_43(unique_36))) ||
               (value.contentItems === null &&
                 (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_37, index) => check_41(unique_37))))) &&
+                  value.contentItems.every((unique_38, index) => check_43(unique_38))))) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
               (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -5007,7 +5066,7 @@ var isCodexDynamicToolCallParams = (() => {
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_42(value.status) &&
+            check_44(value.status) &&
             (value.success === void 0 ||
               !("success" in value) ||
               typeof value.success == "boolean" ||
@@ -5029,10 +5088,10 @@ var isCodexDynamicToolCallParams = (() => {
             value.agentsStates !== null &&
             !Array.isArray(value.agentsStates) &&
             Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_38, unique_39) => External[3].test(unique_38) || !1,
+              (unique_39, unique_40) => External[3].test(unique_39) || !1,
             ) &&
             Object.entries(value.agentsStates).every(
-              ([unique_40, unique_41], _) => !External[4].test(unique_40) || check_43(unique_41),
+              ([unique_41, unique_42], _) => !External[4].test(unique_41) || check_45(unique_42),
             ) &&
             typeof value.id == "string" &&
             (value.model === void 0 ||
@@ -5045,13 +5104,13 @@ var isCodexDynamicToolCallParams = (() => {
               value.prompt === null) &&
             (value.reasoningEffort === void 0 ||
               !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
+              check_47(value.reasoningEffort) ||
               value.reasoningEffort === null) &&
             Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_42, index) => typeof unique_42 == "string") &&
+            value.receiverThreadIds.every((unique_43, index) => typeof unique_43 == "string") &&
             typeof value.senderThreadId == "string" &&
-            check_46(value.status) &&
-            check_47(value.tool) &&
+            check_48(value.status) &&
+            check_49(value.tool) &&
             typeof value.type == "string" &&
             value.type === "collabAgentToolCall",
           typeof value == "object" &&
@@ -5065,14 +5124,14 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.agentPath == "string" &&
             typeof value.agentThreadId == "string" &&
             typeof value.id == "string" &&
-            check_48(value.kind) &&
+            check_50(value.kind) &&
             (value.model === void 0 ||
               !("model" in value) ||
               typeof value.model == "string" ||
               value.model === null) &&
             (value.reasoningEffort === void 0 ||
               !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
+              check_47(value.reasoningEffort) ||
               value.reasoningEffort === null) &&
             typeof value.type == "string" &&
             value.type === "subAgentActivity",
@@ -5084,16 +5143,16 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.action === void 0 ||
               !("action" in value) ||
-              check_49(value.action) ||
+              check_51(value.action) ||
               value.action === null) &&
             typeof value.id == "string" &&
             typeof value.query == "string" &&
             (value.results === void 0 ||
               !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_46, index) => !0)) ||
+              (Array.isArray(value.results) && value.results.every((unique_47, index) => !0)) ||
               (value.results === null &&
                 (!Array.isArray(value.results) ||
-                  value.results.every((unique_47, index) => !0)))) &&
+                  value.results.every((unique_48, index) => !0)))) &&
             typeof value.type == "string" &&
             value.type === "webSearch",
           typeof value == "object" &&
@@ -5103,7 +5162,7 @@ var isCodexDynamicToolCallParams = (() => {
             "path" in value &&
             "type" in value &&
             typeof value.id == "string" &&
-            check_29(value.path) &&
+            check_15(value.path) &&
             typeof value.type == "string" &&
             value.type === "imageView",
           typeof value == "object" &&
@@ -5127,7 +5186,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.failure === void 0 ||
               !("failure" in value) ||
-              check_50(value.failure) ||
+              check_52(value.failure) ||
               value.failure === null) &&
             (value.generationId === void 0 ||
               !("generationId" in value) ||
@@ -5143,14 +5202,14 @@ var isCodexDynamicToolCallParams = (() => {
             (value.inputImages === void 0 ||
               !("inputImages" in value) ||
               (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_49, index) => check_51(unique_49)))) &&
+                value.inputImages.every((unique_50, index) => check_53(unique_50)))) &&
             (value.revisedPrompt === void 0 ||
               !("revisedPrompt" in value) ||
               typeof value.revisedPrompt == "string" ||
               value.revisedPrompt === null) &&
             (value.savedPath === void 0 ||
               !("savedPath" in value) ||
-              check_52(value.savedPath) ||
+              check_54(value.savedPath) ||
               value.savedPath === null) &&
             typeof value.status == "string" &&
             (value.transparentBackground === void 0 ||
@@ -5327,13 +5386,24 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
+        "environmentId" in value &&
+        "workspaceRoots" in value &&
+        (value.cwd === void 0 || !("cwd" in value) || check_15(value.cwd) || value.cwd === null) &&
+        typeof value.environmentId == "string" &&
+        Array.isArray(value.workspaceRoots) &&
+        value.workspaceRoots.every((unique_6, index) => check_15(unique_6)),
+      check_15 = (value) => typeof value == "string",
+      check_16 = (value) =>
+        typeof value == "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
         "entries" in value &&
         "threadIds" in value &&
         Array.isArray(value.entries) &&
-        value.entries.every((unique_6, index) => check_15(unique_6)) &&
+        value.entries.every((unique_7, index) => check_17(unique_7)) &&
         Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_7, index) => typeof unique_7 == "string"),
-      check_15 = (value) =>
+        value.threadIds.every((unique_8, index) => typeof unique_8 == "string"),
+      check_17 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -5351,24 +5421,24 @@ var isCodexDynamicToolCallParams = (() => {
           value.lineStart >= 0) &&
         typeof value.note == "string" &&
         typeof value.path == "string",
-      check_16 = (value) =>
+      check_18 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "moderated" in value &&
         (value.display === void 0 ||
           !("display" in value) ||
-          check_17(value.display) ||
+          check_19(value.display) ||
           value.display === null) &&
         typeof value.moderated == "boolean" &&
         (value.promptWellbeingResults === void 0 ||
           !("promptWellbeingResults" in value) ||
           (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_12, index) => check_23(unique_12))) ||
+            value.promptWellbeingResults.every((unique_13, index) => check_25(unique_13))) ||
           (value.promptWellbeingResults === null &&
             (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_18, index) => check_23(unique_18))))),
-      check_17 = (value) =>
+              value.promptWellbeingResults.every((unique_19, index) => check_25(unique_19))))),
+      check_19 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5378,11 +5448,11 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             (value.annotation === void 0 ||
               !("annotation" in value) ||
-              check_18(value.annotation) ||
+              check_20(value.annotation) ||
               value.annotation === null) &&
             typeof value.mode == "string" &&
             value.mode === "show" &&
-            check_20(value.trustedContacts) &&
+            check_22(value.trustedContacts) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -5396,7 +5466,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "hide" &&
-            check_21(value.replacement) &&
+            check_23(value.replacement) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -5410,7 +5480,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "block" &&
-            check_22(value.reason) &&
+            check_24(value.reason) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -5435,8 +5505,8 @@ var isCodexDynamicToolCallParams = (() => {
               value.cyberTrustedAccess === null) &&
             (value.mode === void 0 || !("mode" in value) || !1) &&
             (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_8, _) => (unique_8 === !0 ? result + 1 : result), 0) === 1,
-      check_18 = (value) =>
+        ].reduce((result, unique_9, _) => (unique_9 === !0 ? result + 1 : result), 0) === 1,
+      check_20 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5445,11 +5515,11 @@ var isCodexDynamicToolCallParams = (() => {
             "subject" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingHelpline" &&
-            check_19(value.subject),
-        ].reduce((result, unique_9, _) => (unique_9 === !0 ? result + 1 : result), 0) === 1,
-      check_19 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_20 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_21 = (value) =>
+            check_21(value.subject),
+        ].reduce((result, unique_10, _) => (unique_10 === !0 ? result + 1 : result), 0) === 1,
+      check_21 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
+      check_22 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
+      check_23 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5457,8 +5527,8 @@ var isCodexDynamicToolCallParams = (() => {
             "kind" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_10, _) => (unique_10 === !0 ? result + 1 : result), 0) === 1,
-      check_22 = (value) =>
+        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
+      check_24 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5478,8 +5548,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("trustedAccess" in value) ||
               typeof value.trustedAccess == "boolean" ||
               value.trustedAccess === null),
-        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
-      check_23 = (value) =>
+        ].reduce((result, unique_12, _) => (unique_12 === !0 ? result + 1 : result), 0) === 1,
+      check_25 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -5488,44 +5558,47 @@ var isCodexDynamicToolCallParams = (() => {
         "scores" in value &&
         typeof value.inputItemId == "string" &&
         Array.isArray(value.labels) &&
-        value.labels.every((unique_13, index) => typeof unique_13 == "string") &&
+        value.labels.every((unique_14, index) => typeof unique_14 == "string") &&
         typeof value.scores == "object" &&
         value.scores !== null &&
         !Array.isArray(value.scores) &&
         Object.getOwnPropertyNames(value.scores).every(
-          (unique_14, unique_15) => External[0].test(unique_14) || !1,
+          (unique_15, unique_16) => External[0].test(unique_15) || !1,
         ) &&
         Object.entries(value.scores).every(
-          ([unique_16, unique_17], _) =>
-            !External[1].test(unique_16) ||
-            (Number.isFinite(unique_17) && (typeof unique_17 != "string" || !0)),
+          ([unique_17, unique_18], _) =>
+            !External[1].test(unique_17) ||
+            (Number.isFinite(unique_18) && (typeof unique_18 != "string" || !0)),
         ),
-      check_24 = (value) =>
+      check_26 = (value) =>
         [
           typeof value == "string" && value === "commentary",
           typeof value == "string" && value === "partial_answer",
           typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_19, _) => (unique_19 === !0 ? result + 1 : result), 0) === 1,
-      check_25 = (value) =>
+        ].reduce((result, unique_20, _) => (unique_20 === !0 ? result + 1 : result), 0) === 1,
+      check_27 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "title" in value &&
         Object.getOwnPropertyNames(value).every(
-          (unique_21, unique_22) => External[2].test(unique_21) || !1,
+          (unique_22, unique_23) => External[2].test(unique_22) || !1,
         ) &&
         (value.options === void 0 ||
           !("options" in value) ||
           (Array.isArray(value.options) &&
-            value.options.every((unique_23, index) => typeof unique_23 == "string")) ||
+            value.options.every((unique_24, index) => typeof unique_24 == "string")) ||
           (value.options === null &&
             (!Array.isArray(value.options) ||
-              value.options.every((unique_24, index) => typeof unique_24 == "string")))) &&
+              value.options.every((unique_25, index) => typeof unique_25 == "string")))) &&
         typeof value.title == "string",
-      check_26 = (value) =>
-        (Array.isArray(value) && value.every((unique_26, index) => check_27(unique_26))) ||
+      check_28 = (value) =>
+        typeof value == "string" &&
+        (value === "toolResult" || value === "delegation" || value === "automation"),
+      check_29 = (value) =>
+        (Array.isArray(value) && value.every((unique_27, index) => check_30(unique_27))) ||
         typeof value == "string",
-      check_27 = (value) =>
+      check_30 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5579,8 +5652,8 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.encrypted_content == "string" &&
             typeof value.type == "string" &&
             value.type === "encrypted_content",
-        ].reduce((result, unique_27, _) => (unique_27 === !0 ? result + 1 : result), 0) === 1,
-      check_28 = (value) =>
+        ].reduce((result, unique_28, _) => (unique_28 === !0 ? result + 1 : result), 0) === 1,
+      check_31 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5591,7 +5664,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             typeof value.command == "string" &&
             typeof value.name == "string" &&
-            check_29(value.path) &&
+            check_15(value.path) &&
             typeof value.type == "string" &&
             value.type === "read",
           typeof value == "object" &&
@@ -5630,21 +5703,20 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.command == "string" &&
             typeof value.type == "string" &&
             value.type === "unknown",
-        ].reduce((result, unique_31, _) => (unique_31 === !0 ? result + 1 : result), 0) === 1,
-      check_29 = (value) => typeof value == "string",
-      check_30 = (value) =>
+        ].reduce((result, unique_32, _) => (unique_32 === !0 ? result + 1 : result), 0) === 1,
+      check_32 = (value) =>
         typeof value == "string" &&
         (value === "agent" ||
           value === "userShell" ||
           value === "unifiedExecStartup" ||
           value === "unifiedExecInteraction"),
-      check_31 = (value) =>
+      check_33 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_32 = (value) =>
+      check_34 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -5652,9 +5724,9 @@ var isCodexDynamicToolCallParams = (() => {
         "kind" in value &&
         "path" in value &&
         typeof value.diff == "string" &&
-        check_33(value.kind) &&
+        check_35(value.kind) &&
         typeof value.path == "string",
-      check_33 = (value) =>
+      check_35 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5678,14 +5750,14 @@ var isCodexDynamicToolCallParams = (() => {
               value.move_path === null) &&
             typeof value.type == "string" &&
             value.type === "update",
-        ].reduce((result, unique_33, _) => (unique_33 === !0 ? result + 1 : result), 0) === 1,
-      check_34 = (value) =>
+        ].reduce((result, unique_34, _) => (unique_34 === !0 ? result + 1 : result), 0) === 1,
+      check_36 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_35 = (value) =>
+      check_37 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -5707,35 +5779,35 @@ var isCodexDynamicToolCallParams = (() => {
           !("resourceUri" in value) ||
           typeof value.resourceUri == "string" ||
           value.resourceUri === null),
-      check_36 = (value) =>
+      check_38 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "message" in value &&
         typeof value.message == "string",
-      check_37 = (value) =>
+      check_39 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "preferredModelDisplayMode" in value &&
         "resourceUri" in value &&
-        check_38(value.preferredModelDisplayMode) &&
+        check_40(value.preferredModelDisplayMode) &&
         typeof value.resourceUri == "string",
-      check_38 = (value) =>
+      check_40 = (value) =>
         typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_39 = (value) =>
+      check_41 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "content" in value &&
         (value._meta === void 0 || !("_meta" in value) || !0) &&
         Array.isArray(value.content) &&
-        value.content.every((unique_34, index) => !0) &&
+        value.content.every((unique_35, index) => !0) &&
         (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_40 = (value) =>
+      check_42 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_41 = (value) =>
+      check_43 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5761,11 +5833,11 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.audioUrl == "string" &&
             typeof value.type == "string" &&
             value.type === "inputAudio",
-        ].reduce((result, unique_36, _) => (unique_36 === !0 ? result + 1 : result), 0) === 1,
-      check_42 = (value) =>
+        ].reduce((result, unique_37, _) => (unique_37 === !0 ? result + 1 : result), 0) === 1,
+      check_44 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_43 = (value) =>
+      check_45 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -5774,8 +5846,8 @@ var isCodexDynamicToolCallParams = (() => {
           !("message" in value) ||
           typeof value.message == "string" ||
           value.message === null) &&
-        check_44(value.status),
-      check_44 = (value) =>
+        check_46(value.status),
+      check_46 = (value) =>
         typeof value == "string" &&
         (value === "pendingInit" ||
           value === "running" ||
@@ -5784,16 +5856,16 @@ var isCodexDynamicToolCallParams = (() => {
           value === "errored" ||
           value === "shutdown" ||
           value === "notFound"),
-      check_45 = (value) =>
+      check_47 = (value) =>
         typeof value == "string" &&
         (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
-      check_46 = (value) =>
+      check_48 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "interrupted"),
-      check_47 = (value) =>
+      check_49 = (value) =>
         typeof value == "string" &&
         (value === "spawnAgent" ||
           value === "sendInput" ||
@@ -5804,13 +5876,13 @@ var isCodexDynamicToolCallParams = (() => {
           value === "followupTask" ||
           value === "interruptAgent" ||
           value === "listAgents"),
-      check_48 = (value) =>
+      check_50 = (value) =>
         typeof value == "string" &&
         (value === "started" ||
           value === "interacted" ||
           value === "interrupted" ||
           value === "completed"),
-      check_49 = (value) =>
+      check_51 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5819,10 +5891,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.queries === void 0 ||
               !("queries" in value) ||
               (Array.isArray(value.queries) &&
-                value.queries.every((unique_44, index) => typeof unique_44 == "string")) ||
+                value.queries.every((unique_45, index) => typeof unique_45 == "string")) ||
               (value.queries === null &&
                 (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_45, index) => typeof unique_45 == "string")))) &&
+                  value.queries.every((unique_46, index) => typeof unique_46 == "string")))) &&
             (value.query === void 0 ||
               !("query" in value) ||
               typeof value.query == "string" ||
@@ -5859,8 +5931,8 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             typeof value.type == "string" &&
             value.type === "other",
-        ].reduce((result, unique_43, _) => (unique_43 === !0 ? result + 1 : result), 0) === 1,
-      check_50 = (value) =>
+        ].reduce((result, unique_44, _) => (unique_44 === !0 ? result + 1 : result), 0) === 1,
+      check_52 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -5874,23 +5946,23 @@ var isCodexDynamicToolCallParams = (() => {
               (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
             typeof value.type == "string" &&
             value.type === "usageLimitExceeded",
-        ].reduce((result, unique_48, _) => (unique_48 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
+        ].reduce((result, unique_49, _) => (unique_49 === !0 ? result + 1 : result), 0) === 1,
+      check_53 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "path" in value &&
         "sha256" in value &&
-        check_29(value.path) &&
+        check_15(value.path) &&
         typeof value.sha256 == "string",
-      check_52 = (value) => typeof value == "string",
-      check_53 = (value) =>
+      check_54 = (value) => typeof value == "string",
+      check_55 = (value) =>
         [
           typeof value == "string" && value === "notLoaded",
           typeof value == "string" && value === "summary",
           typeof value == "string" && value === "full",
-        ].reduce((result, unique_50, _) => (unique_50 === !0 ? result + 1 : result), 0) === 1,
-      check_54 = (value) =>
+        ].reduce((result, unique_51, _) => (unique_51 === !0 ? result + 1 : result), 0) === 1,
+      check_56 = (value) =>
         typeof value == "string" &&
         (value === "completed" ||
           value === "interrupted" ||
@@ -5932,7 +6004,7 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value.id == "string" &&
         Array.isArray(value.items) &&
         value.items.every((unique_0, index) => check_7(unique_0)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_53(value.itemsView)) &&
+        (value.itemsView === void 0 || !("itemsView" in value) || check_55(value.itemsView)) &&
         (value.rootTurnId === void 0 ||
           !("rootTurnId" in value) ||
           typeof value.rootTurnId == "string" ||
@@ -5941,7 +6013,7 @@ var isCodexDynamicToolCallParams = (() => {
           !("startedAt" in value) ||
           (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
           (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_54(value.status),
+        check_56(value.status),
       check_2 = (value) =>
         typeof value == "object" &&
         value !== null &&
@@ -6306,26 +6378,30 @@ var isCodexDynamicToolCallParams = (() => {
               !("delivery" in value) ||
               check_13(value.delivery) ||
               value.delivery === null) &&
+            (value.fileEnvironment === void 0 ||
+              !("fileEnvironment" in value) ||
+              check_14(value.fileEnvironment) ||
+              value.fileEnvironment === null) &&
             typeof value.id == "string" &&
             (value.memoryCitation === void 0 ||
               !("memoryCitation" in value) ||
-              check_14(value.memoryCitation) ||
+              check_16(value.memoryCitation) ||
               value.memoryCitation === null) &&
             (value.moderation === void 0 ||
               !("moderation" in value) ||
-              check_16(value.moderation) ||
+              check_18(value.moderation) ||
               value.moderation === null) &&
             (value.phase === void 0 ||
               !("phase" in value) ||
-              check_24(value.phase) ||
+              check_26(value.phase) ||
               value.phase === null) &&
             (value.questions === void 0 ||
               !("questions" in value) ||
               (Array.isArray(value.questions) &&
-                value.questions.every((unique_20, index) => check_25(unique_20))) ||
+                value.questions.every((unique_21, index) => check_27(unique_21))) ||
               (value.questions === null &&
                 (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_25, index) => check_25(unique_25))))) &&
+                  value.questions.every((unique_26, index) => check_27(unique_26))))) &&
             typeof value.text == "string" &&
             typeof value.type == "string" &&
             value.type === "agentMessage",
@@ -6337,12 +6413,19 @@ var isCodexDynamicToolCallParams = (() => {
             "output" in value &&
             "type" in value &&
             typeof value.id == "string" &&
+            (value.isSteer === void 0 ||
+              !("isSteer" in value) ||
+              typeof value.isSteer == "boolean") &&
+            (value.kind === void 0 ||
+              !("kind" in value) ||
+              check_28(value.kind) ||
+              value.kind === null) &&
             typeof value.name == "string" &&
             (value.namespace === void 0 ||
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_26(value.output) &&
+            check_29(value.output) &&
             typeof value.type == "string" &&
             value.type === "functionCallOutput",
           typeof value == "object" &&
@@ -6363,12 +6446,12 @@ var isCodexDynamicToolCallParams = (() => {
             (value.content === void 0 ||
               !("content" in value) ||
               (Array.isArray(value.content) &&
-                value.content.every((unique_28, index) => typeof unique_28 == "string"))) &&
+                value.content.every((unique_29, index) => typeof unique_29 == "string"))) &&
             typeof value.id == "string" &&
             (value.summary === void 0 ||
               !("summary" in value) ||
               (Array.isArray(value.summary) &&
-                value.summary.every((unique_29, index) => typeof unique_29 == "string"))) &&
+                value.summary.every((unique_30, index) => typeof unique_30 == "string"))) &&
             typeof value.type == "string" &&
             value.type === "reasoning",
           typeof value == "object" &&
@@ -6386,8 +6469,8 @@ var isCodexDynamicToolCallParams = (() => {
               value.aggregatedOutput === null) &&
             typeof value.command == "string" &&
             Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_30, index) => check_28(unique_30)) &&
-            check_29(value.cwd) &&
+            value.commandActions.every((unique_31, index) => check_31(unique_31)) &&
+            check_15(value.cwd) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
               (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -6409,8 +6492,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("scriptPath" in value) ||
               typeof value.scriptPath == "string" ||
               value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_30(value.source)) &&
-            check_31(value.status) &&
+            (value.source === void 0 || !("source" in value) || check_32(value.source)) &&
+            check_33(value.status) &&
             typeof value.type == "string" &&
             value.type === "commandExecution",
           typeof value == "object" &&
@@ -6421,9 +6504,9 @@ var isCodexDynamicToolCallParams = (() => {
             "status" in value &&
             "type" in value &&
             Array.isArray(value.changes) &&
-            value.changes.every((unique_32, index) => check_32(unique_32)) &&
+            value.changes.every((unique_33, index) => check_34(unique_33)) &&
             typeof value.id == "string" &&
-            check_34(value.status) &&
+            check_36(value.status) &&
             typeof value.type == "string" &&
             value.type === "fileChange",
           typeof value == "object" &&
@@ -6437,7 +6520,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.appContext === void 0 ||
               !("appContext" in value) ||
-              check_35(value.appContext) ||
+              check_37(value.appContext) ||
               value.appContext === null) &&
             !0 &&
             (value.durationMs === void 0 ||
@@ -6450,7 +6533,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.environmentId === null) &&
             (value.error === void 0 ||
               !("error" in value) ||
-              check_36(value.error) ||
+              check_38(value.error) ||
               value.error === null) &&
             typeof value.id == "string" &&
             (value.mcpAppResourceUri === void 0 ||
@@ -6459,7 +6542,7 @@ var isCodexDynamicToolCallParams = (() => {
               value.mcpAppResourceUri === null) &&
             (value.mcpAppUi === void 0 ||
               !("mcpAppUi" in value) ||
-              check_37(value.mcpAppUi) ||
+              check_39(value.mcpAppUi) ||
               value.mcpAppUi === null) &&
             (value.pluginId === void 0 ||
               !("pluginId" in value) ||
@@ -6471,10 +6554,10 @@ var isCodexDynamicToolCallParams = (() => {
               value.readOnlyHint === null) &&
             (value.result === void 0 ||
               !("result" in value) ||
-              check_39(value.result) ||
+              check_41(value.result) ||
               value.result === null) &&
             typeof value.server == "string" &&
-            check_40(value.status) &&
+            check_42(value.status) &&
             typeof value.tool == "string" &&
             typeof value.type == "string" &&
             value.type === "mcpToolCall",
@@ -6489,10 +6572,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.contentItems === void 0 ||
               !("contentItems" in value) ||
               (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_35, index) => check_41(unique_35))) ||
+                value.contentItems.every((unique_36, index) => check_43(unique_36))) ||
               (value.contentItems === null &&
                 (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_37, index) => check_41(unique_37))))) &&
+                  value.contentItems.every((unique_38, index) => check_43(unique_38))))) &&
             (value.durationMs === void 0 ||
               !("durationMs" in value) ||
               (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -6502,7 +6585,7 @@ var isCodexDynamicToolCallParams = (() => {
               !("namespace" in value) ||
               typeof value.namespace == "string" ||
               value.namespace === null) &&
-            check_42(value.status) &&
+            check_44(value.status) &&
             (value.success === void 0 ||
               !("success" in value) ||
               typeof value.success == "boolean" ||
@@ -6524,10 +6607,10 @@ var isCodexDynamicToolCallParams = (() => {
             value.agentsStates !== null &&
             !Array.isArray(value.agentsStates) &&
             Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_38, unique_39) => External[3].test(unique_38) || !1,
+              (unique_39, unique_40) => External[3].test(unique_39) || !1,
             ) &&
             Object.entries(value.agentsStates).every(
-              ([unique_40, unique_41], _) => !External[4].test(unique_40) || check_43(unique_41),
+              ([unique_41, unique_42], _) => !External[4].test(unique_41) || check_45(unique_42),
             ) &&
             typeof value.id == "string" &&
             (value.model === void 0 ||
@@ -6540,13 +6623,13 @@ var isCodexDynamicToolCallParams = (() => {
               value.prompt === null) &&
             (value.reasoningEffort === void 0 ||
               !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
+              check_47(value.reasoningEffort) ||
               value.reasoningEffort === null) &&
             Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_42, index) => typeof unique_42 == "string") &&
+            value.receiverThreadIds.every((unique_43, index) => typeof unique_43 == "string") &&
             typeof value.senderThreadId == "string" &&
-            check_46(value.status) &&
-            check_47(value.tool) &&
+            check_48(value.status) &&
+            check_49(value.tool) &&
             typeof value.type == "string" &&
             value.type === "collabAgentToolCall",
           typeof value == "object" &&
@@ -6560,14 +6643,14 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.agentPath == "string" &&
             typeof value.agentThreadId == "string" &&
             typeof value.id == "string" &&
-            check_48(value.kind) &&
+            check_50(value.kind) &&
             (value.model === void 0 ||
               !("model" in value) ||
               typeof value.model == "string" ||
               value.model === null) &&
             (value.reasoningEffort === void 0 ||
               !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
+              check_47(value.reasoningEffort) ||
               value.reasoningEffort === null) &&
             typeof value.type == "string" &&
             value.type === "subAgentActivity",
@@ -6579,16 +6662,16 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.action === void 0 ||
               !("action" in value) ||
-              check_49(value.action) ||
+              check_51(value.action) ||
               value.action === null) &&
             typeof value.id == "string" &&
             typeof value.query == "string" &&
             (value.results === void 0 ||
               !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_46, index) => !0)) ||
+              (Array.isArray(value.results) && value.results.every((unique_47, index) => !0)) ||
               (value.results === null &&
                 (!Array.isArray(value.results) ||
-                  value.results.every((unique_47, index) => !0)))) &&
+                  value.results.every((unique_48, index) => !0)))) &&
             typeof value.type == "string" &&
             value.type === "webSearch",
           typeof value == "object" &&
@@ -6598,7 +6681,7 @@ var isCodexDynamicToolCallParams = (() => {
             "path" in value &&
             "type" in value &&
             typeof value.id == "string" &&
-            check_29(value.path) &&
+            check_15(value.path) &&
             typeof value.type == "string" &&
             value.type === "imageView",
           typeof value == "object" &&
@@ -6622,7 +6705,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             (value.failure === void 0 ||
               !("failure" in value) ||
-              check_50(value.failure) ||
+              check_52(value.failure) ||
               value.failure === null) &&
             (value.generationId === void 0 ||
               !("generationId" in value) ||
@@ -6638,14 +6721,14 @@ var isCodexDynamicToolCallParams = (() => {
             (value.inputImages === void 0 ||
               !("inputImages" in value) ||
               (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_49, index) => check_51(unique_49)))) &&
+                value.inputImages.every((unique_50, index) => check_53(unique_50)))) &&
             (value.revisedPrompt === void 0 ||
               !("revisedPrompt" in value) ||
               typeof value.revisedPrompt == "string" ||
               value.revisedPrompt === null) &&
             (value.savedPath === void 0 ||
               !("savedPath" in value) ||
-              check_52(value.savedPath) ||
+              check_54(value.savedPath) ||
               value.savedPath === null) &&
             typeof value.status == "string" &&
             (value.transparentBackground === void 0 ||
@@ -6822,13 +6905,24 @@ var isCodexDynamicToolCallParams = (() => {
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
+        "environmentId" in value &&
+        "workspaceRoots" in value &&
+        (value.cwd === void 0 || !("cwd" in value) || check_15(value.cwd) || value.cwd === null) &&
+        typeof value.environmentId == "string" &&
+        Array.isArray(value.workspaceRoots) &&
+        value.workspaceRoots.every((unique_6, index) => check_15(unique_6)),
+      check_15 = (value) => typeof value == "string",
+      check_16 = (value) =>
+        typeof value == "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
         "entries" in value &&
         "threadIds" in value &&
         Array.isArray(value.entries) &&
-        value.entries.every((unique_6, index) => check_15(unique_6)) &&
+        value.entries.every((unique_7, index) => check_17(unique_7)) &&
         Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_7, index) => typeof unique_7 == "string"),
-      check_15 = (value) =>
+        value.threadIds.every((unique_8, index) => typeof unique_8 == "string"),
+      check_17 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -6846,24 +6940,24 @@ var isCodexDynamicToolCallParams = (() => {
           value.lineStart >= 0) &&
         typeof value.note == "string" &&
         typeof value.path == "string",
-      check_16 = (value) =>
+      check_18 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "moderated" in value &&
         (value.display === void 0 ||
           !("display" in value) ||
-          check_17(value.display) ||
+          check_19(value.display) ||
           value.display === null) &&
         typeof value.moderated == "boolean" &&
         (value.promptWellbeingResults === void 0 ||
           !("promptWellbeingResults" in value) ||
           (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_12, index) => check_23(unique_12))) ||
+            value.promptWellbeingResults.every((unique_13, index) => check_25(unique_13))) ||
           (value.promptWellbeingResults === null &&
             (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_18, index) => check_23(unique_18))))),
-      check_17 = (value) =>
+              value.promptWellbeingResults.every((unique_19, index) => check_25(unique_19))))),
+      check_19 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -6873,11 +6967,11 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             (value.annotation === void 0 ||
               !("annotation" in value) ||
-              check_18(value.annotation) ||
+              check_20(value.annotation) ||
               value.annotation === null) &&
             typeof value.mode == "string" &&
             value.mode === "show" &&
-            check_20(value.trustedContacts) &&
+            check_22(value.trustedContacts) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -6891,7 +6985,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "hide" &&
-            check_21(value.replacement) &&
+            check_23(value.replacement) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -6905,7 +6999,7 @@ var isCodexDynamicToolCallParams = (() => {
             "version" in value &&
             typeof value.mode == "string" &&
             value.mode === "block" &&
-            check_22(value.reason) &&
+            check_24(value.reason) &&
             Number.isInteger(value.version) &&
             (typeof value.version != "string" || !0) &&
             (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -6930,8 +7024,8 @@ var isCodexDynamicToolCallParams = (() => {
               value.cyberTrustedAccess === null) &&
             (value.mode === void 0 || !("mode" in value) || !1) &&
             (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_8, _) => (unique_8 === !0 ? result + 1 : result), 0) === 1,
-      check_18 = (value) =>
+        ].reduce((result, unique_9, _) => (unique_9 === !0 ? result + 1 : result), 0) === 1,
+      check_20 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -6940,11 +7034,11 @@ var isCodexDynamicToolCallParams = (() => {
             "subject" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingHelpline" &&
-            check_19(value.subject),
-        ].reduce((result, unique_9, _) => (unique_9 === !0 ? result + 1 : result), 0) === 1,
-      check_19 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_20 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_21 = (value) =>
+            check_21(value.subject),
+        ].reduce((result, unique_10, _) => (unique_10 === !0 ? result + 1 : result), 0) === 1,
+      check_21 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
+      check_22 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
+      check_23 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -6952,8 +7046,8 @@ var isCodexDynamicToolCallParams = (() => {
             "kind" in value &&
             typeof value.kind == "string" &&
             value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_10, _) => (unique_10 === !0 ? result + 1 : result), 0) === 1,
-      check_22 = (value) =>
+        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
+      check_24 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -6973,8 +7067,8 @@ var isCodexDynamicToolCallParams = (() => {
               !("trustedAccess" in value) ||
               typeof value.trustedAccess == "boolean" ||
               value.trustedAccess === null),
-        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
-      check_23 = (value) =>
+        ].reduce((result, unique_12, _) => (unique_12 === !0 ? result + 1 : result), 0) === 1,
+      check_25 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -6983,44 +7077,47 @@ var isCodexDynamicToolCallParams = (() => {
         "scores" in value &&
         typeof value.inputItemId == "string" &&
         Array.isArray(value.labels) &&
-        value.labels.every((unique_13, index) => typeof unique_13 == "string") &&
+        value.labels.every((unique_14, index) => typeof unique_14 == "string") &&
         typeof value.scores == "object" &&
         value.scores !== null &&
         !Array.isArray(value.scores) &&
         Object.getOwnPropertyNames(value.scores).every(
-          (unique_14, unique_15) => External[0].test(unique_14) || !1,
+          (unique_15, unique_16) => External[0].test(unique_15) || !1,
         ) &&
         Object.entries(value.scores).every(
-          ([unique_16, unique_17], _) =>
-            !External[1].test(unique_16) ||
-            (Number.isFinite(unique_17) && (typeof unique_17 != "string" || !0)),
+          ([unique_17, unique_18], _) =>
+            !External[1].test(unique_17) ||
+            (Number.isFinite(unique_18) && (typeof unique_18 != "string" || !0)),
         ),
-      check_24 = (value) =>
+      check_26 = (value) =>
         [
           typeof value == "string" && value === "commentary",
           typeof value == "string" && value === "partial_answer",
           typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_19, _) => (unique_19 === !0 ? result + 1 : result), 0) === 1,
-      check_25 = (value) =>
+        ].reduce((result, unique_20, _) => (unique_20 === !0 ? result + 1 : result), 0) === 1,
+      check_27 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "title" in value &&
         Object.getOwnPropertyNames(value).every(
-          (unique_21, unique_22) => External[2].test(unique_21) || !1,
+          (unique_22, unique_23) => External[2].test(unique_22) || !1,
         ) &&
         (value.options === void 0 ||
           !("options" in value) ||
           (Array.isArray(value.options) &&
-            value.options.every((unique_23, index) => typeof unique_23 == "string")) ||
+            value.options.every((unique_24, index) => typeof unique_24 == "string")) ||
           (value.options === null &&
             (!Array.isArray(value.options) ||
-              value.options.every((unique_24, index) => typeof unique_24 == "string")))) &&
+              value.options.every((unique_25, index) => typeof unique_25 == "string")))) &&
         typeof value.title == "string",
-      check_26 = (value) =>
-        (Array.isArray(value) && value.every((unique_26, index) => check_27(unique_26))) ||
+      check_28 = (value) =>
+        typeof value == "string" &&
+        (value === "toolResult" || value === "delegation" || value === "automation"),
+      check_29 = (value) =>
+        (Array.isArray(value) && value.every((unique_27, index) => check_30(unique_27))) ||
         typeof value == "string",
-      check_27 = (value) =>
+      check_30 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -7074,8 +7171,8 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.encrypted_content == "string" &&
             typeof value.type == "string" &&
             value.type === "encrypted_content",
-        ].reduce((result, unique_27, _) => (unique_27 === !0 ? result + 1 : result), 0) === 1,
-      check_28 = (value) =>
+        ].reduce((result, unique_28, _) => (unique_28 === !0 ? result + 1 : result), 0) === 1,
+      check_31 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -7086,7 +7183,7 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             typeof value.command == "string" &&
             typeof value.name == "string" &&
-            check_29(value.path) &&
+            check_15(value.path) &&
             typeof value.type == "string" &&
             value.type === "read",
           typeof value == "object" &&
@@ -7125,21 +7222,20 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.command == "string" &&
             typeof value.type == "string" &&
             value.type === "unknown",
-        ].reduce((result, unique_31, _) => (unique_31 === !0 ? result + 1 : result), 0) === 1,
-      check_29 = (value) => typeof value == "string",
-      check_30 = (value) =>
+        ].reduce((result, unique_32, _) => (unique_32 === !0 ? result + 1 : result), 0) === 1,
+      check_32 = (value) =>
         typeof value == "string" &&
         (value === "agent" ||
           value === "userShell" ||
           value === "unifiedExecStartup" ||
           value === "unifiedExecInteraction"),
-      check_31 = (value) =>
+      check_33 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_32 = (value) =>
+      check_34 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -7147,9 +7243,9 @@ var isCodexDynamicToolCallParams = (() => {
         "kind" in value &&
         "path" in value &&
         typeof value.diff == "string" &&
-        check_33(value.kind) &&
+        check_35(value.kind) &&
         typeof value.path == "string",
-      check_33 = (value) =>
+      check_35 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -7173,14 +7269,14 @@ var isCodexDynamicToolCallParams = (() => {
               value.move_path === null) &&
             typeof value.type == "string" &&
             value.type === "update",
-        ].reduce((result, unique_33, _) => (unique_33 === !0 ? result + 1 : result), 0) === 1,
-      check_34 = (value) =>
+        ].reduce((result, unique_34, _) => (unique_34 === !0 ? result + 1 : result), 0) === 1,
+      check_36 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "declined"),
-      check_35 = (value) =>
+      check_37 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -7202,35 +7298,35 @@ var isCodexDynamicToolCallParams = (() => {
           !("resourceUri" in value) ||
           typeof value.resourceUri == "string" ||
           value.resourceUri === null),
-      check_36 = (value) =>
+      check_38 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "message" in value &&
         typeof value.message == "string",
-      check_37 = (value) =>
+      check_39 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "preferredModelDisplayMode" in value &&
         "resourceUri" in value &&
-        check_38(value.preferredModelDisplayMode) &&
+        check_40(value.preferredModelDisplayMode) &&
         typeof value.resourceUri == "string",
-      check_38 = (value) =>
+      check_40 = (value) =>
         typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_39 = (value) =>
+      check_41 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "content" in value &&
         (value._meta === void 0 || !("_meta" in value) || !0) &&
         Array.isArray(value.content) &&
-        value.content.every((unique_34, index) => !0) &&
+        value.content.every((unique_35, index) => !0) &&
         (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_40 = (value) =>
+      check_42 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_41 = (value) =>
+      check_43 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -7256,11 +7352,11 @@ var isCodexDynamicToolCallParams = (() => {
             typeof value.audioUrl == "string" &&
             typeof value.type == "string" &&
             value.type === "inputAudio",
-        ].reduce((result, unique_36, _) => (unique_36 === !0 ? result + 1 : result), 0) === 1,
-      check_42 = (value) =>
+        ].reduce((result, unique_37, _) => (unique_37 === !0 ? result + 1 : result), 0) === 1,
+      check_44 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" || value === "completed" || value === "failed"),
-      check_43 = (value) =>
+      check_45 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -7269,8 +7365,8 @@ var isCodexDynamicToolCallParams = (() => {
           !("message" in value) ||
           typeof value.message == "string" ||
           value.message === null) &&
-        check_44(value.status),
-      check_44 = (value) =>
+        check_46(value.status),
+      check_46 = (value) =>
         typeof value == "string" &&
         (value === "pendingInit" ||
           value === "running" ||
@@ -7279,16 +7375,16 @@ var isCodexDynamicToolCallParams = (() => {
           value === "errored" ||
           value === "shutdown" ||
           value === "notFound"),
-      check_45 = (value) =>
+      check_47 = (value) =>
         typeof value == "string" &&
         (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
-      check_46 = (value) =>
+      check_48 = (value) =>
         typeof value == "string" &&
         (value === "inProgress" ||
           value === "completed" ||
           value === "failed" ||
           value === "interrupted"),
-      check_47 = (value) =>
+      check_49 = (value) =>
         typeof value == "string" &&
         (value === "spawnAgent" ||
           value === "sendInput" ||
@@ -7299,13 +7395,13 @@ var isCodexDynamicToolCallParams = (() => {
           value === "followupTask" ||
           value === "interruptAgent" ||
           value === "listAgents"),
-      check_48 = (value) =>
+      check_50 = (value) =>
         typeof value == "string" &&
         (value === "started" ||
           value === "interacted" ||
           value === "interrupted" ||
           value === "completed"),
-      check_49 = (value) =>
+      check_51 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -7314,10 +7410,10 @@ var isCodexDynamicToolCallParams = (() => {
             (value.queries === void 0 ||
               !("queries" in value) ||
               (Array.isArray(value.queries) &&
-                value.queries.every((unique_44, index) => typeof unique_44 == "string")) ||
+                value.queries.every((unique_45, index) => typeof unique_45 == "string")) ||
               (value.queries === null &&
                 (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_45, index) => typeof unique_45 == "string")))) &&
+                  value.queries.every((unique_46, index) => typeof unique_46 == "string")))) &&
             (value.query === void 0 ||
               !("query" in value) ||
               typeof value.query == "string" ||
@@ -7354,8 +7450,8 @@ var isCodexDynamicToolCallParams = (() => {
             "type" in value &&
             typeof value.type == "string" &&
             value.type === "other",
-        ].reduce((result, unique_43, _) => (unique_43 === !0 ? result + 1 : result), 0) === 1,
-      check_50 = (value) =>
+        ].reduce((result, unique_44, _) => (unique_44 === !0 ? result + 1 : result), 0) === 1,
+      check_52 = (value) =>
         [
           typeof value == "object" &&
             value !== null &&
@@ -7369,23 +7465,23 @@ var isCodexDynamicToolCallParams = (() => {
               (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
             typeof value.type == "string" &&
             value.type === "usageLimitExceeded",
-        ].reduce((result, unique_48, _) => (unique_48 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
+        ].reduce((result, unique_49, _) => (unique_49 === !0 ? result + 1 : result), 0) === 1,
+      check_53 = (value) =>
         typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
         "path" in value &&
         "sha256" in value &&
-        check_29(value.path) &&
+        check_15(value.path) &&
         typeof value.sha256 == "string",
-      check_52 = (value) => typeof value == "string",
-      check_53 = (value) =>
+      check_54 = (value) => typeof value == "string",
+      check_55 = (value) =>
         [
           typeof value == "string" && value === "notLoaded",
           typeof value == "string" && value === "summary",
           typeof value == "string" && value === "full",
-        ].reduce((result, unique_50, _) => (unique_50 === !0 ? result + 1 : result), 0) === 1,
-      check_54 = (value) =>
+        ].reduce((result, unique_51, _) => (unique_51 === !0 ? result + 1 : result), 0) === 1,
+      check_56 = (value) =>
         typeof value == "string" &&
         (value === "completed" ||
           value === "interrupted" ||
