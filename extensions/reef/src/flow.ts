@@ -131,7 +131,7 @@ export class ReefMessageFlow {
     | { envelopeHash: string; policyVersion: string; expiresAt: number; assertCurrent: () => void }
     | undefined
   >();
-  private readonly pendingOutbound = new Set<string>();
+  private readonly pendingOutbound = new Map<string, string | undefined>();
 
   constructor(
     readonly options: {
@@ -243,11 +243,12 @@ export class ReefMessageFlow {
     if (this.pendingOutbound.has(pendingKey)) {
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     }
-    const hash =
-      approval?.bodyHash ??
-      (this.pendingOutbound.size && proposed ? bodyHash(proposed) : undefined);
-    const reviewKey = hash && `${peer}:${hash}`;
-    if (reviewKey && this.pendingOutbound.has(reviewKey)) {
+    if (
+      proposed &&
+      !context.messageId &&
+      this.pendingOutbound.size &&
+      [...this.pendingOutbound.values()].includes(`${peer}:${bodyHash(proposed)}`)
+    ) {
       throw new ReefOutboundRejectedError("Reef is already sending this message.");
     }
     const policyVersion = this.guardPolicyVersion();
@@ -296,10 +297,7 @@ export class ReefMessageFlow {
         maxEntries: audit.maxEntries,
       },
     };
-    this.pendingOutbound.add(pendingKey);
-    if (approval && reviewKey) {
-      this.pendingOutbound.add(reviewKey);
-    }
+    this.pendingOutbound.set(pendingKey, approval && `${peer}:${approval.bodyHash}`);
     try {
       const prepare = (cursor?: ReefAuditCursor) =>
         operation.execute(
@@ -416,9 +414,6 @@ export class ReefMessageFlow {
       return envelope.id;
     } finally {
       this.pendingOutbound.delete(pendingKey);
-      if (approval && reviewKey) {
-        this.pendingOutbound.delete(reviewKey);
-      }
     }
   }
 

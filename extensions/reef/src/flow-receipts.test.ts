@@ -159,19 +159,23 @@ describe("Reef receipt read durability", () => {
 });
 
 describe("ReefMessageFlow delivery receipts", () => {
-  it("settles a queued turn from the approved message’s signed receipt without resending", async () => {
+  it("settles identical reviewed turns by their own IDs without resending", async () => {
     const { flow, relay, stores, peerKeys } = await createFlow({
       verdicts: [{ ...allow, decision: "review" }],
     });
-    const id = "01JZ0000000000000000000131";
-    const send = () => flow.send("alice", "expected body", { messageId: id });
-    await expect(send()).rejects.toMatchObject({ reviewOutcome: "pending" });
-    const [review] = await stores.reviews.list();
-    await flow.decideReview(review!.approvalDigest, true);
-    const receipt = signedReceipt(peerKeys, id, "expected body", { status: "accepted" });
-    await flow.processEntries([receiptEntry(receipt)]);
-    await expect(send()).resolves.toBe(id);
-    expect(relay.sendEnvelope).toHaveBeenCalledOnce();
+    const ids = ["01JZ0000000000000000000131", "01JZ0000000000000000000132"];
+    const send = (messageId: string) => flow.send("alice", "expected body", { messageId });
+    for (const id of ids) {
+      await expect(send(id)).rejects.toMatchObject({ reviewOutcome: "pending" });
+    }
+    const reviews = await stores.reviews.list();
+    await Promise.all(reviews.map((review) => flow.decideReview(review.approvalDigest, true)));
+    for (const id of ids) {
+      const receipt = signedReceipt(peerKeys, id, "expected body", { status: "accepted" });
+      await flow.processEntries([receiptEntry(receipt)]);
+      await expect(send(id)).resolves.toBe(id);
+    }
+    expect(relay.sendEnvelope).toHaveBeenCalledTimes(2);
   });
 
   it("quarantines historical rejected receipts without reconstructing delivery or cooldown state", async () => {
