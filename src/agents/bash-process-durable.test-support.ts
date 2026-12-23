@@ -18,6 +18,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { fillSessionReadQueue, fillWriterQueue } from "../gateway/full-queues.test-support.js";
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
 import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
@@ -90,7 +91,7 @@ import {
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
-import { settleExecCompletionSaves } from "./bash-tools.exec-notify.js";
+import { hasResultKeptForNextStart, settleExecCompletionSaves } from "./bash-tools.exec-notify.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -1060,41 +1061,71 @@ void it("delivers a result kept for the next start when the writer has room only
   });
 });
 
-void it("ends a restored result three hours after its first refusal, across lookup and save", async (t) => {
-  await withResultOwedToNextStart(60_000, async ({ state, stop }) => {
-    const file = path.join(state.stateDir, "deadline.log");
-    setLoggerOverride({ level: "warn", file });
-    const reads = fillSessionReadQueue();
-    const now = Date.now.bind(Date);
-    let hours = 0;
-    t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
-    const gaveUp = async () => {
-      await flushLogger();
-      return (await fs.readFile(file, "utf8").catch(() => "")).includes("was not stored");
-    };
-    let writer: ReturnType<typeof fillWriterQueue> | undefined;
-    try {
-      const started = initializeDurableProcesses();
-      // A refused lookup takes two seconds.
-      await delay(3_000);
-      hours = 2;
-      writer = fillWriterQueue();
-      await reads.release();
-      await started;
-      await delay(8_000);
-      assert.equal(await gaveUp(), false);
-      hours = 3.1;
-      await waitUntil(gaveUp);
-      assert.equal(await gaveUp(), true, "lookup and save must share one limit");
-    } finally {
-      t.mock.restoreAll();
-      setLoggerOverride(null);
-      await reads.release();
-      writer?.release();
-      await stop();
-    }
+for (const full of ["reads", "writer"] as const) {
+  void it(`ends the retries of a restored result kept for the next start after three hours, full=${full}`, async (t) => {
+    await withResultOwedToNextStart(60_000, async ({ state, store, logPath, stop }) => {
+      const file = path.join(state.stateDir, "deadline.log");
+      setLoggerOverride({ level: "warn", file });
+      const reads = fillSessionReadQueue();
+      const lookups = t.mock.method(sessionStoreLane.pool, "run");
+      const now = Date.now.bind(Date);
+      let hours = 0;
+      t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
+      const gaveUp = async () => {
+        await flushLogger();
+        return (await fs.readFile(file, "utf8").catch(() => "")).includes("stayed full too long");
+      };
+      let writer: ReturnType<typeof fillWriterQueue> | undefined;
+      try {
+        const started = initializeDurableProcesses();
+        // A refused lookup takes two seconds, and its refusal starts the three hours.
+        await waitUntil(async () => lookups.mock.callCount() > 0);
+        await delay(4_000);
+        hours = 2;
+        if (full === "writer") {
+          writer = fillWriterQueue();
+          await reads.release();
+        }
+        await delay(8_000);
+        assert.equal(await gaveUp(), false);
+        hours = 3.1;
+        await waitUntil(gaveUp);
+        assert.equal(await gaveUp(), true, "every step must share one limit");
+        await reads.release();
+        writer?.release();
+        await started;
+        // The Gateway keeps running with room in its queues.
+        hours = 13;
+        await delay(3_000);
+        const [kept] = await store.list();
+        assert.ok(kept, "the next start needs the record");
+        assert.equal(kept.notificationSettled, false);
+        await fs.access(logPath);
+        assert.ok(
+          hasResultKeptForNextStart({ agentId: kept.agentId, sessionKey: kept.sessionKey }),
+        );
+        assert.deepEqual(await readRetiredOutputs(), []);
+        await stop();
+        await initializeDurableProcesses();
+        await waitUntil(async () => (await store.list()).length === 0);
+        assert.deepEqual(await store.list(), []);
+        await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+        const outputs = await readRetiredOutputs();
+        assert.equal(outputs.length, 1, "the finished result must reach its chat once");
+        await stop();
+        await initializeDurableProcesses();
+        await delay(1_000);
+        assert.deepEqual(await readRetiredOutputs(), outputs);
+      } finally {
+        t.mock.restoreAll();
+        setLoggerOverride(null);
+        await reads.release();
+        writer?.release();
+        await stop();
+      }
+    });
   });
-});
+}
 
 const undeliverable = {
   "the chat was deleted": (state: OpenClawTestState) => {
