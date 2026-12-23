@@ -9,8 +9,8 @@ import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as gatewayLockPayload from "../infra/gateway-lock-payload.js";
+import { resolveNodeNpm } from "../infra/node-npm.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
-import { npmBesideNode } from "../infra/npm-command.js";
 import { pkgQueryResult } from "../infra/update-freebsd-pkg-ownership.test-support.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import {
@@ -44,14 +44,16 @@ import * as targets from "./target.js";
 
 const exec = promisify(execFile);
 
-it("refuses before staging when npm is on PATH but not beside the selected Node", async () => {
+it("refuses before staging when npm is neither beside the selected Node nor on PATH", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const runningRoot = path.join(root, "package");
   await fs.mkdir(runningRoot);
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    const npm = path.join("~", path.relative(root, npmBesideNode(node)));
+    vi.stubEnv("PATH", bin);
+    const { command } = resolveNodeNpm(node, process.env);
+    const npm = path.join("~", path.relative(root, command));
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
@@ -640,7 +642,9 @@ it.each([
       openOpenClawStateDatabase({ env: process.env });
       const run = await createUpdateRunAsync({ trigger: "cli" });
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args) =>
-        createCommandResult({ code: args[0] === npmBesideNode(node) ? 0 : 1 }),
+        createCommandResult({
+          code: args[0] === resolveNodeNpm(node, process.env).command ? 0 : 1,
+        }),
       );
       const query = vi
         .spyOn(processExec, "runCommandBuffered")
