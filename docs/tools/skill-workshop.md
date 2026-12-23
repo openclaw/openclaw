@@ -95,8 +95,19 @@ Each agent can have 50 waiting drafts. After that, reviews save nothing new.
 In `auto` mode, OpenClaw archives a learned skill that was not read, viewed, or changed for 30 days.
 You can restore it any time.
 
-Cleanup works only for agents on OpenClaw's own runtime. It is off for Codex agents, because OpenClaw
-cannot see which skills they read.
+A recorded read is a `read` or `skills_read` call, or a successful shell command
+that prints the file, such as `cat`, `head`, `tail` or `sed -n`, run through
+`exec` or the Codex app-server shell. A skill you select for a Codex turn also
+counts as a use; reading it later in the same turn does not count again.
+
+On Windows, `exec` reads are recognized in the shell that runs them: PowerShell
+`Get-Content`, `gc`, `type` or `cat` with one plain path on the Gateway, and
+`type` on a Windows node, which runs commands through `cmd.exe`. Codex reports
+its own reads, including PowerShell `Get-Content`. Commands with variables,
+pipes, wildcards or several statements are not counted.
+
+Cleanup runs only for agents on the embedded OpenClaw harness. It is off for
+sandboxed agents, Codex app-server agents and other harnesses.
 
 ## Skill diet
 
