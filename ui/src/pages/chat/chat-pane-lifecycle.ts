@@ -6,6 +6,7 @@ import type {
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
   disposeQuestionPromptState,
@@ -206,8 +207,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
 
   stageSelectionComment(annotation: ChatSelectionAnnotation): boolean {
     const state = this.state;
+    const session = state && selectedChatSessionRow(state);
     return Boolean(
       state &&
+      !(session && sessionParticipationBlocked(session)) &&
       stageChatSelectionComment(
         { ...annotation, destinationSessionKey: state.sessionKey },
         this.chatState.attachmentInputProps(state),
