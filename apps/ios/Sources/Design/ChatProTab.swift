@@ -753,6 +753,11 @@ struct ChatProTab: View {
         return control
     }
 
+    private var chatWallpaperEnvironmentValue: OpenClawChatWallpaper? {
+        guard let viewModel = self.viewModel else { return nil }
+        return self.appModel.chatWallpaperPresentation(isNewChatDraft: viewModel.isNewChatDraft)
+    }
+
     @ViewBuilder
     private var chatSurface: some View {
         if let viewModel {
@@ -816,6 +821,7 @@ struct ChatProTab: View {
                 .environment(
                     \.openClawChatDraftIdentity,
                     viewModel.isNewChatDraft ? AnyView(self.newChatIdentity(viewModel: viewModel)) : nil)
+                .environment(\.openClawChatWallpaper, self.chatWallpaperEnvironmentValue)
                 .environment(
                     \.openClawChatFloatingHeader,
                     self.usesNativeToolbar

@@ -139,6 +139,7 @@ Chat is the single text-and-voice surface. Selecting a session opens its chat; t
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
 - **Diagrams**: fenced `mermaid` blocks render as zoomable diagrams. Local source builds generate the renderer during `pnpm ios:gen`; run `pnpm install` from the repository root first.
+- **Wallpaper**: chat shows the private background saved to your profile in the Dashboard's **Settings → Appearance**. A new chat draft follows the **New Session** switch and saved conversations follow the **Sessions** switch; the **Faded**/**Full bleed** style and visibility slider carry over. Reduce Transparency or increased contrast hides the artwork, and an unreadable image falls back to the default background.
 
 ### Attachments
 
