@@ -22,9 +22,10 @@ export async function acquireGitSource(params: {
   cloneSeparator?: boolean;
   cloneNoHardlinks?: boolean;
   recordCommit?: boolean;
+  resolveOriginPath?: (url: string) => string | undefined;
   formatFailure?: (failure: GitSourceFailure) => string;
   cleanupOnFailure?: () => Promise<void>;
-}): Promise<{ ok: true; commit?: string } | { ok: false; error: string }> {
+}): Promise<{ ok: true; commit?: string; originPath?: string } | { ok: false; error: string }> {
   const run = (argv: string[], cwd?: string, work = false) =>
     runCommandWithTimeout(argv, {
       ...params.commandEnv?.(),
@@ -70,6 +71,23 @@ export async function acquireGitSource(params: {
     return await failure({ action: "clone", ...clone });
   }
 
+  // Ask the fresh clone for its fetch URL. This expands insteadOf without
+  // contacting the remote or picking up an unrelated caller's .git/config.
+  let originPath: string | undefined;
+  if (params.resolveOriginPath) {
+    const origin = await run(["git", "ls-remote", "--get-url"], params.repoDir);
+    const url = origin.stdout.replace(/\r?\n$/, "");
+    if (origin.code !== 0 || !url || /[\r\n]/.test(url)) {
+      await params.cleanupOnFailure?.();
+      return { ok: false, error: "failed to resolve Git source before replacement" };
+    }
+    originPath = params.resolveOriginPath(url);
+    if (!originPath && /^file:\/\//i.test(url)) {
+      await params.cleanupOnFailure?.();
+      return { ok: false, error: "failed to resolve local Git source before replacement" };
+    }
+  }
+
   if (params.ref && params.refMode !== "shallow-branch") {
     let checkoutRef = params.ref;
     if (params.refMode === "resolve-remote") {
@@ -103,12 +121,13 @@ export async function acquireGitSource(params: {
     }
   }
 
+  const source = originPath ? { originPath } : {};
   if (params.recordCommit === false) {
-    return { ok: true };
+    return { ok: true, ...source };
   }
   const rev = await run(["git", "rev-parse", "HEAD"], params.repoDir);
   if (rev.code !== 0) {
     return await failure({ action: "resolve commit for", ...rev });
   }
-  return { ok: true, commit: normalizeOptionalString(rev.stdout) };
+  return { ok: true, ...source, commit: normalizeOptionalString(rev.stdout) };
 }

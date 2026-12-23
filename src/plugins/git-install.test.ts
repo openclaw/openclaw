@@ -591,7 +591,10 @@ describe("installPluginFromGitSpec", () => {
     const markerPath = path.join(existingRepoDir, "existing.txt");
     await fs.mkdir(existingRepoDir, { recursive: true });
     await fs.writeFile(markerPath, "keep");
-    mockGitCommands("", "abc123\n", { code: 1, stderr: "npm failed" });
+    mockGitCommands("", "https://github.com/acme/demo.git\n", "abc123\n", {
+      code: 1,
+      stderr: "npm failed",
+    });
     mockSuccessfulPackageInstall();
 
     const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });

@@ -170,7 +170,6 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
     throw new Error(`Unsupported git skill spec: ${params.spec}`);
   }
 
-  const localGitPath = resolveLocalGitSourcePath(parsed.url);
   return await withInstallWorkspace("openclaw-git-skill-", async (tmpDir) => {
     const repoDir = path.join(tmpDir, "repo");
     const exportDir = path.join(tmpDir, "export");
@@ -181,6 +180,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
       ...parsed,
       repoDir,
       refMode: "resolve-remote",
+      resolveOriginPath: params.force ? resolveLocalGitSourcePath : undefined,
       timeoutMs: params.timeoutMs,
       commandEnv: () => ({
         baseEnv: {},
@@ -212,7 +212,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
     return await installLocalSkillDir({
       ...params,
       sourceDir: exportDir,
-      sourceOriginPath: localGitPath,
+      sourceOriginPath: acquired.originPath,
       sourceSpec: redactSensitiveUrlLikeString(parsed.normalizedSpec),
       source: "git",
       fallbackLabel: path.basename(parsed.label),

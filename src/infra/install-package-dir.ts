@@ -94,7 +94,7 @@ function isInstallBaseChangedError(error: unknown): boolean {
 // A source nested inside the target would be deleted with the backup after publish.
 // Only a verbatim directory copy can safely replace its own source.
 // A recursive copy must not include its staging directory. Git clones only committed files.
-function describeInstallSourceOverlap(params: {
+export function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
   sourceOriginPath?: string;
@@ -118,8 +118,16 @@ function describeInstallSourceOverlap(params: {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
-  if (params.sourceOriginPath !== undefined && overlaps(params.sourceOriginPath, isPathInside)) {
-    return `source ${params.sourceOriginPath} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
+  if (params.sourceOriginPath !== undefined) {
+    const origin = params.sourceOriginPath;
+    // Resolve the parent natively before path.resolve can fold a symlink/..
+    // pair. Keep the last entry so the overlap check protects a link too.
+    const input = origin.split(path.sep).includes("..")
+      ? path.join(fsSync.realpathSync.native(path.dirname(origin)), path.basename(origin))
+      : origin;
+    if (overlaps(input, isPathInside)) {
+      return `source ${origin} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
+    }
   }
   if (
     params.sourceDir !== undefined &&

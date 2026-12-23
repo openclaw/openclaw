@@ -69,9 +69,14 @@ export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
 export function resolveLocalGitSourcePath(url: string): string | undefined {
   if (/^file:\/\//i.test(url)) {
     try {
-      // Git decodes escaped separators before opening a local repository.
-      const separator = path.sep === "\\" ? /%2f|%5c/gi : /%2f/gi;
-      return fileURLToPath(url.replace(separator, "/"));
+      if (path.sep === "\\") {
+        return fileURLToPath(url.replace(/%2f|%5c/gi, "/"));
+      }
+      // Git decodes before discarding the host. Leave ".." for the filesystem
+      // because the preceding component may be a symlink.
+      const decoded = decodeURIComponent(url.slice("file://".length));
+      const start = decoded.indexOf("/");
+      return start === -1 || decoded.includes("\0") ? undefined : decoded.slice(start);
     } catch {
       return undefined;
     }
@@ -80,7 +85,7 @@ export function resolveLocalGitSourcePath(url: string): string | undefined {
   if (/^[^/]*:/.test(url) && !path.parse(url).root) {
     return undefined;
   }
-  return path.resolve(url);
+  return path.sep === "/" && url.split("/").includes("..") ? url : path.resolve(url);
 }
 
 function isLocalGitPath(value: string): boolean {

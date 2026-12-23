@@ -8,6 +8,7 @@ import {
   resolveTimedInstallModeOptions,
 } from "../infra/install-mode-options.js";
 import {
+  describeInstallSourceOverlap,
   installPackageDir,
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
@@ -136,9 +137,22 @@ export async function installPluginFromGitSpec(
       workTimeoutMs,
       commandEnv: () => ({ env: createGitCommandEnv() }),
       cloneNoHardlinks: !params.dryRun,
+      resolveOriginPath:
+        effectiveMode === "update" && !params.dryRun ? resolveLocalGitSourcePath : undefined,
     });
     if (!acquired.ok) {
       return acquired;
+    }
+
+    if (acquired.originPath) {
+      const overlap = describeInstallSourceOverlap({
+        sourceOriginPath: acquired.originPath,
+        targetDir: persistentRepoDir,
+        stageParentDir: path.dirname(repoDir),
+      });
+      if (overlap) {
+        return { ok: false, error: overlap };
+      }
     }
 
     const installPolicyRequest = {
@@ -259,11 +273,9 @@ export async function installPluginFromGitSpec(
     );
   }
 
-  const localGitPath = resolveLocalGitSourcePath(parsed.url);
   let preparation: Promise<GitPluginInstallResult> | undefined;
   const transactionRequest = resolvePluginInstallTransactionRequest(params);
   const installParams: Parameters<typeof installPackageDir>[0] = {
-    ...(localGitPath ? { sourceOriginPath: localGitPath } : {}),
     targetDir: persistentRepoDir,
     installBaseMode: 0o700,
     mode: effectiveMode,

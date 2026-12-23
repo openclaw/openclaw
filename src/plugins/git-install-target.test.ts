@@ -117,6 +117,23 @@ describe("git install target ownership", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "updates a hosted file URL at its original checkout",
+    async () => {
+      const url = pathToFileURL(sourceDir).href.replace("file://", "file://buildbox");
+      spec = `git:${url}`;
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const updated = await install({ mode: "update", expectedPluginId: "demo" });
+      expect(updated).toMatchObject({
+        targetDir: installed.targetDir,
+        version: "2.0.0",
+        git: { url, commit },
+      });
+      expect(await head(updated.targetDir)).toBe(commit);
+    },
+  );
+
   it("preserves a local Git source reached through an alias of the managed checkout", async () => {
     const gitDir = state.path("git");
     const target = resolvePluginGitRepoDir(gitDir, spec);

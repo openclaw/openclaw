@@ -159,7 +159,7 @@ describe("installSkillFromSource", () => {
     "file URL",
     "file URL with an encoded slash",
     "nested",
-    ...(process.platform === "win32" ? [] : ["colon"]),
+    ...(process.platform === "win32" ? [] : ["colon", "symlink before ..", "insteadOf"]),
   ])("preserves a %s Git checkout that a forced install would replace", async (kind) => {
     const nested = kind === "nested" || kind === "colon";
     const relative = nested
@@ -175,6 +175,21 @@ describe("installSkillFromSource", () => {
       input = pathToFileURL(repo).href;
     } else if (kind === "file URL with an encoded slash") {
       input = pathToFileURL(repo).href.replace("/skills/demo", "/skills%2Fdemo");
+    } else if (kind === "symlink before ..") {
+      const child = path.join(workspaceDir, "skills", "child");
+      await fs.mkdir(child);
+      await fs.symlink(child, sourceDir);
+      input = `${pathToFileURL(sourceDir).href}%2F..%2Fdemo`;
+    } else if (kind === "insteadOf") {
+      input = "https://example.invalid/demo.git";
+      vi.stubEnv("HOME", root);
+      await runGitOk(repo, [
+        "config",
+        "--file",
+        path.join(root, ".gitconfig"),
+        `url.${pathToFileURL(repo).href}.insteadOf`,
+        input,
+      ]);
     }
     const spec = `git:${input}`;
 
