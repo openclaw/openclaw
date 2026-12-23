@@ -220,7 +220,7 @@ export class SessionLinkTitler {
     if (previous && previous.scope !== scope) {
       if (entry.label.textContent === previous.title) {
         anchor.classList.remove("markdown-session-link--titled");
-        entry.label.textContent = previous.key;
+        entry.label.textContent = entry.fallbackLabel ?? previous.key;
       }
       this.titledAnchors.delete(anchor);
     }

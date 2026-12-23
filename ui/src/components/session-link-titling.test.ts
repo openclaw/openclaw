@@ -299,58 +299,55 @@ describe("SessionLinkTitler", () => {
     expect(first.textContent).toBe("Updated by the producer");
   });
 
-  it.each(["a", "span", "fallback"])(
-    "keeps %s roster titles current without replaying equal labels",
-    (tag) => {
-      const rows = [row("Saved research")];
-      const { host, titler, request } = createTitler(rows);
-      const anchor = tag === "span" ? document.createElement("span") : sessionAnchor();
-      if (tag === "span") {
-        anchor.dataset.sessionTitleOnly = "";
-        anchor.dataset.sessionKey = SESSION_KEY;
-      }
-      const label = document.createElement("span");
-      label.className = "session-label";
-      if (tag === "a") {
-        label.textContent = "Saved research";
-        anchor.classList.add("markdown-session-link--titled");
-      } else if (tag === "fallback") {
-        label.textContent = "Chat";
-      }
-      anchor.replaceChildren(label);
-      host.append(anchor);
-      const onTitle = vi.fn();
-      titler.register(anchor, label, {
-        title: tag === "a" ? "Saved research" : undefined,
-        onTitle,
-      });
-      const observer = observe(anchor);
-      try {
-        for (const title of ["Saved research", "Current research", undefined]) {
-          rows[0] = row(title);
-          titler.refresh();
-          expectTitle(anchor, title ?? (tag === "fallback" ? "Chat" : SESSION_KEY));
-          expect(anchor.firstElementChild).toBe(label);
-          expect(anchor.classList.contains("markdown-session-link--titled")).toBe(Boolean(title));
-          expect(onTitle).toHaveBeenLastCalledWith(title);
-          if (tag === "span") {
-            expectAttributes(anchor, { title: null, href: null });
-            expect(anchor.matches("a, [href], [tabindex], .markdown-session-link")).toBe(false);
-            expect(anchor.parentElement).toBe(host);
-          }
-          observer.takeRecords();
-          titler.refresh();
-          expect(observer.takeRecords()).toEqual([]);
+  it.each(["a", "span", "fallback"])("refreshes %s roster titles", (tag) => {
+    const rows = [row("Saved research")];
+    const { host, titler, request } = createTitler(rows);
+    const anchor = tag === "span" ? document.createElement("span") : sessionAnchor();
+    if (tag === "span") {
+      anchor.dataset.sessionTitleOnly = "";
+      anchor.dataset.sessionKey = SESSION_KEY;
+    }
+    const label = document.createElement("span");
+    label.className = "session-label";
+    if (tag === "a") {
+      label.textContent = "Saved research";
+      anchor.classList.add("markdown-session-link--titled");
+    } else if (tag === "fallback") {
+      label.textContent = "Chat";
+    }
+    anchor.replaceChildren(label);
+    host.append(anchor);
+    const onTitle = vi.fn();
+    titler.register(anchor, label, {
+      title: tag === "a" ? "Saved research" : undefined,
+      onTitle,
+    });
+    const observer = observe(anchor);
+    try {
+      for (const title of ["Saved research", "Current research", undefined]) {
+        rows[0] = row(title);
+        titler.refresh();
+        expectTitle(anchor, title ?? (tag === "fallback" ? "Chat" : SESSION_KEY));
+        expect(anchor.firstElementChild).toBe(label);
+        expect(anchor.classList.contains("markdown-session-link--titled")).toBe(Boolean(title));
+        expect(onTitle).toHaveBeenLastCalledWith(title);
+        if (tag === "span") {
+          expectAttributes(anchor, { title: null, href: null });
+          expect(anchor.matches("a, [href], [tabindex], .markdown-session-link")).toBe(false);
+          expect(anchor.parentElement).toBe(host);
         }
-        expect(request).not.toHaveBeenCalled();
-      } finally {
-        observer.disconnect();
+        observer.takeRecords();
+        titler.refresh();
+        expect(observer.takeRecords()).toEqual([]);
       }
-    },
-  );
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      observer.disconnect();
+    }
+  });
 
   it.each(
-    ["cached", "pending"].flatMap((state) =>
+    ["cached", "pending", "fallback"].flatMap((state) =>
       ["replacement", "reconnect", "profile", "client ABA"].map((change) => ({ state, change })),
     ),
   )("retires $state titles after $change", async ({ state, change }) => {
@@ -358,13 +355,21 @@ describe("SessionLinkTitler", () => {
     const request = vi.fn().mockImplementation(() => oldPreview.promise);
     const { titler } = createTitler([], request);
     const previous = sessionAnchor();
+    if (state === "fallback") {
+      const label = document.createElement("span");
+      label.className = "session-label";
+      label.textContent = "Chat";
+      previous.replaceChildren(label);
+    }
+    const cached = state !== "pending";
     const decorating = decorate(titler, previous);
     await Promise.resolve();
-    if (state === "cached") {
+    if (cached) {
       oldPreview.resolve(previewResponse({ title: "Previous Gateway" }));
       await decorating;
     }
-    request.mockResolvedValue(previewResponse({ title: "Current Gateway" }));
+    const replacementPreview = Promise.withResolvers<ReturnType<typeof previewResponse>>();
+    request.mockImplementation(() => replacementPreview.promise);
     if (change === "replacement") {
       const replacement = createTitler([], request);
       titler.client = replacement.titler.client;
@@ -380,9 +385,12 @@ describe("SessionLinkTitler", () => {
     }
     oldPreview.resolve(previewResponse({ title: "Previous Gateway" }));
     await decorating;
-    expect(previous.textContent).toBe(state === "cached" ? "Previous Gateway" : SESSION_KEY);
-    const current = state === "cached" ? previous : sessionAnchor();
-    await decorate(titler, current);
+    expect(previous.textContent).toBe(cached ? "Previous Gateway" : SESSION_KEY);
+    const current = cached ? previous : sessionAnchor();
+    const refreshing = decorate(titler, current);
+    expect(current.textContent).toBe(state === "fallback" ? "Chat" : SESSION_KEY);
+    replacementPreview.resolve(previewResponse({ title: "Current Gateway" }));
+    await refreshing;
 
     expect(current.textContent).toBe("Current Gateway");
     expect(request).toHaveBeenCalledTimes(2);
