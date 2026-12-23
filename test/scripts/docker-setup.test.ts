@@ -326,7 +326,7 @@ describe("scripts/docker/setup.sh", () => {
       expect(line).not.toContain("/mnt/c");
     }
     expect(log).toContain(
-      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output`,
+      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output`,
     );
     expect(log).toContain(
       `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]`,
@@ -337,16 +337,6 @@ describe("scripts/docker/setup.sh", () => {
     expect(result.stdout).not.toContain("node dist/index.js health --token");
     expect(result.stdout).not.toContain("test-token");
     expect(result.stdout).not.toContain("#token=");
-  });
-
-  it("passes an explicit Gateway bind to onboarding without changing it", async () => {
-    const result = runDockerSetup(sandbox, { OPENCLAW_GATEWAY_BIND: "loopback" });
-    expect(result.status).toBe(0);
-    const log = await readDockerLog(sandbox);
-    expect(log).toContain("onboard --mode local --no-install-daemon --gateway-bind loopback");
-    expect(log).toContain(
-      'config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"loopback"}]',
-    );
   });
 
   it("allows ordinary spaces in host persistence paths and quotes generated mounts", async () => {

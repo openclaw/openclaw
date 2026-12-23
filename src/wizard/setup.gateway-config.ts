@@ -20,7 +20,6 @@ import {
   validateGatewayPortInput,
   TAILSCALE_EXPOSURE_OPTIONS,
 } from "../gateway/gateway-config-prompts.shared.js";
-import { isContainerEnvironment } from "../infra/container-environment.js";
 import { findTailscaleBinary } from "../infra/tailscale.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { resolveSecretInputModeForEnvSelection } from "../plugins/provider-auth-mode.js";
@@ -277,11 +276,9 @@ export async function configureGatewayForSetup(opts: ConfigureGatewayOptions) {
     },
   };
 
-  if (!isContainerEnvironment()) {
-    nextConfig = ensureControlUiAllowedOriginsForNonLoopbackBind(nextConfig, {
-      requireControlUiEnabled: true,
-    }).config;
-  }
+  nextConfig = ensureControlUiAllowedOriginsForNonLoopbackBind(nextConfig, {
+    requireControlUiEnabled: true,
+  }).config;
   nextConfig = await maybeAddTailnetOriginToControlUiAllowedOrigins({
     config: nextConfig,
     tailscaleMode,
