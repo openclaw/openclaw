@@ -123,6 +123,7 @@ export type CodexDynamicToolBridge = {
   callableTools: AnyAgentTool[];
   availableSpecs: CodexDynamicToolSpec[];
   specs: CodexDynamicToolSpec[];
+  freshCatalog?: { specs: CodexDynamicToolSpec[]; activate: () => void };
   resultContentSourceForTool: (toolName: string) => AnyAgentTool["resultContentSource"];
   sideEffectOwnerKeyForTool: (toolName: string) => string | undefined;
   hideFromChannelProgressForTool: (toolName: string) => boolean | undefined;
@@ -281,20 +282,18 @@ export function createCodexDynamicToolBridge(params: {
     !inheritedSpecs && params.resolveBoundCatalog
       ? params.resolveBoundCatalog(registeredSpecs)
       : registeredSpecs;
-  if (specs !== registeredSpecs) {
-    const search = toolMap.get("sessions_search");
-    if (search) {
-      const accepted = flattenCodexDynamicToolFunctions(specs).find(
-        (spec) => spec.name === search.name,
+  const currentSearch = toolMap.get("sessions_search");
+  if (specs !== registeredSpecs && currentSearch) {
+    const accepted = flattenCodexDynamicToolFunctions(specs).find(
+      (spec) => spec.name === currentSearch.name,
+    );
+    const previous = matchCodexToolDeclaration(currentSearch, accepted);
+    if (!previous) {
+      throw new Error(
+        "Cannot restore the saved Codex search tool. Restore the original tools before retrying.",
       );
-      const previous = matchCodexToolDeclaration(search, accepted);
-      if (!previous) {
-        throw new Error(
-          "Cannot restore the saved Codex search tool. Restore the original tools before retrying.",
-        );
-      }
-      toolMap.set(search.name, previous);
     }
+    toolMap.set(currentSearch.name, previous);
   }
   const hasGatewayToolPolicy = Boolean(
     params.hookContext?.config?.tools?.gatewayPolicy ||
@@ -324,7 +323,14 @@ export function createCodexDynamicToolBridge(params: {
   };
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
-  return {
+  const availableCatalog = (entries = availableTools) =>
+    createCodexDynamicToolSpecs({
+      entries,
+      loading: params.loading ?? "searchable",
+      directToolNames,
+      functionToolsOnly: params.functionToolsOnly,
+    });
+  const bridge: CodexDynamicToolBridge = {
     availableTools: availableTools.map((entry) => entry.tool),
     callableTools: availableTools
       .map((entry) => entry.tool)
@@ -337,12 +343,7 @@ export function createCodexDynamicToolBridge(params: {
           const tools = spec.tools.flatMap(availableInheritedFunction);
           return tools.length ? [{ ...spec, tools }] : [];
         })
-      : createCodexDynamicToolSpecs({
-          entries: specs === registeredSpecs ? availableTools : [...toolMap.values()],
-          loading: params.loading ?? "searchable",
-          directToolNames,
-          functionToolsOnly: params.functionToolsOnly,
-        }),
+      : availableCatalog(specs === registeredSpecs ? availableTools : [...toolMap.values()]),
     specs,
     resultContentSourceForTool: (toolName) => toolMap.get(toolName)?.tool.resultContentSource,
     sideEffectOwnerKeyForTool: (toolName) => {
@@ -750,6 +751,20 @@ export function createCodexDynamicToolBridge(params: {
       });
     },
   };
+  if (specs !== registeredSpecs) {
+    bridge.freshCatalog = {
+      specs: registeredSpecs,
+      activate() {
+        if (currentSearch) {
+          toolMap.set(currentSearch.name, currentSearch);
+        }
+        bridge.specs = registeredSpecs;
+        bridge.availableSpecs = availableCatalog();
+        delete bridge.freshCatalog;
+      },
+    };
+  }
+  return bridge;
 }
 
 export function projectCodexExecutableDynamicTools(params: {

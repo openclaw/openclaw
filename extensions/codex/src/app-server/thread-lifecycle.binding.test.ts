@@ -3191,9 +3191,15 @@ describe("Codex app-server thread lifecycle bindings", () => {
             nativeHookRelay: { enabled: false },
           },
         });
-        const build = vi
-          .spyOn(dynamicToolBuild, "buildDynamicTools")
-          .mockResolvedValue(upgrade.tools);
+        const execute = vi.fn(async () => ({ content: [], details: {} }));
+        const build = vi.spyOn(dynamicToolBuild, "buildDynamicTools").mockResolvedValue(
+          upgrade.tools.map((tool) => {
+            const { name, label, description, parameters } = tool;
+            return name === "sessions_search"
+              ? { name, label, description, parameters, execute }
+              : tool;
+          }),
+        );
         try {
           const runtime = await prepareCodexAttemptRuntime(connection);
           using _ = { [Symbol.dispose]: runtime.nativeExecutionPolicy.release };
@@ -3201,11 +3207,23 @@ describe("Codex app-server thread lifecycle bindings", () => {
             change === "direct" ? "direct" : "searchable";
           const tools = await prepareCodexAttemptTools(runtime);
           try {
-            const next = await startOrResumeThread({
-              client,
-              params,
-              dynamicTools: tools.toolBridge.specs,
-            });
+            const start = () =>
+              startOrResumeThread({
+                client,
+                params,
+                dynamicTools: tools.toolBridge.specs,
+                freshCatalog: tools.toolBridge.freshCatalog,
+              });
+            const recover = (threadId: string) =>
+              tools.toolBridge.handleToolCall({
+                threadId,
+                turnId: "turn",
+                callId: threadId,
+                tool: "sessions_search",
+                arguments: { query: "color", recoverCurrent: true },
+                ...(change === "searchable" ? { namespace: "openclaw" } : {}),
+              });
+            const next = await start();
             expect(next.threadId).toBe("thread-1");
             expect(next.lifecycle.action).toBe("resumed");
             expect(tools.toolBridge.specs).toEqual(upgrade.prior);
@@ -3213,6 +3231,23 @@ describe("Codex app-server thread lifecycle bindings", () => {
             expect((await readCodexAppServerBinding(sessionFile))?.dynamicToolsFingerprint).toBe(
               reviewedBinding?.dynamicToolsFingerprint,
             );
+            await expect(recover(next.threadId)).resolves.toMatchObject({ success: false });
+            expect(execute).not.toHaveBeenCalled();
+            await endTurn("thread-1");
+            rejectResume = true;
+            request.mockClear();
+            const replacement = await start();
+            expect(replacement.threadId).toBe("thread-2");
+            expect(
+              request.mock.calls.find(([method]) => method === "thread/start")?.[1],
+            ).toMatchObject({ dynamicTools: upgrade.current });
+            expect((await readCodexAppServerBinding(sessionFile))?.dynamicToolsFingerprint).toBe(
+              codexDynamicToolsFingerprint(upgrade.current),
+            );
+            expect(tools.toolBridge.specs).toEqual(upgrade.current);
+            expect(tools.toolBridge.availableSpecs).toEqual(upgrade.current);
+            await expect(recover(replacement.threadId)).resolves.toMatchObject({ success: true });
+            expect(execute).toHaveBeenCalledTimes(1);
           } finally {
             await tools.disposeTools("completed");
           }

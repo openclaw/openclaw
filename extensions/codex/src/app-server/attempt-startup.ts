@@ -104,6 +104,7 @@ export async function startCodexAttemptThread(params: {
   effectiveWorkspace: string;
   effectiveCwd: string;
   dynamicTools: CodexDynamicToolSpec[];
+  freshCatalog?: Parameters<typeof startOrResumeThread>[0]["freshCatalog"];
   askUserAvailable?: boolean;
   persistentWebSearchAllowed?: boolean;
   webSearchAllowed: boolean;
@@ -454,6 +455,7 @@ export async function startCodexAttemptThread(params: {
                 agentDir: params.agentDir,
                 cwd: startupExecutionCwd,
                 dynamicTools: params.dynamicTools,
+                freshCatalog: params.freshCatalog,
                 askUserAvailable: params.askUserAvailable,
                 persistentWebSearchAllowed: params.persistentWebSearchAllowed,
                 webSearchAllowed: params.webSearchAllowed,

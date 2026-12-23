@@ -70,7 +70,7 @@ export function previousSearchDeclaration<
     return undefined;
   }
   const introduction =
-    'For an unresolved follow-up in a scoped chat, use recoverCurrent: true with a distinctive word, not a broad search. Never recover automatically in main/global sessions. For explicit main/global requests, use sessionKey: "current" instead. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices. ';
+    'For an unresolved follow-up in a scoped chat, use recoverCurrent: true with a distinctive word, not a broad search. Never recover automatically in main/global sessions. For explicit requests to search this chat, use sessionKey: "current" instead. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices. ';
   if (!search.description.startsWith(introduction)) {
     return undefined;
   }

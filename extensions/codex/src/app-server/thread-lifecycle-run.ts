@@ -32,6 +32,7 @@ import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
 import {
   areCodexDynamicToolFingerprintsCompatible,
   areUserMcpServersFingerprintsCompatible,
+  codexDynamicToolsFingerprint,
   fingerprintJsonObject,
   shouldStartTransientNoToolThread,
 } from "./thread-fingerprints.js";
@@ -677,6 +678,10 @@ export async function startOrResumeThread(
     }
 
     assertReplacementAllowed("starting a fresh native thread");
+    if (params.freshCatalog) {
+      params.dynamicTools = params.freshCatalog.specs;
+      preflight.dynamicToolsFingerprint = codexDynamicToolsFingerprint(params.dynamicTools);
+    }
     const requestContext = await prepareRequestContext();
     if (
       initialBoundThreadId &&
@@ -718,6 +723,7 @@ export async function startOrResumeThread(
         "after-write",
       );
     }
+    params.freshCatalog?.activate();
     return publishCodexThreadInferenceBinding(params, started);
   };
   if (input.ephemeral) {

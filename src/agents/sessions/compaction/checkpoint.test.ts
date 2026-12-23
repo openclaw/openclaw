@@ -659,9 +659,10 @@ describe("checkpoint compaction", () => {
     expect(summary.includes("`recoverCurrent: true`")).toBe(footer);
     expect(summary.includes("Use only verified snippets for recovery")).toBe(footer);
     expect(summary).not.toContain("Read `sessions_history` around the hit");
-    expect(summary.includes('explicit main/global requests, use `sessionKey: "current"`')).toBe(
-      footer,
-    );
+    expect(summary.includes("`sessions_history` with returned IDs")).toBe(footer);
+    expect(
+      summary.includes('explicit requests to search this chat, use `sessionKey: "current"`'),
+    ).toBe(footer);
   });
 
   it("drops the oldest messages until an all-text cold request fits the window", async () => {

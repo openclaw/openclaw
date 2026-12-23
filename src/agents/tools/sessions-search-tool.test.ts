@@ -316,7 +316,9 @@ describe("sessions_search tool", () => {
       results: [{ messageId: "message-1" }],
     });
     expectSearch(requests, "main", [shared]);
-    expect(tool.description).toContain('explicit main/global requests, use sessionKey: "current"');
+    expect(tool.description).toContain(
+      'explicit requests to search this chat, use sessionKey: "current"',
+    );
   });
 
   it.each([
