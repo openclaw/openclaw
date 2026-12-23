@@ -100,7 +100,11 @@ async function runGatewayApplyCli(workspaceDir: string, connectionSignal?: Abort
   const call = gatewayBackfill(workspaceDir, connectionSignal);
   vi.mocked(runWithLocalStateOwner<unknown>).mockImplementation(async ({ method, params }) => {
     const input =
-      typeof params === "function" ? await params(new AbortController().signal) : params;
+      typeof params === "function"
+        ? await params(new AbortController().signal, async () => {
+            throw new Error("Unexpected nested owner request in backfill fixture");
+          })
+        : params;
     return call(method, input);
   });
   using output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
