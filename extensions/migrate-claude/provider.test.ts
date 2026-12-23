@@ -322,6 +322,11 @@ it.each([true, false])(
         .filter((item) => item.id.startsWith("config:mcp-server:"))
         .map((item) => item.source),
     ).toEqual(sourceConfigPresent ? [path.join(sourceHome, ".claude.json")] : []);
+    if (sourceConfigPresent) {
+      expect(
+        planItemById(plan.items, "config:mcp-server:user-claude-json:selected").message,
+      ).toContain(path.join(sourceHome, ".claude.json"));
+    }
 
     const result = await provider.apply(context, plan);
     expect(result.summary.errors).toBe(0);

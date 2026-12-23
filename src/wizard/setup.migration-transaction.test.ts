@@ -8,6 +8,7 @@ import { loadPersistedAuthProfileStoreAtDatabasePath } from "../agents/auth-prof
 import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-runtime.js";
 import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/run/session-bootstrap.js";
 import { resolveRunWorkspaceDir } from "../agents/workspace-run.js";
+import type { OnboardOptions } from "../commands/onboard-types.js";
 import {
   createTestConfigFileStore,
   createThrowingTestRuntime,
@@ -97,6 +98,7 @@ async function mutateConfig(
 }
 
 function provider(params: {
+  id?: string;
   source: string;
   mutateDuringApply?: (ctx: MigrationProviderContext) => Promise<void>;
   deferred?: boolean;
@@ -107,13 +109,15 @@ function provider(params: {
     ctx: MigrationProviderContext,
   ) => Promise<"error" | "migrated">;
 }): MigrationProviderPlugin {
+  const id = params.id ?? "claude";
   return {
-    id: "claude",
+    id,
     label: "Claude",
     ...(params.deferred && params.retrySafeDeferred !== false
       ? { deferredApply: { retrySafe: true as const } }
       : {}),
     async plan(ctx) {
+      const source = ctx.source ?? params.source;
       const workspace = ctx.config.agents?.defaults?.workspace;
       assert(workspace, "missing workspace");
       const items: MigrationPlan["items"] = [
@@ -122,7 +126,7 @@ function provider(params: {
           kind: "memory",
           action: "copy",
           status: "planned",
-          source: params.source,
+          source,
           target: path.join(workspace, "MEMORY.md"),
         },
       ];
@@ -139,8 +143,8 @@ function provider(params: {
         }
       }
       return {
-        providerId: "claude",
-        source: params.source,
+        providerId: id,
+        source,
         target: workspace,
         items,
         summary: summarizeMigrationItems(items),
@@ -190,15 +194,19 @@ async function createImportFixture() {
     currentConfig,
     install: (options: Omit<Parameters<typeof provider>[0], "source"> = {}) =>
       (mocks.provider = provider({ source, ...options })),
-    run: (interactivePrompter?: WizardPrompter) =>
+    run: (interactivePrompter?: WizardPrompter, options: Partial<OnboardOptions> = {}) =>
       runSetupMigrationImport({
         opts: {
           importSource: source,
           workspace,
           ...(interactivePrompter ? {} : { importFrom: "claude", nonInteractive: true }),
+          ...options,
         },
         baseConfig: {},
         detections: [],
+        providerDescriptors: mocks.provider
+          ? [{ providerId: mocks.provider.id, label: mocks.provider.label }]
+          : [],
         prompter: interactivePrompter ?? prompter(),
         runtime: createThrowingTestRuntime(),
         allowProviderBack: interactivePrompter !== undefined,
@@ -278,6 +286,19 @@ it("rejects deferred activation from providers without a retry-safe contract", a
   fixture.install({ deferred: true, retrySafeDeferred: false });
   await expect(fixture.run()).rejects.toThrow("does not declare retry-safe deferred apply");
   await fixture.unpromoted();
+});
+
+it("imports the detected source selected by an installed migration provider", async () => {
+  const detectedSource = path.join(fixture.root, "detected-memory.md");
+  await fs.writeFile(detectedSource, "memory from the detected source\n", "utf8");
+  const installed = fixture.install({ id: "custom-source" });
+  installed.detect = async () => ({ found: true, source: detectedSource });
+
+  await fixture.run(undefined, { importFrom: "custom-source", importSource: undefined });
+
+  expect(await fixture.memory()).toBe("memory from the detected source\n");
+  expect(await fs.readFile(fixture.source, "utf8")).toBe("remember this\n");
+  await fixture.cleaned();
 });
 
 it.each([true, false])(
