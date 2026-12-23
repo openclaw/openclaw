@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import {
@@ -6,6 +7,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import pMap from "p-map";
 import {
   parseFrontmatterBlock,
   stripFrontmatterBlock,
@@ -148,7 +150,18 @@ export function buildWorkspaceSkillCommandSpecs(
   const eligible = opts?.entries
     ? filterSkillEntries(opts.entries, loadOptions)
     : loadVisibleSkills(workspaceDir, loadOptions);
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
+  const specs = assembleWorkspaceSkillCommandSpecs(
+    workspaceDir,
+    eligible,
+    loadOptions.skillFilter,
+    opts,
+  );
+  for (const spec of specs) {
+    if (spec.skillFile !== undefined) {
+      spec.skillFile = canonicalizePath(spec.skillFile);
+    }
+  }
+  return specs;
 }
 
 export async function prepareWorkspaceSkillCommandSpecs(
@@ -161,7 +174,24 @@ export async function prepareWorkspaceSkillCommandSpecs(
   const loadOptions = resolveCommandSkillLoadOptions(opts);
   const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
   assertCurrent?.();
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
+  const specs = assembleWorkspaceSkillCommandSpecs(
+    workspaceDir,
+    eligible,
+    loadOptions.skillFilter,
+    opts,
+  );
+  await pMap(
+    specs,
+    async (spec) => {
+      const file = spec.skillFile;
+      if (file !== undefined) {
+        spec.skillFile = await fsp.realpath(file).catch(() => file);
+      }
+    },
+    { concurrency: 4 },
+  );
+  assertCurrent?.();
+  return specs;
 }
 
 function assembleWorkspaceSkillCommandSpecs(
@@ -247,7 +277,7 @@ function assembleWorkspaceSkillCommandSpecs(
     const spec: SkillCommandSpec = {
       name: unique,
       displayName: entry.skill.displayName ?? rawName,
-      skillFile: canonicalizePath(entry.skill.filePath),
+      skillFile: entry.skill.filePath,
       skillName: rawName,
       description,
       modelVisible: isSkillPromptVisible(entry),
