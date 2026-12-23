@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
@@ -1366,6 +1367,10 @@ async function withSharedOwner(
           ...admin.internal,
           authenticatedControlUi: true,
           operatorAccessAuthority: null,
+        };
+        admin.connect = {
+          ...admin.connect,
+          caps: [...(admin.connect.caps ?? []), GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY],
         };
         const writer = {
           ...admin,
@@ -3099,6 +3104,42 @@ async function sharedCronList(
   );
   return respond.mock.calls[0]?.[1];
 }
+
+it("negotiates account eligibility independently for each cron reader", async () => {
+  await withSharedOwner(async ({ admin, writer, source, cron, context, call }) => {
+    const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
+    const list = vi.spyOn(cron, "listPage");
+    for (const previews of [true, false]) {
+      for (const actor of [admin, writer]) {
+        for (const supported of [true, false, true]) {
+          const client = {
+            ...actor,
+            connect: {
+              ...actor.connect,
+              caps: supported ? ["cron-account-eligibility"] : [],
+            },
+          };
+          const page = await sharedCronList(context, client, previews);
+          const get = await call(client, "cron.get", { id: job.id });
+          expect(get[0], get[2]?.message).toBe(true);
+          expect(page).toMatchObject({ jobs: [{ id: job.id }] });
+          expect(get[1]).toMatchObject({ id: job.id });
+          if (supported) {
+            const expected = { canUseOwnAccount: actor === admin };
+            expect(page).toMatchObject({ jobs: [expected] });
+            expect(get[1]).toMatchObject(expected);
+          } else {
+            expect(page).not.toHaveProperty("jobs.0.canUseOwnAccount");
+            expect(get[1]).not.toHaveProperty("canUseOwnAccount");
+          }
+        }
+      }
+    }
+    expect(list).toHaveBeenCalledTimes(2);
+    const compact = await call(admin, "cron.list", { compact: true, includeDisabled: true });
+    expect(compact[1]).not.toHaveProperty("jobs.0.canUseOwnAccount");
+  });
+});
 
 async function expectSharedOfferAccess(
   context: ReturnType<typeof createPolicyFixture>["context"],

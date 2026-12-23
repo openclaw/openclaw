@@ -1,4 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -115,6 +119,10 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
     admin,
     directWriter,
     canReplaceAccount,
+    supportsOwnAccount: hasGatewayClientCap(
+      client?.connect?.caps,
+      GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY,
+    ),
     canUseOwnAccount: (job: CronStoredJob) =>
       canReplaceAccount && resolveCronOwnerAccountReplacementRefusal(job) === undefined,
     canManageAny,
@@ -137,15 +145,19 @@ export function cronViewerAccess(
   const current =
     job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
   const canManage = Boolean(current && human.canManage(current));
-  const canUseOwnAccount = Boolean(
-    current &&
-    human.canUseOwnAccount(current) &&
-    resolveCronJobConfigRevision(current) === view.configRevision,
-  );
+  const ownAccount = human.supportsOwnAccount
+    ? {
+        canUseOwnAccount: Boolean(
+          current &&
+          human.canUseOwnAccount(current) &&
+          resolveCronJobConfigRevision(current) === view.configRevision,
+        ),
+      }
+    : {};
   const pending = view.pendingOwnerProfileId;
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {
-    return { canManage, canUseOwnAccount };
+    return { canManage, ...ownAccount };
   }
   const offer =
     current &&
@@ -156,7 +168,7 @@ export function cronViewerAccess(
   const blocked = offer?.openClawIdSuspension;
   return {
     canManage,
-    canUseOwnAccount,
+    ...ownAccount,
     ...(blocked ? { transferBlockedBySuspension: true } : {}),
     ...(shared
       ? {
