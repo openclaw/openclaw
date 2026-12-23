@@ -437,7 +437,7 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   const text = stripPullRequestTemplateBoilerplate(rawText);
   const concreteBehaviorContext =
     linkedReference ||
-    /\b(repro|regression|root cause|crash|bug|failure|failing|broken|behavior|scenario|fixes?)\b/i.test(
+    /\b(repro|regression|root cause|crash|bug|failure|failing|broken|behavior|scenario|fixes)\b/i.test(
       text,
     );
   const clearDesignContext =
@@ -480,9 +480,10 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   }
 
   if (
-    !linkedReference &&
     !concreteBehaviorContext &&
-    /\b(refactor|cleanup|clean up|rename|formatting|style-only|style only)\b/i.test(text)
+    /^(refactor|cleanup|clean up|rename|formatting|style-only|style only)\b/i.test(
+      pullRequest.title?.trim() ?? "",
+    )
   ) {
     labelsToAdd.push(candidateLabels.refactorOnly);
   }

@@ -490,6 +490,17 @@ describe("barnacle-auto-response", () => {
     expectNoActions(calls, ["addLabels", "removeLabel", "createComment", "update"]);
   });
 
+  it.each([
+    "Running maintenance deleted my active session.",
+    "## What Problem This Solves\n\nRunning maintenance deleted my active session.\n\n## Evidence\n\nReproduced locally.",
+  ])("keeps a session fix out of cleanup-only triage with %s", async (body) => {
+    const calls = await runBarnacle(
+      barnacleContext({ title: "fix: preserve active sessions during cleanup", body }),
+      [file("src/gateway/server.ts")],
+    );
+    expectNoActions(calls, ["addLabels", "createComment", "update"]);
+  });
+
   it("retires old template labels without closing the PR or changing review labels", async () => {
     const retired = ["triage: blank-template", "triage: needs-pr-context"];
     const calls = await runBarnacle(
