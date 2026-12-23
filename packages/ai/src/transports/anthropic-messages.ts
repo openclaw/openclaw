@@ -69,7 +69,7 @@ import {
   resolveAnthropicRequestCache,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
-import { restoreSearchReplay } from "./anthropic-search-replay.js";
+import { restorePausedSearchReplay, restoreSearchReplay } from "./anthropic-search-replay.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import {
@@ -243,10 +243,15 @@ export async function buildAnthropicRequest(
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
+  const pausedSearch = replayThinkingEnabled
+    ? undefined
+    : restorePausedSearchReplay(transformed.at(-1), model, options);
   const activeToolTurnAssistantIndex =
     !supportsTools || replayThinkingEnabled
       ? -1
-      : findActiveAnthropicToolTurnAssistantIndex(transformed);
+      : pausedSearch
+        ? transformed.length - 1
+        : findActiveAnthropicToolTurnAssistantIndex(transformed);
   const convertMessage = async (
     msg: Context["messages"][number],
     i: number,
@@ -308,7 +313,9 @@ export async function buildAnthropicRequest(
       const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
-      const search = restoreSearchReplay(msg, model, options);
+      const search =
+        (i === activeToolTurnAssistantIndex ? pausedSearch : undefined) ??
+        restoreSearchReplay(msg, model, options);
       for (const [index, block] of msg.content.entries()) {
         const before = search?.before.get(index);
         if (before) {
