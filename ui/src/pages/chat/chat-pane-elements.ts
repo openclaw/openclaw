@@ -1,9 +1,11 @@
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
+import type { PrefetchedChatHistory } from "./session-prefetch-history.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
+  adoptPrefetchedHistory?: (history: PrefetchedChatHistory, requestedCursor?: string) => void;
   readonly composerElement?: HTMLTextAreaElement | null;
   readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;

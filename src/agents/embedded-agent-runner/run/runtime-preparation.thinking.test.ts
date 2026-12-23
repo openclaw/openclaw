@@ -5,6 +5,8 @@ import { setCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugi
 import { loadPluginManifest } from "../../../plugins/manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import * as providerRuntime from "../../../plugins/provider-runtime.js";
+import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import {
   resetPluginRuntimeStateForTest,
@@ -29,6 +31,7 @@ import {
 } from "../../harness/selection.js";
 import { createHarnessAttemptParams } from "../../harness/selection.test-support.js";
 import type { AgentHarnessV3, AgentHarnessAttemptParamsV3 } from "../../harness/types.js";
+import * as modelAuth from "../../model-auth.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
@@ -38,6 +41,8 @@ import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixt
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
+import { createRunEntryCandidatePlanner } from "../run-entry-runtime.js";
+import { RUNTIME_AUTH_REFRESH_MIN_DELAY_MS } from "./helpers.js";
 import { createModelOwnershipFixture } from "./model-setup.ownership.test-support.js";
 import { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
@@ -47,7 +52,7 @@ vi.mock("../../model-auth.js", async (importOriginal) => ({
   getApiKeyForModelCore: async ({ profileId }: { profileId: string }) =>
     ({
       apiKey: "fixture-key",
-      mode: "api-key",
+      mode: profileId === "openai:subscription" ? "token" : "api-key",
       source: "fixture",
       profileId,
     }) satisfies ResolvedProviderAuth,
@@ -76,7 +81,9 @@ vi.mock("../../harness/selection.js", async (importOriginal) => {
       return selectedHarness.id;
     },
     label: "Codex fixture",
-    authBootstrap: "harness",
+    get authBootstrap() {
+      return selectedHarness.id === "codex" ? ("harness" as const) : undefined;
+    },
     supports: () => ({ supported: true }),
     runAttempt: vi.fn(),
   };
@@ -148,65 +155,317 @@ describe("selected route thinking metadata at runtime preparation", () => {
     await state.cleanup();
   });
 
-  it.each([
-    ["platform", "off", false, undefined],
-    ["subscription", "low", false, undefined],
-    ["platform", "high", true, false],
-    ["platform", "off", true, true],
-    ["platform", "off", true, undefined],
-    ["platform", "off", false, false],
-  ] as const)(
-    "sends embedded %s the %s level (route change %s, explicit %s)",
-    async (route, expected, changed, explicit) => {
-      selectedHarness.id = "openclaw";
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(() => {
-          throw new Error("unexpected network request");
-        }),
-      );
-      const runId = `embedded-${route}`;
-      const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
-        prepareEmbeddedRunRuntime({
-          assertCurrent: () => {},
-          runParams: {
-            runId,
-            admittedRunContext: createTestAdmittedRunContext(runId),
-            sessionId: "effort-session",
-            sessionKey: "agent:main:effort-session",
-            agentId: "main",
-            prompt: "Reply briefly.",
-            workspaceDir: root,
-            timeoutMs: 5_000,
-            config: {
-              ...preparedModelRuntime.config,
-              agents: {
-                defaults: { models: { ["openai/" + MODEL_ID]: { params: { thinking: "high" } } } },
+  async function prepareEmbeddedRoute(
+    route: "platform" | "subscription",
+    changed: boolean,
+    explicit: boolean | undefined,
+    plannedOn: "platform" | "subscription" | false,
+  ) {
+    selectedHarness.id = "openclaw";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        throw new Error("unexpected network request");
+      }),
+    );
+    const runId = `embedded-${route}`;
+    const next = route === "platform" ? "subscription" : "platform";
+    const order = [`openai:${route}`, `openai:${next}`];
+    const requested = { provider: "openai", model: MODEL_ID };
+    const plan = plannedOn
+      ? await createRunEntryCandidatePlanner({
+          cfg: {},
+          requested,
+          agentId: "main",
+          thinking: {
+            pinnedLevel: "off",
+            catalog: [
+              {
+                provider: "openai",
+                id: MODEL_ID,
+                reasoning: true,
+                api: plannedOn === "platform" ? "openai-responses" : "openai-chatgpt-responses",
+                thinkingLevelMap: { off: plannedOn === "platform" ? "none" : null },
+                compat: {
+                  supportedReasoningEfforts:
+                    plannedOn === "platform" ? ["none", ...EFFORTS] : EFFORTS,
+                },
               },
-            },
-            authProfileId: `openai:${route}`,
-            authProfileIdSource: "user",
-            thinkLevel: "off",
-            thinkingExplicit: explicit,
-            ...(changed
-              ? { resolvedModelSelection: { provider: "openai", modelId: MODEL_ID } }
-              : {}),
+            ],
           },
-          provider: "openai",
-          modelId: changed ? "gpt-4.1" : MODEL_ID,
-          agentDir: preparedModelRuntime.agentDir,
+        })(requested.provider, requested.model, "openclaw")
+      : undefined;
+    if (plan) {
+      expect(plan).toMatchObject({
+        requestedThinkLevel: "off",
+        thinkLevel: plannedOn === "platform" ? "off" : "low",
+      });
+    }
+    const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+      prepareEmbeddedRunRuntime({
+        assertCurrent: () => {},
+        runParams: {
+          runId,
+          admittedRunContext: createTestAdmittedRunContext(runId),
+          sessionId: "effort-session",
+          sessionKey: "agent:main:effort-session",
+          agentId: "main",
+          prompt: "Reply briefly.",
           workspaceDir: root,
-          globalLane: "test",
-          hookRunner: undefined,
-          hookContext: { sessionId: "effort-session", workspaceDir: root },
-          markStartupStage: () => {},
-          notifyExecutionPhase: () => {},
-          fallbackConfigured: false,
-          preparedModelRuntime,
-        }),
+          timeoutMs: 5_000,
+          config: {
+            ...preparedModelRuntime.config,
+            ...(plan ? { auth: { order: { openai: order } } } : {}),
+            agents: {
+              defaults: { models: { ["openai/" + MODEL_ID]: { params: { thinking: "high" } } } },
+            },
+          },
+          authProfileId: `openai:${route}`,
+          authProfileIdSource: plan ? "auto" : "user",
+          thinkLevel: plan?.thinkLevel ?? "off",
+          thinkingExplicit: explicit,
+          requestedThinkLevel: plan?.requestedThinkLevel,
+          modelThinkingCapability: plan?.modelThinkingCapability,
+          preparedModelProfile: plan?.preparedModelProfile,
+          ...(changed ? { resolvedModelSelection: { provider: "openai", modelId: MODEL_ID } } : {}),
+        },
+        provider: "openai",
+        modelId: changed ? "gpt-4.1" : MODEL_ID,
+        agentDir: preparedModelRuntime.agentDir,
+        workspaceDir: root,
+        globalLane: "test",
+        hookRunner: undefined,
+        hookContext: { sessionId: "effort-session", workspaceDir: root },
+        markStartupStage: () => {},
+        notifyExecutionPhase: () => {},
+        fallbackConfigured: false,
+        preparedModelRuntime,
+      }),
+    );
+    return { runtime, plan, order, next };
+  }
+
+  it("keeps the admitted implicit level on a header-only renewal", async () => {
+    using exchange = vi
+      .spyOn(providerRuntime, "prepareProviderRuntimeAuth")
+      .mockResolvedValueOnce({ apiKey: "fixture-first", baseUrl: PLATFORM })
+      .mockResolvedValueOnce({
+        apiKey: "fixture-second",
+        baseUrl: PLATFORM,
+        request: { headers: { "X-Route": "renewed" } },
+      });
+    const { runtime } = await prepareEmbeddedRoute("platform", false, false, false);
+    try {
+      const first = runtime.snapshot();
+      expect(first.thinkLevel).toBe("off");
+      expect(await runtime.maybeRefreshRuntimeAuthForAuthError("401 invalid API key", false)).toBe(
+        true,
+      );
+      const next = runtime.snapshot();
+      expect(exchange).toHaveBeenCalledTimes(2);
+      expect(next.effectiveModel).not.toBe(first.effectiveModel);
+      expect(next.effectiveModel.baseUrl).toBe(first.effectiveModel.baseUrl);
+      expect(next.attemptedThinking).toBe(first.attemptedThinking);
+      expect(next.thinkLevel).toBe("off");
+    } finally {
+      runtime.stopRuntimeAuthRefreshTimer();
+      selectedHarness.id = "codex";
+    }
+  });
+
+  it.each(["scheduled", "auth error"] as const)(
+    "updates effort after %s moves the endpoint",
+    async (reason) => {
+      const scheduled = reason === "scheduled";
+      using exchange = vi
+        .spyOn(providerRuntime, "prepareProviderRuntimeAuth")
+        .mockResolvedValueOnce({
+          apiKey: "synthetic-first",
+          baseUrl: SUBSCRIPTION,
+          ...(scheduled ? { expiresAt: Date.now() + 30_000 } : {}),
+        })
+        .mockResolvedValueOnce({ apiKey: "synthetic-second", baseUrl: PLATFORM });
+      using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile").mockReturnValue({
+        levels: [{ id: "low" }, { id: "high" }, { id: "xhigh" }],
+        defaultLevel: "low",
+      });
+      if (scheduled) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      }
+      try {
+        const { runtime } = await prepareEmbeddedRoute("subscription", false, true, false);
+        try {
+          const first = runtime.snapshot();
+          expect(first.effectiveModel.baseUrl).toBe(SUBSCRIPTION);
+          expect(first.thinkLevel).toBe("low");
+          first.attemptedThinking.add("low");
+          runtime.setThinkLevel("high", first);
+          expect(runtime.snapshot().thinkLevel).toBe("high");
+          policy.mockClear().mockReturnValue({
+            levels: [{ id: "medium" }, { id: "xhigh" }],
+            defaultLevel: "medium",
+          });
+          if (scheduled) {
+            await vi.advanceTimersByTimeAsync(RUNTIME_AUTH_REFRESH_MIN_DELAY_MS);
+          } else {
+            expect(
+              await runtime.maybeRefreshRuntimeAuthForAuthError("401 invalid API key", false),
+            ).toBe(true);
+          }
+          expect(exchange).toHaveBeenCalledTimes(2);
+          const next = runtime.snapshot();
+          expect(next.effectiveModel.baseUrl).toBe(PLATFORM);
+          expect(next.thinkLevel).toBe("medium");
+          expect(next.attemptedThinking).not.toContain("low");
+          expect(next.canRetryThinkingLevel("high")).toBe(false);
+          expect(first.canRetryThinkingLevel("high")).toBe(true);
+          // Failure classification can inspect the refreshed owner before it
+          // commits a suggestion chosen against the previous attempt.
+          expect(first.canRetryThinkingLevel("xhigh")).toBe(true);
+          expect(next.canRetryThinkingLevel("xhigh")).toBe(true);
+          runtime.setThinkLevel("xhigh", first);
+          expect(runtime.snapshot().thinkLevel).toBe("medium");
+          expect(first.attemptedThinking).toContain("low");
+          runtime.setThinkLevel("high", first);
+          expect(runtime.snapshot().thinkLevel).toBe("medium");
+          expect(policy).toHaveBeenCalledOnce();
+        } finally {
+          runtime.stopRuntimeAuthRefreshTimer();
+        }
+      } finally {
+        selectedHarness.id = "codex";
+        if (scheduled) {
+          vi.useRealTimers();
+        }
+      }
+    },
+  );
+
+  it.each([
+    [undefined, true, "medium"],
+    ["high", true, "high"],
+    ["xhigh", true, "medium"],
+    ["xhigh", false, "xhigh"],
+  ] as const)(
+    "rechecks retry %s when the account refreshes its model (success %s)",
+    async (retry, success, expected) => {
+      const profileId = "openai:subscription";
+      const access = "synthetic-credential";
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          [profileId]: {
+            type: "oauth",
+            provider: "openai",
+            access,
+            refresh: "synthetic-refresh-grant",
+            expires: Date.now() + 120_000,
+          },
+        },
+      } satisfies AuthProfileStore);
+      using credentials = vi.spyOn(modelAuth, "getApiKeyForModelCore").mockResolvedValue({
+        apiKey: access,
+        mode: "oauth",
+        profileId,
+        source: "profile",
+      });
+      using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile").mockReturnValue({
+        levels: [{ id: "low" }, { id: "high" }, { id: "xhigh" }],
+        defaultLevel: "low",
+      });
+      const { runtime } = await prepareEmbeddedRoute("subscription", false, true, false);
+      try {
+        const first = runtime.snapshot();
+        expect(first.lastProfileId).toBe(profileId);
+        expect(first.apiKeyInfo?.mode).toBe("oauth");
+        expect(runtime.profileCandidates).toContain(profileId);
+        expect(first.thinkLevel).toBe("low");
+        expect(first.canRetryThinkingLevel("low")).toBe(true);
+        first.attemptedThinking.add("low");
+        if (retry) {
+          expect(first.canRetryThinkingLevel(retry)).toBe(true);
+        }
+        runtime.setThinkLevel(retry, first);
+        if (!success) {
+          credentials.mockRejectedValueOnce(new Error("synthetic refresh failure"));
+        }
+        policy.mockClear().mockReturnValue({
+          levels: [{ id: "medium" }, { id: "high" }],
+          defaultLevel: "medium",
+        });
+        const refreshed = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+          runtime.maybeRefreshRuntimeAuthForAuthError(
+            '401 {"error":{"code":"token_expired","message":"Provided authentication token is expired."}}',
+            false,
+          ),
+        );
+        expect(credentials).toHaveBeenLastCalledWith(
+          expect.objectContaining({ profileId, forceRefresh: true }),
+        );
+        expect(refreshed).toBe(success);
+        const next = runtime.snapshot();
+        expect(next.lastProfileId).toBe(first.lastProfileId);
+        expect(next.canRetryThinkingLevel("low")).toBe(!success);
+        expect(next.thinkLevel).toBe(expected);
+        expect(next.attemptedThinking).toContain("low");
+        expect(first.canRetryThinkingLevel("low")).toBe(true);
+        expect(policy).toHaveBeenCalledTimes(success ? 1 : 0);
+      } finally {
+        runtime.stopRuntimeAuthRefreshTimer();
+        selectedHarness.id = "codex";
+      }
+    },
+  );
+
+  it.each([
+    ["platform", "off", false, undefined, false],
+    ["subscription", "low", false, undefined, false],
+    ["platform", "high", true, false, false],
+    ["platform", "off", true, true, false],
+    ["platform", "off", true, undefined, false],
+    ["platform", "off", false, false, false],
+    ["platform", "off", false, true, "platform"],
+    ["subscription", "low", false, true, "subscription"],
+    ["platform", "off", false, true, "subscription"],
+    ["subscription", "low", false, true, "platform"],
+  ] as const)(
+    "sends embedded %s the %s level (route change %s, explicit %s, planned on %s)",
+    async (route, expected, changed, explicit, plannedOn) => {
+      const { runtime, plan, order, next } = await prepareEmbeddedRoute(
+        route,
+        changed,
+        explicit,
+        plannedOn,
       );
       try {
-        expect(runtime.snapshot().thinkLevel).toBe(expected);
+        const snapshot = runtime.snapshot();
+        expect(snapshot.lastProfileId).toBe(order[0]);
+        expect(snapshot.effectiveModel.baseUrl).toBe(
+          route === "platform" ? PLATFORM : SUBSCRIPTION,
+        );
+        expect(snapshot.thinkLevel).toBe(expected);
+        expect(snapshot.canRetryThinkingLevel("off")).toBe(route === "platform");
+        expect(snapshot.canRetryThinkingLevel("low")).toBe(true);
+        if (plan) {
+          expect(runtime.profileCandidates.slice(0, 2)).toEqual(order);
+          snapshot.attemptedThinking.add(expected);
+          runtime.setThinkLevel("medium", snapshot);
+          const advanced = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+            runtime.advanceAttemptAuthProfile(),
+          );
+          expect(advanced).toBe(true);
+          const second = runtime.snapshot();
+          expect(second.attemptedThinking.size).toBe(0);
+          expect(second.lastProfileId).toBe(order[1]);
+          expect(second.effectiveModel.baseUrl).toBe(next === "platform" ? PLATFORM : SUBSCRIPTION);
+          expect(second.canRetryThinkingLevel("off")).toBe(next === "platform");
+          expect(second.thinkLevel).toBe(next === "platform" ? "off" : "low");
+          expect(snapshot.canRetryThinkingLevel("off")).toBe(route === "platform");
+          expect(snapshot.thinkLevel).toBe(expected);
+          expect(await runtime.advanceAttemptAuthProfile()).toBe(false);
+          expect(runtime.snapshot().thinkLevel).toBe(second.thinkLevel);
+          expect(runtime.snapshot().canRetryThinkingLevel("off")).toBe(next === "platform");
+        }
       } finally {
         runtime.stopRuntimeAuthRefreshTimer();
         selectedHarness.id = "codex";
@@ -399,7 +658,7 @@ describe("native V3 thinking ownership", () => {
             ...(initial.thinkLevel === undefined ? {} : { thinkLevel: initial.thinkLevel }),
           };
           await runAgentHarnessAttempt(attempt, runtime.nativeSessionRuntime);
-          runtime.setThinkLevel("medium");
+          runtime.setThinkLevel("medium", initial);
           expect(runtime.snapshot().thinking).toEqual(initial.thinking);
           const settled = await runAgentHarnessAttempt(attempt, runtime.nativeSessionRuntime);
           expect(received).toHaveLength(2);
