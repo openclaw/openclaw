@@ -215,7 +215,7 @@ export async function runActiveReplySteer(
     assertReadCurrent();
     if (
       followupRun.controllerInput?.steer &&
-      shouldWaitForAutomation(injectionTarget?.runId, inputChannel)
+      shouldWaitForAutomation(injectionTarget?.runId, inputChannel, activeReplyOperation)
     ) {
       followupRun.controllerInput.steer.requestedAtSequence = undefined;
     }
