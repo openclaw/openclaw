@@ -15,7 +15,7 @@ import type { SessionCapability, SessionMessageSubscription } from "../../lib/se
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
-import type { ChatDraftWithRecall } from "./input-history.ts";
+import type { ChatDraftWithRecall, ChatInputHistoryState } from "./input-history.ts";
 import type { ChatRunError, LocalTerminalReconcile } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
@@ -90,6 +90,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatReplyTarget?: ChatReplyTarget | null;
   agentsError?: string | null;
   resetChatInputHistoryNavigation?: () => void;
+  chatLocalInputHistoryBySession?: ChatInputHistoryState["chatLocalInputHistoryBySession"];
   assistantAgentId?: string | null;
   agentsList?: ChatAgentsListSnapshot | null;
   agentsSelectedId?: string | null;

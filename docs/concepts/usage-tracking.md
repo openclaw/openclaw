@@ -191,6 +191,7 @@ Start from the built-in shape, then edit the parts you want to change:
         "when": "context.max_tokens",
         "text": " | 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
       },
+      { "when": "cost.turn_usd_lower_bound", "text": " 💰≥{cost.turn_usd_lower_bound|fixed:4}" },
       { "when": "cost.turn_usd", "text": " 💰{cost.turn_usd|fixed:4}" },
     ],
     "surfaces": {
@@ -205,6 +206,7 @@ Start from the built-in shape, then edit the parts you want to change:
           "when": "context.max_tokens",
           "text": " | 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
         },
+        { "when": "cost.turn_usd_lower_bound", "text": " 💰≥{cost.turn_usd_lower_bound|fixed:4}" },
         { "when": "cost.turn_usd", "text": " 💰{cost.turn_usd|fixed:4}" },
       ],
     },
@@ -239,28 +241,28 @@ joined with `sep`. A surface with no entry uses
 A piece reads values for the current turn by dot-path. Absent values are empty. Provider
 quota windows are not available here.
 
-| Path                                                                                | Meaning                                                                                              |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `surface`                                                                           | channel id (`discord`/`telegram`/etc.)                                                               |
-| `agentId` / `chat_type`                                                             | owning agent id / chat surface kind                                                                  |
-| `model.id` / `model.display_name` / `model.provider`                                | model id / display name / provider id                                                                |
-| `model.actual`, `model.resolved_ref`                                                | provider/model ref actually used for the turn                                                        |
-| `model.requested`                                                                   | provider/model ref requested (before fallback)                                                       |
-| `model.reasoning`                                                                   | effort (`off` through `xhigh`)                                                                       |
-| `model.is_fallback` / `model.is_override`                                           | bool: fallback used / model pinned                                                                   |
-| `model.override_source` / `model.auth_mode`                                         | override source label / credential mode (`oauth`, `api-key`, `token`, `mixed`, `aws-sdk`, `unknown`) |
-| `state.fast_mode`                                                                   | bool: fast vs slow                                                                                   |
-| `state.compactions`                                                                 | compaction count for the session                                                                     |
-| `context.max_tokens` / `context.used_tokens` / `context.pct_used`                   | window budget / occupied tokens / 0-100 used                                                         |
-| `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                       |
-| `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                       |
-| `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                 |
-| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample      |
-| `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)           |
-| `cost.turn_usd` / `cost.available`                                                  | estimated turn cost / whether a cost table resolved                                                  |
-| `timing.duration_ms`                                                                | wall-clock turn duration                                                                             |
-| `identity.name` / `identity.emoji` / `identity.avatar`                              | agent identity name / emoji / avatar                                                                 |
-| `session.id`                                                                        | session id                                                                                           |
+| Path                                                                                | Meaning                                                                                               |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `surface`                                                                           | channel id (`discord`/`telegram`/etc.)                                                                |
+| `agentId` / `chat_type`                                                             | owning agent id / chat surface kind                                                                   |
+| `model.id` / `model.display_name` / `model.provider`                                | model id / display name / provider id                                                                 |
+| `model.actual`, `model.resolved_ref`                                                | provider/model ref actually used for the turn                                                         |
+| `model.requested`                                                                   | provider/model ref requested (before fallback)                                                        |
+| `model.reasoning`                                                                   | effort (`off` through `xhigh`)                                                                        |
+| `model.is_fallback` / `model.is_override`                                           | bool: fallback used / model pinned                                                                    |
+| `model.override_source` / `model.auth_mode`                                         | override source label / credential mode (`oauth`, `api-key`, `token`, `mixed`, `aws-sdk`, `unknown`)  |
+| `state.fast_mode`                                                                   | bool: fast vs slow                                                                                    |
+| `state.compactions`                                                                 | compaction count for the session                                                                      |
+| `context.max_tokens` / `context.used_tokens` / `context.pct_used`                   | window budget / occupied tokens / 0-100 used                                                          |
+| `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                        |
+| `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                        |
+| `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                  |
+| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample       |
+| `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)            |
+| `cost.turn_usd` / `cost.available`                                                  | estimated total / whether a total is available; use `cost.turn_usd_lower_bound` when fees are missing |
+| `timing.duration_ms`                                                                | wall-clock turn duration                                                                              |
+| `identity.name` / `identity.emoji` / `identity.avatar`                              | agent identity name / emoji / avatar                                                                  |
+| `session.id`                                                                        | session id                                                                                            |
 
 ### Verbs
 
