@@ -41,7 +41,7 @@ public actor OpenClawIDNodeTunnel: Observable {
 
     private let resolveTarget: @Sendable () async throws -> DialTarget
     private let relayURL: URL
-    let clock: OpenClawIDNodeClock
+    private let clock: OpenClawIDNodeClock
     private let requiresProof: Bool
     private var dialWaiters: Set<UUID> = []
     private var pending: Task<Void, Error>?

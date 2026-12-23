@@ -247,10 +247,6 @@ private actor ChannelPeer: OpenClawIDNodeChannelConnection, OpenClawIDNodeStream
             self.fault == .shortExporter ? Data() : self.exporter)
     }
 
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
-    }
-
     func openBi() -> any OpenClawIDNodeStream {
         self.opens += 1
         return self

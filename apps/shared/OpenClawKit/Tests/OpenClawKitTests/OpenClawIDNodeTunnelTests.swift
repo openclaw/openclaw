@@ -491,6 +491,13 @@ struct OpenClawIDNodeTunnelTests {
     }
 }
 
+/// Test connections answer keep-alives unless they override this.
+extension OpenClawIDNodeConnection {
+    func receivedDatagrams() async -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+}
+
 private actor NodeTestStream: OpenClawIDNodeStream {
     var input: Data
     let chunk: Int
@@ -570,10 +577,6 @@ private actor NodeTestEndpoint: OpenClawIDNodeEndpoint {
 
 private struct NodeTestConnection: OpenClawIDNodeConnection {
     let stream: any OpenClawIDNodeStream
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
-    }
-
     func openBi() async throws -> any OpenClawIDNodeStream {
         self.stream
     }
@@ -600,7 +603,7 @@ private final class NodeTestCounter: Sendable {
     }
 }
 
-private final class NodeTestWaiter<Value: Sendable>: Sendable {
+final class NodeTestWaiter<Value: Sendable>: Sendable {
     private struct State: Sendable {
         var result: Result<Value, Error>?
         var continuation: CheckedContinuation<Value, Error>?
@@ -641,7 +644,7 @@ private final class NodeTestWaiter<Value: Sendable>: Sendable {
     }
 }
 
-private actor NodeBlockedReadStream: OpenClawIDNodeStream {
+actor NodeBlockedReadStream: OpenClawIDNodeStream {
     nonisolated let readStarted = NodeTestWaiter<Void>()
     var resets = 0
     private var pendingRead: CheckedContinuation<Data?, Error>?
@@ -709,10 +712,6 @@ private actor NodeKeySequence {
 
 private struct NodeClosedConnection: OpenClawIDNodeConnection {
     let code: Int64
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
-    }
-
     func openBi() async throws -> any OpenClawIDNodeStream {
         throw OpenClawIDNodeTransportError.closed
     }
@@ -737,10 +736,6 @@ private actor NodeOverlappingConnection: OpenClawIDNodeConnection {
     init(blockOpen: Bool = false, closeCode: Int64? = nil) {
         self.blockOpen = blockOpen
         self.closeCode = closeCode
-    }
-
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
     }
 
     func openBi() async throws -> any OpenClawIDNodeStream {
@@ -813,10 +808,6 @@ private actor NodeRevokedConnection: OpenClawIDNodeConnection {
     nonisolated let watching = NodeTestWaiter<Void>()
     nonisolated let revoke = NodeTestWaiter<Void>()
     private var waits = 0
-
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
-    }
 
     func openBi() -> any OpenClawIDNodeStream {
         NodeTestStream(input: Data())

@@ -177,10 +177,6 @@ private actor OwnerToolsWire: OpenClawIDNodeEndpoint, OpenClawIDNodeConnection, 
         throw CancellationError()
     }
 
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
-    }
-
     func openBi() throws -> any OpenClawIDNodeStream {
         self.streamCount += 1
         let channelAdmitted = self.admitted

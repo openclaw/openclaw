@@ -94,6 +94,13 @@ struct BrowserTunnelStatusTests {
     }
 }
 
+/// Test connections answer keep-alives unless they override this.
+extension OpenClawIDNodeConnection {
+    func receivedDatagrams() async -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+}
+
 private actor StatusEndpoint: OpenClawIDNodeEndpoint {
     private var reject = false
     private(set) var dials = 0
@@ -122,10 +129,6 @@ private actor StatusEndpoint: OpenClawIDNodeEndpoint {
 }
 
 private struct StatusConnection: OpenClawIDNodeConnection {
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
-    }
-
     func openBi() throws -> any OpenClawIDNodeStream {
         Issue.record("Status must not open a native application stream")
         throw OpenClawIDNodeTransportError.closed

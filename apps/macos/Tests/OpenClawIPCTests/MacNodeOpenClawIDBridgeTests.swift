@@ -67,10 +67,6 @@ private actor BridgeTestStream: OpenClawIDNodeStream {
 
 private struct BridgeTestConnection: OpenClawIDNodeConnection {
     let stream: BridgeTestStream
-    func receivedDatagrams() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
-    }
-
     func openBi() async throws -> any OpenClawIDNodeStream {
         self.stream
     }
