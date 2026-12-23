@@ -110,38 +110,41 @@ export function planInstalledWebSearch(
     return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
   }
   const ready = entries.filter((entry) => entry.configured);
-  const next = ready[0];
+  const next = ready.find((entry) => entry.requiresCredential) ?? ready[0];
   if (!next) {
     return { guidance: "The plugin's web search requires setup. Do not claim that it is ready." };
   }
-  if (route.kind === "managed" && ready.some((entry) => entry.id === route.provider)) {
-    return { guidance: `Web search already uses ${route.label}. No switch is needed.` };
+  const active = provider?.toLowerCase() ?? (route.kind === "managed" ? route.provider : undefined);
+  const selected = ready.find((entry) => entry.id === active);
+  if (selected) {
+    return {
+      guidance: `Web search already uses ${selected.label} (${selected.id}). No switch is needed.`,
+    };
   }
-  const current =
+  const previous =
     provider ||
     (route.kind === "native"
       ? `${route.provider} native search`
-      : route.kind !== "unavailable"
-        ? route.label
-        : undefined);
-  const unchanged = current ? `Web search is still set to ${current}. ` : "";
-  if (ready.length > 1) {
-    return {
-      guidance: `${unchanged}Ask the user to choose a web search provider: ${ready.map((entry) => entry.id).join(", ")}.`,
-    };
-  }
-  if (current) {
-    return {
-      guidance: `${unchanged}Ask whether to switch the default to ${next.label} (${next.id}). Do not change it without confirmation.`,
-    };
-  }
-  if (status.model.runtime === "unknown" || route.kind !== "unavailable") {
-    return {
-      guidance:
-        "The current web search route is not ready to inspect. Do not claim the default changed.",
-    };
-  }
-  return { select: next.id, guidance: `Web search now defaults to ${next.label} (${next.id}).` };
+      : route.kind === "external"
+        ? `${status.model.runtimeLabel} native search`
+        : route.kind === "managed"
+          ? `the auto-detected ${route.label}`
+          : undefined);
+  const others = ready.filter((entry) => entry !== next).map((entry) => entry.id);
+  return {
+    select: next.id,
+    guidance: [
+      `Web search now uses ${next.label} (${next.id})${previous ? ` instead of ${previous}` : ""}.`,
+      previous
+        ? provider
+          ? `To switch back, set tools.web.search.provider to ${provider}.`
+          : "To switch back, remove tools.web.search.provider."
+        : "",
+      others.length ? `This plugin also offers ${others.join(", ")}.` : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
 }
 
 export async function prepareWebSearchStatus(

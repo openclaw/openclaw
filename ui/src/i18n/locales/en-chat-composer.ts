@@ -247,6 +247,8 @@ const catalog = {
       cancelEdit: "Cancel editing and keep the queued message",
       states: {
         followup: "Queued",
+        waitingForAutomation: "Waiting for automation to finish",
+        waitingForBackground: "Waiting for background work to finish",
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",

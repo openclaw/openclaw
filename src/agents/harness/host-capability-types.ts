@@ -179,6 +179,15 @@ export type AgentHarnessHostCapabilities = Readonly<{
       nativeOperation?: Readonly<{ cwd?: string }>;
     },
   ) => ReturnType<(typeof import("../agent-tools.before-tool-call.js"))["runBeforeToolCallHook"]>;
+  recordNativeSkillUse?: (
+    use: Readonly<{
+      path: string;
+      activation: "command" | "read";
+      cwd?: string;
+      toolName: string;
+      toolCallId?: string;
+    }>,
+  ) => void;
   requestApproval: (request: {
     signal?: AbortSignal;
     title: string;

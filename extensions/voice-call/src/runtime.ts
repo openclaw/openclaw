@@ -9,9 +9,14 @@ import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   resolveRealtimeVoiceAgentConsultToolsAllow,
   resolveRealtimeVoiceFastContextConsult,
+  sessionWorkTargetFromEntry,
   type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "openclaw/plugin-sdk/realtime-voice";
-import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import {
+  isIncognitoSessionKey,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginApi } from "../api.js";
 import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
@@ -306,11 +311,15 @@ export async function createVoiceCallRuntime(params: {
           const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
           const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
           const agentId = resolveCallAgentId(call);
+          const pinnedKey =
+            call.direction === "inbound" && typeof call.metadata?.callbackOfCallId !== "string"
+              ? effectiveConfig.realtime.inboundConsultSessionKey
+              : undefined;
           const sessionKey = resolveVoiceCallSessionKey({
             config: { ...effectiveConfig, agentId },
             callId: call.callId,
             phone: call.direction === "outbound" ? call.to : call.from,
-            explicitSessionKey: call.sessionKey,
+            explicitSessionKey: pinnedKey ?? call.sessionKey,
             coreSession: cfg.session,
           });
           const requesterSessionKey =
@@ -323,6 +332,27 @@ export async function createVoiceCallRuntime(params: {
               throw new Error(`Call "${callId}" is no longer active`);
             }
           };
+          let consultTarget: ReturnType<typeof sessionWorkTargetFromEntry>;
+          if (pinnedKey !== undefined) {
+            if (
+              parseAgentSessionKey(pinnedKey)?.agentId !== agentId ||
+              sessionKey !== pinnedKey ||
+              isIncognitoSessionKey(pinnedKey)
+            ) {
+              return { error: "The configured inbound consult session is not eligible." };
+            }
+            const entry = await agentRuntime.session.getSessionEntryAsync({
+              agentId,
+              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+              sessionKey,
+              readConsistency: "latest",
+            });
+            assertCallCurrent();
+            consultTarget = sessionWorkTargetFromEntry(entry);
+            if (!consultTarget) {
+              return { error: "The configured inbound consult session no longer exists." };
+            }
+          }
           const modelLockParams = {
             cfg,
             agentRuntime,
@@ -340,31 +370,35 @@ export async function createVoiceCallRuntime(params: {
               storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
               sessionKey,
               creation: sessionCreation,
-              createMissing: !(await resolveCallSessionCreation({
-                cfg,
-                agentRuntime,
-                agentId,
-                requesterSessionKey,
-              })),
+              createMissing:
+                !pinnedKey &&
+                !(await resolveCallSessionCreation({
+                  cfg,
+                  agentRuntime,
+                  agentId,
+                  requesterSessionKey,
+                })),
             });
             assertCallCurrent();
           }
-          const fastContext = await resolveRealtimeVoiceFastContextConsult({
-            cfg,
-            agentId,
-            sessionKey,
-            config: effectiveConfig.realtime.fastContext,
-            args,
-            logger: log,
-            labels: {
-              audienceLabel: "caller",
-              contextName: "OpenClaw memory or session context",
-            },
-            liveness: {
-              signal: handlerContext.abortSignal,
-              assertCurrent: assertCallCurrent,
-            },
-          });
+          const fastContext = pinnedKey
+            ? { handled: false as const }
+            : await resolveRealtimeVoiceFastContextConsult({
+                cfg,
+                agentId,
+                sessionKey,
+                config: effectiveConfig.realtime.fastContext,
+                args,
+                logger: log,
+                labels: {
+                  audienceLabel: "caller",
+                  contextName: "OpenClaw memory or session context",
+                },
+                liveness: {
+                  signal: handlerContext.abortSignal,
+                  assertCurrent: assertCallCurrent,
+                },
+              });
           assertCallCurrent();
           if (fastContext.handled) {
             await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
@@ -388,6 +422,7 @@ export async function createVoiceCallRuntime(params: {
               logger: log,
               agentId,
               sessionKey,
+              ...consultTarget,
               messageProvider: "voice",
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
               senderIsOwner: false,

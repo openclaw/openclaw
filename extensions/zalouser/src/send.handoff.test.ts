@@ -42,6 +42,23 @@ afterEach(async () => {
 });
 
 describe("Zalouser registered send handoff", () => {
+  it("delivers marker padding and astral styles through the registered sender", async () => {
+    const result = await harness.send("message.text", { text: "> \t\r\n**🦊x**\r\n>\t" });
+    expect(harness.requests).toHaveLength(1);
+    expect(harness.requests[0]).toMatchObject({
+      path: "/api/message/sms",
+      params: { message: "\n🦊x\n" },
+    });
+    expect(JSON.parse(harness.requests[0]!.params.textProperties as string)).toEqual({
+      styles: [{ start: 1, len: 3, st: "b" }],
+      ver: 0,
+    });
+    expect(result).toMatchObject({
+      messageId: "message-1",
+      receipt: { platformMessageIds: ["message-1"] },
+    });
+  });
+
   it.each([false, true])(
     "rechecks the SDK fetch caller after effect preparation (retired=%s)",
     async (retired) => {
