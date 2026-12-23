@@ -799,7 +799,7 @@ it
   }),
 );
 
-it.skipIf(!connection).each(["rows", "export version", "fragments"])(
+it.skipIf(!connection).each(["rows", "export version", "fragments", "index definition"])(
   "preserves the fallback when the protected original's %s changed",
   (damage) =>
     withSeededWorkboard(async (seeded) => {
@@ -809,6 +809,10 @@ it.skipIf(!connection).each(["rows", "export version", "fragments"])(
         if (damage === "rows") {
           await seeded.client.query(
             `UPDATE "${first.schema}".workboard_cards SET title = 'Changed'`,
+          );
+        } else if (damage === "index definition") {
+          await seeded.client.query(
+            `ALTER INDEX "${first.schema}".workboard_cards_session_idx RENAME TO renamed_session_idx`,
           );
         } else {
           const file = path.join(first.directory, "manifest.json");
@@ -827,7 +831,9 @@ it.skipIf(!connection).each(["rows", "export version", "fragments"])(
               ? "differs from its manifest"
               : damage === "export version"
                 ? "matching family schema version"
-                : "fragments differ",
+                : damage === "index definition"
+                  ? "PostgreSQL catalog differs"
+                  : "fragments differ",
           ),
         ]);
         for (const copy of [first, fallback, latest]) {

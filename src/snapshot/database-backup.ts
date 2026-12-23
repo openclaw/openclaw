@@ -325,7 +325,7 @@ export async function verifyPostgresCaptureRows(
       endpoint,
       admitted,
       source.storeId,
-      false,
+      true,
       !verification.digest,
     );
     if (!isDeepStrictEqual(actual, verification)) {
