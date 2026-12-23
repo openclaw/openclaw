@@ -291,17 +291,17 @@ describe("chat pane board shell", () => {
     },
   );
 
-  it("waits for someone else's widget before opening the dashboard beside a plugin's own board", async () => {
+  it("keeps the dashboard closed when a plugin pins or removes its own full-page board", async () => {
     const pane = createTestPane(undefined, "agent:main:plugin-board");
     pane.boardProvider = createMockBoardProvider("agent:main:plugin-board");
     pane.routeFace = "chat";
     pane.onFaceChange = vi.fn();
-    const publish = (widgets: BoardWidget[]) => {
+    const publish = (widgets: BoardWidget[], hasBoard = true) => {
       const view = pane.resolveBoardView();
       pane.syncRetainedBoardSession({
         ...view,
         snapshot: { ...view.snapshot, widgets },
-        hasBoard: widgets.length > 0,
+        hasBoard,
       });
     };
     const board = createBoardWidget({
@@ -310,11 +310,11 @@ describe("chat pane board shell", () => {
       presentation: "full-bleed",
       sizeW: 12,
     });
-    publish([]);
+    publish([], false);
     publish([board]);
     expect(slots(pane)).not.toContain("dashboard");
-    publish([board, createBoardWidget({ name: "chart", position: 1 })]);
-    expect(slots(pane)).toContain("dashboard");
+    publish([]);
+    expect(slots(pane)).not.toContain("dashboard");
   });
 
   it("publishes conversation presentation per pane without overwriting shared session state", () => {
