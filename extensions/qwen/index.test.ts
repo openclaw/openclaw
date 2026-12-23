@@ -18,12 +18,15 @@ import { runSingleProviderCatalog } from "../test-support/provider-model-test-he
 import {
   buildQwenTokenPlanProvider,
   QWEN_BASE_URL,
+  QWEN_STANDARD_CN_BASE_URL,
   QWEN_TOKEN_PLAN_CN_BASE_URL as CN_URL,
   QWEN_TOKEN_PLAN_GLOBAL_BASE_URL as GLOBAL_URL,
   QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID as LEGACY,
   QWEN_TOKEN_PLAN_PROVIDER_ID as TOKEN_PLAN,
 } from "./api.js";
 import qwenPlugin from "./index.js";
+import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { wrapQwenProviderStream } from "./stream.js";
 
@@ -125,6 +128,24 @@ describe("qwen provider plugin", () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it("prefers the selected Qwen endpoint over an earlier Model Studio entry", async () => {
+    const result = await getProvider().catalog?.run({
+      config: {
+        models: {
+          providers: {
+            modelstudio: { baseUrl: QWEN_BASE_URL, models: [] },
+            qwen: { baseUrl: QWEN_STANDARD_CN_BASE_URL, models: [] },
+          },
+        },
+      },
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: "test-key" }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    });
+    assert(result && "provider" in result);
+    expect(result.provider.baseUrl).toBe(QWEN_STANDARD_CN_BASE_URL);
   });
 
   it.each([
@@ -260,6 +281,39 @@ describe("qwen provider plugin", () => {
       resolve({ provider: "qwen", modelId, modelProfileDefaultThinkingLevel: "high" }),
     ).toBeUndefined();
   });
+
+  it.each([
+    ["qwen", TOKEN_PLAN, QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+    [TOKEN_PLAN, "qwen", QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+  ] as const)(
+    "uses the authored Qwen4 default only for the exact embedded %s route",
+    (provider, other, defaults) => {
+      using lookup = vi
+        .spyOn(defaults, "get")
+        .mockImplementation((id) => (defaults.has(id) ? "low" : undefined));
+      const ctx = {
+        provider,
+        modelId: "qwen4-max",
+        agentRuntime: "openclaw",
+        api: "openai-completions",
+      };
+      const resolve = getProvider(provider).resolveThinkingProfile;
+      assert(resolve, "Missing Qwen thinking policy");
+      expect(resolve(ctx)).toMatchObject({ defaultLevel: "low" });
+      expect(resolve({ ...ctx, modelProfileDefaultThinkingLevel: "off" })).toMatchObject({
+        defaultLevel: "low",
+        requestedDefaultLevel: "off",
+      });
+      expect(resolve({ ...ctx, agentRuntime: "claude-cli" })?.defaultLevel).toBe("high");
+      expect(resolve({ ...ctx, api: "anthropic-messages" })?.defaultLevel).toBe("high");
+      expect(resolve({ ...ctx, modelId: " QWEN4-MAX " })?.defaultLevel).toBe("high");
+      expect(resolve({ ...ctx, modelId: "qwen4-max-preview" })).toBeUndefined();
+      expect(
+        getProvider(other).resolveThinkingProfile?.({ ...ctx, provider: other })?.defaultLevel,
+      ).toBe("high");
+      expect(lookup.mock.calls).toEqual([["qwen4-max"], ["qwen4-max"], [" QWEN4-MAX "]]);
+    },
+  );
 
   it("preserves thinking controls for catalog and uncataloged Token Plan refs", () => {
     const profile = (modelId: string, ownerId = TOKEN_PLAN) =>

@@ -2,6 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
+import { retainedCreationIssues } from "./gc-result.js";
 import { classifyWorktreeRemovalError, WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
 
@@ -39,6 +40,7 @@ export class WorktreeGcProgress {
     outcome: ManagedWorktreeGcResult["issues"][number]["outcome"],
     reason: string,
     id?: string,
+    source?: "retained-creation",
   ): void {
     if (id !== undefined && (stage === "idle" || stage === "limits")) {
       this.attemptedIds.add(id);
@@ -46,21 +48,30 @@ export class WorktreeGcProgress {
     this.result.issueCount += 1;
     const { issues } = this.result;
     if (outcome === "failed" && issues.length === MAX_WORKTREE_GC_ISSUES) {
-      const lastNonFailure = issues.findLastIndex((issue) => issue.outcome !== "failed");
-      if (lastNonFailure >= 0) {
-        issues.splice(lastNonFailure, 1);
+      let index = issues.findLastIndex((issue) => issue.outcome !== "failed");
+      if (index < 0 && source !== "retained-creation") {
+        index = issues.findLastIndex((issue) => retainedCreationIssues.has(issue));
+      }
+      if (index >= 0) {
+        issues.splice(index, 1);
       }
     }
     if (issues.length < MAX_WORKTREE_GC_ISSUES) {
-      issues.push({
+      const issue = {
         ...(id === undefined ? {} : { id }),
         stage,
         outcome,
         reason: truncateUtf16Safe(reason, 500),
-      });
+      };
+      if (source === "retained-creation") {
+        retainedCreationIssues.add(issue);
+      }
+      issues.push(issue);
     }
     if (outcome === "failed") {
       this.result.failedCount += 1;
+      const failures = (this.result.failuresByStage ??= {});
+      failures[stage] = (failures[stage] ?? 0) + 1;
     } else if (outcome === "deferred") {
       this.result.deferredCount += 1;
     }
@@ -78,6 +89,7 @@ export class WorktreeGcProgress {
     stage: ManagedWorktreeGcResult["issues"][number]["stage"],
     error: unknown,
     id?: string,
+    source?: "retained-creation",
   ): "deferred" | "failed" {
     if (
       stage === "limits" &&
@@ -108,7 +120,7 @@ export class WorktreeGcProgress {
       (error instanceof OpenClawStateLeaseError && error.code === "OPENCLAW_STATE_LEASE_HELD")
         ? "deferred"
         : "failed";
-    this.record(stage, outcome, `${reason}: ${formatErrorMessage(error)}`, id);
+    this.record(stage, outcome, `${reason}: ${formatErrorMessage(error)}`, id, source);
     return outcome;
   }
 }

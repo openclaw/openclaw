@@ -94,6 +94,7 @@ export type { OpenAIQuicksilverInboundEvent } from "./realtime-quicksilver-event
 export function buildOpenAIQuicksilverSession(params: {
   model: string;
   hostControlsInput?: boolean;
+  cameraInput?: boolean;
   instructions?: string;
   voice?: string;
   initialItems?: readonly RealtimeVoiceAgentConsultTranscriptEntry[];
@@ -104,6 +105,9 @@ export function buildOpenAIQuicksilverSession(params: {
     params.instructions?.trim(),
     OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS,
     params.hostControlsInput ? OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS : undefined,
+    params.cameraInput
+      ? "For questions about the caller's camera view, answer directly from fresh video without waiting for host control or delegating. The host has no video frames. Camera sharing can stop independently of voice. Never claim to see the current scene from earlier images. Ask for a closer view if needed. Delegate external actions, task status, cancellation, and redirects to the host."
+      : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");

@@ -12,7 +12,7 @@ import * as embeddedAgent from "../agents/embedded-agent.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { createSessionGoal } from "../config/sessions/goals.js";
 import {
   appendTranscriptMessage,
@@ -153,7 +153,6 @@ afterEach(async () => {
   temporaryDirs.cleanup();
   gatewayReplyMock.mockReset();
   runEmbeddedAgent.mockReset();
-  clearConfigCache();
 }, 31_000);
 
 function scope() {

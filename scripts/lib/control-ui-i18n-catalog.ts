@@ -30,6 +30,7 @@ import { registerChatMentionInviteEnglish } from "../../ui/src/i18n/locales/en-c
 import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en-chat-message-metadata.ts";
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
 import { registerChatNoticeContentEnglish } from "../../ui/src/i18n/locales/en-chat-notice-content.ts";
+import { registerChatOutboxRecoveryEnglish } from "../../ui/src/i18n/locales/en-chat-outbox-recovery.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
@@ -57,7 +58,6 @@ import { registerDebugEnglish } from "../../ui/src/i18n/locales/en-debug.ts";
 import { registerDesktopEnglish } from "../../ui/src/i18n/locales/en-desktop.ts";
 import { registerDevicePairSecureAccessEnglish } from "../../ui/src/i18n/locales/en-device-pair-secure-access.ts";
 import { registerDevicesEnglish } from "../../ui/src/i18n/locales/en-devices.ts";
-import { registerDreamingEnglish } from "../../ui/src/i18n/locales/en-dreaming.ts";
 import { registerFilePreviewEnglish } from "../../ui/src/i18n/locales/en-file-preview.ts";
 import { registerGitHubConnectionsEnglish } from "../../ui/src/i18n/locales/en-github-connections.ts";
 import { registerGitHubEnglish } from "../../ui/src/i18n/locales/en-github.ts";
@@ -71,10 +71,12 @@ import { registerMcpAppEnglish } from "../../ui/src/i18n/locales/en-mcp-app.ts";
 import { registerMcpManagementEnglish } from "../../ui/src/i18n/locales/en-mcp-management.ts";
 import { registerMeetingsEnglish } from "../../ui/src/i18n/locales/en-meetings.ts";
 import { registerMemoryImportEnglish } from "../../ui/src/i18n/locales/en-memory-import.ts";
+import { registerMemoryWikiPanelEnglish } from "../../ui/src/i18n/locales/en-memory-wiki-panel.ts";
 import { registerModelAccountsEnglish } from "../../ui/src/i18n/locales/en-model-accounts.ts";
 import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model-controls.ts";
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
+import { registerModelRoutesEnglish } from "../../ui/src/i18n/locales/en-model-routes.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
 import { registerNativeGatewayEnglish } from "../../ui/src/i18n/locales/en-native-gateway.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
@@ -173,6 +175,7 @@ const sourceFiles = [
   "en-chat-command-results.ts",
   "en-chat-commands.ts",
   "en-chat-composer.ts",
+  "en-chat-outbox-recovery.ts",
   "en-chat-recall.ts",
   "en-chat-worktree.ts",
   "en-chat-details.ts",
@@ -204,7 +207,7 @@ const sourceFiles = [
   "en-desktop.ts",
   "en-devices.ts",
   "en-device-pair-secure-access.ts",
-  "en-dreaming.ts",
+  "en-memory-wiki-panel.ts",
   "en-file-preview.ts",
   "en-processes.ts",
   "en-labs.ts",
@@ -224,6 +227,7 @@ const sourceFiles = [
   "en-permission-picker.ts",
   "en-model-favorites.ts",
   "en-model-provider-auth.ts",
+  "en-model-routes.ts",
   "en-model-setup.ts",
   "en-personal-instructions.ts",
   "en-provider-usage.ts",
@@ -535,6 +539,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerModelControlsEnglish.catalog.chat.modelControls,
   )) {
     modelControls[key] = value;
+    if (key === "defaultModel") {
+      Object.assign(modelControls, registerModelRoutesEnglish.catalog.chat.modelControls);
+    }
     if (key === "decisionUnavailable") {
       Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
     }
@@ -782,6 +789,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         permissions: registerChatPermissionsEnglish.catalog.chat.permissions,
       },
     },
+    registerChatOutboxRecoveryEnglish.catalog,
     registerChatGoalsEnglish.catalog,
     registerChatGoalsOptionalEnglish.catalog,
     registerChatProviderReviewEnglish.catalog,
@@ -791,7 +799,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerCronEnglish.catalog,
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,
-    registerDreamingEnglish.catalog,
+    registerMemoryWikiPanelEnglish.catalog,
     registerFilePreviewEnglish.catalog,
     registerProcessesEnglish.catalog,
     registerPreferencesEnglish.catalog,

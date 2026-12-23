@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { resolveSessionWorkStartError } from "./lifecycle.js";
 import {
+  readSessionEntryCreationDatabaseIdentity,
+  withSessionEntryCreationPublication,
+} from "./session-accessor.sqlite-entry-cache-publication.js";
+import {
   projectSessionSharingEntry,
   sessionSharingEntriesEqual,
 } from "./session-accessor.sqlite-entry-cache.types.js";
@@ -124,3 +128,37 @@ it("captures inherited tool policy once and keeps both sides independently mutab
   expect(entry.inheritedToolAllow).toEqual(["read", "write", "edit"]);
   expect(entry.inheritedToolDeny).toEqual(["browser"]);
 });
+
+it.each(["file", "actor"] as const)(
+  "uses only the matching active %s creation for database identity",
+  async (kind) => {
+    const target = { agentId: "main", sessionKey: "agent:main:dashboard:creating" };
+    const file = {
+      kind,
+      path: "/fixture/session.sqlite",
+      agentId: target.agentId,
+      databaseIdentity: "admitted",
+      assertCurrent() {},
+    };
+    const completed = await withSessionEntryCreationPublication(
+      { ...target, file },
+      async (operation) => {
+        expect(readSessionEntryCreationDatabaseIdentity(operation, target)).toBe("admitted");
+        expect(
+          readSessionEntryCreationDatabaseIdentity(operation, { ...target, agentId: "other" }),
+        ).toBeUndefined();
+        expect(
+          readSessionEntryCreationDatabaseIdentity(operation, {
+            ...target,
+            sessionKey: "agent:main:other",
+          }),
+        ).toBeUndefined();
+        await withSessionEntryCreationPublication({ ...target, file }, async () => {
+          expect(readSessionEntryCreationDatabaseIdentity(operation, target)).toBeUndefined();
+        });
+        return operation;
+      },
+    );
+    expect(readSessionEntryCreationDatabaseIdentity(completed, target)).toBeUndefined();
+  },
+);

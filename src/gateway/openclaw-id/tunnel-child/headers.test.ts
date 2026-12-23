@@ -9,6 +9,13 @@ const facts = {
 };
 
 describe("tunnel ingress headers", () => {
+  it.each(["http", "ws"] as const)("only forwards a trusted %s channel ID", (kind) => {
+    const headers: [string, string][] = [["X-OpenClaw-Id-Channel-Id", "42"]];
+    const name = "x-openclaw-id-channel-id";
+    expect(upstreamHeaders(headers, facts, kind)[name]).toBeUndefined();
+    expect(upstreamHeaders(headers, { ...facts, channelId: 7 }, kind)[name]).toBe("7");
+  });
+
   it("replaces client-supplied ingress and identity headers with authenticated facts", () => {
     const headers = upstreamHeaders(
       [

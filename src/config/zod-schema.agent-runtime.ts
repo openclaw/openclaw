@@ -24,6 +24,7 @@ import {
   GitHubToolIdentitySchema,
 } from "./zod-schema.github-identity.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
+import { ExecMachineNameSchema } from "./zod-schema.node-host.js";
 import {
   SandboxBrowserSchema,
   SandboxDockerSchema,
@@ -270,8 +271,7 @@ function addExecPolicyModeConflictIssue(
 
 const ToolExecSchema = z
   .strictObject(ToolExecBaseShape)
-  .superRefine(addExecPolicyModeConflictIssue)
-  .optional();
+  .superRefine(addExecPolicyModeConflictIssue);
 
 const ToolFsSchema = z
   .strictObject({
@@ -442,10 +442,13 @@ const MessageToolConfigSchema = z
 const AgentToolsSchema = z
   .strictObject({
     ...CommonToolPolicyFields,
+    toolSearch: z.boolean().optional(),
     codeMode: CodeModeSchema,
     swarm: SwarmSchema,
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema,
+    exec: ToolExecSchema.safeExtend({
+      allowMachines: z.array(ExecMachineNameSchema).optional(),
+    }).optional(),
     openclaw: OpenClawToolConfigSchema,
     github: AgentGitHubToolIdentitySchema,
     fs: ToolFsSchema,
@@ -565,7 +568,7 @@ const ToolsObjectSchema = z
       })
       .optional(),
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema,
+    exec: ToolExecSchema.optional(),
     openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
     subagents: NestedToolPolicySchema,

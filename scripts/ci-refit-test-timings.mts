@@ -8,13 +8,17 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { isRetryableGhJsonErrorMessage } from "./ci-run-timings.mjs";
 import {
-  readTimingCapture,
+  visitTimingCapture,
   writeTimingCapture,
   timingRunSchema,
   type CapturedTimingRun,
   type TimingSource,
 } from "./lib/ci-test-timings-capture.mts";
-import { refitTestTimings, type CiTimingRun } from "./lib/ci-test-timings-refit.mts";
+import {
+  createTestTimingRefit,
+  refitTestTimings,
+  type CiTimingRun,
+} from "./lib/ci-test-timings-refit.mts";
 import { CI_TIMING_PROFILES, ciTestTimingsSchema } from "./lib/ci-test-timings-schema.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { execPlainGhAsync } from "./lib/plain-gh.mjs";
@@ -102,15 +106,52 @@ async function main() {
       "Use --capture or --replay separately; capture must not overwrite --out or use --dry-run.",
     );
   }
-  const capture = values.replay ? await readTimingCapture(values.replay) : undefined;
-  const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const repo = z
     .string()
     .regex(/^[\w.-]+\/[\w.-]+$/u)
     .parse(values.repo);
-  if (capture && capture.repository !== repo) {
-    throw new Error("Timing capture repository does not match --repo. No timing file written.");
-  }
+  const readPrevious = () => {
+    try {
+      return ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
+    } catch {
+      return undefined;
+    }
+  };
+  let previous = values.replay ? readPrevious() : undefined;
+  const changedUiCounts: number[] = [];
+  const replayRuns: Omit<CapturedTimingRun, "logs">[] = [];
+  let replay:
+    | {
+        refit: ReturnType<typeof createTestTimingRefit>;
+        contributors: ReturnType<typeof createTestTimingRefit>;
+        seedTooling: boolean;
+      }
+    | undefined;
+  const capture = values.replay
+    ? await visitTimingCapture(values.replay, {
+        header(metadata) {
+          if (metadata.repository !== repo) {
+            throw new Error(
+              "Timing capture repository does not match --repo. No timing file written.",
+            );
+          }
+          replay = {
+            refit: createTestTimingRefit(previous, { seedTooling: metadata.seedTooling }),
+            contributors: createTestTimingRefit(undefined, { seedTooling: metadata.seedTooling }),
+            seedTooling: metadata.seedTooling,
+          };
+        },
+        run(run) {
+          replay!.refit.addRun(forRefit(run, true));
+          if (replay!.seedTooling || run.source === "main") {
+            replay!.contributors.addRun(forRefit(run));
+          }
+          const { logs: _logs, ...metadata } = run;
+          replayRuns.push(metadata);
+        },
+      })
+    : undefined;
+  const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const upper = capture?.upper ?? new Date().toISOString();
   const lower = capture?.lower ?? new Date(Date.parse(upper) - 7 * 86_400_000).toISOString();
   const inWindow = (timestamp: string) =>
@@ -140,7 +181,7 @@ async function main() {
     !capture && (await readGh(["api", "--help"])).includes("--allow-escape-sequences")
       ? ["--allow-escape-sequences"]
       : [];
-  const runs: CapturedTimingRun[] = capture?.runs ?? [];
+  const runs: CapturedTimingRun[] = [];
   const seenRuns = new Map<number, string>();
   const seenJobs = new Map<number, string>();
   async function readJobPage(
@@ -276,7 +317,8 @@ async function main() {
                       : compactJob
                         ? "tooling"
                         : undefined
-                    : source === "main" && job.name.startsWith("checks-ui-e2e (")
+                    : source === "main" &&
+                        /^checks-ui-e2e(?:-real-gateway)?(?: \(\d+\/\d+\))?$/u.test(job.name)
                       ? "uiE2e"
                       : compactJob || extensionJob
                         ? "compact"
@@ -406,7 +448,7 @@ async function main() {
             .filter((file) => /\.e2e\.test\.[cm]?[jt]sx?$/u.test(file))
         : [];
     if (changedUiFiles.length > 0) {
-      console.log(`UI file samples excluded after source changes: ${changedUiFiles.length}`);
+      changedUiCounts.push(changedUiFiles.length);
     }
     return {
       id: run.id,
@@ -422,12 +464,13 @@ async function main() {
       ...(run.source === "pull-request" ? { pullRequestMergeRef: true } : {}),
     };
   }
-  function validateContributors() {
-    const fresh = refitTestTimings(
+  function validateContributors(
+    fresh = refitTestTimings(
       runs.filter((run) => seedTooling || run.source === "main").map((run) => forRefit(run)),
       undefined,
       { seedTooling },
-    );
+    ),
+  ) {
     const ids = new Set(CI_TIMING_PROFILES.flatMap((profile) => fresh.contributingRunIds[profile]));
     if (seedTooling) {
       if (
@@ -599,7 +642,7 @@ async function main() {
     throw new Error(`Run pagination limit reached for ${workflow}; reduce --runs`);
   }
   if (capture) {
-    validateContributors();
+    validateContributors(replay!.contributors.finish());
   } else if (seedTooling) {
     const toolingRunSchema = runSchema.extend({
       conclusion: z.literal("success"),
@@ -659,22 +702,26 @@ async function main() {
     console.log(`Captured ${runs.length} timing cohorts; no timing file written.`);
     return;
   }
-  const timingRuns = runs.map((run) => forRefit(run, true));
+  const timingRuns = capture ? [] : runs.map((run) => forRefit(run, true));
+  for (const excludedCount of changedUiCounts) {
+    console.log(`UI file samples excluded after source changes: ${excludedCount}`);
+  }
+  const measuredRuns = capture ? replayRuns : runs;
   const packedReleaseRunIds = new Set(
-    runs.filter((run) => run.source === "packed-release").map((run) => run.id),
+    measuredRuns.filter((run) => run.source === "packed-release").map((run) => run.id),
   );
-  let previous;
-  try {
-    previous = ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
-  } catch {}
+  if (!capture) {
+    previous = readPrevious();
+  }
   const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys, parentSamples } =
+    replay?.refit.finish() ??
     refitTestTimings(timingRuns, previous, {
       seedTooling,
     });
   const { blacksmith, github, boat, toolingBlacksmith, toolingGithub, toolingBoat } =
     contributingRunIds;
   const prRunIds = new Set(
-    runs.filter((run) => run.source === "pull-request").map((run) => run.id),
+    measuredRuns.filter((run) => run.source === "pull-request").map((run) => run.id),
   );
   const mainBlacksmith = blacksmith.filter(
     (id) => !prRunIds.has(id) && !packedReleaseRunIds.has(id),

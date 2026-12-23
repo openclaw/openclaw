@@ -20,7 +20,7 @@ export async function runLoopbackTool(
   }
   const wait = new ToolInterruptions();
   const interruption = wait.register({ id: toolCallId, name: tool.name }, true, signal);
-  interruption.ready(true);
+  interruption.ready(true, args);
   running.add(wait);
   try {
     const result = await interruption.run(() =>

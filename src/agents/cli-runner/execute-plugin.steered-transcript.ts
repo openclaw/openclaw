@@ -34,6 +34,7 @@ export function createSteeredCliMessageInjection(params: {
     >;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
+    submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 }): ReplyBackendMessageInjectionV2 {
@@ -116,6 +117,9 @@ export function createSteeredCliMessageInjection(params: {
               endRunningWaits = captureLoopbackToolWaits(params.context.params.runId);
               submit();
               submitted = true;
+              if (recorder) {
+                params.context.submittedUserTurns?.push(recorder);
+              }
               params.onInputSubmitted?.(fromUser ? recorder : undefined);
             });
           } catch (cause) {

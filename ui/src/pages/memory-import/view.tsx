@@ -691,7 +691,6 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                 <strong>{t("memoryImport.backfill.rollbackComplete")}</strong>
                 <span>
                   {t("memoryImport.backfill.rollbackCounts", {
-                    diary: String(rollback().removedDiaryEntries),
                     staged: String(rollback().removedStagedEntries),
                   })}
                 </span>

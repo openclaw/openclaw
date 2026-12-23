@@ -17,7 +17,10 @@ import type {
 } from "./session-types.ts";
 
 type Params = SessionsDescribeParams;
-type Result = { session?: GatewaySessionRow | null };
+type Result = {
+  session?: GatewaySessionRow | null;
+  participantMessageCounts?: Record<string, number>;
+};
 type Read = {
   params: Params;
   scope: SessionConnectionScope;

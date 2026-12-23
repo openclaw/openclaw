@@ -104,7 +104,7 @@ jobs:
         timeout-minutes: 3
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Resolve current pull requests
@@ -173,6 +173,7 @@ jobs:
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
+            /scripts/lib/pnpm-lockfile-documents.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
             /.github/actions/setup-security-review/action.yml
@@ -201,6 +202,7 @@ jobs:
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
+            /scripts/lib/pnpm-lockfile-documents.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
             /.github/actions/setup-security-review/action.yml

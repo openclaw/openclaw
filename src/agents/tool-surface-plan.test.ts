@@ -33,6 +33,34 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it.each([
+    { global: true, local: false },
+    { global: false, local: true },
+    { global: false, local: undefined },
+  ])("resolves Tool Search per agent (global=$global, local=$local)", ({ global, local }) => {
+    const config: OpenClawConfig = {
+      tools: { toolSearch: global, codeMode: false },
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, desk: { tools: { toolSearch: local } } },
+      },
+    };
+    for (const agentId of ["desk", "main"]) {
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+        config,
+        agentId,
+        modelToolsEnabled: true,
+      });
+      onTestFinished(() => runtime.cleanup());
+      const { tools } = runtime.compactTools([createStubTool("sessions_send")]);
+      expect(tools.map((tool) => tool.name)).toEqual(
+        (agentId === "desk" ? (local ?? global) : global)
+          ? ["tool_search", "tool_describe", "dispatch_action"]
+          : ["sessions_send"],
+      );
+    }
+  });
+
   it("keeps the participant pin separate when the selected profile enables Code Mode", () => {
     const base = modelProfiles.resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
     const codeMode = { defaults: { enabled: true }, origins: {} };
@@ -362,6 +390,66 @@ describe("resolveAgentToolSurfacePlan", () => {
       expect(plan.codeModeOrigins.enabled).toEqual({ kind: "runtime-override" });
     },
   );
+
+  it("keeps declared sibling Code Mode separate and preserves omitted activation", () => {
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          custom: {
+            baseUrl: "https://proxy.example/v1",
+            models: ["model", "custom/model"].map((id) => ({
+              id,
+              name: id,
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128000,
+              maxTokens: 4096,
+            })),
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          models: {
+            "custom/model": { codeMode: true },
+            "custom/custom/model": { codeMode: false },
+          },
+        },
+      },
+    };
+    const plan = (modelId: string) =>
+      resolveAgentToolSurfacePlan({
+        ...basePlanParams,
+        config,
+        modelProvider: "custom",
+        modelId,
+        agentId: "local",
+        model: { id: "wire-current", compat: { codeMode: "preferred" } },
+      });
+    expect(plan("model").codeModeControlsEnabled).toBe(true);
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(false);
+    expect(plan("custom/model").toolSearchControlsEnabled).toBe(true);
+    config.agents = {
+      defaults: config.agents?.defaults,
+      entries: {
+        local: {
+          models: {
+            "custom/custom/model": { codeMode: true },
+            "custom/model": { codeMode: false },
+          },
+        },
+      },
+    };
+    expect(plan("model").codeModeControlsEnabled).toBe(false);
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(true);
+    config.agents = { defaults: { models: { "custom/model": { codeMode: false } } } };
+    expect(plan("custom/model").codeModeConfig.enabled).toBe("auto");
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(true);
+    expect(plan("model").codeModeControlsEnabled).toBe(false);
+    delete config.models;
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(false);
+  });
 
   it("uses automatic activation by default while honoring model policy and fallback capability", () => {
     const config: OpenClawConfig = {

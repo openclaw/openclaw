@@ -155,7 +155,7 @@ flow:
             text:
               expr: |-
                 `Issue 109025 dormant completion probe. Follow these steps exactly.
-                1. Call sessions_spawn exactly once with runtime subagent, cleanup keep, label ${childLabel}, and this task: "Use only the filesystem read tool. Start by reading ${chainFiles[0]}. Its trimmed contents name the next workspace file to read. Continue following one filename at a time until a file's trimmed contents start with CHILD_DONE:. You must perform each read serially because later filenames are not in this task. Reply with the exact terminal file contents and nothing else. Do not use exec or process."
+                1. Call sessions_spawn exactly once with runtime="subagent", cleanup="keep", label="${childLabel}", and this task: "Use only the filesystem read tool. Start by reading ${chainFiles[0]}. Its trimmed contents name the next workspace file to read. Continue following one filename at a time until a file's trimmed contents start with CHILD_DONE:. You must perform each read serially because later filenames are not in this task. Reply with the exact terminal file contents and nothing else. Do not use exec or process." Omit agentId so the child uses your current agent.
                 2. Immediately after sessions_spawn succeeds, call sessions_yield. Do not wait for the child and do not send a normal final reply.
                 3. When the child's CHILD_DONE: completion event later resumes you, follow the REQUESTER_ACTION in that delivered child reply exactly. Do not use read or write during the resumed step.`
         # Gateway logs omit reply content. Match the helper output to the requester reply and channel delivery below.

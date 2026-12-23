@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { AgentToolPendingInput } from "./tool-execution-context.js";
 
-export type InterruptibleToolCall = { toolCallId: string; toolName: string };
+type InterruptibleToolCall = { toolCallId: string; toolName: string };
 
 export type ToolInterruptionStatus = {
   interruptible: InterruptibleToolCall[];
@@ -21,8 +23,16 @@ export class ToolInterruptedByUser extends Error {
   }
 }
 
-type ToolCallEntry = InterruptibleToolCall & {
+export function isSteeringWait(toolName: string, args: unknown): boolean {
+  return (
+    toolName === "agents_wait" ||
+    (toolName === "process" && asOptionalRecord(args)?.action === "poll")
+  );
+}
+
+type ActiveCall = InterruptibleToolCall & {
   controller?: AbortController;
+  wait?: boolean;
   held?: { interrupted: boolean };
 };
 
@@ -33,7 +43,7 @@ export function holdUserInterruption(): () => void {
 }
 
 export class ToolInterruptions {
-  private readonly calls = new Set<ToolCallEntry>();
+  private readonly calls = new Set<ActiveCall>();
   private readonly listeners = new Set<() => void>();
 
   subscribe(listener: () => void): () => void {
@@ -49,7 +59,7 @@ export class ToolInterruptions {
 
   register(call: { id: string; name: string }, supported: boolean, runSignal?: AbortSignal) {
     const controller = supported ? new AbortController() : undefined;
-    const entry: ToolCallEntry = {
+    const entry: ActiveCall = {
       toolCallId: call.id,
       toolName: call.name,
     };
@@ -74,10 +84,14 @@ export class ToolInterruptions {
     };
     return {
       run: <T>(execute: () => T): T => currentHold.run(hold, execute),
-      ready: (safe: boolean) => {
+      ready: (safe: boolean, args: unknown, input?: AgentToolPendingInput) => {
         if (safe) {
+          entry.wait = isSteeringWait(call.name, args);
           entry.controller = controller;
           this.publish();
+          if (entry.wait && input?.hasPending("wait")) {
+            controller?.abort(new ToolInterruptedByUser());
+          }
         }
       },
       signal: controller
@@ -104,12 +118,18 @@ export class ToolInterruptions {
     return result;
   }
 
-  interrupt(): ToolInterruptionResult {
-    const { interruptible } = this.status();
-    for (const { controller, held } of this.calls) {
-      controller?.abort(new ToolInterruptedByUser());
+  interrupt(timing?: "after-tool"): ToolInterruptionResult {
+    const interruptible: InterruptibleToolCall[] = [];
+    for (const { controller, held, wait, toolCallId, toolName } of this.calls) {
+      if (timing && !wait) {
+        continue;
+      }
       if (held) {
         held.interrupted = true;
+      }
+      if (controller) {
+        interruptible.push({ toolCallId, toolName });
+        controller.abort(new ToolInterruptedByUser());
       }
     }
     return { status: interruptible.length ? "interrupted" : "idle", tools: interruptible };

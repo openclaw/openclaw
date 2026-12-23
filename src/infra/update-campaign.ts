@@ -34,17 +34,13 @@ type UpdateCampaignAnnouncement = {
   onChange: (campaign: UpdateCampaignState | undefined) => void;
 };
 
-function sameTarget(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
+// A newer package release replaces an open campaign (it may be an owed-plugin retry). A Git
+// campaign locks the commit it opened with; newer upstream commits wait for the next campaign.
+function keepsCampaign(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
   if (a.kind === "package" && b.kind === "package") {
     return a.version === b.version;
   }
-  return (
-    a.kind === "git" &&
-    b.kind === "git" &&
-    a.upstreamRef === b.upstreamRef &&
-    a.upstreamSha === b.upstreamSha &&
-    a.commitsBehind === b.commitsBehind
-  );
+  return a.kind === "git" && b.kind === "git" && a.upstreamRef === b.upstreamRef;
 }
 
 export class UpdateCampaignController {
@@ -65,21 +61,8 @@ export class UpdateCampaignController {
     if (this.campaign?.state === "applying") {
       return false;
     }
-    if (this.target && !sameTarget(this.target, target)) {
+    if (this.target && !keepsCampaign(this.target, target)) {
       this.clear();
-    }
-    return true;
-  }
-
-  refreshGitTarget(target: Extract<UpdateCampaignTarget, { kind: "git" }>): boolean {
-    if (this.campaign?.state === "applying") {
-      return false;
-    }
-    const announcement = this.announcement;
-    if (announcement?.target.kind === "git") {
-      this.announce({ ...announcement, target });
-    } else {
-      this.reconcileTarget(target);
     }
     return true;
   }
@@ -88,8 +71,8 @@ export class UpdateCampaignController {
     if (!this.reconcileTarget(announcement.target)) {
       return;
     }
-    if (this.target && this.campaign && sameTarget(this.target, announcement.target)) {
-      this.announcement = announcement;
+    if (this.target && this.campaign) {
+      this.announcement = { ...announcement, target: this.target };
       this.reconcile();
       return;
     }

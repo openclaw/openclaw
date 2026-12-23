@@ -115,6 +115,7 @@ export abstract class CodexTurnProjection {
   protected promptErrorSource: AttemptFailureSource | null = null;
   protected providerRefusal: CodexProviderRefusal | undefined;
   protected synthesizedMissingToolResultError: string | null = null;
+  locallyReleasedYieldCallId?: string;
   protected aborted = false;
   protected contextTokens: number | undefined;
   protected contextTokensSource: "runtime" | "runtime-configured" | "resolved" | undefined;
@@ -152,6 +153,7 @@ export abstract class CodexTurnProjection {
           prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
       );
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
+      locallyReleasedYieldCallId: this.locallyReleasedYieldCallId,
       synthesize:
         !this.completedTurn ||
         this.completedTurn.status !== "completed" ||
@@ -235,9 +237,9 @@ export abstract class CodexTurnProjection {
     );
     this.assistantProjection = new CodexAssistantProjection(
       this.settlement.params,
-      (event) => {
+      (event, clearedOccurrenceId) => {
         if (!options.hasDeliveredFinalSourceReply?.()) {
-          this.emitAgentEvent(event);
+          this.emitAgentEvent(event, clearedOccurrenceId);
         }
       },
       (text) => this.toolProgressProjection.matchesEcho(text),
@@ -534,9 +536,10 @@ export abstract class CodexTurnProjection {
 
   protected emitAgentEvent(
     event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
+    clearedOccurrenceId?: string,
   ): void {
     if (!this.projectionClosed) {
-      emitCodexAgentEvent(this.params, event);
+      emitCodexAgentEvent(this.params, event, clearedOccurrenceId);
     }
   }
 }

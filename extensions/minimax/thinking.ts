@@ -31,6 +31,7 @@ export function isMinimaxLegacyThinkingModel(id: string): boolean {
 
 export function resolveMinimaxThinkingProfile(
   modelId: string,
+  m3Default: (typeof ADAPTIVE_THINKING_LEVELS)[number] = "adaptive",
 ): ProviderThinkingProfile | undefined {
   if (isMinimaxM31ModelId(modelId)) {
     return {
@@ -41,7 +42,7 @@ export function resolveMinimaxThinkingProfile(
   if (/^MiniMax-M3(\b|[-.])/i.test(modelId)) {
     return {
       levels: ADAPTIVE_THINKING_LEVELS.map((id) => ({ id })),
-      defaultLevel: "adaptive",
+      defaultLevel: m3Default,
     };
   }
   return undefined;

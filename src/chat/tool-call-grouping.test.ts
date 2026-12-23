@@ -74,9 +74,5 @@ describe("groupToolCalls", () => {
   ])("preserves grouping and reachability for %s", (_label, cards, expected) => {
     const groups = groupToolCalls(Object.freeze(cards.map((card) => Object.freeze(card))));
     expect(groups).toEqual(expected ?? cards.map((card) => ({ card, children: [] })));
-    if (!expected) {
-      expect(groups.map((group) => group.card)).toEqual(cards);
-      expect(groups.every((group) => group.children.length === 0)).toBe(true);
-    }
   });
 });
