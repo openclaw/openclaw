@@ -1289,6 +1289,45 @@ suite.define(() => {
     });
   });
 
+  it("opens model choices from a failed reply with the phone composer at rest", async () => {
+    await suite.withPage(
+      { viewport: { width: 360, height: 820 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const runId = "limited-reply";
+        const now = Date.now();
+        const cause = { provider: "fixture", model: "example", failoverReason: "rate_limit" };
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            {
+              key: sessionKey,
+              status: "failed",
+              lastRunId: runId,
+              modelProvider: "fixture",
+              model: "example",
+            },
+          ],
+          models: [{ id: "example", name: "Example", provider: "fixture", available: true }],
+          historyMessages: [
+            message("user", prompt, now - 1, ["input", 1, runId]),
+            message("custom", summary, now, ["failure", 2, runId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: { runId, summary, cause },
+            }),
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await page.locator('[data-composer-resting="true"]').waitFor();
+        await page.getByRole("button", { name: "Choose another model", exact: true }).tap();
+        await page
+          .locator(".chat-controls__model-menu [data-chat-model-option]:visible")
+          .first()
+          .waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      },
+    );
+  });
+
   it.each(["automatic", "return", "continue", "expire", "same provider", "no reset"] as const)(
     "offers immediate recovery only on a confirmed replacement route during a limit: %s",
     async (finish) => {
