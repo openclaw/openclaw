@@ -36,7 +36,6 @@ export function registerStatusDashboardTargetTests(params: {
     "probes the dashboard port $port on $host (tls $tls) with installed args $args ($role)",
     async ({ args, port, role, host, tls }) => {
       const gateway = { port: 19001, auth: { token: "daemon-token" } };
-      // With a host: a custom bind to 10.0.0.5, so only that host is the service's endpoint.
       params.setDaemonConfig({
         gateway: host
           ? {
@@ -71,7 +70,6 @@ export function registerStatusDashboardTargetTests(params: {
       expect(status.rpc?.url).toBe(probeUrl);
       expect(status.service.targetRole).toBe(role);
       expect(input.url).toBe(probeUrl);
-      // Off loopback, only the local certificate pin lets the probe borrow service credentials.
       const native = role === "target" && (!host || tls === true);
       expect(input.token).toBe(native ? "daemon-token" : undefined);
       expect(input.tlsFingerprint).toBe(native && host ? "sha256:11:22:33:44" : undefined);
