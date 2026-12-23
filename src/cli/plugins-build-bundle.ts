@@ -260,11 +260,7 @@ function hasUnbundledDynamicImport(
       const properties = current.arguments[1].properties;
       const name = literalProperty(properties, "moduleName");
       const handlerName = literalProperty(properties, "exportName");
-      if (
-        typeof name === "string" &&
-        (name.includes("-operation-api") ||
-          (typeof handlerName === "string" && /\.[cm]?[jt]s$/u.test(name)))
-      ) {
+      if (typeof name === "string" && name.includes("-operation-api")) {
         if (handlerName === null || handlerName === "") {
           throwExpectedCliError(
             "Plugin state operations require moduleName and a nonempty exportName.",
