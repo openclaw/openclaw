@@ -506,7 +506,7 @@ function createEmptyDatabaseSidecarRefusalTargetReport(
   const report = createEmptyRecoverTargetReport(target, sqlitePath);
   report.issues.push({
     code: "sqlite_empty_database_sidecars_present",
-    message: `Empty SQLite database ${sqlitePath} has non-empty sidecars (${sidecars.join(", ")}); refusing to move the files aside because the sidecars may contain recoverable data. Preserve the full file set, back it up, and use a verified backup or restore the matching sidecar files before retrying recovery.`,
+    message: `Empty SQLite database ${sqlitePath} has non-empty sidecars (${sidecars.join(", ")}); refusing to move the files aside because the sidecars may contain recoverable data. Preserve and back up the current file set. Before retrying recovery, restore a verified matching database and sidecar set together, or a verified backup.`,
   });
   return report;
 }

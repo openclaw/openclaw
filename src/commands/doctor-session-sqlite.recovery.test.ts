@@ -267,7 +267,10 @@ describe("runDoctorSessionSqlite", () => {
         message: expect.stringContaining(sidecarPath),
       });
       expect(report.targets[0]?.issues[0]?.message).toContain(
-        "Preserve the full file set, back it up",
+        "Preserve and back up the current file set",
+      );
+      expect(report.targets[0]?.issues[0]?.message).toContain(
+        "restore a verified matching database and sidecar set together",
       );
       expect(fs.readFileSync(sqlitePath)).toEqual(Buffer.alloc(0));
       expect(fs.readFileSync(sidecarPath, "utf8")).toBe("recoverable sidecar bytes");

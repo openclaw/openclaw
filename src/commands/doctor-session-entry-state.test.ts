@@ -746,6 +746,13 @@ it.each(["corrupt", "empty"] as const)(
     expect((refusal as Error).message).toContain(
       kind === "empty" ? "Session metadata unavailable" : "not a database",
     );
+    const refusalError = refusal as DoctorStateMigrationRefusalError;
+    const receipt = refusalError.stepReceipts.find((step) => step.id === "session-entry-state");
+    expect(receipt?.notices).toEqual([expect.stringContaining("Recover this agent database with")]);
+    expect(receipt?.notices?.join("\n")).not.toContain(pathname);
+    expect(refusalError.failureFacts[0]?.message).toContain(
+      kind === "empty" ? "Session metadata unavailable" : "not a database",
+    );
   },
 );
 
@@ -767,6 +774,27 @@ it("keeps a long profile and agent recovery command intact in the refusal", asyn
   expect((refusal as Error).message).toContain(
     `openclaw --profile ${profile} doctor --session-sqlite recover --session-sqlite-agent ${agentId}`,
   );
+});
+
+it("keeps long raw diagnostics out of the refusal notices when no recovery hint applies", async () => {
+  const longDiagnostic =
+    "synthetic database read failure at /home/alice/private/state/" + "x".repeat(180) + ".db";
+  vi.spyOn(entryRepairs, "scanDoctorSessionEntryRecords").mockImplementationOnce(() => {
+    throw new Error(longDiagnostic);
+  });
+  const refusal = await repairLegacySessionEntryStates({
+    apply: false,
+    cfg: {},
+    env: state.env,
+  }).catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(DoctorStateMigrationRefusalError);
+  const refusalError = refusal as DoctorStateMigrationRefusalError;
+  const receipt = refusalError.stepReceipts.find((step) => step.id === "session-entry-state");
+  expect(receipt?.notices).toBeUndefined();
+  expect(receipt?.warnings?.[0]).toContain("synthetic database read failure");
+  expect(receipt?.warnings?.[0]?.length ?? 0).toBeGreaterThan(200);
+  expect(refusalError.failureFacts[0]?.message).toContain("synthetic database read failure");
+  expect(refusalError.failureFacts[0]?.message?.length ?? 0).toBeLessThanOrEqual(200);
 });
 
 it.each([false, true])(

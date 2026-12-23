@@ -132,17 +132,15 @@ function isConfirmedEmptyFile(pathname: string): boolean {
   }
 }
 
-function formatSessionEntryFailureWarning(error: unknown): string {
-  const message = formatErrorMessage(error);
+function formatSessionEntryRecoveryNotice(error: unknown, message: string): string | undefined {
   const context = readAgentDatabaseFailureContext(error);
   if (!context || message.includes("--session-sqlite recover")) {
-    return message;
+    return undefined;
   }
-  const hint = formatAgentDatabaseRecoveryCommandHint(context.agentId, error, {
+  return formatAgentDatabaseRecoveryCommandHint(context.agentId, error, {
     env: context.env,
     confirmedEmpty: isConfirmedEmptyFile(context.sqlitePath),
   });
-  return hint ? `${hint} ${message}` : message;
 }
 
 async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairParams) {
@@ -457,7 +455,10 @@ export async function repairLegacySessionEntryStates(params: {
     });
   } catch (error) {
     const endpoints = [{ kind: "owner" as const, id: "session-entry-state" }];
-    const warning = formatSessionEntryFailureWarning(error);
+    // Keep the raw diagnostic in the warning (bounded failure facts) and carry only the
+    // generated recovery guidance in a separate sanitized notice, as media migration does.
+    const warning = formatErrorMessage(error);
+    const notice = formatSessionEntryRecoveryNotice(error, warning);
     throw new DoctorStateMigrationRefusalError([
       createLegacyStateMigrationStepReceipt(
         {
@@ -471,8 +472,8 @@ export async function repairLegacySessionEntryStates(params: {
         {
           changes: [],
           warnings: [warning],
-          // Refusal failure facts cap messages at 200 characters; keep longer recovery commands intact.
-          ...(warning.length > 200 ? { notices: [warning] } : {}),
+          // Recovery commands must survive the persisted failure facts' 200-character limit.
+          ...(notice ? { notices: [notice] } : {}),
         },
       ),
     ]);
