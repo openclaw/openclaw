@@ -1058,13 +1058,13 @@ extension OpenClawChatViewModel {
         if isCompletePage {
             // The cache store writes only gateway-derived rows. It filters
             // locally retained outbox bubbles until history proves their keys.
-            // A stop the Gateway has not saved stays in the open chat only.
+            // A stop or /btw answer the Gateway has not saved stays in the open chat only.
             persistTranscriptToCache(
                 session: request.session,
                 messages: self.provisionalOlderHistoryIDs.isEmpty && self.provisionalFinalMessagesByID.isEmpty
                     ? nextMessages : nextMessages.filter {
                         !self.isProvisionalHistoryRow($0.id) &&
-                            !($0.isInterruptedReply && self.provisionalFinalMessagesByID[$0.id] != nil)
+                            !self.isUnsavedOpenChatReply($0)
                     },
                 canonicalMessageIdempotencyKeys: isDelta
                     ? self.canonicalDeltaKeys(in: nextMessages)
@@ -1076,6 +1076,11 @@ extension OpenClawChatViewModel {
         self.refreshProgressCard(from: payload.sessionInfo, for: request)
         self.applyDeferredExternalStateIfReady()
         return true
+    }
+
+    private func isUnsavedOpenChatReply(_ message: OpenClawChatMessage) -> Bool {
+        guard let provisional = self.provisionalFinalMessagesByID[message.id] else { return false }
+        return message.isInterruptedReply || provisional.sideQuestionID != nil
     }
 
     private func canonicalDeltaKeys(in messages: [OpenClawChatMessage]) -> Set<String> {
@@ -1097,6 +1102,9 @@ extension OpenClawChatViewModel {
         unmatchedProvisionalFinalIDs: Set<UUID>) -> [OpenClawChatMessage]
     {
         var retainedMessageIDs = unmatchedProvisionalFinalIDs
+        retainedMessageIDs.formUnion(unmatchedProvisionalFinalIDs.compactMap {
+            self.provisionalFinalMessagesByID[$0]?.sideQuestionID
+        })
         if retainsAnsweredTurn {
             var start = max(
                 self.messages.startIndex,

@@ -724,6 +724,8 @@ public final class OpenClawChatViewModel {
         var reconciliationKey: String
         var runId: String?
         var scope: RunMessageScope
+        /// The `/btw` question this row answers. The Gateway saves neither, so they stay together in the open chat.
+        var sideQuestionID: UUID?
     }
 
     var turnToolCallsById: [String: OpenClawChatPendingToolCall] = [:] {

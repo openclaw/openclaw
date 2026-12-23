@@ -53,6 +53,8 @@ extension OpenClawChatViewModel {
             }
         case let .chat(chat):
             return self.handleChatEvent(chat)
+        case let .sideResult(result):
+            self.showSideReply(result.text, runID: result.runId)
         case let .sessionMessage(message):
             self.clearTypist(sentBy: message.message)
             self.handleSessionMessageEvent(message)
@@ -913,6 +915,32 @@ extension OpenClawChatViewModel {
     }
     #endif
 
+    /// Shows a `/btw` answer or refusal under its question. Only the client that asked holds that question.
+    private func showSideReply(_ text: String, runID: String) {
+        guard let text = ChatPayloadDecoding.trimmedNonEmptyString(text),
+              let questionIndex = self.messages.lastIndex(where: { message in
+                  message.role.lowercased() == "user" &&
+                      [runID, "\(runID):user"].contains(message.idempotencyKey)
+              }),
+              !self.provisionalFinalMessagesByID.values.contains(where: { $0.runId == runID })
+        else { return }
+        var reply = OpenClawChatMessage(
+            role: "assistant",
+            content: [OpenClawChatMessageContent(type: "text", text: text)],
+            timestamp: Date().timeIntervalSince1970 * 1000,
+            stopReason: "stop")
+        reply.transcriptRunID = runID
+        let questionID = self.messages[questionIndex].id
+        var updated = self.messages
+        updated.insert(reply, at: questionIndex + 1)
+        self.replaceMessages(updated)
+        self.provisionalFinalMessagesByID[reply.id] = ProvisionalFinalMessage(
+            reconciliationKey: "side:\(runID)",
+            runId: runID,
+            scope: self.runMessageScope(for: runID),
+            sideQuestionID: questionID)
+    }
+
     private func appendTerminalReply(_ terminal: OpenClawChatMessage, runId: String?) {
         var message = terminal
         let scope = runMessageScope(for: runId)
@@ -1741,6 +1769,10 @@ extension OpenClawChatViewModel {
         switch observation {
         case let .terminal(state):
             terminalState = state
+        case let .sideReply(text):
+            // The live event was missed, for example while the app was suspended.
+            model.showSideReply(text, runID: runId)
+            terminalState = .completed
         case .checkAgain:
             terminalState = nil
         case .unavailable:

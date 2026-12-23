@@ -5262,6 +5262,56 @@ struct ChatViewModelTests {
         await refresh?.value
     }
 
+    @Test func `side reply stays once under its question and out of other clients`() async throws {
+        let later = historyPayload(messages: [userText("next question", at: 9_000_000_000_000)])
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload(), historyPayload(), historyPayload(), later],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+
+        func sideResult(_ runID: String) throws -> OpenClawChatTransportEvent {
+            let payload = AnyCodable([
+                "kind": AnyCodable("btw"), "runId": AnyCodable(runID), "sessionKey": AnyCodable("main"),
+                "question": AnyCodable("what is left?"), "text": AnyCodable("Side answer."),
+                "isError": AnyCodable(true), "ts": AnyCodable(1), "seq": AnyCodable(1),
+            ])
+            let frame = EventFrame(type: "event", event: "chat.side_result", payload: payload)
+            #expect(OpenClawChatGatewayPayloadCodec.acceptsEvent(frame))
+            return try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
+        }
+        await vm.handleTransportEvent(try sideResult("another-client"))
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
+        await vm.handleTransportEvent(try sideResult(runId))
+        await vm.handleTransportEvent(try sideResult(runId))
+        let refresh = await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))
+        await send.value
+        await refresh?.value
+        #expect(await MainActor.run { vm.pendingRunCount } == 0)
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.",
+        ])
+
+        // The Gateway never saves the exchange, so a later turn's history must not drop it.
+        let request = await MainActor.run { vm.beginHistoryRequest() }
+        let decoded = await OpenClawChatViewModel.decodeMessages(later.messages ?? [])
+        _ = await MainActor.run {
+            vm.applyHistoryPayload(
+                later, for: request, preservingOptimisticLocalMessages: false, decodedMessages: decoded)
+        }
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.", "next question",
+        ])
+    }
+
+    @Test func `run wait returns a side reply the live event missed`() throws {
+        let data = Data(#"""
+        {"runId":"run-1","status":"ok","endedAt":2,
+         "payloads":[{"text":"Side answer.","btw":{"question":"what is left?"},"isError":true}]}
+        """#.utf8)
+        #expect(try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(data) == .sideReply("Side answer."))
+    }
+
     @Test func `session message adopts provisional final event reply`() async throws {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
