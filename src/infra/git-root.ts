@@ -93,17 +93,30 @@ function readGitDirectoryPointer(filePath: string, prefix = ""): string {
   return fs.realpathSync.native(readGitDirectoryPointerTarget(filePath, prefix));
 }
 
+// POSIX installation checks project native pathname bytes onto Latin-1
+// strings for path operations. Other callers require valid UTF-8.
+type GitPathEncoding = "utf8" | "latin1";
+
+function nativeGitPath(name: string, encoding: GitPathEncoding) {
+  return encoding === "latin1" ? Buffer.from(name, encoding) : name;
+}
+
 function resolveGitStoragePath(
   target: string,
   paths: Set<string>,
   assertBudget: () => void,
+  encoding: GitPathEncoding = "utf8",
 ): string | undefined {
   assertBudget();
   const raw = path.isAbsolute(target) ? target : `${process.cwd()}${path.sep}${target}`;
   paths.add(raw);
+  const real = (name: string) =>
+    fs.realpathSync
+      .native(nativeGitPath(name, encoding), { encoding: "buffer" })
+      .toString(encoding);
   let canonical: string | undefined;
   try {
-    canonical = fs.realpathSync.native(raw);
+    canonical = real(raw);
     paths.add(canonical);
   } catch {}
   if (raw === canonical) {
@@ -129,17 +142,18 @@ function resolveGitStoragePath(
     const lookup = path.join(current, component);
     paths.add(lookup);
     try {
-      if (fs.lstatSync(lookup).isSymbolicLink()) {
+      const entry = nativeGitPath(lookup, encoding);
+      if (fs.lstatSync(entry).isSymbolicLink()) {
         if (++symlinks > 40) {
           return undefined;
         }
-        const link = fs.readlinkSync(lookup);
+        const link = fs.readlinkSync(entry, { encoding: "buffer" }).toString(encoding);
         if (path.isAbsolute(link)) {
           current = path.parse(link).root;
         }
         pending.push(...components(link).toReversed());
       } else {
-        current = fs.realpathSync.native(lookup);
+        current = real(lookup);
       }
     } catch {
       return undefined;
@@ -389,13 +403,14 @@ export function readGitWorktreeAdministrations(
 export function readGitObjectStorageDependencies(
   commonDir: string,
   assertBudget: () => void,
+  encoding: GitPathEncoding = "utf8",
 ): GitObjectStorageDependencies {
   const paths = new Set<string>();
   const visited = new Set<string>();
   let complete = true;
   const visit = (target: string, depth: number) => {
     assertBudget();
-    const directory = resolveGitStoragePath(target, paths, assertBudget);
+    const directory = resolveGitStoragePath(target, paths, assertBudget, encoding);
     if (!directory) {
       complete = false;
       return;
@@ -403,7 +418,7 @@ export function readGitObjectStorageDependencies(
     let bytes: Buffer;
     const marker = path.join(directory, "info", "alternates");
     try {
-      if (!fs.statSync(directory).isDirectory()) {
+      if (!fs.statSync(nativeGitPath(directory, encoding)).isDirectory()) {
         complete = false;
         return;
       }
@@ -412,20 +427,20 @@ export function readGitObjectStorageDependencies(
         return;
       }
       visited.add(key);
-      if (!fs.lstatSync(marker, { throwIfNoEntry: false })) {
+      if (!fs.lstatSync(nativeGitPath(marker, encoding), { throwIfNoEntry: false })) {
         return;
       }
     } catch {
       complete = false;
       return;
     }
-    const physicalMarker = resolveGitStoragePath(marker, paths, assertBudget);
+    const physicalMarker = resolveGitStoragePath(marker, paths, assertBudget, encoding);
     if (!physicalMarker) {
       complete = false;
       return;
     }
     try {
-      bytes = readGitMetadataFile(physicalMarker);
+      bytes = readGitMetadataFile(nativeGitPath(physicalMarker, encoding));
     } catch {
       complete = false;
       return;
@@ -451,11 +466,11 @@ export function readGitObjectStorageDependencies(
       if (comment || entry.length === 0) {
         continue;
       }
-      if (entry.includes(0) || !isUtf8(entry)) {
+      if (entry.includes(0) || (encoding === "utf8" && !isUtf8(entry))) {
         complete = false;
         continue;
       }
-      const pointer = entry.toString("utf8");
+      const pointer = entry.toString(encoding);
       visit(path.isAbsolute(pointer) ? pointer : `${directory}${path.sep}${pointer}`, depth + 1);
     }
   };

@@ -130,9 +130,10 @@ function gitSourceOverlapsTarget(origin: string | Buffer, targetDir: string): bo
   }
   // A shared clone can depend on objects under the target even when its
   // checkout and Git directory are both elsewhere.
-  const inTarget = (entry: string) => isPathInside(targetDir, entry);
   const usesTargetObjects = (dir: string) =>
-    readGitObjectStorageDependencies(dir, () => {}).paths.some(inTarget);
+    readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some((entry) =>
+      isPathInside(root, entry),
+    );
   if (typeof origin === "string") {
     // A bundle is the entire input. Never read its pack data as a gitfile.
     if (
@@ -143,7 +144,10 @@ function gitSourceOverlapsTarget(origin: string | Buffer, targetDir: string): bo
     }
     const metadata = readGitMetadataDirectories(origin);
     if (metadata) {
-      return metadata.paths.some(inTarget) || usesTargetObjects(metadata.commonDir);
+      return (
+        metadata.paths.some((entry) => isPathInside(targetDir, entry)) ||
+        usesTargetObjects(project(metadata.commonDir))
+      );
     }
   }
   // Git accepts a worktree, a bare directory, or the gitfile itself.
@@ -162,11 +166,7 @@ function gitSourceOverlapsTarget(origin: string | Buffer, targetDir: string): bo
   if (hasCommon && (inside(common) || inside(commonDir))) {
     return true;
   }
-  const physical = real(commonDir);
-  const text = native(physical).toString();
-  return project(text) === physical
-    ? usesTargetObjects(text)
-    : inside(`${physical}${path.sep}objects`);
+  return usesTargetObjects(real(commonDir));
 }
 
 // A source nested inside the target would be deleted with the backup after publish.

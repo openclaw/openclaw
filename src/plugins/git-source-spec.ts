@@ -75,7 +75,13 @@ export function resolveLocalGitSourcePath(url: string): string | Buffer | undefi
     try {
       if (path.sep === "\\") {
         const escaped = url.replace(/%(?![a-f0-9]{2})|%(?=00)/gi, "%25");
-        return fileURLToPath(escaped.replace(/%2f|%5c/gi, "/"));
+        const normalized = escaped.replace(/%2f|%5c/gi, "/");
+        // Git accepts an empty authority followed by a UNC path, including
+        // localhost shares. Node expects a drive letter for an empty host.
+        if (/^file:\/{4}[^/]+\/[^/]+/i.test(normalized)) {
+          return decodeURIComponent(normalized.slice("file://".length)).replaceAll("/", "\\");
+        }
+        return fileURLToPath(normalized);
       }
       // Git unescapes bytes before discarding the host, leaving %00 and
       // unmatched escapes literal. Latin-1 maps each byte to one code unit.

@@ -291,6 +291,50 @@ describe("installSkillFromSource", () => {
     expect(await runGitOk(target, ["rev-parse", "HEAD"])).toBe(head);
   });
 
+  it.runIf(process.platform === "linux").each(["plain", "byte", "alias", "outside"])(
+    "checks non-UTF-8 borrowed Git objects (%s)",
+    async (kind) => {
+      const target = path.join(workspaceDir, "skills", "demo");
+      await writeSkill(target, { name: "existing" });
+      const donor = path.join(kind === "outside" ? root : target, "donor");
+      await initGitSkillRepo(donor, "demo");
+      await runGitOk(root, ["clone", "--shared", donor, sourceDir]);
+      const head = await runGitOk(sourceDir, ["rev-parse", "HEAD"]);
+      const byteName = (name: string) => Buffer.concat([Buffer.from(name), Buffer.from([0xff])]);
+      const storage = byteName(kind === "alias" ? path.join(root, "link") : donor);
+      if (kind === "alias") {
+        await fs.symlink(donor, storage);
+      } else {
+        await fs.rename(donor, storage);
+      }
+      await fs.writeFile(
+        path.join(sourceDir, ".git/objects/info/alternates"),
+        Buffer.concat([storage, Buffer.from("/.git/objects\n")]),
+      );
+      expect(await runGitOk(sourceDir, ["cat-file", "-t", head])).toBe("commit");
+      if (kind === "byte") {
+        await fs.rename(sourceDir, byteName(sourceDir));
+      }
+      try {
+        const spec = `git:${pathToFileURL(sourceDir).href}${kind === "byte" ? "%FF" : ""}`;
+        const result = install({ spec, force: true });
+        if (kind === "outside") {
+          expect((await result).targetDir).toBe(target);
+        } else {
+          await expect(result).rejects.toThrow("overlaps the install directory");
+        }
+      } finally {
+        if (kind === "byte") {
+          await fs.rename(byteName(sourceDir), sourceDir);
+        }
+      }
+      expect(await runGitOk(sourceDir, ["cat-file", "-t", head])).toBe("commit");
+      expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toContain(
+        kind === "outside" ? "name: demo" : "name: existing",
+      );
+    },
+  );
+
   it.each(["demo.bundle", "demo"])("installs an external Git bundle via %s", async (input) => {
     await initGitSkillRepo(sourceDir, "demo");
     const bundle = path.join(root, "demo.bundle");
