@@ -5,6 +5,7 @@ import { prepareWorktreeRunEndClose } from "../agents/worktrees/run-end-lifecycl
 import { listLoadedChannelPluginsForRegistry } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { resolveShutdownReserveMs } from "../infra/gateway-shutdown-budget.js";
 import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { markGatewaySuspendExiting } from "../infra/gateway-suspend-coordinator.js";
 import { commitPresence, upsertPresence } from "../infra/system-presence.js";
@@ -17,6 +18,7 @@ import {
   withPluginRuntimeRegistryScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { beginGatewayShutdownCleanup } from "../process/gateway-work-admission.js";
+import { getProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { clearSecretsRuntimeSnapshotState } from "../secrets/runtime-state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -54,7 +56,7 @@ import { prepareTalkConnectionClose } from "./talk/session-registry.js";
 import { withAgentTerminalOpenAdmission } from "./terminal/open-admission.js";
 import { disposeGatewayDelegationCredentials } from "./trusted-proxy-delegation.js";
 
-const EXEC_COMPLETION_SAVE_GRACE_MS = 3_000;
+const EXEC_COMPLETION_SAVE_GRACE_MS = 2_000;
 
 type GatewayRuntimePreparation = Awaited<ReturnType<typeof prepareGatewayKernelState>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -534,8 +536,12 @@ export async function prepareGatewayLifecycle(params: {
     runtime.resolvePluginGatewayContext()?.scopeUpgradeCoordinator?.beginClose();
     cronReconciliation.invalidate();
     // Shutdown cleanup stops the database workers, so finished commands save their results first.
+    // The steps after this one keep their reserve when little time is left.
+    const leftMs = (getProcessCleanupBudget()?.deadline ?? Infinity) - performance.now();
     await step("exec-completions", () =>
-      shutdownRuntime.settleExecCompletionSaves(EXEC_COMPLETION_SAVE_GRACE_MS),
+      shutdownRuntime.settleExecCompletionSaves(
+        Math.min(EXEC_COMPLETION_SAVE_GRACE_MS, leftMs - resolveShutdownReserveMs(leftMs)),
+      ),
     );
     const preparation = await shutdownRuntime.prepareGatewayClose(
       {
