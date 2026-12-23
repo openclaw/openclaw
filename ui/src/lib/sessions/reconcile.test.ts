@@ -70,6 +70,7 @@ it.each([
   ).toEqual({
     value: ownAgent ? "high" : "low",
     displayLabel: ownAgent ? "Inherited: High" : "Inherited: Low",
+    named: true,
   });
   expect(next?.defaults).toEqual(ownAgent ? workDefaults : defaults);
   expect(next?.sessions.map((row) => row.sessionId)).toEqual(ownAgent ? ["work-session"] : []);
