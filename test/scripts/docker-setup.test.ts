@@ -334,6 +334,7 @@ describe("scripts/docker/setup.sh", () => {
     expect(result.stdout).toContain(
       `exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token "$OPENCLAW_GATEWAY_TOKEN"'`,
     );
+    expect(result.stdout).toContain("run --rm openclaw-cli channels login --channel whatsapp\n");
     expect(result.stdout).not.toContain("node dist/index.js health --token");
     expect(result.stdout).not.toContain("test-token");
     expect(result.stdout).not.toContain("#token=");
