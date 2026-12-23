@@ -80,7 +80,7 @@ const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
-  "Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`recoverCurrent: true`), then `sessions_history` around the hit (`includeTools: true` for tool output); if they are not listed here, find them in the tool catalog. Do not guess.";
+  'For a missing detail in a scoped chat, use the `sessions_search` tool (`recoverCurrent: true`). For explicit global-session requests, use `sessionKey: "current"` instead. Find deferred tools in the catalog. Read `sessions_history` around the hit (`includeTools: true` for tool output). Do not guess.';
 
 function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
   return tools.has("sessions_search") && tools.has("sessions_history");

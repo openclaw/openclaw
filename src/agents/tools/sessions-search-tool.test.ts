@@ -211,6 +211,25 @@ describe("sessions_search tool", () => {
     expect(result.details).toMatchObject({ status: "forbidden" });
   });
 
+  it("keeps global-session reads explicit when different conversations share a key", async () => {
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({
+      config: { ...fixtureConfig("all"), session: { scope: "global" } },
+      agentId: "main",
+      agentSessionKey: "global",
+      requests,
+      results: [hit({ sessionKey: "global" })],
+    });
+    expect((await search(tool, { recoverCurrent: true })).details).toMatchObject({
+      status: "forbidden",
+    });
+    expect(requests).toEqual([]);
+    expect((await search(tool, { sessionKey: "current" })).details).toMatchObject({
+      results: [{ messageId: "message-1" }],
+    });
+    expectSearch(requests, "main", ["global"]);
+  });
+
   it("rejects mismatched caller and inherited restrictions before retrieval", async () => {
     const requests: CallGatewayRequest[] = [];
     const tool = createTool({ agentSessionKey: topic, requests });
