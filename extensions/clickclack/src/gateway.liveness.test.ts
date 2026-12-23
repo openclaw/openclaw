@@ -160,12 +160,20 @@ it.each([true, false])(
 );
 
 it("stops promptly on abort when the ClickClack server hangs without sending headers", async () => {
-  let receivedRequest!: () => void;
-  const requestSeen = new Promise<void>((resolve) => {
-    receivedRequest = resolve;
-  });
-  const server = createServer((_req, _res) => {
-    receivedRequest();
+  let receivedRequest = false;
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (pathname === "/api/workspaces") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ workspaces: [{ id: "wsp_1", name: "Main", slug: "main" }] }));
+      return;
+    }
+    if (pathname === "/api/me") {
+      receivedRequest = true;
+      return;
+    }
+    res.writeHead(404);
+    res.end();
   });
   const port = await listenOnLoopback(server);
   const abort = new AbortController();
@@ -176,9 +184,26 @@ it("stops promptly on abort when the ClickClack server hangs without sending hea
   });
   const run = startClickClackGatewayAccount(ctx);
   try {
-    await requestSeen;
+    await vi.waitFor(() => expect(receivedRequest).toBe(true), { timeout: 1_000 });
     abort.abort();
-    await expect(run).resolves.toBeUndefined();
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await expect(
+        Promise.race([
+          run,
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(
+              () => reject(new Error("ClickClack account did not stop after abort")),
+              1_000,
+            );
+          }),
+        ]),
+      ).resolves.toBeUndefined();
+    } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+    }
     expect(ctx.setStatus).toHaveBeenLastCalledWith(
       expect.objectContaining({ accountId: "default", running: false, connected: false }),
     );
