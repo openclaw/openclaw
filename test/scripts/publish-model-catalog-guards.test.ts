@@ -265,7 +265,7 @@ describe("task facts", () => {
     });
     const hosted = new Set(models.flatMap((m) => (m.inference?.decision ? [m.provider] : [])));
     const listed = new Set(["baseten", "clawrouter", "google", "openai", "openrouter"]);
-    const exempt = new Set(["onnx", "rerank", "subq"]);
+    const exempt = new Set(["onnx", "rerank"]);
     const unhosted = manifests.flatMap(({ manifestPath }) => {
       const loaded = loadPluginManifest(path.dirname(manifestPath));
       if (!loaded.ok) {

@@ -75,7 +75,96 @@
   "modelCatalog": {
     "providers": {
       "subq": {
-        "models": []
+        "models": [
+          {
+            "id": "subq-snap-latest",
+            "name": "SubQ Snap (latest)",
+            "inference": {
+              "chat": false,
+              "decision": {
+                "protocol": "subq-systemone",
+                "input": [
+                  "text"
+                ],
+                "questions": {
+                  "boolean": {
+                    "probabilities": "boolean",
+                    "abstention": false
+                  },
+                  "choice": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  },
+                  "score": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 10
+                  }
+                },
+                "confidence": "provider-specific",
+                "reasoning": {
+                  "modes": [
+                    "auto"
+                  ]
+                },
+                "limits": {
+                  "maxQuestions": 128
+                },
+                "billing": {
+                  "unit": "tokens",
+                  "source": "provider-docs"
+                }
+              }
+            }
+          },
+          {
+            "id": "subq-snap-1.3",
+            "name": "SubQ Snap 1.3",
+            "inference": {
+              "chat": false,
+              "decision": {
+                "protocol": "subq-systemone",
+                "input": [
+                  "text"
+                ],
+                "questions": {
+                  "boolean": {
+                    "probabilities": "boolean",
+                    "abstention": false
+                  },
+                  "choice": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  },
+                  "score": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 10
+                  }
+                },
+                "confidence": "provider-specific",
+                "reasoning": {
+                  "modes": [
+                    "auto"
+                  ]
+                },
+                "limits": {
+                  "maxQuestions": 128
+                },
+                "billing": {
+                  "unit": "tokens",
+                  "source": "provider-docs"
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "suppressions": [
@@ -83,6 +172,18 @@
         "provider": "subq",
         "model": "subq-snap-preview",
         "reason": "SubQ retired Snap preview on 2026-11-11.",
+        "retirement": {}
+      },
+      {
+        "provider": "subq",
+        "model": "subq-snap-1.1",
+        "reason": "SubQ retired Snap 1.1 on 2026-11-11.",
+        "retirement": {}
+      },
+      {
+        "provider": "subq",
+        "model": "subq-snap-1.2",
+        "reason": "SubQ retired Snap 1.2 on 2026-12-07.",
         "retirement": {}
       }
     ]
