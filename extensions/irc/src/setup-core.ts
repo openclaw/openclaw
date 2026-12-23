@@ -4,7 +4,11 @@ import {
   type ChannelSetupInput,
 } from "openclaw/plugin-sdk/channel-setup";
 import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
-import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/routing";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  resolveAccountEntry,
+} from "openclaw/plugin-sdk/routing";
 import {
   applyAccountNameToChannelSection,
   createSetupInputPresenceValidator,
@@ -95,6 +99,14 @@ export function setIrcGroupAccess(
 export const ircSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: ["password"],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
+  prepareAccountConfigInput: ({ cfg, accountId, input }) => {
+    const shared = (cfg as CoreConfig).channels?.irc;
+    const account = resolveAccountEntry(shared?.accounts, accountId);
+    const hasOwnConnection = (["host", "port", "tls"] as const).some(
+      (key) => account?.[key] !== undefined && account[key] !== shared?.[key],
+    );
+    return hasOwnConnection && !account?.password ? { password: "", ...input } : input;
+  },
   applyAccountName: ({ cfg, accountId, name }) =>
     applyAccountNameToChannelSection({
       cfg,
@@ -124,7 +136,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       nick: setupInput.nick?.trim(),
       username: setupInput.username?.trim(),
       realname: setupInput.realname?.trim(),
-      password: setupInput.password?.trim(),
+      password: setupInput.password?.trim() || undefined,
       channels: setupInput.channels,
     };
     const saved =
@@ -140,7 +152,11 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       channelKey: channel,
       accountId,
       patch: keepsConnection
-        ? Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined))
+        ? Object.fromEntries(
+            Object.entries(patch).filter(
+              ([key]) => key === "enabled" || setupInput[key as keyof IrcSetupInput] !== undefined,
+            ),
+          )
         : patch,
     }) as CoreConfig;
   },

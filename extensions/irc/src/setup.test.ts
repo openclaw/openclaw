@@ -10,6 +10,7 @@ import {
   promptSetupWizardAllowFrom,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { moveSingleAccountChannelSectionToDefaultAccount } from "openclaw/plugin-sdk/setup";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   listIrcAccountIds,
@@ -19,6 +20,7 @@ import {
 import { ircPlugin } from "./channel.js";
 import {
   ircSetupAdapter,
+  ircSetupContract,
   setIrcAllowFrom,
   setIrcDmPolicy,
   setIrcGroupAccess,
@@ -26,7 +28,7 @@ import {
   updateIrcAccountConfig,
 } from "./setup-core.js";
 import { ircSetupWizard } from "./setup-surface.js";
-import type { CoreConfig } from "./types.js";
+import type { CoreConfig, IrcAccountConfig } from "./types.js";
 
 const hoisted = vi.hoisted(() => ({ monitorIrcProvider: vi.fn() }));
 
@@ -267,15 +269,38 @@ describe("irc setup", () => {
     ).toEqual(ircConfig(expected));
   });
 
-  it("keeps the channels of a named account that inherits its connection", () => {
-    const work = { nick: "work", channels: ["#work"] };
-    const input = { host: savedConnection.host, nick: "renamed" };
-    const next: CoreConfig = ircSetupAdapter.applyAccountConfig({
-      cfg: ircConfig({ ...savedConnection, accounts: { work } }),
+  it.each([
+    [{ enabled: false }, "secret"],
+    [{ host: savedConnection.host }, "secret"],
+    [{ host: "irc.example.org" }, undefined],
+    [{ port: 7000 }, undefined],
+    [{ tls: true }, undefined],
+    [{ host: "irc.example.org", password: "work-secret" }, "work-secret"],
+  ])("adds named account %j again with password %j", async (account, password) => {
+    const work: IrcAccountConfig = { nick: "work", channels: ["#work"], ...account };
+    const cfg = ircConfig({ ...savedConnection, accounts: { work } });
+    const input = { host: work.host ?? savedConnection.host, nick: "renamed" };
+    const prepared = await ircSetupContract.prepareAccountConfigInput?.({
+      cfg,
       accountId: "work",
       input,
-    } as never);
-    expect(next.channels?.irc?.accounts?.work).toEqual({ enabled: true, ...work, ...input });
+      runtime: {} as never,
+    });
+    const next: CoreConfig = ircSetupContract.applyAccountConfig({
+      cfg: moveSingleAccountChannelSectionToDefaultAccount({
+        cfg,
+        channelKey: "irc",
+        setupSurface: ircSetupContract,
+      }),
+      accountId: "work",
+      input: prepared,
+    });
+    expect(next.channels?.irc?.accounts?.work).toEqual({
+      ...work,
+      ...input,
+      enabled: true,
+      password,
+    });
   });
 
   it("configures host and nick via setup prompts", async () => {
