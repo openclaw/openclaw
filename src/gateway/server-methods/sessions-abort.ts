@@ -503,6 +503,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
           stopSource: requestedRunId ? "client-run" : "client-session",
+          onSessionQueueClearApplied: options.onSessionQueueClearApplied,
           hookContext: stopHookContext,
           assertCurrent: assertAbortCurrent,
         },

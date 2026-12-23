@@ -8,6 +8,7 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { isConfiguredSessionStoreAgentId } from "../../config/sessions/targets-configured-agents.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -40,6 +41,7 @@ import {
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { createChatAbortSignalReason } from "../chat-abort.js";
 import { formatStopRequest } from "../control-plane-audit.js";
+import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -151,15 +153,22 @@ export async function handleChatAbortRequestWithLifecycle(
   const { requiredSessionId } = restriction;
   const ops = createChatAbortOps(context);
 
-  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) =>
-    prepareChatAbortSessionSnapshot({
+  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) => {
+    const pointRead =
+      lifecycle.pointRead ??
+      (isBrowserSessionStop(options.req.method, params, options.client) &&
+      isConfiguredSessionStoreAgentId(abortCfg, agentId)
+        ? true
+        : undefined);
+    return prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
-      pointRead: lifecycle.pointRead,
-      reuseAdmittedStore: lifecycle.pointRead,
+      pointRead,
+      reuseAdmittedStore: pointRead,
       cfg: abortCfg,
       key,
       agentId,
     });
+  };
   const stopHookContext = lifecycle.hookContext ?? {
     sessionKey: canonicalAbortSessionKey,
     sessionId: requiredSessionId,
@@ -186,6 +195,7 @@ export async function handleChatAbortRequestWithLifecycle(
         preserveSideRuns,
         cascadeDescendants: lifecycle.cascadeDescendants,
         keepQueued: lifecycle.keepQueued,
+        onSessionQueueClearApplied: options.onSessionQueueClearApplied,
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,
         markPhase: lifecycle.markPhase,

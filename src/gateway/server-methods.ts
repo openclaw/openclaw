@@ -500,6 +500,7 @@ export async function handleGatewayRequest(
               respond: respondAuthorized,
               acceptsSerializedJson: opts.acceptsSerializedJson,
               acceptsDeflatedSegments: opts.acceptsDeflatedSegments,
+              onSessionQueueClearApplied: opts.onSessionQueueClearApplied,
               context,
               signal,
               ...(hasCurrentClientAuthority ? { hasCurrentClientAuthority } : {}),

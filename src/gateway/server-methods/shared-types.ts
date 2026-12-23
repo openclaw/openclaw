@@ -470,6 +470,7 @@ export type GatewayRequestOptions = {
   methodRegistry?: GatewayMethodRegistryView;
   expectedProfileBinding?: import("../expected-profile.js").ExpectedProfileBinding;
   prepareDispatchCurrent?: () => Promise<void>;
+  onSessionQueueClearApplied?: () => void;
   /**
    * In-process Gateway lifetime guard composed into durable session mutations.
    * @deprecated For approval persistence use api.runtime.gateway.request with host-bound authority;

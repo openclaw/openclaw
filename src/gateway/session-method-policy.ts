@@ -6,14 +6,27 @@ export function isBrowserSessionStop(
   params: unknown,
   client: GatewayClient | null,
 ) {
+  if (
+    (method !== "sessions.abort" && method !== "chat.abort") ||
+    !isRecord(params) ||
+    client?.internal?.authenticatedControlUi !== true ||
+    client.internal.agentRuntimeIdentity ||
+    client.internal.syntheticClient
+  ) {
+    return false;
+  }
+  if (params.runId === undefined) {
+    return (
+      method === "sessions.abort" && (params.userInitiated === true || params.clearQueued === true)
+    );
+  }
+  const key = method === "chat.abort" ? params.sessionKey : params.key;
   return (
-    method === "sessions.abort" &&
-    isRecord(params) &&
-    params.userInitiated === true &&
-    params.runId === undefined &&
-    client?.internal?.authenticatedControlUi === true &&
-    !client.internal.agentRuntimeIdentity &&
-    !client.internal.syntheticClient
+    typeof key === "string" &&
+    key.trim() !== "" &&
+    typeof params.runId === "string" &&
+    params.runId.trim() !== "" &&
+    params.discardPendingInput !== true
   );
 }
 
