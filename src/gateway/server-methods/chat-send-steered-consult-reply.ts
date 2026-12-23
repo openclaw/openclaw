@@ -59,9 +59,7 @@ export function awaitSteeredConsultReply(
       segment: { start: 0 },
       preambleOpenedAt: new Map(),
     };
-    created.unsubscribe = onAgentEventForRun(activeRunId, (evt) =>
-      observe(activeRunId, created, evt),
-    );
+    created.unsubscribe = onAgentEventForRun(activeRunId, (evt) => observe(created, evt));
     watches.set(activeRunId, created);
     watch = created;
   }
@@ -101,18 +99,18 @@ export function awaitSteeredConsultReply(
   return { reply, cancel: () => waiter?.settle({ kind: "ended" }) };
 }
 
-function observe(runId: string, watch: ActiveRunWatch, evt: AgentEventPayload): void {
+function observe(watch: ActiveRunWatch, evt: AgentEventPayload): void {
   const data = evt.data;
   if (evt.stream === "assistant") {
     if (typeof data.completedText === "string") {
       const openedAt = watch.segment.openedAt ?? ++tick;
       resetSegment(watch);
       if (data.completedText.trim() !== watch.lastCompleted) {
-        deliver(runId, watch, data.completedText, openedAt);
+        deliver(watch, data.completedText, openedAt);
       }
       return;
     }
-    observeAssistantText(runId, watch, data);
+    observeAssistantText(watch, data);
     return;
   }
   if (evt.stream === "item" && data.kind === "preamble") {
@@ -121,19 +119,19 @@ function observe(runId: string, watch: ActiveRunWatch, evt: AgentEventPayload): 
     watch.preambleOpenedAt.set(itemId, openedAt);
     if (data.phase === "end" && typeof data.progressText === "string") {
       watch.preambleOpenedAt.delete(itemId);
-      flush(runId, watch);
-      deliver(runId, watch, data.progressText, openedAt);
+      flush(watch);
+      deliver(watch, data.progressText, openedAt);
     }
     return;
   }
   if ((evt.stream === "tool" || evt.stream === "item") && data.phase === "start") {
-    flush(runId, watch);
+    flush(watch);
     return;
   }
   if (evt.stream !== "lifecycle" || (data.phase !== "end" && data.phase !== "error")) {
     return;
   }
-  flush(runId, watch, true);
+  flush(watch, true);
   const aborted = data.aborted === true || data.stopReason === "aborted";
   const terminal: SteeredConsultReply = aborted
     ? {
@@ -153,11 +151,7 @@ function observe(runId: string, watch: ActiveRunWatch, evt: AgentEventPayload): 
   }
 }
 
-function observeAssistantText(
-  runId: string,
-  watch: ActiveRunWatch,
-  data: Record<string, unknown>,
-): void {
+function observeAssistantText(watch: ActiveRunWatch, data: Record<string, unknown>): void {
   const text = typeof data.text === "string" ? data.text : undefined;
   const delta = typeof data.delta === "string" ? data.delta : undefined;
   if (text === undefined && delta === undefined) {
@@ -165,7 +159,7 @@ function observeAssistantText(
   }
   const itemId = typeof data.itemId === "string" ? data.itemId : undefined;
   if (watch.cursor && watch.cursor.itemId !== itemId) {
-    flush(runId, watch);
+    flush(watch);
     watch.cursor = undefined;
   }
   const cursor = watch.cursor;
@@ -185,12 +179,12 @@ function observeAssistantText(
   }
 }
 
-function flush(runId: string, watch: ActiveRunWatch, runEnded = false): void {
+function flush(watch: ActiveRunWatch, runEnded = false): void {
   const openedAt = watch.segment.openedAt;
   const text = watch.cursor?.full.slice(watch.segment.start) ?? "";
   resetSegment(watch);
   if (openedAt !== undefined) {
-    deliver(runId, watch, text, openedAt, runEnded);
+    deliver(watch, text, openedAt, runEnded);
   }
 }
 
@@ -198,13 +192,7 @@ function resetSegment(watch: ActiveRunWatch): void {
   watch.segment = { start: watch.cursor?.full.length ?? 0 };
 }
 
-function deliver(
-  runId: string,
-  watch: ActiveRunWatch,
-  rawText: string,
-  openedAt: number,
-  runEnded = false,
-): void {
+function deliver(watch: ActiveRunWatch, rawText: string, openedAt: number, runEnded = false): void {
   const text = rawText.trim();
   if (!text || isSilentReplyText(text)) {
     return;
