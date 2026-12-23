@@ -354,6 +354,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         input,
         agentCfg,
         sessionKey: agentSessionKey,
+        runSessionKey,
         cronSession,
         defaultWorkspaceDir: modelOwner.workspaceDir,
         sessionPreparationEffect,

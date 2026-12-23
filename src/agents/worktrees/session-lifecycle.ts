@@ -164,6 +164,7 @@ export async function resolveSessionWorktree(params: {
   binding: NonNullable<SessionEntry["worktree"]>;
   label: string | undefined;
   sessionKey: string;
+  noticeSessionKey?: string;
   createdAt?: number;
   updatedAt?: number;
   assertCurrent: () => void;
@@ -171,7 +172,7 @@ export async function resolveSessionWorktree(params: {
   deferRestore?: boolean;
   restore?: SessionWorktreeRestore;
 }) {
-  const { binding, sessionKey } = params;
+  const { binding, sessionKey, noticeSessionKey = sessionKey } = params;
   const context = captureWorktreeRunEndContext(process.env);
   const accept = params.turn
     ? undefined
@@ -249,11 +250,12 @@ export async function resolveSessionWorktree(params: {
         worktree: live,
         assertCurrent,
         context,
-        notice: readOwedRecreatedNotice(sessionKey, live.id),
+        notice: readOwedRecreatedNotice(noticeSessionKey, live.id),
       };
     }
     worktree = await restoreSessionWorktree({
       ...params,
+      noticeSessionKey,
       restore: params.restore,
       registered: worktree !== undefined,
       recreated,
@@ -262,7 +264,7 @@ export async function resolveSessionWorktree(params: {
       worktree,
       assertCurrent,
       context,
-      notice: readOwedRecreatedNotice(sessionKey, worktree.id),
+      notice: readOwedRecreatedNotice(noticeSessionKey, worktree.id),
     };
   }
   if (!worktree || availability !== "ready") {
@@ -280,7 +282,7 @@ export async function resolveSessionWorktree(params: {
     worktree,
     assertCurrent,
     context,
-    notice: readOwedRecreatedNotice(sessionKey, worktree.id),
+    notice: readOwedRecreatedNotice(noticeSessionKey, worktree.id),
   };
 }
 
@@ -288,6 +290,7 @@ async function restoreSessionWorktree(params: {
   binding: NonNullable<SessionEntry["worktree"]>;
   label: string | undefined;
   sessionKey: string;
+  noticeSessionKey: string;
   createdAt?: number;
   updatedAt?: number;
   assertCurrent: () => void;
@@ -330,6 +333,7 @@ async function restoreSessionWorktree(params: {
     });
     if (params.recreated) {
       oweRecreatedNotice(sessionKey, restored.id);
+      oweRecreatedNotice(params.noticeSessionKey, restored.id);
     }
     assertCurrent();
     log.info("Session worktree restored", { worktreeId: binding.id });

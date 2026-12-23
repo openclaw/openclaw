@@ -10,6 +10,7 @@ export type CronWorkspaceLease = { release: () => Promise<void> };
 
 export async function prepareCronSessionWorktree(params: {
   sessionKey: string;
+  runSessionKey?: string;
   entry?: SessionEntry;
   workspaceDir: string;
   cwd?: string;
@@ -73,6 +74,7 @@ export async function prepareCronSessionWorktree(params: {
     binding,
     label: params.entry?.label ?? params.entry?.displayName,
     sessionKey: params.sessionKey,
+    noticeSessionKey: params.runSessionKey,
     createdAt: params.entry?.createdAt,
     updatedAt: params.entry?.updatedAt,
     assertCurrent: params.assertCurrent,

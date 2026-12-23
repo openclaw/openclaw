@@ -30,6 +30,7 @@ export async function prepareCronSessionWorkspace(params: {
   agentId: string;
   agentCfg: AgentDefaultsConfig;
   sessionKey: string;
+  runSessionKey: string;
   cronSession: MutableCronSession;
   defaultWorkspaceDir: string;
   sessionPreparationEffect: SessionEffectRef;
@@ -55,6 +56,7 @@ export async function prepareCronSessionWorkspace(params: {
     admissionSource: params.input.admissionSource,
     ownerSessionKey: params.input.job.owner?.sessionKey,
     sessionKey: params.sessionKey,
+    runSessionKey: params.runSessionKey,
     entry: params.cronSession.initialSessionEntry,
     defaultWorkspaceDir: params.defaultWorkspaceDir,
     parentBinding: params.childParent?.binding,
@@ -96,6 +98,7 @@ async function resolveCronSessionWorkspace(params: {
   admissionSource: RunCronAgentTurnParams["admissionSource"];
   ownerSessionKey?: string;
   sessionKey: string;
+  runSessionKey: string;
   entry?: SessionEntry;
   defaultWorkspaceDir: string;
   parentBinding?: CronParentWorkspaceBinding;
@@ -143,6 +146,7 @@ async function resolveCronSessionWorkspace(params: {
   params.assertCurrent();
   const selected = await prepareCronSessionWorktree({
     sessionKey: bindingKey,
+    runSessionKey: params.runSessionKey,
     entry,
     workspaceDir,
     cwd,
