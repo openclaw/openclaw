@@ -25,7 +25,9 @@ import {
 import type { ChatPageHost } from "./chat-state-host.ts";
 
 export type PendingSplitPane = {
-  open: (draft: string) => void;
+  visible: boolean;
+  isOpen: () => boolean;
+  open: (draft: string, foreground?: boolean) => void;
   close: () => void;
 };
 export type PaneSessionChangeOptions = {

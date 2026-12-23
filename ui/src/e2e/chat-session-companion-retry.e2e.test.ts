@@ -2,11 +2,11 @@ import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   chatInputs,
-  openSideFork,
+  openSideDraft,
+  sideDraftPane,
   sideForkKey,
   sideForkResponse,
 } from "./chat-side-fork.test-support.ts";
-import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Side chat creation recovery" });
@@ -17,15 +17,26 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat`);
       const inputs = chatInputs(page);
       await inputs.fill("Keep this draft");
+      const side = await openSideDraft(page);
       await gateway.deferNext("sessions.create");
-      await openChatSidePanelType(page, "Side chat");
+      await side.fill("What changed?");
+      await side.press("Enter");
       await gateway.waitForRequest("sessions.create");
       await gateway.rejectDeferred("sessions.create", { message: "Parent is no longer available" });
       await page.getByText("Parent is no longer available", { exact: false }).first().waitFor();
-      expect(await inputs.inputValue()).toBe("Keep this draft");
-      const child = await openSideFork(page, gateway);
-      expect(await gateway.getRequests("sessions.create")).toHaveLength(2);
-      expect(await child.inputValue()).toBe("");
+      await expect.poll(() => side.inputValue()).toBe("What changed?");
+      expect(await sideDraftPane(page).locator(".chat-working-indicator").count()).toBe(0);
+      expect(await inputs.first().inputValue()).toBe("Keep this draft");
+
+      await side.press("Enter");
+      await expect.poll(async () => (await gateway.getRequests("sessions.create")).length).toBe(2);
+      expect((await gateway.getRequests("sessions.create"))[1]?.params).toMatchObject({
+        message: "What changed?",
+        fork: true,
+      });
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      await expect.poll(() => inputs.count()).toBe(2);
+      expect(await inputs.last().inputValue()).toBe("");
       expect(await inputs.first().inputValue()).toBe("Keep this draft");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });

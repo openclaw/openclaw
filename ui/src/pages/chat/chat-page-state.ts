@@ -386,7 +386,9 @@ export function createChatPageState(
 
   function persistLayout(layout: ChatSplitLayout | undefined, agentId?: string) {
     state.splitLayout = layout;
-    patchSettings({ chatSplitLayout: singleBoundPane() ? undefined : layout });
+    patchSettings({
+      chatSplitLayout: singleBoundPane() ? undefined : withoutCreatingPanes(layout),
+    });
     syncRouteBindings(agentId);
   }
 
@@ -399,6 +401,16 @@ export function createChatPageState(
     if (props.presented) {
       navigateChatPage(context(), props.data, sessionKey, replace, explicitFace, agentId);
     }
+  }
+
+  function withoutCreatingPanes(layout: ChatSplitLayout | undefined) {
+    let saved = layout;
+    for (const pane of layout ? panesOf(layout) : []) {
+      if (saved && paneCreating(pane)) {
+        saved = closePane(saved, pane.id, retainedSessions.unboundPaneIds);
+      }
+    }
+    return saved;
   }
 
   function paneCreating(pane: ChatSplitPane): boolean {
@@ -489,7 +501,9 @@ export function createChatPageState(
         };
         persistLayout(setActivePane(next, paneId));
         pending({
-          open: (draft) => {
+          visible: !state.narrow,
+          isOpen: () => ownsPane() !== undefined,
+          open: (draft, requestedForeground) => {
             const layout = ownsPane();
             if (!layout) {
               return;
@@ -497,7 +511,8 @@ export function createChatPageState(
             const source = findPane(layout, paneId)?.pane;
             const foreground =
               props.presented &&
-              (layout.activePaneId === newPaneId ||
+              (requestedForeground === true ||
+                layout.activePaneId === newPaneId ||
                 (layout.activePaneId === paneId &&
                   source !== undefined &&
                   areUiSessionKeysEquivalent(source.sessionKey, sourceSessionKey)));
@@ -509,6 +524,8 @@ export function createChatPageState(
             if (foreground) {
               persistLayout(setActivePane(layout, newPaneId));
               updateRoute(trimmed, true);
+            } else {
+              persistLayout(layout);
             }
           },
           close: () => {

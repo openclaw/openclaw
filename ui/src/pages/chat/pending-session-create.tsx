@@ -7,6 +7,7 @@ import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { isSessionTitlePending, resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -61,14 +62,31 @@ function PendingSessionCreateContent(
     setImageRevision((value) => value + 1);
   };
   const closeImage = () => openImage(null);
+  let root: HTMLElement | undefined;
+  const focusDraft = () => {
+    const textarea = root?.querySelector<HTMLTextAreaElement>(".chat-footer textarea");
+    if (textarea) {
+      focusComposerInput(textarea, { preventScroll: true });
+    }
+  };
   onSettled(() => {
     const stopGateway = context.gateway.subscribe(closeImage);
     const stopCreate = context.chatSubmissions.subscribeCreate(closeImage);
+    const draft = context.chatSubmissions.readCreateFor(props.sessionKey)?.draft;
+    if (draft) {
+      draft.focus.current = focusDraft;
+      requestAnimationFrame(focusDraft);
+    }
     return () => {
       stopGateway();
       stopCreate();
       image?.release?.();
       resetChatComposerState(composerId);
+      const remaining = context.chatSubmissions.readCreateFor(props.sessionKey)?.draft;
+      if (remaining) {
+        remaining.focus.current = undefined;
+        queueMicrotask(remaining.close);
+      }
     };
   });
   const composerOwner = createMemo(() => {
@@ -87,9 +105,10 @@ function PendingSessionCreateContent(
     const startup = readDeletedSessionStartup(context, props.sessionKey);
     const pendingCreate = submissions.readCreateFor(props.sessionKey);
     const failure = pendingCreate?.failure;
+    const draft = pendingCreate?.draft;
     const failed = startup?.phase === "failed" || failure !== undefined;
     const cancelled = startup?.phase === "cancelled";
-    const submitting = !failed && !cancelled;
+    const submitting = !draft && !failed && !cancelled;
     const turn = startup?.initialTurn;
     const errorAction = failure
       ? { label: t("newSession.tryAgain"), onClick: failure.retry }
@@ -169,6 +188,7 @@ function PendingSessionCreateContent(
         onCommitRename: noAction,
         onCancelRename: noAction,
         onMenuOpenChange: noAction,
+        ...(draft ? { onClosePane: draft.close } : {}),
         onMenuAction: noAction,
         onOpenParentSession: noAction,
         onBranchSelect: noAction,
@@ -195,18 +215,21 @@ function PendingSessionCreateContent(
                 label: t("chat.queue.notSent"),
               }
             : undefined,
-        renderDraft: () => (
-          <div class="new-session-page__starting chat-thread-inner">
-            <div class="chat-group assistant chat-group--working">
-              <div class="chat-group-messages">
-                <ChatWorkingIndicator
-                  part={{ kind: "reading-indicator", key: composerId, startedAt }}
-                  options={{ startupLabel: statusLabel }}
-                />
+        renderDraft: () =>
+          draft ? (
+            <div class="new-session-page__starting chat-thread-inner" />
+          ) : (
+            <div class="new-session-page__starting chat-thread-inner">
+              <div class="chat-group assistant chat-group--working">
+                <div class="chat-group-messages">
+                  <ChatWorkingIndicator
+                    part={{ kind: "reading-indicator", key: composerId, startedAt }}
+                    options={{ startupLabel: statusLabel }}
+                  />
+                </div>
               </div>
             </div>
-          </div>
-        ),
+          ),
         onOpenImage: openImage,
       },
       creationComposer: creationComposer?.canDisplay() ? creationComposer : undefined,
@@ -239,7 +262,7 @@ function PendingSessionCreateContent(
   const questions = createComposerQuestions(composerId, () => view().composer);
   return (
     <>
-      <div class="sidebar-region">
+      <div class="sidebar-region" ref={(element) => (root = element)}>
         <div class="sidebar-region__header">
           {}
           <Show when={props.mergedChrome} fallback={<ChatPaneHeader {...view().header} />}>

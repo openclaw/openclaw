@@ -6,6 +6,7 @@ import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { resolveChatAttachmentLimits } from "../chat/components/chat-attachment-admission.ts";
+import { createChatAttachmentDropHandlers } from "../chat/components/chat-attachments.ts";
 import { createComposerQuestions } from "../chat/components/chat-composer-questions.ts";
 import { getChatComposerState } from "../chat/components/chat-composer-state.ts";
 import type { ChatComposerProps } from "../chat/components/chat-composer-types.ts";
@@ -92,6 +93,9 @@ export function CreationComposer(props: {
           };
         });
         const questions = createComposerQuestions("creation-" + composer.id, prepared);
+        const drop = createMemo(() =>
+          createChatAttachmentDropHandlers({ ...prepared(), canCompose: true }),
+        );
         const setupStatus = () => owner()?.read().setupStatus;
         const error = () => {
           owner()?.read();
@@ -106,6 +110,10 @@ export function CreationComposer(props: {
             ref={footerControl}
             class="creation-composer"
             aria-label={t("newSession.followUps")}
+            onDrop={(event) => drop().onDrop(event)}
+            onDragEnter={(event) => drop().onDragenter(event)}
+            onDragLeave={(event) => drop().onDragleave(event)}
+            onDragOver={(event) => drop().onDragover(event)}
           >
             <Show when={setupStatus()}>
               {(status) => (

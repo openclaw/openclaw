@@ -8,16 +8,18 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { confirmIme } from "./chat-flow.test-support.ts";
 import {
-  openSideFork,
+  chatInputs,
+  openSideDraft,
+  sideDraftPane,
   sideForkResponse,
-  sideForkKey,
   visibleChats,
 } from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "side-chat composer" });
 type SideChatRun = (gateway: MockGatewayControls, composer: Locator, page: Page) => Promise<void>;
-const ask = "chat.send";
+const ask = "sessions.create";
+const fork = { fork: true, surface: "side-chat" };
 async function withSideChat(run: SideChatRun, chatSendShortcut: ChatSendShortcut = "enter") {
   await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
     await page.addInitScript(
@@ -30,7 +32,7 @@ async function withSideChat(run: SideChatRun, chatSendShortcut: ChatSendShortcut
       methodResponses: sideForkResponse,
     });
     await page.goto(`${suite.server.baseUrl}chat`);
-    await run(gateway, await openSideFork(page, gateway), page);
+    await run(gateway, await openSideDraft(page), page);
   });
 }
 
@@ -52,7 +54,7 @@ async function dropSideChatImage(
     },
     { content: image, name: fileName },
   );
-  const side = visibleChats(composer.page()).last();
+  const side = sideDraftPane(composer.page());
   const preview = side.locator('.chat-attachment-thumb[aria-busy="false"] img');
   await preview.waitFor();
   await preview.evaluate((element) => (element as HTMLImageElement).decode());
@@ -67,7 +69,7 @@ function composerHeight(composer: Locator) {
 suite.define(() => {
   it("sends a picked image without a written question", async () => {
     await withSideChat(async (gateway, composer, page) => {
-      const side = visibleChats(page).last();
+      const side = sideDraftPane(page);
       const fileName = "image-only.png";
       const image =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
@@ -81,10 +83,12 @@ suite.define(() => {
       const send = side.locator(".chat-send-btn--send");
       await expect.poll(() => send.isEnabled()).toBe(true);
       await send.click();
-      expect((await gateway.waitForRequest(ask)).params).toMatchObject({
-        sessionKey: sideForkKey,
+      const request = await gateway.waitForRequest(ask);
+      expect(request.params).toMatchObject({
+        ...fork,
         attachments: [{ mimeType: "image/png", fileName, content: image }],
       });
+      expect(request.params).not.toHaveProperty("message");
       expect(await gateway.getRequests(ask)).toHaveLength(1);
     });
   });
@@ -97,8 +101,8 @@ suite.define(() => {
       await composer.fill("Describe this");
       await composer.press("Enter");
       expect((await gateway.waitForRequest(ask)).params).toMatchObject({
+        ...fork,
         message: "Describe this",
-        sessionKey: sideForkKey,
         attachments: [{ mimeType: "image/png", fileName, content: image }],
       });
     });
@@ -135,10 +139,13 @@ suite.define(() => {
           }
           await composer.press(shortcut);
           const request = await gateway.waitForRequest(ask);
-          expect(request.params).toMatchObject({ message: question, sessionKey: sideForkKey });
-          await expect.poll(() => composer.inputValue()).toBe("");
+          expect(request.params).toMatchObject({ ...fork, message: question });
+          await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+          await expect.poll(() => chatInputs(page).count()).toBe(2);
+          const created = chatInputs(page).last();
+          await expect.poll(() => created.inputValue()).toBe("");
           if (empty !== null) {
-            await expect.poll(() => composerHeight(composer)).toBe(empty);
+            await expect.poll(() => composerHeight(created)).toBe(empty);
           }
         },
         plain ? "enter" : "modifier-enter",
