@@ -451,9 +451,7 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   if (
     raw &&
     (formatTransportErrorCopy(raw) ||
-      (selected.provider === "claude-cli" &&
-        selected.reason === "rate_limit" &&
-        readStandaloneClaudeLimitReset(raw)))
+      (selected.reason === "rate_limit" && readStandaloneClaudeLimitReset(raw)))
   ) {
     return text;
   }

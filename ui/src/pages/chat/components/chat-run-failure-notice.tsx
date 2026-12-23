@@ -31,6 +31,7 @@ export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
+  card?: boolean;
   details?: string;
   files?: string;
   repeatCount?: number;
@@ -38,17 +39,11 @@ export function ChatRunFailureNotice(props: {
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
-  const waiting = () => props.waiting;
-  const hasActions = () => Boolean(waiting()) || props.actions.length > 0;
+  const isCard = () => Boolean(props.card || props.description);
+  const waiting = () => (isCard() ? props.waiting : undefined);
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
-      <div
-        class={[
-          "chat-run-failure",
-          { "chat-run-failure--card": Boolean(props.description) || hasActions() },
-        ]}
-        role="status"
-      >
+      <div class={["chat-run-failure", { "chat-run-failure--card": isCard() }]} role="status">
         <div class="chat-run-failure__body">
           <ChatRunFailureHeading
             repeatCount={props.repeatCount}
@@ -78,7 +73,7 @@ export function ChatRunFailureNotice(props: {
               {props.details}
             </p>
           </Show>
-          <Show when={hasActions()}>
+          <Show when={isCard() && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">
               <For
                 each={

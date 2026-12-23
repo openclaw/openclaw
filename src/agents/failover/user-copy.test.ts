@@ -81,6 +81,22 @@ describe("failover user copy", () => {
   const rate = (raw: string) => renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw });
   const reply = (fields: Partial<Parameters<typeof renderRateLimitReplyCopy>[0]>) =>
     renderRateLimitReplyCopy({ message: "limited", reason: "rate_limit", ...fields });
+
+  it("keeps the verified five-hour reset in text replies under a minute from reset", () => {
+    const reset = Date.parse("2026-12-23T20:00:00Z");
+    const copy = reply({
+      message: "You've hit your 5-hour limit · resets 12pm (America/Los_Angeles)",
+      code: "claude_five_hour_limit",
+      provider: "claude-cli",
+      rateLimitResetAt: reset,
+      nowMs: reset - 30_000,
+      timeZone: "UTC",
+      locale: "en-US",
+    });
+    expect(copy).toContain("8:00 PM");
+    expect(copy).not.toMatch(/few minutes|America|\[path\]/u);
+  });
+
   const http400 = (size: number, message = promptMessage) =>
     `400 ${JSON.stringify({ error: { type: "invalid_request_error", message }, request_id: "req_prompt_size_canary", details: "x".repeat(size) })}`;
   it.each([

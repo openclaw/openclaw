@@ -18,7 +18,10 @@ import {
   parseApiErrorPayload,
   readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
-import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
+import {
+  CLAUDE_FIVE_HOUR_LIMIT_CODE,
+  readStandaloneClaudeLimitReset,
+} from "../../shared/claude-cli-usage-limit.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
@@ -481,6 +484,34 @@ export function renderRateLimitReplyCopy(
       attempt.reason === "rate_limit" &&
       (attempt.rateLimitResetAt ?? 0) > (params.nowMs ?? Date.now()) + 60_000,
   );
+  if (
+    attempts.length === 0 &&
+    params.reason === "rate_limit" &&
+    params.code === CLAUDE_FIVE_HOUR_LIMIT_CODE
+  ) {
+    const reset = params.rateLimitResetAt;
+    const title = "⚠️ Claude Code’s 5-hour limit reached.";
+    if (
+      reset === undefined ||
+      !(reset > (params.nowMs ?? Date.now())) ||
+      !Number.isFinite(new Date(reset).getTime())
+    ) {
+      return `${title} Choose another model or try again later.`;
+    }
+    const at = new Date(reset);
+    let time: string;
+    try {
+      time = at.toLocaleTimeString(params.locale, {
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone: params.timeZone,
+        timeZoneName: "short",
+      });
+    } catch {
+      time = at.toISOString();
+    }
+    return `${title} Try again at ${time} or choose another model.`;
+  }
   const resetCopy = renderRateLimitResetCopy(limited ? { ...params, ...limited } : params);
   if (resetCopy && !attempts.some((attempt) => attempt.reason === "billing")) {
     return resetCopy;
@@ -540,11 +571,7 @@ export function renderRateLimitReplyCopy(
     return renderBillingReplyCopy({ ...params, rawError: params.message });
   }
   if (attempts.length === 0) {
-    if (
-      params.provider === "claude-cli" &&
-      params.reason === "rate_limit" &&
-      readStandaloneClaudeLimitReset(providerMessage)
-    ) {
+    if (params.reason === "rate_limit" && readStandaloneClaudeLimitReset(providerMessage)) {
       return RATE_LIMIT_ERROR_USER_MESSAGE;
     }
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {

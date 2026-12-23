@@ -240,6 +240,7 @@ function RunFailure(props: ChatNoticeProps) {
               ? claudeLimitTitle()
               : readChatFailureTitle(failure(), resolvedPresentation()))
           }
+          card={claudeRateLimit()}
           description={description()}
           details={oldLimit() ? undefined : detail()}
           repeatCount={props.item.repeatCount}
