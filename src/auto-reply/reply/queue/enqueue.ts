@@ -12,7 +12,6 @@ import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
 import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
 import {
-  notifySessionControllerInputSteering,
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
 } from "../../../sessions/session-controller.mailbox-source.js";
@@ -177,9 +176,6 @@ export function enqueueFollowupRun(
     const queuedInput = run.controllerInput!;
     queuedInput.payload = "ready";
     publishSessionControllerTurn(queuedInput);
-    if (!options.steerCandidate && queuedInput.steer?.timing === "after-tool") {
-      notifySessionControllerInputSteering(queuedInput);
-    }
     if (front) {
       queue.priority = queuedInput;
     }

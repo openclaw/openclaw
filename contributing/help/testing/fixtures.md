@@ -6,8 +6,10 @@ read_when:
   - You are building skill reliability evals
 ---
 
-Use these recipes for the fixture you are changing. Follow the
-[test authoring contract](writing-tests.md) for behavior and cost.
+Choose setup for the failure, not the nearest test file. If a label depends only
+on an input string, call its formatter without a profile directory. If a message
+vanishes after restart, use a real restart and check the recovered message.
+Reuse the suite’s process unless starting a new one is part of the behavior.
 
 ## Test Temp Directories
 

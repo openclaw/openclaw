@@ -3209,6 +3209,53 @@ describe("runCodexAppServerAttempt", () => {
     ]);
   });
 
+  it.each([
+    { label: "records", accepted: true },
+    { label: "does not record", accepted: false },
+  ])("$label explicit native skill inputs for the turn Codex accepts", async ({ accepted }) => {
+    const params = createRunParams();
+    const skillPath = path.join(params.workspaceDir, ".agents", "skills", "release", "SKILL.md");
+    const recordNativeSkillUse = vi.fn();
+    params.hostCapabilities = Object.freeze({ ...params.hostCapabilities, recordNativeSkillUse });
+    params.explicitSkillSelections = [{ name: "release-command", path: skillPath }];
+    const harness = createStartedThreadHarness(async (method) => {
+      if (method === "turn/start" && !accepted) {
+        throw new Error("turn rejected");
+      }
+      if (method !== "skills/list") {
+        return undefined;
+      }
+      return {
+        data: [
+          {
+            cwd: params.workspaceDir,
+            skills: [
+              {
+                name: "release",
+                description: "Release workflow",
+                path: skillPath,
+                scope: "repo",
+                enabled: true,
+              },
+            ],
+            errors: [],
+          },
+        ],
+      } satisfies import("./protocol-control-plane.js").CodexSkillsListResponse;
+    });
+
+    const run = runCodexAppServerAttempt(params);
+    if (accepted) {
+      await completeStartedRun(run, harness.waitForMethod, harness.completeTurn);
+      expect(recordNativeSkillUse.mock.calls).toEqual([
+        [{ path: skillPath, activation: "command", toolName: "skill", toolCallId: "turn-1" }],
+      ]);
+    } else {
+      await expect(run).rejects.toThrow("turn rejected");
+      expect(recordNativeSkillUse).not.toHaveBeenCalled();
+    }
+  });
+
   it("clears an active run with blocked terminal delivery after user stop", async () => {
     const turnStateFactory = vi.spyOn(attemptTurnState, "createCodexAttemptTurnState");
     const harness = createStartedThreadHarness();
