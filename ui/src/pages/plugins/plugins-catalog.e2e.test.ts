@@ -20,6 +20,42 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
 
+  it("removes a linked web capability without losing the category", async () => {
+    const items = [
+      ["Page Reader", "Fetch the contents of a web page."],
+      ["Site Finder", "Search for pages across the web."],
+    ].map(([name, summary], index) => ({
+      local: matrixDiscoveryPlugin.local,
+      id: "ch_web_" + index,
+      catalog: { name, summary, official: true, categories: ["web"], author: "openclaw" },
+    }));
+    const { page } = await setupPluginPage({
+      "plugins.list": inventory([]),
+      "plugins.catalog.browse": {
+        cases: [
+          {
+            match: { category: "web", capabilities: "web-fetch" },
+            response: { items: items.slice(0, 1) },
+          },
+          { match: { category: "web" }, response: { items } },
+        ],
+      },
+    });
+    await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
+    await page.getByRole("link", { name: "Page Reader", exact: true }).waitFor();
+    const searchOnly = page.getByRole("link", { name: "Site Finder", exact: true });
+    expect(await searchOnly.count()).toBe(0);
+    const remove = page.getByRole("button", { name: "Remove web-fetch" });
+    await remove.waitFor();
+    await captureScreenshot(page, "web-fetch-after.png", "viewport");
+    await remove.click();
+    await searchOnly.waitFor();
+    expect(new URL(page.url()).search).toBe("?category=web");
+    await page.goBack();
+    await remove.waitFor();
+    expect(await searchOnly.count()).toBe(0);
+  });
+
   it.each([
     { width: 1440, height: 900 },
     { width: 390, height: 844 },

@@ -85,6 +85,7 @@ it.each([false, true])(
         query: "memory",
         searchSource: "openclaw-control-ui",
         category: "memory",
+        capabilities: "tools",
         limit: 5,
       });
       if (disabled) {
@@ -103,6 +104,7 @@ it.each([false, true])(
       expect(Object.fromEntries(url.searchParams)).toEqual({
         q: "memory",
         category: "memory",
+        capabilities: "tools",
         limit: "5",
         ...(disabled ? {} : { searchSource: "openclaw-control-ui" }),
       });
@@ -177,18 +179,40 @@ it("reads ranked plugins and categories from the overview", async () => {
 
 it("browses the combined plugin endpoint with an opaque cursor", async () => {
   const { result, url } = await catalog(
-    { intent: "trending", category: "memory", cursor: "pkgplugins:{opaque}", limit: 12 },
-    { items: [remotePlugin], nextCursor: "pkgplugins:{opaque}" },
+    {
+      intent: "trending",
+      category: "memory",
+      capabilities: "tools,web-fetch",
+      cursor: "pkgplugins:{opaque}",
+      limit: 12,
+    },
+    {
+      items: [
+        {
+          ...remotePlugin,
+          contracts: { tools: ["recall"], webFetchProviders: ["pages"], webSearchProviders: [] },
+        },
+      ],
+      nextCursor: "pkgplugins:{opaque}",
+    },
   );
   expect(url.pathname).toBe("/api/v1/plugins");
   expect(Object.fromEntries(url.searchParams)).toEqual({
     category: "memory",
+    capabilities: "tools,web-fetch",
     cursor: "pkgplugins:{opaque}",
     sort: "trending",
     limit: "12",
   });
   expect(result).toMatchObject({
-    items: [{ packageName: "memory-plus", downloads: 42, installs: 7 }],
+    items: [
+      {
+        packageName: "memory-plus",
+        downloads: 42,
+        installs: 7,
+        capabilities: ["web-fetch", "tools"],
+      },
+    ],
     nextCursor: "pkgplugins:{opaque}",
   });
 });

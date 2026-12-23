@@ -128,40 +128,50 @@ export function joinClawHubPluginCatalog(params: {
   includeBundledOnly?: boolean;
   intent?: "all" | "bundled" | "trending" | "official" | "updated" | "featured";
   category?: string;
+  capabilities?: readonly string[];
   query?: string;
   cursor?: string;
 }): PluginDiscoveryEntry[] {
   const localIndex = indexClawHubPlugins(params.local.plugins);
-  const remote = params.remote.map((plugin) => {
-    const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
-    const categories = [
-      ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
-    ];
-    return {
-      id: encodePluginDiscoveryId(plugin.packageName),
-      catalog: {
-        name: plugin.displayName,
-        packageName: plugin.packageName,
-        ...(plugin.summary ? { summary: plugin.summary } : {}),
-        family: plugin.family,
-        ...(plugin.ownerHandle ? { author: plugin.ownerHandle } : {}),
-        official: plugin.isOfficial,
-        categories,
-        ...categoryPriorityFacts(plugin.packageName, categories, params.categories),
-        ...(plugin.iconUrl ? { imageUrl: plugin.iconUrl } : {}),
-        ...(plugin.latestVersion ? { latestVersion: plugin.latestVersion } : {}),
-        ...(plugin.downloads !== undefined ? { downloads: plugin.downloads } : {}),
-        ...(plugin.installs !== undefined ? { installs: plugin.installs } : {}),
-        ...(plugin.verificationTier ? { verificationTier: plugin.verificationTier } : {}),
-        ...(plugin.featured !== undefined ? { featured: plugin.featured } : {}),
-        ...(plugin.trending !== undefined ? { trending: plugin.trending } : {}),
-        ...(plugin.featuredRank !== undefined ? { featuredRank: plugin.featuredRank } : {}),
-        ...(plugin.trendingRank !== undefined ? { trendingRank: plugin.trendingRank } : {}),
-        publishedToClawHub: true,
-      },
-      local: projectLocalFacts(localPlugin, params.local.mutationAllowed),
-    };
-  });
+  const matches = (slugs?: readonly string[]) =>
+    !params.capabilities?.length || params.capabilities.every((slug) => slugs?.includes(slug));
+  const remote = params.remote
+    .filter((plugin) =>
+      matches(
+        plugin.capabilities ??
+          localIndex.get(normalizedAlias(plugin.packageName) ?? "")?.capabilities,
+      ),
+    )
+    .map((plugin) => {
+      const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
+      const categories = [
+        ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
+      ];
+      return {
+        id: encodePluginDiscoveryId(plugin.packageName),
+        catalog: {
+          name: plugin.displayName,
+          packageName: plugin.packageName,
+          ...(plugin.summary ? { summary: plugin.summary } : {}),
+          family: plugin.family,
+          ...(plugin.ownerHandle ? { author: plugin.ownerHandle } : {}),
+          official: plugin.isOfficial,
+          categories,
+          ...categoryPriorityFacts(plugin.packageName, categories, params.categories),
+          ...(plugin.iconUrl ? { imageUrl: plugin.iconUrl } : {}),
+          ...(plugin.latestVersion ? { latestVersion: plugin.latestVersion } : {}),
+          ...(plugin.downloads !== undefined ? { downloads: plugin.downloads } : {}),
+          ...(plugin.installs !== undefined ? { installs: plugin.installs } : {}),
+          ...(plugin.verificationTier ? { verificationTier: plugin.verificationTier } : {}),
+          ...(plugin.featured !== undefined ? { featured: plugin.featured } : {}),
+          ...(plugin.trending !== undefined ? { trending: plugin.trending } : {}),
+          ...(plugin.featuredRank !== undefined ? { featuredRank: plugin.featuredRank } : {}),
+          ...(plugin.trendingRank !== undefined ? { trendingRank: plugin.trendingRank } : {}),
+          publishedToClawHub: true,
+        },
+        local: projectLocalFacts(localPlugin, params.local.mutationAllowed),
+      };
+    });
   if ((!params.includeBundledOnly && params.intent !== "all") || params.cursor) {
     return remote;
   }
@@ -172,6 +182,7 @@ export function joinClawHubPluginCatalog(params: {
   const localOnly = params.local.plugins
     .filter(
       (plugin) =>
+        matches(plugin.capabilities) &&
         !publishedPackages.has(normalizedAlias(localClawHubIdentity(plugin))) &&
         ((params.intent === "all" &&
           plugin.installed &&
@@ -182,7 +193,9 @@ export function joinClawHubPluginCatalog(params: {
             ))) ||
           (params.includeBundledOnly &&
             plugin.origin === "bundled" &&
-            (params.intent !== "bundled" || !localClawHubIdentity(plugin)))),
+            (params.intent !== "bundled" ||
+              Boolean(params.capabilities?.length) ||
+              !localClawHubIdentity(plugin)))),
     )
     .filter((plugin) => {
       const categories = localDiscoveryCategories(plugin);

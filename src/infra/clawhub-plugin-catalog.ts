@@ -10,6 +10,7 @@ import type {
   PluginDiscoveryCategory,
   PluginInstallTrust,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
 import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
@@ -57,6 +58,7 @@ export type ClawHubPluginCatalogEntry = {
   ownerHandle?: string;
   isOfficial: boolean;
   categories: string[];
+  capabilities?: string[];
   latestVersion?: string;
   runtimeId?: string;
   iconUrl?: string;
@@ -208,6 +210,15 @@ function parseCatalogPackage(
     family,
     isOfficial: readOptionalBoolean(value, "isOfficial", context) === true,
     categories: readClawHubStringArrayField(value, "categories", context) ?? [],
+    ...(value.contracts != null
+      ? {
+          capabilities: declaredPluginCapabilities(
+            parseClawHubPluginCapabilities({ contracts: value.contracts }).contracts,
+          ),
+        }
+      : value.capabilities != null
+        ? { capabilities: readClawHubStringArrayField(value, "capabilities", context) }
+        : {}),
     ...display,
     ...(iconUrl ? { iconUrl } : {}),
     ...(verificationTier ? { verificationTier } : {}),
@@ -455,6 +466,7 @@ export async function fetchClawHubPluginCatalog(
     intent?: "all" | "trending" | "official" | "featured";
     officialOnly?: boolean;
     category?: string;
+    capabilities?: string;
     cursor?: string;
     limit?: number;
   },
@@ -483,6 +495,7 @@ export async function fetchClawHubPluginCatalog(
         q: query,
         searchSource,
         category: params.category,
+        capabilities: params.capabilities,
         isOfficial: params.officialOnly || params.intent === "official" ? "true" : undefined,
         limit: params.limit ? String(params.limit) : undefined,
       },
@@ -510,6 +523,7 @@ export async function fetchClawHubPluginCatalog(
     path: "/api/v1/plugins",
     search: {
       category: params.category,
+      capabilities: params.capabilities,
       cursor: params.cursor,
       featured: params.intent === "featured" ? "true" : undefined,
       isOfficial: params.officialOnly || params.intent === "official" ? "true" : undefined,

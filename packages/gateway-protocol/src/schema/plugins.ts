@@ -275,6 +275,7 @@ export const PluginCatalogEntrySchema = closedObject({
   runtime: Type.Optional(PluginRuntimeStatusSchema),
   compatibilityNotices: Type.Optional(Type.Array(PluginSdkDeprecationNoticeSchema)),
   categories: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, maxItems: 3 })),
+  capabilities: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
   capabilityCategories: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
   category: Type.Optional(NonEmptyString),
   removable: Type.Optional(Type.Boolean()),
@@ -427,6 +428,7 @@ export const PluginsCatalogBrowseParamsSchema = closedObject({
   query: Type.Optional(Type.String({ maxLength: 200 })),
   searchSource: Type.Optional(Type.Literal("openclaw-control-ui")),
   intent: Type.Optional(PluginDiscoveryIntentSchema),
+  capabilities: Type.Optional(Type.String({ maxLength: 2048 })),
   category: Type.Optional(
     Type.String({ minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }),
   ),

@@ -670,6 +670,32 @@ describe("plugin management Gateway handlers", () => {
     expect(managementMocks.list).not.toHaveBeenCalled();
   });
 
+  it("requires every known capability for both bundled and hosted results", async () => {
+    const capabilities = ["web-fetch", "web-search"];
+    inventory([
+      { ...memoryBundle, capabilities, enabled: false },
+      { ...memoryBundle, id: "fetch-only", capabilities: ["web-fetch"] },
+    ]);
+    const remote = createRemotePluginCatalogFixture();
+    catalogMocks.browse.mockResolvedValue({
+      items: [
+        { ...remote, capabilities },
+        { ...remote, packageName: "search-only", capabilities: ["web-search"] },
+        { ...remote, packageName: "unverified" },
+      ],
+    });
+    await expectBrowse(
+      { capabilities: "web-search,unknown,web-fetch" },
+      {
+        items: [{ catalog: { name: "Memory Plus" } }, { catalog: { name: "Memory Bundle" } }],
+      },
+    );
+    expect(catalogMocks.browse).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: "web-fetch,web-search" }),
+    );
+    expect(catalogMocks.overview).not.toHaveBeenCalled();
+  });
+
   it("keeps enabled Media membership through browse pages and registry failure", async () => {
     const provider = {
       id: "novita",

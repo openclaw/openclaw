@@ -80,6 +80,7 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   entryHref: (id: string) => string;
   onIntentChange: (intent: PluginDiscoveryIntent) => void;
   onCategoryChange: (category: string | null) => void;
+  onRemoveCapability: (slug: string) => void;
   onQueryChange: (query: string) => void;
   onOpenEntry: (id: string) => void;
   client?: GatewayBrowserClient | null;
@@ -413,17 +414,33 @@ function CatalogSection(params: {
 
 function BuiltinCategoryChips(props: PluginCatalogResultsProps): JSX.Element {
   return (
-    <For each={[["all", "pluginsPage.intentAll", "layoutGrid"], ...PROMOTED_SECTIONS] as const}>
-      {([intent, label, icon]) => (
-        <CatalogDiscoveryChip
-          active={props.intent === intent && (intent !== "all" || props.category === null)}
-          onClick={() => props.onIntentChange(intent)}
-          icon={<Icon name={icon} />}
-        >
-          {t(label)}
-        </CatalogDiscoveryChip>
-      )}
-    </For>
+    <>
+      <For each={props.capabilities?.split(",")}>
+        {(slug) => (
+          <CatalogDiscoveryChip
+            active
+            label={t("common.multiSelect.remove", { value: slug })}
+            onClick={() => props.onRemoveCapability(slug)}
+          >
+            {slug} ×
+          </CatalogDiscoveryChip>
+        )}
+      </For>
+      <For each={[["all", "pluginsPage.intentAll", "layoutGrid"], ...PROMOTED_SECTIONS] as const}>
+        {([intent, label, icon]) => (
+          <CatalogDiscoveryChip
+            active={
+              props.intent === intent &&
+              (intent !== "all" || (props.category === null && !props.capabilities))
+            }
+            onClick={() => props.onIntentChange(intent)}
+            icon={<Icon name={icon} />}
+          >
+            {t(label)}
+          </CatalogDiscoveryChip>
+        )}
+      </For>
+    </>
   );
 }
 
@@ -565,7 +582,9 @@ function RawResults(props: CatalogResultsState): JSX.Element {
                   state={props}
                   contentRef={contentRef}
                   showInstalledLabel={
-                    props.intent === "featured" || isPinnedInCategory(plugin(), props.category)
+                    Boolean(props.capabilities) ||
+                    props.intent === "featured" ||
+                    isPinnedInCategory(plugin(), props.category)
                   }
                 />
               )}
@@ -673,7 +692,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
   const connected = createMemo(() => props.connected);
   const installedHere = createMemo<{ selection: string; ids: ReadonlySet<string> }>(
     (previous) => {
-      const selection = JSON.stringify([intent(), category(), query()]);
+      const selection = JSON.stringify([intent(), category(), props.capabilities, query()]);
       const ids = new Set(previous?.selection === selection ? previous.ids : undefined);
       for (const key of [
         ...(props.installProgress?.keys() ?? []),
@@ -698,7 +717,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
   const listed = createMemo(
     () => {
       const items = props.result?.items ?? NO_ENTRIES;
-      return query() || intent() === "featured"
+      return query() || props.capabilities || intent() === "featured"
         ? items
         : items.filter((plugin) => listable(plugin, category()));
     },
@@ -707,7 +726,8 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
   const trending = createMemo(() => props.trending.filter((plugin) => listable(plugin, null)), {
     equals: sameEntries,
   });
-  const grouped = () => !query() && intent() === "all" && category() === null;
+  const grouped = () =>
+    !query() && intent() === "all" && category() === null && !props.capabilities;
   const windowed = () => !grouped() && listed().length > 60;
   const readCatalog = () => {
     if (props.hasCurrentResult) {
@@ -743,6 +763,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
             query(),
             intent(),
             category(),
+            props.capabilities,
             connected(),
             recordedError(),
             resultAvailable() ? null : receipt().promise,

@@ -12,6 +12,7 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { pluginDiscoverySelectionFromSearch } from "./discovery-selection.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
 
 function entry(
@@ -458,6 +459,21 @@ it("retries a degraded overview when returning from search", async () => {
   expect(read().remoteError).toBeNull();
 });
 
+it("keeps capability and category filters when searching", async () => {
+  vi.useFakeTimers();
+  const { discovery, request } = setup([{ items: [] }, { items: [entry(1)] }]);
+  await discovery.select({ intent: "all", category: "web", capabilities: "web-search" });
+  await settleQuery(discovery, "pages");
+  expect(request.mock.lastCall?.[1]).toEqual({
+    intent: "all",
+    category: "web",
+    capabilities: "web-search",
+    query: "pages",
+    searchSource: "openclaw-control-ui",
+    pageSize: 100,
+  });
+});
+
 it("loads bounded pages only on expansion and preserves category pin ordering", async () => {
   const pinned = entry(1, { categoryRanks: { tools: 0 } });
   const popular = entry(2, { downloads: 100 });
@@ -473,12 +489,15 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
     { items: firstPage, nextCursor: "catalog-page-2" },
     { items: [promoted] },
   ]);
-  await discovery.select({ intent: "all", category: "tools" });
+  const selection = pluginDiscoverySelectionFromSearch(
+    "?category=tools&capabilities=web-fetch,unknown,web-fetch,tools",
+  );
+  await discovery.select(selection);
   expect(read().result?.items).toHaveLength(100);
   expect(read().result?.items.slice(0, 3)).toEqual([pinned, official, popular]);
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "plugins.catalog.browse",
-    { intent: "all", category: "tools", pageSize: 100 },
+    { intent: "all", category: "tools", capabilities: "web-fetch,tools", pageSize: 100 },
     expect.anything(),
   );
   await discovery.loadMore();
@@ -487,7 +506,13 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith(
     "plugins.catalog.browse",
-    { intent: "all", category: "tools", cursor: "catalog-page-2", pageSize: 100 },
+    {
+      intent: "all",
+      category: "tools",
+      capabilities: "web-fetch,tools",
+      cursor: "catalog-page-2",
+      pageSize: 100,
+    },
     expect.anything(),
   );
 });

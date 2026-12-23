@@ -11,6 +11,7 @@ import {
   validatePluginsRecipesParams,
   validatePluginsSearchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { parsePluginCapabilities } from "../../../packages/plugin-package-contract/src/capabilities.js";
 import { resolveIsConfigReadOnly } from "../../config/paths.js";
 import { resolveClawHubBaseUrl } from "../../infra/clawhub-client.js";
 import {
@@ -352,7 +353,9 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const query = params.query?.trim();
       const intent = params.intent ?? "all";
       const includeBundledOnly = intent === "bundled" || intent === "official" || intent === "all";
-      const overviewRequest = intent === "all" && !query && !params.category && !params.cursor;
+      const capabilities = parsePluginCapabilities(params.capabilities);
+      const overviewRequest =
+        intent === "all" && !query && !params.category && !params.cursor && !capabilities.length;
       const remoteRequest: Promise<{
         items: ClawHubPluginCatalogEntry[];
         categories?: ClawHubPluginCategory[];
@@ -366,6 +369,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
               ...(params.searchSource ? { searchSource: params.searchSource } : {}),
               intent,
               category: params.category,
+              capabilities: capabilities.join(",") || undefined,
               cursor: params.cursor,
               limit: params.pageSize ?? 20,
             });
@@ -376,6 +380,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const catalogOptions = {
         local,
         includeBundledOnly,
+        capabilities,
         intent,
         category: params.category,
         query: params.query,
