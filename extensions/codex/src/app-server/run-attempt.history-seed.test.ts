@@ -631,6 +631,7 @@ async function appendLargeToolExchange(
   options: {
     answer?: boolean;
     unansweredCall?: boolean;
+    extraResult?: { isError: boolean; details: Record<string, string> };
     commentaryAfterResult?: Record<string, unknown>;
     answerFields?: Record<string, unknown>;
   } = {},
@@ -646,7 +647,7 @@ async function appendLargeToolExchange(
     ...previous("", later + 1),
     content: [
       { type: "toolCall", id: "lookup", name: "read", arguments: { path: "LOOKUP_ARGUMENT.txt" } },
-      ...(options.unansweredCall
+      ...(options.unansweredCall || options.extraResult
         ? [{ type: "toolCall" as const, id: "pending", name: "read", arguments: {} }]
         : []),
     ],
@@ -661,6 +662,16 @@ async function appendLargeToolExchange(
     isError: false,
     timestamp: later + 3,
   });
+  if (options.extraResult) {
+    await transcript.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "pending",
+      toolName: "read",
+      content: [{ type: "text", text: "SECOND_RESULT" }],
+      ...options.extraResult,
+      timestamp: later + 3.25,
+    });
+  }
   if (options.commentaryAfterResult) {
     await transcript.appendMessageAsync({
       ...previous("STILL_ANALYZING", later + 3.5),
@@ -749,6 +760,17 @@ it.each([
   ],
   ["commentary followed by a silent final answer", { answerFields: mixedAnswer("NO_REPLY") }],
   ["a silent reply split across final blocks", { answerFields: mixedAnswer("NO_RE", "PLY") }],
+  ["a tagged silent final", { answerFields: mixedAnswer("<final>NO_REPLY</final>") }],
+  ["a split tagged silent final", { answerFields: mixedAnswer("<final>NO_", "REPLY</final>") }],
+  ["silence after reasoning", { answerFields: mixedAnswer("<think>checking</think>NO_REPLY") }],
+  [
+    "a missing result placeholder",
+    { extraResult: { isError: true, details: { reason: "missing_tool_result" } } },
+  ],
+  [
+    "a retained process",
+    { extraResult: { isError: false, details: { status: "running", processId: "process-1" } } },
+  ],
   ["a call that never got its result", { unansweredCall: true }],
   [
     "only streamed commentary after the result",
@@ -859,6 +881,30 @@ it("omits tool details only from exchanges that completed with a visible answer"
   expect(JSON.stringify(omitted?.messages)).not.toContain("toolCall");
   expect(JSON.stringify(omitted?.messages)).not.toContain("RESULT");
   expect(JSON.stringify(omitted?.messages)).toContain("CHECKING");
+  expect(
+    omitCompletedCodexToolExchanges([
+      question,
+      call("a", 2),
+      { ...result("a", 3), isError: true, details: { status: "failed" } },
+      assistantMessage("<final>Read failed</final>", 9),
+    ])?.exchanges,
+  ).toBe(1);
+  for (const fields of [
+    { __openclaw: { toolOutput: { outcome: "unknown" } } },
+    { details: { status: "interrupted", reason: "sessions_yield" } },
+    { details: { status: "inProgress" } },
+    { details: { status: "approval-pending" } },
+    { details: { status: "queued" } },
+  ]) {
+    expect(
+      omitCompletedCodexToolExchanges([
+        question,
+        call("a", 2),
+        { ...result("a", 3), ...fields },
+        answer,
+      ]),
+    ).toBeUndefined();
+  }
   for (const rows of [
     [question, answer],
     [question, call("a", 2), call("a", 3), result("a", 4), result("a", 5), answer],
