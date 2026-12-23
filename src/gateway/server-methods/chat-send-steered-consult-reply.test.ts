@@ -25,6 +25,21 @@ vi.mock(import("../../talk/client-voice-session.js"), async (importOriginal) => 
   ...(await importOriginal()),
   resolveClientVoiceRunBinding: vi.fn(() => undefined),
 }));
+const runListeners = vi.hoisted(() => ({ live: 0 }));
+vi.mock(import("../../infra/agent-events.js"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    onAgentEventForRun: (...args: Parameters<typeof actual.onAgentEventForRun>) => {
+      const unsubscribe = actual.onAgentEventForRun(...args);
+      runListeners.live++;
+      return () => {
+        runListeners.live--;
+        unsubscribe();
+      };
+    },
+  };
+});
 vi.mock(import("../agent-turn/agent-job.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   setGatewayDedupeEntry: vi.fn(),
@@ -272,6 +287,17 @@ describe("steered realtime Talk consult reply", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(finalsFor("consult-abort")).toHaveLength(0);
     expect(dedupeStatuses("consult-abort")).toEqual(["accepted"]);
+  });
+
+  it("drops its listener and timer once the active run ends", async () => {
+    vi.useFakeTimers();
+    const listenersBefore = runListeners.live;
+    steer("consult-run-end");
+    expect([runListeners.live - listenersBefore, vi.getTimerCount()]).toEqual([1, 1]);
+    emit("lifecycle", { phase: "end" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(finalsFor("consult-run-end")).toHaveLength(1);
+    expect([runListeners.live - listenersBefore, vi.getTimerCount()]).toEqual([0, 0]);
   });
 
   it.each([

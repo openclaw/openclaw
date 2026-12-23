@@ -697,7 +697,7 @@ async function steerVoiceConsult(question: string, writes: () => number) {
   await vi.waitFor(() => expect(writes()).toBe(before + 1));
   await vi.waitFor(() => {
     const source = getRpcSourceForGateway(runId, context.resolveGatewayContext);
-    expect(source ? Boolean(source.adapter.cancelPendingReply) : true).toBe(true);
+    expect(source ? source.adapter.pendingReplyAfterAdoption : true).toBe(true);
   });
   return runId;
 }
@@ -803,9 +803,40 @@ it("stops a waiting steered voice consult by its exact run id without stopping t
       setTimeout(resolve, 50);
     });
     expect(voiceTexts(steered)).toEqual([]);
+    expect(context.dedupe.get(`chat:${steered}`)?.payload).toMatchObject({
+      summary: "aborted",
+      stopReason: "rpc",
+    });
+    await expect(rpc("agent.wait", { runId: steered, timeoutMs: 0 })).resolves.toMatchObject({
+      status: "error",
+      stopReason: "rpc",
+    });
     expect(
       getRpcSourceForGateway(active.consultRunId, context.resolveGatewayContext),
     ).toBeDefined();
+  } finally {
+    await active.finish();
+  }
+  expect(context.dedupe.get(`chat:${active.consultRunId}`)?.payload).toMatchObject({
+    status: "ok",
+  });
+});
+
+it("settles a waiting steered voice consult when the whole session is stopped", async () => {
+  await prepare({});
+  const active = await startActiveTurn("CLI_FINAL_REPORT");
+  try {
+    const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
+    await expect(rpc("chat.abort", { sessionKey })).resolves.toMatchObject({ aborted: true });
+    await vi.waitFor(() =>
+      expect(getRpcSourceForGateway(steered, context.resolveGatewayContext)).toBeUndefined(),
+    );
+    emitText(active.runId, "m2", "LATE_REPLY_AFTER_STOP");
+    emitActive(active.runId, "tool", { phase: "start", name: "read" });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(voiceTexts(steered)).toEqual([]);
   } finally {
     await active.finish();
   }
@@ -840,6 +871,9 @@ it("leaves an answer that only ends with the voice consult to its own final", as
     emitText(active.runId, "m2", "LAST_SEGMENT_ANSWER");
     emitActive(active.runId, "lifecycle", { phase: "end" });
     await vi.waitFor(() => expect(chatFinals(steered)).toEqual([{ text: null }]));
+    await vi.waitFor(() =>
+      expect(getRpcSourceForGateway(steered, context.resolveGatewayContext)).toBeUndefined(),
+    );
   } finally {
     await active.finish();
   }

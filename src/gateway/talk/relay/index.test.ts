@@ -31,7 +31,10 @@ import {
   type RealtimeVoiceBridge,
   type RealtimeVoiceProviderCapabilities,
 } from "../../../talk/provider-types.js";
-import { rememberSteeredConsultReply } from "../../../talk/steered-consult-speech.js";
+import {
+  rememberSteeredConsultReply,
+  removeSpokenSteeredReplies,
+} from "../../../talk/steered-consult-speech.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { expectObjectFields as expectRecordFields } from "../../../test-utils/mock-call-assertions.js";
 import { createChatRunState } from "../../server-chat-state.js";
@@ -1729,6 +1732,35 @@ describe("talk realtime gateway relay", () => {
       { result: "Photos are added." },
       undefined,
     );
+  });
+
+  it.each([
+    { label: "suppressed", forced: false, cancelled: false },
+    { label: "turn-cancelled native", forced: false, cancelled: true },
+    { label: "turn-cancelled forced", forced: true, cancelled: true },
+  ])("does not count a $label steered reply as spoken", async ({ forced, cancelled }) => {
+    const { captured, session } = await createRunRelay({ supportsToolResultSuppression: true });
+    const relay = relaySessions.get(session.relaySessionId);
+    if (!relay) {
+      throw new Error("missing relay fixture");
+    }
+    if (forced) {
+      const handle = relay.harness.forcedConsults.prepare("And the photos?", { id: "steered" });
+      relay.harness.forcedConsults.markStarted(handle);
+    }
+    consultCall(captured.request, "steered-item", forced ? "native-steered" : "steered", "Photos?");
+    await registerRun(session, "steered", "run-steered");
+    rememberSteeredConsultReply("run-steered", "run-1", "Photos are added.");
+
+    if (cancelled) {
+      void cancelTurn(session, ensureActiveRelayTurnId(session.relaySessionId), "user");
+    } else {
+      await submitResult(session, "steered", "Photos are added.", { suppressResponse: true });
+    }
+    await vi.waitFor(() => expect(relay.toolCalls.isAgentCompleted("steered")).toBe(true));
+    await Promise.resolve();
+
+    expect(removeSpokenSteeredReplies(relay.id, "run-1", "Photos are added.")).toBeUndefined();
   });
 
   it("classifies forced interim and terminal results only from willContinue", async () => {
