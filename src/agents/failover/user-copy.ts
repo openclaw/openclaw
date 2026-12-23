@@ -18,6 +18,7 @@ import {
   parseApiErrorPayload,
   readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
+import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
@@ -539,6 +540,13 @@ export function renderRateLimitReplyCopy(
     return renderBillingReplyCopy({ ...params, rawError: params.message });
   }
   if (attempts.length === 0) {
+    if (
+      params.provider === "claude-cli" &&
+      params.reason === "rate_limit" &&
+      readStandaloneClaudeLimitReset(providerMessage)
+    ) {
+      return RATE_LIMIT_ERROR_USER_MESSAGE;
+    }
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
       const copy = renderSanitizedUserFacingText(
         params.sanitizeText?.(providerMessage) ?? providerMessage,

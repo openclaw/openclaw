@@ -1245,7 +1245,7 @@ suite.define(() => {
       ]);
       await chat(gateway, runId, "error", { errorMessage: summary });
       await gateway.setMethodDelay("sessions.abort", null);
-      const offer = page.getByRole("button", { name: /^Try at / });
+      const offer = page.getByRole("button", { name: /^Try again at / });
       await offer.waitFor();
       await gateway.setMethodDelay("sessions.messages.subscribe", "forever");
       await offer.click();
@@ -1279,7 +1279,7 @@ suite.define(() => {
       expect(await card.locator(".chat-run-failure__retry").allTextContents()).toEqual([
         "Try again",
       ]);
-      expect(await card.getByRole("button", { name: /^Try at / }).count()).toBe(0);
+      expect(await card.getByRole("button", { name: /^Try again at / }).count()).toBe(0);
       expect(await retry.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       await retry.click();
       await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
@@ -1368,14 +1368,14 @@ suite.define(() => {
         await chat(gateway, runId, "error", { errorMessage: summary, errorDetail: cause });
         const failure = page.locator(".chat-run-failure-row");
         const picker = failure.getByRole("button", { name: "Choose another model", exact: true });
-        const offer = failure.getByRole("button", { name: /^Try at / });
+        const offer = failure.getByRole("button", { name: /^Try again at / });
         const proceed = failure.getByRole("button", { name: "Continue", exact: true });
         const actions = failure.locator(".chat-run-failure__action");
         const scheduled = async () => {
           await offer.waitFor();
           expect(await actions.allTextContents()).toEqual([
             "Choose another model",
-            expect.stringMatching(/^Try at /),
+            expect.stringMatching(/^Try again at /),
           ]);
           expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
         };
@@ -1574,14 +1574,14 @@ suite.define(() => {
       const row = page.locator(".chat-run-failure-row");
       const card = row.locator(".chat-run-failure--card");
       const description = card.locator(".chat-run-failure__description");
-      const offer = card.getByRole("button", { name: /^Try at / });
+      const offer = card.getByRole("button", { name: /^Try again at / });
       const cancel = card.getByRole("button", { name: "Cancel", exact: true });
       const draft = page.locator(".agent-chat__input textarea");
       const expectOffer = async () => {
         await offer.waitFor();
         expect(await card.locator(".chat-run-failure__action").allTextContents()).toEqual([
           "Choose another model",
-          expect.stringMatching(/^Try at /),
+          expect.stringMatching(/^Try again at /),
         ]);
         expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       };

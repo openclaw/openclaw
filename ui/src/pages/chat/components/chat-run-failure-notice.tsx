@@ -38,11 +38,15 @@ export function ChatRunFailureNotice(props: {
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
-  const waiting = () => (props.description ? props.waiting : undefined);
+  const waiting = () => props.waiting;
+  const hasActions = () => Boolean(waiting()) || props.actions.length > 0;
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
       <div
-        class={["chat-run-failure", { "chat-run-failure--card": Boolean(props.description) }]}
+        class={[
+          "chat-run-failure",
+          { "chat-run-failure--card": Boolean(props.description) || hasActions() },
+        ]}
         role="status"
       >
         <div class="chat-run-failure__body">
@@ -74,7 +78,7 @@ export function ChatRunFailureNotice(props: {
               {props.details}
             </p>
           </Show>
-          <Show when={props.description && (waiting() || props.actions.length > 0)}>
+          <Show when={hasActions()}>
             <div class="chat-run-failure__actions">
               <For
                 each={

@@ -1,5 +1,9 @@
 import { createMemo, onSettled, Show } from "solid-js";
 import {
+  CLAUDE_FIVE_HOUR_LIMIT_CODE,
+  readStandaloneClaudeLimitReset,
+} from "../../../../../src/shared/claude-cli-usage-limit.js";
+import {
   describeRunFailureRecovery,
   ERROR_DETAILS_SEPARATOR,
 } from "../../../../../src/shared/provider-run-failure-presentation.js";
@@ -60,6 +64,11 @@ function RunFailure(props: ChatNoticeProps) {
       ? recovery
       : undefined;
   };
+  const claudeRateLimit = () =>
+    failure().cause?.provider === "claude-cli" &&
+    failure().cause?.failoverReason === "rate_limit" &&
+    (!failure().cause?.code || failure().cause?.code === CLAUDE_FIVE_HOUR_LIMIT_CODE) &&
+    !failure().summaryAsTitle;
   const resetAt = () => failure().cause?.rateLimitResetAt;
   const resetPending = createMemo(() => {
     const deadline = resetAt();
@@ -175,7 +184,7 @@ function RunFailure(props: ChatNoticeProps) {
       const timer = recovery.retryTimer;
       if (futureReset && timer) {
         const onRetryRun = recovery.onRetryRun;
-        if (notice.cause?.failoverReason === "rate_limit" && onRetryRun) {
+        if (notice.cause?.failoverReason === "rate_limit" && !claudeRateLimit() && onRetryRun) {
           const arm = timer.prepare(initialRunId, deadline, () => onRetryRun(initialRunId), true);
           if (arm) {
             onSettled(arm);
@@ -187,7 +196,7 @@ function RunFailure(props: ChatNoticeProps) {
           title: retryDate(),
           run: () => timer.prepare(initialRunId, deadline, retry)?.(),
         });
-      } else {
+      } else if (!futureReset || !claudeRateLimit()) {
         admitted.push({ id: "retry", run: retry });
       }
     }
@@ -195,7 +204,22 @@ function RunFailure(props: ChatNoticeProps) {
   });
   const description = () => {
     const presentation = resolvedPresentation();
+    if (claudeRateLimit()) {
+      return undefined;
+    }
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
+  };
+  const detail = () => failure().summary.split(ERROR_DETAILS_SEPARATOR)[1];
+  const oldLimit = createMemo(() => {
+    const text = detail();
+    return claudeRateLimit() && text ? readStandaloneClaudeLimitReset(text) : undefined;
+  });
+  const claudeLimitTitle = () => {
+    const old = oldLimit();
+    return failure().cause?.code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
+      (old?.kind ?? old?.plan)?.toLowerCase() === "5-hour"
+      ? t("chat.recovery.claudeFiveHourLimit")
+      : t("chat.recovery.claudeRateLimit");
   };
   return (
     <Show
@@ -210,9 +234,14 @@ function RunFailure(props: ChatNoticeProps) {
       >
         <ChatRunFailureNotice
           feedback={feedback()}
-          title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
+          title={
+            retiredTitle() ??
+            (claudeRateLimit()
+              ? claudeLimitTitle()
+              : readChatFailureTitle(failure(), resolvedPresentation()))
+          }
           description={description()}
-          details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
+          details={oldLimit() ? undefined : detail()}
           repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}

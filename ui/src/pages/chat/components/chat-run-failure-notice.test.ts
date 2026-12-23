@@ -160,7 +160,7 @@ it("shows the provider's reason under classified and unclassified failures", () 
   expect(query(disclosureTarget)).toBeNull();
 });
 
-it("offers one manual retry after the reset elapses without sending automatically", async () => {
+it("offers a Claude reset only when known, without replaying the saved diagnostic", async () => {
   const handleSendChat = vi.fn(async () => {});
   const recovery = createChatPaneRunRecoveryActions(
     {
@@ -175,16 +175,38 @@ it("offers one manual retry after the reset elapses without sending automaticall
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
       canContinue: () => true,
-      readConfirmedModel: () => ({ modelProvider: "acme", model: "large" }),
+      readConfirmedModel: () => ({
+        modelProvider: "anthropic",
+        model: "fixture-model",
+        agentRuntime: { id: "claude-cli", source: "session" },
+      }),
+      openFailureModelPicker: vi.fn(),
     },
   );
-  drawNotice(
-    failureWith("Rate limited", {
-      cause: { ...rateLimitCause(), rateLimitResetAt: Date.now() + 1_000 },
-    }),
-    { ...recovery, failureActionsRunId: "run-a" },
-  );
-  expect(part("retry")?.textContent).toBe("Try again");
+  const prepare = vi.fn(() => vi.fn());
+  const controls = {
+    ...recovery,
+    failureActionsRunId: "run-a",
+    retryTimer: { prepare, cancel: vi.fn() },
+  };
+  const summary =
+    "Rate limited\n\nError details: You've hit your 5-hour limit · resets 12pm (America[path]";
+  const cause = { provider: "claude-cli", failoverReason: "rate_limit" };
+  drawNotice(failureWith(summary, { cause }), controls);
+  expect(part("actions")?.textContent).toBe("Choose another model");
+  expect(part("details")).toBeNull();
+  expect(part("description")).toBeNull();
+  expect(part("title")?.textContent).toBe("Claude Code’s 5-hour limit reached");
+  const resetAt = Date.now() + 1_000;
+  const timed = failureWith("Rate limited", {
+    cause: { ...cause, code: "claude_five_hour_limit", rateLimitResetAt: resetAt },
+  });
+  drawNotice(timed, { ...controls, retryTimer: undefined });
+  expect(part("actions")?.textContent).toBe("Choose another model");
+  drawNotice(timed, controls);
+  expect(part("title")?.textContent).toBe("Claude Code’s 5-hour limit reached");
+  expect(part("actions")?.textContent).toContain("Try again at ");
+  expect(prepare).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(
     [...container.querySelectorAll(".chat-run-failure__retry")].map((action) => action.textContent),

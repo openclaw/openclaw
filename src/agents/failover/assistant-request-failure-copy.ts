@@ -15,6 +15,7 @@ import {
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
@@ -447,7 +448,13 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
       ? attempt.error
       : undefined
     : error.rawError;
-  if (raw && formatTransportErrorCopy(raw)) {
+  if (
+    raw &&
+    (formatTransportErrorCopy(raw) ||
+      (selected.provider === "claude-cli" &&
+        selected.reason === "rate_limit" &&
+        readStandaloneClaudeLimitReset(raw)))
+  ) {
     return text;
   }
   if (selected.reason === "timeout" && (selected.timeout || selected.cliTimeout)) {
