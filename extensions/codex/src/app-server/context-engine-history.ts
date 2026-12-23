@@ -195,27 +195,25 @@ export async function prepareCodexContextEngineHistory(params: {
             assertSeedCurrent();
             return switched;
           }
-          let recovery: "bounded" | "checkpoint" | undefined;
+          let recovery = false;
           const seed = await prepareSeed({
             assertCurrent: assertSeedCurrent,
             signal: params.runtimeParams.abortSignal,
             tokenBudget: params.historyTokenBudget,
             availableTools: params.availableRecoveryTools,
-            onRecoveryGuidance: (source) => {
-              recovery = source;
+            onRecoveryGuidance: () => {
+              recovery = true;
             },
           });
-          const canGuide =
-            recovery !== undefined && hasHistoryRecoveryTools(params.availableRecoveryTools);
           const items = await buildSeed(
             projectCodexModelHistory(seed, projectionParams.currentUserMessage).filter(
               includeMessage,
             ),
           );
-          if (canGuide) {
+          assertSeedCurrent();
+          if (recovery && hasHistoryRecoveryTools(params.availableRecoveryTools)) {
             params.onRecoveryGuidance?.();
           }
-          assertSeedCurrent();
           return items;
         }
       : await buildSeed(messages);

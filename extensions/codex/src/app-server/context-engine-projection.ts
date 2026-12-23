@@ -3,10 +3,7 @@ import {
   isOpenClawRuntimeContextCustomMessage,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  HISTORY_RECOVERY_CONTEXT,
-  HISTORY_RECOVERY_CONTEXT_KEY,
-} from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { HISTORY_RECOVERY_CONTEXT_BYTES } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { asFiniteNumber, asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -132,11 +129,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
       params.sourceReplyHistory ?? params.assembledMessages,
     ),
   };
-  const tail: Array<{
-    text: string;
-    separatorLength: number;
-    images?: ImageContent[];
-  }> = [];
+  const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
   let retainedImageChars = 0;
   let totalChars = 0;
   let retainedChars = 0;
@@ -210,17 +203,12 @@ export async function projectContextEngineAssemblyForCodex(params: {
     maxRenderedContextChars - retainedImageChars,
     totalChars,
   );
-  const guidanceBytes =
-    Buffer.byteLength(
-      JSON.stringify({ [HISTORY_RECOVERY_CONTEXT_KEY]: HISTORY_RECOVERY_CONTEXT }),
-    ) +
-    2 * HISTORY_RECOVERY_CONTEXT_KEY.length +
-    16;
   let recovery: CodexContextProjection["historyRecovery"];
   if (params.historyRecovery) {
     const truncated = fitted.retainedStart > 0;
     if (
-      fitted.text.length + retainedImageChars + guidanceBytes <= maxRenderedContextChars &&
+      fitted.text.length + retainedImageChars + HISTORY_RECOVERY_CONTEXT_BYTES <=
+        maxRenderedContextChars &&
       (truncated || messages.some((message) => message.role === "compactionSummary"))
     ) {
       recovery = true;

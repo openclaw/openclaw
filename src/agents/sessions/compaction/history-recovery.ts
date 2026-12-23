@@ -7,6 +7,11 @@ export const HISTORY_RECOVERY_CONTEXT = {
   value: HISTORY_RECOVERY_GUIDANCE,
 } as const;
 
+export const HISTORY_RECOVERY_CONTEXT_BYTES =
+  Buffer.byteLength(JSON.stringify({ [HISTORY_RECOVERY_CONTEXT_KEY]: HISTORY_RECOVERY_CONTEXT })) +
+  2 * HISTORY_RECOVERY_CONTEXT_KEY.length +
+  16;
+
 export const LEGACY_HISTORY_RECOVERY_GUIDANCE =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 

@@ -4,7 +4,7 @@ import {
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-core";
 import {
-  HISTORY_RECOVERY_GUIDANCE,
+  HISTORY_RECOVERY_CONTEXT,
   LEGACY_HISTORY_RECOVERY_GUIDANCE,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { describe, expect, it } from "vitest";
@@ -75,7 +75,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
     const replay = await render([...summaryMessages("compaction", "Stored checkpoint"), recent]);
     expect(replay.promptText).toContain("Stored checkpoint");
     expect(replay.historyRecovery).toBe(true);
-    for (const footer of [HISTORY_RECOVERY_GUIDANCE, LEGACY_HISTORY_RECOVERY_GUIDANCE]) {
+    for (const footer of [HISTORY_RECOVERY_CONTEXT.value, LEGACY_HISTORY_RECOVERY_GUIDANCE]) {
       const existing = await render([
         ...summaryMessages("compaction", `Stored checkpoint\n\n${footer}`),
         recent,

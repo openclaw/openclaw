@@ -321,12 +321,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         throw new Error("context engine assemble returned no result");
       }
       const reusedThreadId = decisionStartupBinding?.threadId;
+      const recoveryTools = availableRecoveryTools();
       const history = await prepareCodexContextEngineHistory({
         assembled,
         runtimeParams,
         startupBinding: decisionStartupBinding,
         toolSpecs: toolBridge.specs,
-        availableRecoveryTools: availableRecoveryTools(),
+        availableRecoveryTools: recoveryTools,
         onRecoveryGuidance: () => {
           turnHistoryRecovery = true;
         },
@@ -340,7 +341,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           currentUserTurnIdempotencyKey,
           currentUserMessage: admittedMessage,
           imageHistory,
-          historyRecovery: historyRecovery(),
+          historyRecovery: hasHistoryRecoveryTools(recoveryTools),
         },
         historyTokenBudget: historyBudget?.tokenBudget,
         switchHistory: selectSwitchView,

@@ -324,6 +324,37 @@ it.each<SeedCase>([
     }),
 );
 
+it("keeps the original compaction allowance when history tools are available", () =>
+  withOpenClawTestState({ label: "recovery-allowance" }, async (state) => {
+    const fixture = await seedFixture(state, "recovery-allowance", { activeWriterRunId: "writer" });
+    const manager = await fixture.open();
+    await appendUser(manager, "old".repeat(2000), 1);
+    await appendUser(manager, "recent request", 2);
+    const windows: number[] = [];
+    vi.mocked(compactSession)
+      .mockReset()
+      .mockImplementation(async (params) => {
+        const recorder = readCompactionAccountingRecorder(params.contextEngineRuntimeContext);
+        windows.push(expectDefined(recorder?.requestBudget?.contextWindow, "window"));
+        return { ok: false, compacted: false, reason: "fixture declines compaction" };
+      });
+    const prepare = expectDefined(
+      fixture.bind({ config: seedConfig(1024) })?.prepareBoundedSeed,
+      "seed",
+    );
+    const ordinary = await prepare({ assertCurrent: () => {} });
+    const onRecoveryGuidance = vi.fn();
+    const guided = await prepare({
+      assertCurrent: () => {},
+      availableTools: new Set(["sessions_search", "sessions_history"]),
+      onRecoveryGuidance,
+    });
+    expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("bounded");
+    expect(guided).toEqual(ordinary);
+    expect(windows).toHaveLength(2);
+    expect(windows[1]).toBe(windows[0]);
+  }));
+
 it("guides only the model on bounded same-topic recovery without losing the summary or recent turn", () =>
   withOpenClawTestState({ label: "history-recovery" }, async (state) => {
     const fixture = await seedFixture(state, "history-recovery");
@@ -494,6 +525,29 @@ it.each([false, true])("preserves the admitted task only for a refresh seed (%s)
     }
   }),
 );
+
+it("keeps a retained image instead of adding advice to a full bounded seed", () =>
+  withOpenClawTestState({ label: "bounded-image-guidance" }, async (state) => {
+    const fixture = await seedFixture(state, "bounded-image-guidance");
+    const manager = await fixture.open();
+    await appendUser(manager, "old".repeat(4000), 1);
+    await appendUser(manager, "latest photo", 2);
+    const image = { type: "image" as const, mimeType: "image/png", data: "restored" };
+    const bound = fixture.bind({ config: seedConfig(8500, false) }, undefined, {
+      capabilities: { prepareContextMedia: async () => ({ images: [image] }) },
+    });
+    const prepare = expectDefined(bound?.prepareBoundedSeed, "seed");
+    const ordinary = await prepare({ assertCurrent: () => {} });
+    const onRecoveryGuidance = vi.fn();
+    const guided = await prepare({
+      assertCurrent: () => {},
+      availableTools: new Set(["sessions_search", "sessions_history"]),
+      onRecoveryGuidance,
+    });
+    expect(guided).toEqual(ordinary);
+    expect(guided).toContainEqual(makeUserMessage("latest photo", 2));
+    expect(onRecoveryGuidance).not.toHaveBeenCalled();
+  }));
 
 it("charges restored assistant images before selecting the bounded seed", () =>
   withOpenClawTestState({ label: "assistant-media-seed" }, async (state) => {

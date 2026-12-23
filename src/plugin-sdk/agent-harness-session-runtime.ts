@@ -50,7 +50,7 @@ export {
 export {
   HISTORY_RECOVERY_CONTEXT,
   HISTORY_RECOVERY_CONTEXT_KEY,
-  HISTORY_RECOVERY_GUIDANCE,
+  HISTORY_RECOVERY_CONTEXT_BYTES,
   LEGACY_HISTORY_RECOVERY_GUIDANCE,
   hasHistoryRecoveryTools,
 } from "../agents/sessions/compaction/history-recovery.js";
