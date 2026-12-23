@@ -492,10 +492,11 @@ describe("barnacle-auto-response", () => {
 
   it.each([
     "Running maintenance deleted my active session.",
+    "- [x] Running maintenance deleted my active session.",
     "## What Problem This Solves\n\nRunning maintenance deleted my active session.\n\n## Evidence\n\nReproduced locally.",
   ])("keeps a session fix out of cleanup-only triage with %s", async (body) => {
     const calls = await runBarnacle(
-      barnacleContext({ title: "fix: preserve active sessions during cleanup", body }),
+      barnacleContext({ title: "refactor: preserve active sessions during cleanup", body }),
       [file("src/gateway/server.ts")],
     );
     expectNoActions(calls, ["addLabels", "createComment", "update"]);
@@ -503,12 +504,13 @@ describe("barnacle-auto-response", () => {
 
   it.each([
     "Installed plugins disappeared after restarting the gateway.",
+    "- [x] Installed plugins disappeared after restarting the gateway.",
     "## What Problem This Solves\n\nInstalled plugins disappeared after restarting the gateway.\n\n## Evidence\n\nRestarted twice and both plugins loaded.",
   ])("does not close a core loader repair as a plugin submission: %s", async (body) => {
     const calls = await runBarnacle(
       barnacleContext(
         { title: "fix: load third-party plugins after restart", body },
-        ["trigger-response"],
+        [candidateLabels.externalPluginCandidate, "trigger-response"],
         labelEvent("trigger-response"),
       ),
       [file("src/plugins/loader.ts")],
@@ -583,7 +585,7 @@ describe("barnacle-auto-response", () => {
   it("actions existing candidate labels when a maintainer adds trigger-response", async () => {
     const calls = await runBarnacle(
       barnacleContext(
-        {},
+        { title: "Add test coverage" },
         [candidateLabels.testOnlyNoBug, "trigger-response"],
         labelEvent("trigger-response"),
       ),

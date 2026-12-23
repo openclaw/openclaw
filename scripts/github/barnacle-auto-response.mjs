@@ -340,7 +340,7 @@ function stripPullRequestTemplateBoilerplate(text) {
   return text
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/^#{2,3}\s+.*$/gm, "")
-    .replace(/^-\s*\[[ xX]\]\s+.*$/gm, "")
+    .replace(/^-\s*\[[ xX]\]\s+/gm, "")
     .replace(/^-\s*(?:Closes|Related)\s+#\s*$/gim, "")
     .replace(
       /^-\s*(?:Problem|Why it matters|What changed|What did NOT change|Root cause|Missing detection \/ guardrail|Contributing context|Target test or file|Scenario the test should lock in|Why this is the smallest reliable guardrail|Existing test that already covers this|If no new test is added, why not|Verified scenarios|Edge cases checked|What you did \*\*not\*\* verify|Risk|Mitigation):\s*$/gim,
@@ -438,7 +438,6 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   const text = `${title}\n${description}`;
   const concreteBehaviorContext =
     linkedReference ||
-    (description.length > 0 && /^fix(?:\([^)]+\))?:/i.test(title)) ||
     /\b(repro|regression|root cause|crash|bug|failure|failing|broken|behavior|scenario|fixes)\b/i.test(
       text,
     );
@@ -477,18 +476,19 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
     /\b(test|tests|coverage|flaky|flake)\b.*\b(add|increase|improve|fix|update|stabilize)\b/i.test(
       pullRequest.title ?? "",
     );
-  if (testOnly && !linkedReference && !concreteBehaviorContext && lowSignalTestTitle) {
+  if (testOnly && !description && !concreteBehaviorContext && lowSignalTestTitle) {
     labelsToAdd.push(candidateLabels.testOnlyNoBug);
   }
 
   if (
+    !description &&
     !concreteBehaviorContext &&
     /^(refactor|cleanup|clean up|rename|formatting|style-only|style only)\b/i.test(title.trim())
   ) {
     labelsToAdd.push(candidateLabels.refactorOnly);
   }
 
-  if (filenames.every(isInfraLikeFile) && !linkedReference && !clearDesignContext) {
+  if (!description && !clearDesignContext && filenames.every(isInfraLikeFile)) {
     labelsToAdd.push(candidateLabels.riskyInfra);
   }
 
@@ -496,12 +496,7 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
     (file) =>
       file.status === "added" && /^extensions\/[^/]+\/openclaw\.plugin\.json$/i.test(file.filename),
   );
-  if (
-    !clearDesignContext &&
-    (addsPluginManifest ||
-      (!description &&
-        /\b(third[- ]party|external plugin|community plugin|clawhub)\b/i.test(title)))
-  ) {
+  if (addsPluginManifest && !clearDesignContext) {
     labelsToAdd.push(candidateLabels.externalPluginCandidate);
   }
 
@@ -510,7 +505,7 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   }
 
   const surfaces = new Set(filenames.flatMap(surfacesForFile));
-  if (surfaces.size >= 4 && !clearDesignContext) {
+  if (surfaces.size >= 4 && !description && !clearDesignContext) {
     labelsToAdd.push(candidateLabels.dirtyCandidate);
   }
 
@@ -751,6 +746,7 @@ async function applyPullRequestCandidateLabels(github, context, core, pullReques
     candidateLabelsToApply,
     labelSet,
   );
+  return candidateLabelsToApply;
 }
 
 function isAutomationUser(user, fallbackLogin = "") {
@@ -772,21 +768,12 @@ function isClawSweeperProofSufficientLabelEvent(context) {
   );
 }
 
-function candidateActionRuleForLabelSet(labelSet, preferredLabel = "") {
-  const preferredRule = candidateActionRules.find(
-    (rule) => rule.label === preferredLabel && labelSet.has(rule.label),
-  );
-  if (preferredRule) {
-    return preferredRule;
-  }
-  return candidateActionRules.find((rule) => labelSet.has(rule.label));
-}
-
 async function applyPullRequestCandidateAction({
   github,
   context,
   pullRequest,
   labelSet,
+  candidates,
   hasTriggerLabel,
   isLabelEvent,
 }) {
@@ -800,9 +787,10 @@ async function applyPullRequestCandidateAction({
     return false;
   }
 
-  const rule = candidateActionRuleForLabelSet(
-    labelSet,
-    isCandidateLabelEvent ? eventLabel : undefined,
+  const rule = candidateActionRules.find(
+    ({ label }) =>
+      labelSet.has(label) &&
+      (isCandidateLabelEvent ? label === eventLabel : candidates.includes(label)),
   );
   if (!rule) {
     return false;
@@ -1207,7 +1195,13 @@ async function runAdmittedAutoResponse({ github, context, core = console }) {
       core.info(`Skipping active PR limit for GitHub App-authored PR #${pullRequest.number}.`);
     }
 
-    await applyPullRequestCandidateLabels(github, context, core, pullRequest, labelSet);
+    const candidates = await applyPullRequestCandidateLabels(
+      github,
+      context,
+      core,
+      pullRequest,
+      labelSet,
+    );
 
     if (isLabelEvent && eventLabel === skillCloseLabel && isAutomationActor(context)) {
       core.info(
@@ -1239,6 +1233,7 @@ async function runAdmittedAutoResponse({ github, context, core = console }) {
       context,
       pullRequest,
       labelSet,
+      candidates,
       hasTriggerLabel,
       isLabelEvent,
     });
