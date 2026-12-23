@@ -177,7 +177,33 @@ describe("cloud target menu", () => {
     });
     expect(card.textContent).toContain("older OpenClaw version than the Gateway");
     expect(button()?.textContent).toBe("Update");
+    expect(card.querySelector("a")).toBeNull();
   });
+
+  it.each(["refused", "failed"] as const)(
+    "links to the update guide when a selectable device's update is %s",
+    async (outcome) => {
+      const { card, button } = updateCard({
+        disabled: false,
+        title: undefined,
+        remediation: undefined,
+        onUpdate: () => Promise.reject(new Error("Only an admin can update another device.")),
+        updateStatus:
+          outcome === "failed"
+            ? { requestId: "request-1", phase: "failed", targetVersion: "2026.12.17" }
+            : undefined,
+      });
+      if (outcome === "refused") {
+        button()?.click();
+      }
+      await waitForSolid(() =>
+        expect(card.querySelector("a")?.getAttribute("href")).toBe(
+          "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
+        ),
+      );
+      expect(commands(card)).toEqual([]);
+    },
+  );
 
   it.each([
     ["no free slots", undefined, "No session slots are available."],
