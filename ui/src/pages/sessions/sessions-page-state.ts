@@ -31,7 +31,7 @@ import {
 import { createSessionsArchive } from "./archive-actions.ts";
 import { createSessionGroups } from "./custom-groups.ts";
 import { resolveSessionDeleteOutcome } from "./delete-outcome.ts";
-import { buildSessionsListQuery } from "./list-query.ts";
+import { buildSessionsListQuery, sessionRouteOptions } from "./list-query.ts";
 import { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import { createSessionsRosterReadiness } from "./roster-readiness.ts";
@@ -65,10 +65,10 @@ export function createSessionsPage(
   application: ApplicationContext,
   initialRouteData?: SessionsRouteData,
 ) {
-  let routeData = initialRouteData;
+  let routeData = initialRouteData ?? sessionRouteOptions(application.router.getState().location);
   let active = true;
   function setRouteData(next?: SessionsRouteData) {
-    if (routeData === next) {
+    if (!next || routeData === next) {
       return;
     }
     routeData = next;
@@ -310,9 +310,6 @@ export function createSessionsPage(
 
   function applyRouteData() {
     const data = routeData;
-    if (!data) {
-      return;
-    }
     state.statusFilter = data.statusFilter;
     state.deviceFilter = data.deviceFilter ?? null;
     if (data.linkedSessionKey || deepLinkSessionKey) {

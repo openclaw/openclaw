@@ -1,10 +1,14 @@
 /* @vitest-environment jsdom */
+import { createComponent, createSignal } from "solid-js";
 import { expect, it, onTestFinished } from "vitest";
 import { createChangeListeners } from "../../../../src/shared/listeners.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createSessionState } from "../../lib/sessions/session-capability.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import type { SessionsRouteData } from "./route.ts";
 import {
   createContext,
   createGateway,
@@ -12,6 +16,32 @@ import {
   createPage,
   sessionRow,
 } from "./sessions-page.test-support.ts";
+import { SessionsPage } from "./sessions-page.tsx";
+
+it("scopes the first list to the linked device before route data arrives", () => {
+  const { gateway } = createGateway();
+  const { sessions, subscribeList, refreshList } = createManagedSessions();
+  const [routeData, setRouteData] = createSignal<SessionsRouteData | undefined>(undefined);
+  const mounted = mountSolid(() =>
+    createComponent(ApplicationProvider, {
+      value: createContext(gateway, sessions, "?device=node%3Astudio"),
+      get children() {
+        return createComponent(SessionsPage, {
+          get routeData() {
+            return routeData();
+          },
+        });
+      },
+    }),
+  );
+  onTestFinished(mounted.unmount);
+  flush();
+  expect(refreshList.mock.calls[0]?.[0]?.environmentId).toBe("node:studio");
+  setRouteData({ linkedSessionKey: null, statusFilter: "active", deviceFilter: "node:studio" });
+  flush();
+  expect(subscribeList).toHaveBeenCalledTimes(1);
+  expect(refreshList).toHaveBeenCalledTimes(1);
+});
 
 it.each([50, 1_000])(
   "reveals %i held sessions in steps without reading the Gateway or unrelated rows",

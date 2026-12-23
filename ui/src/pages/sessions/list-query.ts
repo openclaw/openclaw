@@ -1,7 +1,18 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import type { RouteLocation } from "@openclaw/uirouter";
 import type { SessionArchivedFilter, SessionListOptions } from "../../lib/sessions/index.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
+
+export function sessionRouteOptions(location: RouteLocation) {
+  const search = new URLSearchParams(location.search);
+  const linkedSessionKey = search.get("session")?.trim() || null;
+  const requestedStatus = search.get("status");
+  const statusFilter: SessionArchivedFilter =
+    requestedStatus === "archived" ? "archived" : requestedStatus === "all" ? "all" : "active";
+  const deviceFilter = !linkedSessionKey && search.get("device")?.trim();
+  return { linkedSessionKey, statusFilter, ...(deviceFilter ? { deviceFilter } : {}) };
+}
 
 export function buildSessionsListQuery(
   scopeId: string | null,
