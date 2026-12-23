@@ -19,6 +19,11 @@ export class ConversationScribeWork {
   private readonly nextHistoryOffset = new Map<string, number>();
   private planned = false;
   private remaining?: number;
+  private snapshot?: {
+    sources: { sessionKey: string; updatedAt: number }[];
+    unavailable: number;
+    start: number;
+  };
   private more = true;
   private lastHint?: string;
   private stalls = 0;
@@ -96,6 +101,7 @@ export class ConversationScribeWork {
         ) {
           const activity = typeof row.updatedAt === "number" ? row.updatedAt : undefined;
           if (this.batch && (!this.listed.has(row.key) || this.listed.get(row.key) !== activity)) {
+            this.snapshot = undefined;
             this.remaining = undefined;
             this.planned = false;
           }
@@ -117,8 +123,11 @@ export class ConversationScribeWork {
         !this.more &&
         typeof data.remaining === "number" &&
         typeof data.coveredCount === "number" &&
-        data.pending.length + data.remaining + data.coveredCount ===
-          this.inventory()?.sources.length
+        data.pending.length +
+          data.remaining +
+          data.coveredCount +
+          (this.pending.size - (this.snapshot?.start ?? 0)) ===
+          this.snapshot?.sources.length
       ) {
         this.remaining = data.remaining;
       }
@@ -171,7 +180,10 @@ export class ConversationScribeWork {
         Array.isArray(data.messages)
       ) {
         const key = data.sessionKey;
-        if (this.exhausted.has(key)) {
+        if (
+          this.exhausted.has(key) ||
+          (this.batch && (this.emptyHistory.has(key) || this.missing.has(key)))
+        ) {
           return;
         }
         if (data.offset === 0) {
@@ -188,7 +200,7 @@ export class ConversationScribeWork {
           data.contentTruncated === true ||
           (data.truncated === true && data.contentTruncated !== false)
         ) {
-          if (this.batch && this.incompleteHistory.has(key)) {
+          if (this.batch && (data.recoveryLimit === true || this.incompleteHistory.has(key))) {
             this.exhausted.add(key);
           }
           this.incompleteHistory.add(key);
@@ -259,32 +271,39 @@ export class ConversationScribeWork {
     if (this.more) {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
-    const sources = [];
-    let unavailable = 0;
-    let batchLimit = this.batch;
-    for (const [sessionKey, updatedAt] of this.listed) {
-      if (
-        this.missing.has(sessionKey) ||
-        this.emptyHistory.has(sessionKey) ||
-        this.exhausted.has(sessionKey)
-      ) {
-        continue;
+    if (!this.snapshot) {
+      const sources = [];
+      let unavailable = 0;
+      for (const [sessionKey, updatedAt] of this.listed) {
+        if (this.pending.has(sessionKey)) {
+          continue;
+        }
+        if (
+          sessionKey.length <= 512 &&
+          /^\S+$/.test(sessionKey) &&
+          updatedAt !== undefined &&
+          Number.isSafeInteger(updatedAt) &&
+          updatedAt >= 0
+        ) {
+          sources.push({ sessionKey, updatedAt });
+        } else {
+          unavailable++;
+        }
       }
-      if (this.pending.has(sessionKey)) {
+      this.snapshot = { sources, unavailable, start: this.pending.size };
+    }
+    let batchLimit = this.batch;
+    for (const key of this.pending.keys()) {
+      if (!this.emptyHistory.has(key) && !this.missing.has(key) && !this.exhausted.has(key)) {
         batchLimit--;
-      } else if (
-        sessionKey.length <= 512 &&
-        /^\S+$/.test(sessionKey) &&
-        updatedAt !== undefined &&
-        Number.isSafeInteger(updatedAt) &&
-        updatedAt >= 0
-      ) {
-        sources.push({ sessionKey, updatedAt });
-      } else {
-        unavailable++;
       }
     }
-    return { sources, unavailable, batchLimit: Math.max(0, batchLimit) };
+    return {
+      sources: this.snapshot.sources,
+      unavailable: this.snapshot.unavailable,
+      offset: this.pending.size - this.snapshot.start,
+      batchLimit: Math.max(0, batchLimit),
+    };
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -299,6 +318,7 @@ export class ConversationScribeWork {
       return "covered";
     }
     if (
+      (this.batch > 0 && this.published.size >= this.batch && !this.published.has(key)) ||
       !this.pending.has(key) ||
       this.missing.has(key) ||
       this.emptyHistory.has(key) ||

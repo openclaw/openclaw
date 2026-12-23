@@ -170,7 +170,6 @@ export class StorageConversations extends StorageIngestion {
               (a, b) => a.updatedAt - b.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
             )
           : input.sources;
-      let remaining = 0;
       for (const { sessionKey, updatedAt } of sources) {
         if (
           sessionKey.startsWith("agent:") &&
@@ -192,10 +191,6 @@ export class StorageConversations extends StorageIngestion {
             ...(cursor.requestId ? { requestId: cursor.requestId } : {}),
           });
         } else {
-          if (input.batchLimit !== undefined && pending.length >= input.batchLimit) {
-            remaining++;
-            continue;
-          }
           pending.push(sessionKey);
           if (cursor) {
             const { requestId, through } = cursor;
@@ -217,18 +212,7 @@ export class StorageConversations extends StorageIngestion {
           }
         }
       }
-      return {
-        pending,
-        ...(input.batchLimit !== undefined
-          ? {
-              covered: [],
-              coveredCount: covered.length,
-              remaining,
-              unavailable: input.unavailable ?? 0,
-            }
-          : { covered }),
-        ...(previousCursors.length ? { previousCursors } : {}),
-      };
+      return { pending, covered, ...(previousCursors.length ? { previousCursors } : {}) };
     });
   }
   async finishConversation(

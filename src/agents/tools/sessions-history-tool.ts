@@ -120,6 +120,7 @@ const SessionsHistoryOutputSchema = Type.Union([
       truncated: Type.Boolean(),
       droppedMessages: Type.Boolean(),
       contentTruncated: Type.Boolean(),
+      recoveryLimit: Type.Optional(Type.Literal(true)),
       contentRedacted: Type.Boolean(),
       bytes: Type.Number(),
       scan: Type.Optional(
@@ -789,6 +790,9 @@ export function createSessionsHistoryTool(opts?: {
               truncated: droppedMessages || contentTruncated,
               droppedMessages,
               contentTruncated,
+              ...(conversationOnly && pageLimit === 1 && maxChars === 64_000
+                ? { recoveryLimit: true as const }
+                : {}),
               contentRedacted: false,
               bytes: 0,
               ...(windowReset ? { windowReset: true } : {}),

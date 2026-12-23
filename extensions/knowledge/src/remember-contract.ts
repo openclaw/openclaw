@@ -121,6 +121,7 @@ export type ConversationPlanInput = Static<typeof ConversationPlanInput>;
 export const ConversationInventory = Type.Object(
   {
     sources: Type.Array(ConversationPlanInput.properties.sources.items),
+    offset: Type.Optional(Type.Integer({ minimum: 0 })),
     batchLimit: Type.Integer({ minimum: 0, maximum: 200 }),
     unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
   },
