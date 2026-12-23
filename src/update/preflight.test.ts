@@ -114,7 +114,6 @@ it.each<{
   home?: "root" | "prefix" | "missing";
   unknown?: boolean;
   symlinks?: boolean;
-  missing?: boolean;
   inaccessible?: boolean;
   windows?: boolean;
   advice:
@@ -147,7 +146,6 @@ it.each<{
   { label: "root caller with another owner", owner: 2000, caller: 0, advice: "generic" },
   { label: "read-only mount", owner: 0, code: "EROFS", advice: "readonly" },
   { label: "symlinked home and prefix", owner: 0, symlinks: true, advice: "chown" },
-  { label: "missing prefix", owner: 0, missing: true, advice: "chown" },
   { label: "untraversable prefix", owner: 0, inaccessible: true, advice: "original" },
   { label: "Windows system prefix", owner: 0, outside: true, windows: true, advice: "generic" },
 ])("reports safe ownership guidance: $label", async (test) => {
@@ -156,7 +154,7 @@ it.each<{
     const directory = path.join(test.outside ? state.root : home, "user's install");
     await fs.mkdir(directory);
     const resolved = await fs.realpath(directory);
-    let prefix = test.missing ? path.join(directory, "missing") : directory;
+    let prefix = directory;
     let homedir = home;
     if (test.home === "root") {
       homedir = path.parse(home).root;

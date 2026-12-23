@@ -123,6 +123,45 @@ it.each([
   }
 });
 
+it("stops without touching the running version when the update folder disappears", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  const runningRoot = path.join(root, "global-package");
+  const manifest = '{"version":"2026.11.20"}';
+  await fs.mkdir(runningRoot);
+  await fs.writeFile(path.join(runningRoot, "package.json"), manifest);
+  await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
+  const prefix = resolvePrefix();
+  vi.spyOn(targets, "resolveTarget").mockImplementation(async () => {
+    await fs.access(path.join(prefix, "releases", ".update.lock"));
+    await fs.rm(prefix, { recursive: true });
+    return { kind: "package", version: "2026.11.21", spec: "openclaw@2026.11.21", engines: {} };
+  });
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot,
+      runningVersion: "2026.11.20",
+      channel: "stable",
+      node,
+    });
+    expect(outcome).toMatchObject({ status: "failed", reason: "prefix-not-writable" });
+    expect(outcome).toHaveProperty("message", expect.stringContaining(prefix));
+    expect(outcome).toHaveProperty("message", expect.stringContaining("no such file or directory"));
+    expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+      status: "failed",
+      phase: "finished",
+    });
+    expect(await fs.readdir(runningRoot)).toEqual(["package.json"]);
+    expect(await fs.readFile(path.join(runningRoot, "package.json"), "utf8")).toBe(manifest);
+    await expect(fs.access(prefix)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
+});
+
 it("removes a published package when staging its service fails", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { source } = await repository(false, ">=1", true);

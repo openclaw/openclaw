@@ -30,17 +30,6 @@ import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
 
-async function existingAncestor(file: string): Promise<string> {
-  for (let current = file; ; current = path.dirname(current)) {
-    if (
-      path.dirname(current) === current ||
-      (await fs.access(current).then(() => true, ignoreMissingPath))
-    ) {
-      return current;
-    }
-  }
-}
-
 export const runsOnBun = (node: string): boolean =>
   isBunRuntime(node) || (node === process.execPath && Boolean(process.versions.bun));
 
@@ -107,11 +96,9 @@ export async function preflight(params: {
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
   const refuse = (reason: string, message: string) => ({ ok: false as const, reason, message });
-  let reason = "prefix-not-writable";
+  let reason = "unsupported-install";
   try {
-    const ancestor = await existingAncestor(params.prefix);
-    reason = "unsupported-install";
-    const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
+    const realInstallPath = await fs.realpath(params.runningRoot);
     if (env.OPENCLAW_NIX_MODE === "1" || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
@@ -122,7 +109,7 @@ export async function preflight(params: {
       );
     }
     reason = "prefix-not-writable";
-    await fs.access(ancestor, constants.W_OK);
+    await fs.access(params.prefix, constants.W_OK);
     const node = params.node ?? process.execPath;
     const bun = runsOnBun(node);
     if (bun && params.target.kind === "package") {
@@ -203,7 +190,7 @@ export async function preflight(params: {
       await params.onStep?.("completed", checked ? `${checked} checked` : undefined);
     }
     reason = "disk-space-unavailable";
-    const stat = await (params.statfs ?? fs.statfs)(ancestor);
+    const stat = await (params.statfs ?? fs.statfs)(params.prefix);
     if (BigInt(stat.bavail) * BigInt(stat.bsize) < 2n * 700n * 1024n * 1024n) {
       return refuse(
         "insufficient-install-space",
@@ -218,7 +205,7 @@ export async function preflight(params: {
       ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))
     ) {
       try {
-        const ancestor = await fs.realpath(await existingAncestor(params.prefix));
+        const ancestor = await fs.realpath(params.prefix);
         let message = `'${ancestor}' is not writable; check its permissions or read-only filesystem.`;
         if (hasErrnoCode(error, "EROFS")) {
           message = `'${ancestor}' is on a read-only filesystem.`;
