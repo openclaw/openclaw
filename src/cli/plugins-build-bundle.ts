@@ -133,8 +133,10 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
       : "Control UI builds cannot use require.resolve.";
     throwExpectedCliError(`${reason} ${recovery}`);
   }
-  const outputPaths = new Set(
-    Object.keys(outputs).map((file) => resolve(options.absWorkingDir, file)),
+  const outputPaths = new Map(
+    Object.entries(outputs).map(
+      ([file, output]) => [resolve(options.absWorkingDir, file), output] as const,
+    ),
   );
   if (
     imports.some((item) =>
@@ -166,7 +168,18 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
       );
     }
   }
-  return result.outputFiles.toSorted((left, right) => left.path.localeCompare(right.path));
+  return result.outputFiles
+    .toSorted((left, right) => left.path.localeCompare(right.path))
+    .map((file) => {
+      const output = outputPaths.get(file.path);
+      return {
+        path: file.path,
+        contents: file.contents,
+        inputs: Object.keys(output?.inputs ?? {}),
+        hasDefault: output?.exports?.includes("default"),
+        commonJs: output?.entryPoint && result.metafile.inputs[output.entryPoint]?.format === "cjs",
+      };
+    });
 }
 
 function hasUnbundledDynamicImport(

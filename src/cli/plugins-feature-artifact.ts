@@ -17,13 +17,13 @@ import {
 } from "../plugins/package-entry-resolution.js";
 import {
   isTypeScriptPackageEntry,
-  pluginStateOperationFiles,
   pluginStateOperationStem,
   resolveOperationDirectory,
 } from "../plugins/package-entrypoints.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { defaultRuntime } from "../runtime.js";
 import { shouldSyncSkillPath } from "../skills/loading/skill-paths.js";
+import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { collectPluginsValidationResult } from "./plugins-authoring-command.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
@@ -125,11 +125,21 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     const operationFamily = async (file: string) => {
       const directory = resolveOperationDirectory({ rootDir, source: file });
       const entries = await fs.readdir(directory, { withFileTypes: true });
-      return {
-        directory,
-        typescript: isTypeScriptPackageEntry(file),
-        files: pluginStateOperationFiles(file, entries),
-      };
+      const typescript = isTypeScriptPackageEntry(file);
+      const files = entries.flatMap((candidate) => {
+        const { name } = candidate;
+        const stem = pluginStateOperationStem(name);
+        if (!stem || isTypeScriptPackageEntry(name) !== typescript) {
+          return [];
+        }
+        if (candidate.isSymbolicLink()) {
+          throwExpectedCliError(
+            `Cannot pack symbolic link ${name}. Build a regular operation file instead.`,
+          );
+        }
+        return candidate.isFile() ? [{ name, stem }] : [];
+      });
+      return { directory, typescript, files };
     };
     const backend = await operationFamily(entry);
     const setup = setupEntry && (await operationFamily(setupEntry));
@@ -156,7 +166,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     if (setupEntry) {
       entryPoints[setupKey] = setupEntry;
     }
-    const groups = new Map<string, Record<string, string>>();
+    const operations = new Map<string, string>();
     const commonJsScopes = new Set<string>();
     const addOperations = async (
       { directory, files, typescript }: typeof backend,
@@ -169,11 +179,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         commonJsScopes.add(outputDirectory);
       }
       const sources = new Map<string, string>();
-      for (const { name } of files) {
-        const stem = pluginStateOperationStem(name);
-        if (!stem) {
-          continue;
-        }
+      for (const { name, stem } of files) {
         if (typescript) {
           const previous = sources.get(stem);
           if (previous) {
@@ -184,14 +190,10 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
           sources.set(stem, name);
         }
         const extension = path.extname(name).replace(/ts$/u, "js");
-        const format =
-          extension === ".js" && commonJsScopes.has(outputDirectory) ? "commonjs" : extension;
-        const groupEntries = groups.get(format) ?? {};
         const filename = path.join(directory, name);
         const opened = await source.open(path.relative(rootDir, filename));
         await opened.handle.close();
-        groupEntries[path.posix.join(outputDirectory, stem)] = filename;
-        groups.set(format, groupEntries);
+        operations.set(path.posix.join(outputDirectory, `${stem}${extension}`), filename);
       }
     };
     await addOperations(backend, ".");
@@ -199,7 +201,15 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       await addOperations(setup, "setup");
     }
     const backendExtension = commonJsScopes.size ? ".mjs" : ".js";
-    groups.set(backendExtension, { ...entryPoints, ...groups.get(backendExtension) });
+    const facades = new Map<string, string>();
+    for (const [name, filename] of operations) {
+      if (name.endsWith(backendExtension)) {
+        entryPoints[name.slice(0, -backendExtension.length)] = filename;
+      } else {
+        entryPoints[name] = filename;
+        facades.set(path.join(outdir, `${name}${backendExtension}`), path.join(outdir, name));
+      }
+    }
     const packedPackage = {
       name: packageManifest.name,
       version: packageManifest.version,
@@ -219,34 +229,75 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       },
     };
     await destination.create("package.json", `${JSON.stringify(packedPackage, null, 2)}\n`);
-    await destination.create(
-      "openclaw.plugin.json",
-      await source.readBytes("openclaw.plugin.json"),
-    );
-    const files = [];
-    for (const [format, group] of groups) {
-      const extension = format === "commonjs" ? ".js" : format;
-      const commonJs = format === "commonjs" || extension === ".cjs";
-      const bundled = await buildPluginBundle({
+    const manifestBytes = await source.readBytes("openclaw.plugin.json");
+    const bundle = (entries: Record<string, string>, extension: string, commonJs = false) =>
+      buildPluginBundle({
         absWorkingDir: rootDir,
-        entryPoints: group,
+        entryPoints: entries,
         outdir,
         outExtension: { ".js": extension },
-        ...(format === ".js" && commonJsScopes.has(".")
-          ? { chunkNames: "setup/[name]-[hash]" }
-          : {}),
         splitting: !commonJs,
         format: commonJs ? "cjs" : "esm",
         platform: "node",
         target: "node22",
         external: ["openclaw", "openclaw/*"],
       });
-      files.push(...bundled);
-    }
+    const files = await bundle(entryPoints, backendExtension).catch(async (error: unknown) => {
+      if (!isRecord(error) || !Array.isArray(error.errors)) {
+        throw error;
+      }
+      const failed = new Set<string>();
+      for (const diagnostic of error.errors) {
+        if (
+          !isRecord(diagnostic) ||
+          !isRecord(diagnostic.location) ||
+          typeof diagnostic.location.file !== "string"
+        ) {
+          throw error;
+        }
+        failed.add(path.resolve(rootDir, diagnostic.location.file));
+      }
+      const isolated = [];
+      for (const [name, filename] of operations) {
+        if (!failed.has(filename) || !name.endsWith(".cjs")) {
+          continue;
+        }
+        delete entryPoints[name];
+        isolated.push(...(await bundle({ [name.slice(0, -4)]: filename }, ".cjs", true)));
+      }
+      if (!isolated.length) {
+        throw error;
+      }
+      const rest = await bundle(entryPoints, backendExtension);
+      const seen = new Set(rest.flatMap((file) => file.inputs));
+      for (const file of isolated) {
+        for (const input of file.inputs) {
+          if (seen.has(input)) {
+            throwExpectedCliError(
+              `Cannot share ${input} with a CommonJS operation that requires non-strict syntax. Use strict-compatible JavaScript or the regular package-install flow.`,
+            );
+          }
+          seen.add(input);
+        }
+      }
+      return [...rest, ...isolated];
+    });
     for (const file of files) {
       const relativePath = path.relative(rootDir, file.path);
       await destination.mkdir(path.dirname(relativePath));
       await destination.create(relativePath, Buffer.from(file.contents));
+      const facade = facades.get(relativePath);
+      if (facade) {
+        const specifier = JSON.stringify(`./${path.basename(relativePath)}`);
+        const commonJs =
+          facade.endsWith(".cjs") ||
+          (facade.endsWith(".js") &&
+            commonJsScopes.has(path.relative(outdir, path.dirname(facade)) || "."));
+        const body = commonJs
+          ? `module.exports = require(${specifier})${file.commonJs ? ".default" : ""};\n`
+          : `export * from ${specifier};\n${file.hasDefault ? `export { default } from ${specifier};\n` : ""}`;
+        await destination.create(facade, body);
+      }
     }
     const controlUi = loaded.manifest.controlUi;
     if (controlUi) {
@@ -275,6 +326,8 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         path.relative(rootDir, path.resolve(rootDir, directory)),
       ),
     );
+    const relocateDist = skillRoots.has("dist");
+    const skillFiles = new Map<string, boolean>();
     const stagingRelativePath = path.relative(rootDir, path.dirname(destination.rootReal));
     const skillDirectories = new Set(skillRoots);
     for (const directory of skillDirectories) {
@@ -306,7 +359,13 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         }
         if (skillEntry.isDirectory) {
           skillDirectories.add(relativePath);
-        } else if (await destination.exists(relativePath)) {
+          continue;
+        }
+        const shared = await destination.exists(relativePath);
+        if (relocateDist && relativePath.startsWith(`dist${path.sep}`)) {
+          skillFiles.set(relativePath, shared);
+        }
+        if (shared) {
           const staged = await destination.stat(relativePath);
           if (
             !staged.isFile ||
@@ -327,10 +386,13 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       }
     }
     const scopes = new Set(commonJsScopes);
-    if (outdir !== "dist" && groups.has(".js")) {
+    const setupModule = [...operations.keys()].some(
+      (name) => name.startsWith("setup/") && name.endsWith(".js"),
+    );
+    if (outdir !== "dist" && backendExtension === ".js") {
       scopes.add(".");
     }
-    if (commonJsScopes.has(".") && groups.has(".js")) {
+    if (commonJsScopes.has(".") && setupModule) {
       scopes.add("setup");
     }
     for (const directory of scopes) {
@@ -355,6 +417,9 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         );
       }
       if (sourceScope.type !== packedScope.type) {
+        if (directory === "dist") {
+          skillFiles.set(path.join(directory, "package.json"), false);
+        }
         await destination.create(
           path.join(directory, "package.json"),
           `${JSON.stringify({ type: sourceScope.type })}\n`,
@@ -376,6 +441,43 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
           );
         }
       }
+    }
+    if (relocateDist) {
+      let prefix = "packed-skills";
+      for (let n = 1; (await source.exists(prefix)) || (await destination.exists(prefix)); n++) {
+        prefix = `packed-skills-${n}`;
+      }
+      for (const directory of skillDirectories) {
+        if (directory === "dist" || directory.startsWith(`dist${path.sep}`)) {
+          await destination.mkdir(path.join(prefix, directory));
+        }
+      }
+      const nested = [...skillRoots].filter((dir) => dir.startsWith(`dist${path.sep}`));
+      for (const [relativePath, shared] of skillFiles) {
+        const target = path.join(prefix, relativePath);
+        if (shared || nested.some((dir) => relativePath.startsWith(`${dir}${path.sep}`))) {
+          await destination.copyIn(
+            target,
+            { root: destination, relativePath },
+            { overwrite: false, preserveSourceMode: true },
+          );
+        } else {
+          await destination.move(relativePath, target, { overwrite: false });
+        }
+      }
+      const manifest: unknown = parseJsonWithJson5Fallback(manifestBytes.toString("utf8"));
+      if (!isRecord(manifest) || !Array.isArray(manifest.skills)) {
+        throwExpectedCliError("Cannot relocate the declared dist skill: expected a skills array.");
+      }
+      manifest.skills = manifest.skills.map((dir: unknown) =>
+        typeof dir === "string" &&
+        path.relative(rootDir, path.resolve(rootDir, dir.trim())) === "dist"
+          ? `${prefix}/dist`
+          : dir,
+      );
+      await destination.create("openclaw.plugin.json", `${JSON.stringify(manifest, null, 2)}\n`);
+    } else {
+      await destination.create("openclaw.plugin.json", manifestBytes);
     }
     const archive = path.join(staging, "plugin.tgz");
     await createArchive(

@@ -141,13 +141,14 @@ void describe("plugin artifact authoring", () => {
     await fs.chmod(path.join(rootDir, "skills/demo/scripts/demo.sh"), 0o755);
     await fs.mkdir(path.join(rootDir, "skills/demo/node_modules"));
     await fs.writeFile(path.join(rootDir, "skills/demo/node_modules/local.js"), "local dependency");
+    await fs.writeFile(path.join(rootDir, "dist/count.js"), "export const counter = { value: 0 };");
     await fs.writeFile(
       path.join(rootDir, "dist/board-operation-api.js"),
-      'export const read = () => "ready";',
+      'import {counter} from "./count.js"; export const update = () => counter.value++;',
     );
     await fs.writeFile(
       path.join(rootDir, "dist/board-operation-api.mjs"),
-      'export const read = () => "alternate";',
+      'import {counter} from "./count.js"; export const read = () => counter.value;',
     );
     await fs.writeFile(
       path.join(rootDir, "dist/audit-operation-api.cjs"),
@@ -176,8 +177,8 @@ void describe("plugin artifact authoring", () => {
     await extract({ file: archive, cwd: extracted, strict: true });
     const packageRoot = path.join(extracted, "package");
     const load = (name: string) => import(pathToFileURL(path.join(packageRoot, "dist", name)).href);
-    assert.equal((await load("board-operation-api.js")).read(), "ready");
-    assert.equal((await load("board-operation-api.mjs")).read(), "alternate");
+    (await load("board-operation-api.js")).update();
+    assert.equal((await load("board-operation-api.mjs")).read(), 1);
     assert.equal((await load("audit-operation-api.cjs")).default.audit(), "audit");
     const metadata = JSON.parse(await fs.readFile(path.join(packageRoot, "package.json"), "utf8"));
     assert.equal(metadata.dependencies, undefined);
