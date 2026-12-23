@@ -83,8 +83,15 @@ export async function createServiceChildRelayAdapter(
       ? { ...input, retainNativeCustody: true, releaseOnRootExit: undefined }
       : input;
   using preparation = prepareServiceChildRelay(params);
-  const { useWindowsJobAnchor, useLinuxSubreaper, retainNativeCustody, controlFd, lineageFd } =
-    preparation;
+  const {
+    useWindowsJobAnchor,
+    useLinuxSubreaper,
+    retainNativeCustody,
+    ownsDescendants,
+    directAnchor,
+    controlFd,
+    lineageFd,
+  } = preparation;
 
   if (commandOptions && params.retainNativeCustody && !retainNativeCustody) {
     throw new Error(
@@ -110,7 +117,7 @@ export async function createServiceChildRelayAdapter(
     !child.connected ||
     (!useWindowsJobAnchor && (!control || !lineage || !child.stdout || !child.stderr))
   ) {
-    stopServiceChildOwner(child, useLinuxSubreaper);
+    stopServiceChildOwner(child, ownsDescendants);
     let error = new Error(
       "service child cleanup identity lost: lifecycle channels were not created",
     );
@@ -155,7 +162,7 @@ export async function createServiceChildRelayAdapter(
   const canCancel = () => (commandOptions ? isRunning() : state === "active");
   const outputEnded = () => stdoutRelay.ended && stderrRelay.ended;
   let commandPid: number | undefined;
-  let anchorPid: number | undefined = useLinuxSubreaper ? child.pid : undefined;
+  let anchorPid = ownsDescendants ? child.pid : undefined;
   let outboundSequence = 0;
   let inboundSequence = 0;
   let rootResult: { code: number | null; signal: NodeJS.Signals | null } | undefined;
@@ -366,9 +373,9 @@ export async function createServiceChildRelayAdapter(
     generation,
     nextSequence: () => ++outboundSequence,
     startedAt: () => cleanupDeadline.startedAt!,
-    anchorGone: () => {
+    canKillOwner: () => {
       try {
-        return anchorGone();
+        return directAnchor || anchorGone();
       } catch {
         return false;
       }
@@ -404,7 +411,7 @@ export async function createServiceChildRelayAdapter(
   lineage?.resume();
 
   const onConstructionAbort = () => {
-    stopServiceChildOwner(child, useLinuxSubreaper);
+    stopServiceChildOwner(child, ownsDescendants);
     loseIdentity("construction aborted");
     constructionAbort.reject(waitError ?? new Error("service child construction aborted"));
   };
@@ -530,7 +537,7 @@ export async function createServiceChildRelayAdapter(
         return;
       }
       commandPid = message.commandPid;
-      anchorPid = useLinuxSubreaper && !retainNativeCustody ? child.pid : message.anchorPid;
+      anchorPid = directAnchor ? child.pid : message.anchorPid;
       state = "active";
       startup.resolve();
     } else if (message.type === "root-result") {
@@ -628,7 +635,7 @@ export async function createServiceChildRelayAdapter(
       () => {
         kill("SIGKILL");
         loseIdentity("control pipe pending line exceeded cap");
-        stopServiceChildOwner(child, useLinuxSubreaper);
+        stopServiceChildOwner(child, ownsDescendants);
       },
     );
     const finishControl = cleanup.bindAuthorityClose(finishPosixAuthority, (reason) => {
@@ -723,7 +730,7 @@ export async function createServiceChildRelayAdapter(
       void stdoutRelay.drain();
       unpipeStderr?.();
       void stderrRelay.drain();
-      stopServiceChildOwner(child, useLinuxSubreaper, commandPid ? kill : undefined);
+      stopServiceChildOwner(child, ownsDescendants, commandPid ? kill : undefined);
     },
   });
   void ready.catch(() => {});
