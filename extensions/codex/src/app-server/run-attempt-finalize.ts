@@ -331,7 +331,14 @@ export async function finalizeCodexAttempt(
         completedTurnStatus,
       };
     };
-    projectTerminalOutcome();
+    if (projectTerminalOutcome().turnSucceeded) {
+      state.pluginRefreshAtCompletion = Boolean(params.pluginRuntimeRefreshPending?.());
+      if (state.pluginRefreshAtCompletion) {
+        activeProjector.transcriptCheckpoint.omittedMirrorIdentities.add(
+          `${activeTurnId}:assistant`,
+        );
+      }
+    }
     type MirrorOutcome = Awaited<ReturnType<typeof codexTranscriptMirrorRuntime.mirrorBestEffort>>;
     const unavailableMirror: MirrorOutcome = {
       assistantTranscriptOwned: false,
@@ -589,6 +596,7 @@ export async function finalizeCodexAttempt(
     const terminalAssistantText = collectTerminalAssistantText(result);
     const terminalAssistantItemId = assistantTranscriptIdempotencyKey ?? terminalSourceKey;
     if (
+      !state.pluginRefreshAtCompletion &&
       terminalAssistantText &&
       (assistantTranscriptIdempotencyKey ||
         ((!streamState.eventEmitted || streamState.needsTerminalSnapshot) &&
@@ -611,7 +619,7 @@ export async function finalizeCodexAttempt(
     }
     const finalizedResult: EmbeddedRunAttemptResult = Object.assign(result, {
       ...(runtimeModelSelection ? { runtimeModelSelection } : {}),
-      ...(turnSucceeded && params.pluginRuntimeRefreshPending?.()
+      ...(turnSucceeded && state.pluginRefreshAtCompletion
         ? {
             pluginRuntimeRefreshMessages:
               params.suppressNextUserMessagePersistence && !params.pluginRuntimeRefreshMessages
