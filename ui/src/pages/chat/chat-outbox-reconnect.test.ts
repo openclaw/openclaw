@@ -517,6 +517,70 @@ function busyRefusal() {
   });
 }
 
+it("keeps a busy offline message waiting without an error and sends it once the session is idle", async () => {
+  useFakeClock();
+  const [input] = await saveOffline("anchor", "A");
+  const history = idleChatHistory();
+  history.sessionInfo.sessionId = "original";
+  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
+  const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
+  await subscribeAndResumeIdle(host);
+  expect(send).toHaveBeenCalledOnce();
+  expect(host.chatError).toBeNull();
+  expect(host.chatQueue).toMatchObject([{ text: "A", sendAttempts: 0 }]);
+  expect(host.chatQueue[0]?.sendError).toBeUndefined();
+  const changed = (hasActiveRun: boolean) =>
+    resumeStoredChatOutboxes(host, {
+      type: "event",
+      event: "sessions.changed",
+      payload: { sessionKey: host.sessionKey, hasActiveRun },
+    });
+  await changed(true);
+  expect(send).toHaveBeenCalledOnce();
+  await changed(false);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]?.[0]).toMatchObject({
+    message: "A",
+    idempotencyKey: input!.sendRunId,
+    requireIdle: true,
+  });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a busy retry waiting when another conversation in its outbox becomes idle", async () => {
+  useFakeClock();
+  const prior = makeChatHost({
+    sessionKey: first,
+    connected: false,
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    chatMessage: "A",
+    requestHandlers: {},
+  });
+  await handleSendChat(prior);
+  expect(prior.chatQueue[0]?.routingSessionKey).toBe(first);
+  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
+  const host = makeChatHost({
+    sessionKey: first,
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    requestHandlers: { "chat.history": idleChatHistory(first), "chat.send": send },
+  });
+  await subscribeAndResumeIdle(host);
+  expect(send).toHaveBeenCalledOnce();
+  const idle = (sessionKey: string) =>
+    resumeStoredChatOutboxes(host, {
+      type: "event",
+      event: "sessions.changed",
+      payload: { sessionKey, hasActiveRun: false },
+    });
+  await idle(second);
+  expect(send).toHaveBeenCalledOnce();
+  await idle(first);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
 it("does not accelerate A's busy retry when B is submitted", async () => {
   useFakeClock();
   const [input] = await saveOffline("anchor", "A");

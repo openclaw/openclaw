@@ -25,6 +25,7 @@ import {
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
+import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -32,6 +33,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
   type RetryGuard,
+  releaseIdleChatOutboxRetry,
   scheduleChatOutboxRetry,
   settleChatOutboxRetry,
 } from "./chat-outbox-retry.ts";
@@ -351,7 +353,7 @@ async function drainStoredChatOutbox(
       continue;
     }
     const routingSessionKey = item.routingSessionKey;
-    const { route, reviewedRetry, matches } = chatOutboxDeliveryTarget(outbox, item);
+    const { route, reviewedRetry, matches, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
     const holdReason =
       routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
     const readReview =
@@ -579,6 +581,7 @@ async function drainStoredChatOutbox(
         offlineAdmission = {
           mode: reconciled.admission ?? "history",
           isCurrent: offline.isCurrent,
+          matchesSession: (sessionKey) => keysMatch(sessionKey, route),
         };
         if (!offline.isCurrent()) {
           if (transferOfflineHead()) {
@@ -839,6 +842,12 @@ export async function resumeStoredChatOutboxes(
   const changed = event ? !observed.has(event) : undefined;
   if (event && outboxes.length > 0) {
     observed.add(event);
+  }
+  const session = changed ? readSessionChangedEvent(event?.payload) : null;
+  if (session?.hasActiveRun === false) {
+    for (const outbox of outboxes) {
+      releaseIdleChatOutboxRetry(client, storedChatOutboxScopeKey(outbox), session.key);
+    }
   }
   await Promise.allSettled(
     outboxes

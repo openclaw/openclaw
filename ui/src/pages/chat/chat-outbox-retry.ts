@@ -3,7 +3,11 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 
-export type RetryGuard = { resolveOwner?: () => ChatHost | undefined };
+export type RetryGuard = {
+  resolveOwner?: () => ChatHost | undefined;
+  awaitingIdle?: boolean;
+  matchesSession?: (sessionKey: string) => boolean;
+};
 
 type RetryTimer = {
   timer: ReturnType<typeof setTimeout>;
@@ -114,6 +118,19 @@ export function consumeChatOutboxRetry(
   state.timers.delete(key);
   state.attempts.delete(key);
   return false;
+}
+
+export function releaseIdleChatOutboxRetry(
+  client: GatewayBrowserClient,
+  key: string,
+  sessionKey: string,
+): void {
+  const state = retryState(client);
+  const retry = state.timers.get(key);
+  if (retry?.guard?.awaitingIdle && retry.guard.matchesSession?.(sessionKey)) {
+    clearTimeout(retry.timer);
+    state.timers.delete(key);
+  }
 }
 
 export function settleChatOutboxRetry(client: GatewayBrowserClient, key: string): void {
