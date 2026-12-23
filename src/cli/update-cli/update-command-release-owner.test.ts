@@ -994,6 +994,13 @@ it.each<NodeSelectionCase>([
       /^Warning: .*run the same update command again, then start the node\..*Another node update holds/u,
   },
   {
+    name: "a first node update that is still running",
+    selectors: [],
+    lock: () => `${process.pid}:node`,
+    kept: true,
+    message: /^Warning: .*then start the node\..*Another node update holds/u,
+  },
+  {
     name: "an unwritten activation lock",
     lock: () => "",
     kept: true,

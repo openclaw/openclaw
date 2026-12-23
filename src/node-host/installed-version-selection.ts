@@ -24,9 +24,13 @@ async function selectInstalled(
   const current = path.join(resolveStateDir(env), "node-runtime", "current");
   const previous = `${current}.previous`;
   const find = (link: string) => fs.realpath(link).catch(ignoreMissingPath);
+  const lock = path.join(path.dirname(current), "activation.lock");
+  const text = (await fs.readFile(lock, "utf8").catch(ignoreMissingPath)) ?? "0";
+  const owner = Number.parseInt(text, 10);
+  const held = Number.isNaN(owner) || !isPidDefinitelyDead(owner);
   const release = (await find(current)) ?? (await find(previous));
-  const [run] = release ? await listUpdateRunsAsync({ limit: 1 }, { env }) : [];
-  if (!release || !run || (run.finishedAtMs ?? run.createdAtMs) < since) {
+  const [run] = release || held ? await listUpdateRunsAsync({ limit: 1 }, { env }) : [];
+  if (!run || (run.finishedAtMs ?? run.createdAtMs) < since) {
     return;
   }
   const prefix = resolvePrefix(env);
@@ -34,6 +38,9 @@ async function selectInstalled(
   const pending = trial?.phase === "pending" && trial.runId === run.runId;
   if (!pending && run.status !== "succeeded" && run.reason !== "already-current") {
     return;
+  }
+  if (!release) {
+    throw new Error(`Another node update holds ${lock}.`);
   }
   const active = pending ? path.join(prefix, trial.target) : servingGitReleaseSlot(prefix);
   const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(release);
@@ -49,10 +56,7 @@ async function selectInstalled(
   if (selected.openclaw?.schemaVersions?.state === installed.openclaw?.schemaVersions?.state) {
     message = `The node on this machine keeps its own newer version ${selected.version} for now. After the Gateway has started with ${installed.version}, run ${formatCliCommand(`openclaw update --tag ${installed.version}`, env)} to use that version for the node too.`;
     if (!pending) {
-      const lock = path.join(path.dirname(current), "activation.lock");
-      const text = (await fs.readFile(lock, "utf8").catch(ignoreMissingPath)) ?? "0";
-      const owner = Number.parseInt(text, 10);
-      if (Number.isNaN(owner) || !isPidDefinitelyDead(owner)) {
+      if (held) {
         throw new Error(`Another node update holds ${lock}.`);
       }
       await fs.rm(previous, { force: true });
