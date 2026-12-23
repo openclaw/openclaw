@@ -194,11 +194,6 @@
   }
 }
 
-.chat-tool-row__subagent-link,
-.chat-tool-msg-summary__names,
-.chat-tool-msg-summary__preview,
-.chat-diffstat__add,
-.chat-diffstat__del,
 .chat-activity-group__label.chat-activity-group__label--live,
 .chat-group--activity .chat-activity-group__label {
   color: inherit;
