@@ -1785,6 +1785,15 @@ describe("agent event handler", () => {
     expect(nodeData.partialResult).toBeUndefined();
   });
 
+  it("identifies the agent on a global chat sequence gap", async () => {
+    const h = createHarness();
+    h.register("source", "global", "client", { agentId: "work" });
+    await h.emit("source", "usage", { outputTokens: 1 });
+    await h.emit("source", "usage", { outputTokens: 3 }, { seq: 3 });
+    const gap = h.agent().find(([, payload]) => payload.stream === "error")?.[1];
+    expect(gap).toMatchObject({ sessionKey: "global", agentId: "work", runId: "client" });
+  });
+
   it.each([
     { name: "selected agent", agentId: "main", receiver: "main", systemAgent: "main" },
     { name: "configured system agent", agentId: undefined, receiver: "ops", systemAgent: "ops" },

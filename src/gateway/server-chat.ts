@@ -1033,6 +1033,7 @@ export function createAgentEventHandler({
             stream: "error",
             ts: Date.now(),
             sessionKey,
+            ...(sessionAgentId ? { agentId: sessionAgentId } : {}),
             ...(spawnedBy && { spawnedBy }),
             data: {
               reason: "seq gap",
