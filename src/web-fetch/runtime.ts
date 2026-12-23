@@ -26,7 +26,6 @@ type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["
 type ResolveWebFetchDefinitionParams = {
   config?: OpenClawConfig;
   runtimeWebFetch?: RuntimeWebFetchMetadata;
-  providerId?: string;
 };
 type WebFetchDefinitionResolution = {
   provider: PluginWebFetchProviderEntry;
@@ -49,7 +48,7 @@ export function resolveWebFetchDefinition(
   if (fetch?.enabled === false) {
     return null;
   }
-  const explicit = options?.providerId ?? normalizeLowercaseStringOrEmpty(fetch?.provider);
+  const explicit = normalizeLowercaseStringOrEmpty(fetch?.provider);
   if (!explicit) {
     if (!warnedAboutUnselectedProvider && shouldCheckLegacyWebFetchProvider(config)) {
       const candidates = listLegacyWebFetchProviderIds(config, listWebFetchProviders(options));

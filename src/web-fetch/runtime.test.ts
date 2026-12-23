@@ -104,12 +104,11 @@ describe("web fetch runtime", () => {
     );
     expect(logWarn).not.toHaveBeenCalled();
   });
-  it("honors an explicit per-call override without changing the config", () => {
-    const config = { tools: { web: { fetch: { provider: "saved" } } } };
+  it("does not let a non-slot provider hint select or replace a fetch provider", () => {
     fetchProviders.mockReturnValue([provider("saved"), provider("override")]);
-    expect(resolveWebFetchDefinition({ config, providerId: "override" })?.provider.id).toBe(
-      "override",
-    );
-    expect(config.tools.web.fetch.provider).toBe("saved");
+    const stale = { providerId: "override", config: {} };
+    expect(resolveWebFetchDefinition(stale)).toBeNull();
+    const selected = { ...stale, config: { tools: { web: { fetch: { provider: "saved" } } } } };
+    expect(resolveWebFetchDefinition(selected)?.provider.id).toBe("saved");
   });
 });
