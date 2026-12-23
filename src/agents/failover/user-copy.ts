@@ -18,6 +18,7 @@ import {
   parseApiErrorPayload,
   readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
+import { resolveSessionStartupErrorPresentation } from "../../shared/session-startup-error-presentation.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
@@ -315,6 +316,10 @@ export function renderSanitizedUserFacingText(
   }
   if (renderBillingErrorDetail(trimmed) === trimmed) {
     return trimmed;
+  }
+  const startupFailure = resolveSessionStartupErrorPresentation(trimmed);
+  if (startupFailure) {
+    return startupFailure.message;
   }
   for (const format of [
     renderCodexCredentialPlaceholderCopy,
