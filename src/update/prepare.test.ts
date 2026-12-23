@@ -1567,13 +1567,20 @@ if (process.argv[2] !== 'install') {
         }
         if (!releaseAware) {
           expect(preparedRun?.origin.releaseAdmission).toBeUndefined();
+          const advice = preparedRun?.origin.nextAction;
           expect(outcome).toMatchObject({
             status: "failed",
             reason: "release-updates-unsupported",
-            message: schemaVersions
-              ? expect.stringContaining("npm i -g")
-              : expect.stringMatching(/^(?!.*npm i -g).*repair-and-recovery#downgrade/u),
+            message: advice,
           });
+          if (schemaVersions) {
+            expect(advice).toContain('npm i -g "openclaw@2026.11.21"');
+          } else {
+            expect(advice).toContain("may not start with your current data");
+            expect(advice).toContain("back up your data");
+            expect(advice).toContain("repair-and-recovery#downgrade");
+            expect(advice).not.toContain("npm i -g");
+          }
           expect(await readTrial(prefix)).toBeNull();
           expect(await listUpdateRunsAsync()).toMatchObject([
             { runId: run.runId, status: "failed" },
