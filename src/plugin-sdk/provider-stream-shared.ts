@@ -479,8 +479,8 @@ export function resolveOpenAICompatibleEffortTiers<
     configuredThinking: body?.thinking,
     configuredSwitch,
     declared: efforts !== undefined,
-    // Reapply the switch in the format the proxy reads. A template can
-    // accept a configured effort even if no native tier is available.
+    // Reapply the switch in the format the proxy reads. A template can accept
+    // the configured or encoded effort even if no native tier is available.
     applySwitch(payload: Record<string, unknown>, enabled: boolean) {
       if (format === "qwen") {
         payload.enable_thinking = enabled;
@@ -492,8 +492,9 @@ export function resolveOpenAICompatibleEffortTiers<
           ...asOptionalObjectRecord(payload.chat_template_kwargs),
           enable_thinking: enabled,
         };
-        if (enabled && templateEffort) {
-          updated.reasoning_effort = templateEffort;
+        const effort = templateEffort ?? admitted(updated.reasoning_effort);
+        if (enabled && effort) {
+          updated.reasoning_effort = effort;
         } else {
           delete updated.reasoning_effort;
         }

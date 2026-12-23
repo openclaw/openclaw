@@ -276,6 +276,26 @@ describe("zai provider plugin", () => {
     },
   );
 
+  it.each([false, true])(
+    "retains an already encoded low inside the GLM template (direct %s)",
+    async (direct) => {
+      const capture = await createStreamCapture(
+        {
+          model: {
+            ...createGlm47Template(),
+            id: "glm-5.2",
+            compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["low"] },
+          },
+          thinkingLevel: "low",
+        },
+        direct,
+      );
+      const sent = capture(undefined, { reasoning: "low" });
+      expect(sent).not.toHaveProperty("reasoning_effort");
+      expect(sent).toHaveProperty("chat_template_kwargs.reasoning_effort", "low");
+    },
+  );
+
   it("restores a configured disabled GLM switch after an in-place edit to an admitted turn", async () => {
     const capture = await createStreamCapture({
       model: {

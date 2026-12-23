@@ -94,31 +94,34 @@ it("intersects declared aliases with every subset of account efforts", () => {
   }
 });
 
-it("keeps a configured template effort only for an enabled switch and an admitting account", () => {
-  const tiers = ["low", "high", "xhigh"] as const;
-  const template = Object.freeze({ reasoning_effort: "low", preserve_thinking: false });
-  for (let mask = 0; mask < 1 << tiers.length; mask++) {
-    const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
-    const plan = resolveOpenAICompatibleEffortTiers(
-      { compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts } },
-      "high",
-      tiers,
-      "high",
-      { chat_template_kwargs: template },
-    );
-    for (const enabled of [true, false]) {
-      const payload = { chat_template_kwargs: template };
-      plan.applySwitch(payload, enabled);
-      expect(payload.chat_template_kwargs).toEqual({
-        enable_thinking: enabled,
-        preserve_thinking: false,
-        ...(enabled && supportedReasoningEfforts.includes("low")
-          ? { reasoning_effort: "low" }
-          : {}),
-      });
+it.each(["configured", "encoded"])(
+  "keeps a %s template effort only for an enabled switch and an admitting account",
+  (source) => {
+    const tiers = ["low", "high", "xhigh"] as const;
+    const template = Object.freeze({ reasoning_effort: "low", preserve_thinking: false });
+    for (let mask = 0; mask < 1 << tiers.length; mask++) {
+      const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
+      const plan = resolveOpenAICompatibleEffortTiers(
+        { compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts } },
+        "high",
+        tiers,
+        "high",
+        source === "configured" ? { chat_template_kwargs: template } : undefined,
+      );
+      for (const enabled of [true, false]) {
+        const payload = { chat_template_kwargs: template };
+        plan.applySwitch(payload, enabled);
+        expect(payload.chat_template_kwargs).toEqual({
+          enable_thinking: enabled,
+          preserve_thinking: false,
+          ...(enabled && supportedReasoningEfforts.includes("low")
+            ? { reasoning_effort: "low" }
+            : {}),
+        });
+      }
     }
-  }
-});
+  },
+);
 
 type AssistantContent = string | Array<Record<string, unknown>>;
 
