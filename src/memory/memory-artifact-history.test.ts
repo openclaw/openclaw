@@ -1,13 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { declareAgentWorkspaceAccess } from "../agents/workspace-access.js";
-import {
-  admitAgentWorkspaceMemoryResource,
-  listAgentWorkspaceMemoryResourceIds,
-  withAgentWorkspaceMemoryCopy,
-} from "../agents/workspace-memory-compat.js";
 import {
   createCorePluginStateKeyedStore,
   registerMigratedPluginStateEntry,
@@ -44,34 +39,6 @@ const row = (workspaceKey: string, relativePath: string, sessionId: string) => (
   reservationId: "old-write",
   ...observation(sessionId),
 });
-
-it("rejects retired V1 operations without publishing", async () => {
-  const publish = vi.fn<() => Promise<void>>();
-  await expect(admitAgentWorkspaceMemoryResource("archive")).rejects.toThrow(
-    "ordinary workspace access",
-  );
-  await expect(withAgentWorkspaceMemoryCopy({ version: 1, copies: [], publish })).rejects.toThrow(
-    "provider-owned staged publication",
-  );
-  expect(publish).not.toHaveBeenCalled();
-});
-
-it("lists declared and archived workspace identities once and rejects mismatched keys", () =>
-  withStateDirEnv("memory-history-identities-", async ({ stateDir }) => {
-    const current = "declared-and-stored";
-    const archived = "stored-only";
-    declareAgentWorkspaceAccess(path.join(stateDir, "workspace"), { version: 1, id: current });
-    const identities = store("workspace-resource-identities");
-    for (const id of [archived, current]) {
-      await identities.register(resourceWorkspaceKey("", id), { version: 1, id });
-    }
-    const ids = await listAgentWorkspaceMemoryResourceIds();
-    expect(ids.filter((id) => id === current || id === archived)).toEqual([current, archived]);
-    await identities.register(resourceWorkspaceKey("", "other"), { version: 1, id: archived });
-    await expect(listAgentWorkspaceMemoryResourceIds()).rejects.toThrow(
-      "Invalid stored workspace memory resource identity",
-    );
-  }));
 
 it("keeps creation order and entry-key ties in the deprecated listing", () =>
   withStateDirEnv("memory-history-order-", async ({ stateDir }) => {

@@ -94,19 +94,6 @@ function resourceIdentity(key: string, value: unknown) {
   return { id: record.id, hostRoot };
 }
 
-export async function listHistoricalMemoryResourceIds(): Promise<string[]> {
-  return withArtifactPreservingStateReads(async () => {
-    const identities = await historyStore("workspace-resource-identities").entries();
-    return identities.map(({ key, value }) => {
-      const identity = resourceIdentity(key, value);
-      if (!identity) {
-        throw new Error("Invalid stored workspace memory resource identity");
-      }
-      return identity.id;
-    });
-  });
-}
-
 export async function listHistoricalMemoryArtifactWrites(params: {
   workspaceDir: string;
   resourceId?: string | null;

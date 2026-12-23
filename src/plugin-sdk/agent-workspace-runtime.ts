@@ -1,10 +1,3 @@
-export { normalizeMemoryArtifactRelativePath } from "../memory/memory-artifact-path.js";
-export {
-  admitAgentWorkspaceMemoryResource,
-  listAgentWorkspaceMemoryResourceIds,
-  withAgentWorkspaceMemoryCopy,
-  type AgentWorkspaceMemoryCopyV1,
-} from "../agents/workspace-memory-compat.js";
 export { createWorkspaceAttachmentPreparer } from "../agents/workspace-attachment-preparer.js";
 export {
   isWorkspaceAccessUnavailableError,

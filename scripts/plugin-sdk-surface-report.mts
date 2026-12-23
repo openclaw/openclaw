@@ -137,7 +137,6 @@ const defaultPublicDeprecatedExportsByEntrypointBudget = Object.freeze({
   routing: 1,
   health: 1,
   "agent-scope-runtime": 4,
-  "agent-workspace-runtime": 3,
   "channel-entry-contract": 1,
   "approval-gateway-runtime": 1,
   "approval-handler-runtime": 3,
@@ -193,17 +192,17 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
-      3986,
+      3985,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS",
-      2295,
+      2294,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_DEPRECATED_EXPORTS",
-      225,
+      222,
       env,
     ),
     publicWildcardReexports: readPluginSdkSurfaceBudgetEnv(
