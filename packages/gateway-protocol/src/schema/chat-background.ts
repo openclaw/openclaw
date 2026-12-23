@@ -17,11 +17,6 @@ export const ChatBackgroundListResultSchema = closedObject({
     closedObject({ runId, label: Type.String(), canStop: Type.Optional(Type.Boolean()) }),
   ),
 });
-export const ChatBackgroundResultSchema = closedObject({
-  ...ChatBackgroundListResultSchema.properties,
-  moved: Type.Boolean(),
-});
 
-export type ChatBackgroundParams = Static<typeof ChatBackgroundParamsSchema>;
 export type ChatBackgroundListResult = Static<typeof ChatBackgroundListResultSchema>;
-export type ChatBackgroundResult = Static<typeof ChatBackgroundResultSchema>;
+export type ChatBackgroundResult = ChatBackgroundListResult & { moved: boolean };
