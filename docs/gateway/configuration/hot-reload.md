@@ -14,7 +14,7 @@ The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and aut
 
 - An invalid edit is skipped. The running config stays in use.
 - Running work finishes with the config it started with. The next turn uses the new config.
-- Revoking someone's access or deleting an agent ends its running work right away.
+- Deleting an agent ends its running work right away.
 
 ### Reload modes
 
@@ -118,8 +118,7 @@ In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requires
 
 ### Gateway access and credentials
 
-- After a role, proxy, identity scope, or Tailscale change, clients may have to reconnect. Their running work continues if their access did not change.
-- Narrowing a role or identity grant disconnects the affected people and stops their running work. Restoring the grant does not bring it back. Removing an identity from the proxy allowlist or disabling its sign-in method does the same.
+- After a role, proxy, identity scope, or Tailscale change, clients may have to reconnect. Running work finishes, even if the change narrows or removes the person's access. New work uses the new access.
 - Rotating `gateway.auth.token` or `gateway.auth.password` applies live only when the auth mode stays the same. For SecretRef credentials, set `gateway.auth.mode` explicitly. Clients that used the old secret must reconnect, their running work stops, and browser device tokens created with it are revoked. Independently paired devices stay connected.
 - Rate-limit changes keep recorded failures, so a lower limit can lock a client out at once. Removing `gateway.auth.rateLimit` restores the defaults.
 - Replaced TLS certificate files are picked up without a restart. Changed TLS settings and paths need one. See [Gateway TLS](/gateway/config-gateway#gateway-tls).

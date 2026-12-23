@@ -15,6 +15,7 @@ import { abortChatRunById } from "./chat-abort.js";
 import { retainGatewayDeviceRevocation } from "./device-revocation.js";
 import type { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { formatForLog } from "./ws-log.js";
@@ -40,10 +41,16 @@ export async function retainGatewayOperatorRun(
   const authority = captured?.authority;
   const signal = authority?.signal;
   try {
-    if (authority && params.entry && isRpcSourceRegistered(params.entry)) {
-      if (!params.systemTurn) {
-        params.entry.adapter.admittedOperatorAuthority = authority;
-      }
+    if (!params.systemTurn && authority && params.entry && isRpcSourceRegistered(params.entry)) {
+      params.entry.adapter.admittedOperatorAuthority = authority;
+    }
+    if (
+      !params.systemTurn &&
+      authority &&
+      params.entry &&
+      isRpcSourceRegistered(params.entry) &&
+      resolveAuthenticatedPersonalGatewayProfileId(params.client) === authority.profileId
+    ) {
       params.entry.adapter.initiatingPersonalOperator = authority;
     }
     const cancellation =

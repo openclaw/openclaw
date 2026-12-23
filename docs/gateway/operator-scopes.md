@@ -180,7 +180,7 @@ Set `accessPolicyPlugin` to a plugin that must confirm each person's current acc
 
 ### Live reload
 
-Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Reducing a person's access also stops their running work. Restoring it does not resume that work.
+Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Running work finishes with the access it started with. The next message uses the new access.
 
 ### Other people's sessions
 
@@ -267,7 +267,7 @@ An invited collaborator can approve only requests from their own messages, and o
 
 ### OpenClaw ID member roles
 
-OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. A role change disconnects the person and stops their work.
+OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. A role change disconnects the person. Lowering a role also stops the replies to messages they sent; [other running work finishes](/concepts/multi-user#mentions-that-grant-membership).
 
 Turning on OpenClaw ID adds any missing preset below and keeps your own roles. This rewrites the config file as JSON and removes its comments, even with `gateway.reload.mode: "off"`. Restart the Gateway if the OpenClaw ID status asks for it.
 

@@ -109,7 +109,7 @@ Run `openclaw configure --section gateway` and select **Trusted Proxy**. If an a
 
 ### Changes that apply without a restart
 
-With live configuration reload, changes to `gateway.trustedProxies`, `gateway.allowRealIpFallback`, `gateway.auth.allowTailscale`, `gateway.auth.identityScopes`, and `gateway.auth.trustedProxy` apply without a restart. Clients may need to reconnect; accepted runs continue if their access is unchanged. Removing an identity from `allowUsers`, disabling its auth method, or changing its own scope grant revokes its accepted work, and restoring the grant does not revive it.
+With live configuration reload, changes to `gateway.trustedProxies`, `gateway.allowRealIpFallback`, `gateway.auth.allowTailscale`, `gateway.auth.identityScopes`, and `gateway.auth.trustedProxy` apply without a restart. Clients may need to reconnect. Running work finishes, even if you remove an identity from `allowUsers`, disable its auth method, or change its scope grant. New work uses the new access.
 
 ## Enterprise browser delegation
 

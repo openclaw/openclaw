@@ -186,7 +186,7 @@ The person's agent allowlist still applies. With `maxInvitedAccess`, the role's 
 
 **OpenClaw ID members.** [Members](/concepts/experimental-features#member-roles) use the same profile role on every sign-in route. Invite approval assigns it; afterwards, owners and administrators change it in **Settings → Team → Roles** or with `users.setRole`. Turning on OpenClaw ID installs editable [role presets](/gateway/operator-scopes#openclaw-id-member-roles) without setting a default. Members with no resolvable role or no granted scopes cannot connect. Clearing an assignment falls back to any configured mapping or default.
 
-**Role changes** disconnect the person and stop their active runs, queued input, and child runs. A request already admitted may finish. Owner devices keep owner authority.
+**Role changes** disconnect the person. Lowering a role also stops the replies to messages they sent, including child runs. Queued input is checked against the new role when it starts. Other work that is already running [finishes](/concepts/multi-user#mentions-that-grant-membership). Owner devices keep owner authority.
 
 #### Coding as a guest
 

@@ -155,7 +155,7 @@ In a normal Control UI chat, type `@`, search by name or verified GitHub handle,
 
 With some roles, the creator or an administrator can also mention people who are not in the session yet. Sending the mention adds them. This applies to roles with `sessions.others: "invited"`, or `"view"` and `"suggest"` roles with `sessions.maxInvitedAccess`. It does not give broader permissions. See [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 
-If you remove a member, or change their access from send to read, the work they started in that session stops. Its child agents and commands stop too, and partial replies are kept. The session shows, for example, "Stopped 1 run started by Carol: their access to this session changed." Lowering a person's role with `users.setRole` stops their work in every session. Changes to configuration or role definitions apply from the next message. Making a session a draft does not stop a running reply.
+If you remove a member, or change their access from send to read, the work they started in that session stops. Its child agents and commands stop too, and partial replies are kept. The session shows, for example, "Stopped 1 run started by Carol: their access to this session changed." Lowering a person's role with `users.setRole` stops the replies to messages they sent, in every session, with their child agents and commands. Other work that is already running finishes, such as an existing worker session that an agent messaged or a chat woken by an event. Changes to configuration or role definitions apply from the next message. Making a session a draft does not stop a running reply.
 
 If the notification fails, you are told that the message was posted. The person is still added.
 
