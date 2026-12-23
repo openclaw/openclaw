@@ -251,15 +251,14 @@ struct ChatMarkdownTableView: View {
     static let cardPadding = ChatContentBlockMetrics.inset
     /// Space the grid leaves between two columns.
     static let columnSpacing: CGFloat = 14
-    /// Narrowest column a scrolling table uses.
-    static let minimumColumnWidth: CGFloat = 120
     #if os(iOS)
     /// Narrowest column that still reads as a column. A table that cannot keep every column this
-    /// wide at the reply's own width scrolls instead of squeezing the cells.
-    static let minimumFittedColumnWidth: CGFloat = 96
+    /// wide at the reply's own width keeps them and scrolls instead of squeezing the cells.
+    static let minimumColumnWidth: CGFloat = 96
     #else
-    static let minimumFittedColumnWidth = Self.minimumColumnWidth
+    static let minimumColumnWidth: CGFloat = 120
     #endif
+    static let minimumScrollingColumnWidth: CGFloat = 104
 
     @Environment(\.self) private var environment
 
@@ -305,7 +304,8 @@ struct ChatMarkdownTableView: View {
     static func overflowsReplyWidth(cardWidth: CGFloat, columns: Int) -> Bool {
         guard cardWidth > 0 else { return false }
         let width = Self.sharedColumnWidth(cardWidth: cardWidth, columns: columns)
-        return width < Self.minimumFittedColumnWidth
+        let readableMinimum = Self.minimumColumnWidth
+        return width < readableMinimum
     }
 
     /// Column width that leaves the card's trailing edge inside a column's text, so a scrolling table
@@ -314,14 +314,14 @@ struct ChatMarkdownTableView: View {
         let visible = cardWidth - Self.cardPadding
         for cut in alignments.indices.dropFirst().reversed() {
             let share: CGFloat = switch alignments[cut] {
-            case .trailing: 0.72
+            case .trailing: 0.9
             case .center: 0.6
             default: 0.45
             }
             let width = (visible - Self.columnSpacing * CGFloat(cut)) / (CGFloat(cut) + share)
-            if width >= Self.minimumColumnWidth { return width }
+            if width >= Self.minimumScrollingColumnWidth { return width }
         }
-        return Self.minimumColumnWidth
+        return Self.minimumScrollingColumnWidth
     }
 
     private var scrollsHorizontally: Bool {

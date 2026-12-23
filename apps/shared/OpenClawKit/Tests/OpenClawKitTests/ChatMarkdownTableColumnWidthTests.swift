@@ -57,12 +57,16 @@ struct ChatMarkdownTableColumnWidthTests {
         let width = ChatMarkdownTableView.scrollingColumnWidth(
             cardWidth: cardWidth,
             alignments: Array(repeating: alignment, count: columns))
-        #expect(width >= ChatMarkdownTableView.minimumColumnWidth)
+        #expect(width >= ChatMarkdownTableView.minimumScrollingColumnWidth)
         let shown = (cardWidth - ChatMarkdownTableView.cardPadding)
             .truncatingRemainder(dividingBy: width + ChatMarkdownTableView.columnSpacing)
-        // The first or last third of a column can be blank next to short text.
-        #expect(shown > width * (alignment == .trailing ? 0.7 : 0.4))
-        #expect(shown < width * (alignment == .leading ? 0.5 : 0.75))
+        // Short text leaves the rest of its column blank, so the edge stays by the side the text is on.
+        let expected: ClosedRange<CGFloat> = switch alignment {
+        case .trailing: 0.85...0.95
+        case .center: 0.5...0.7
+        default: 0.3...0.5
+        }
+        #expect(expected.contains(shown / width))
         let gridWidth = width * CGFloat(columns) + ChatMarkdownTableView.columnSpacing * CGFloat(columns - 1)
         #expect(gridWidth > cardWidth)
     }
