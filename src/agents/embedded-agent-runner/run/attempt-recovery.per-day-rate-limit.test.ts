@@ -11,6 +11,7 @@ import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-publ
 import { registerSingleProviderPlugin } from "../../../test-utils/plugin-registration.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { coerceToFailoverError } from "../../failover-error.js";
+import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { recoverAfterTransportDrop } from "./attempt-recovery.test-support.js";
 
@@ -126,23 +127,24 @@ it.each<[string, "proceed" | "retry", number]>([
 });
 
 it.each([
-  // A lost body still carries the provider's business code (Z.AI plan windows, #173436).
-  ["1308", "proceed", 0],
-  ["1113", "proceed", 0],
-  ["1314", "proceed", 0],
-  // 1302 (short request window) and 1313 (fair use) are throttles, not plan windows.
-  ["1302", "retry", 1],
-  ["1313", "retry", 1],
-] as const)(
-  "routes a code-only 429 by its plan-window business code (%s)",
-  async (errorCode, action, retries) => {
-    const fixture = await recoverRateLimit({
+  ["zai", "1308", "proceed", 0],
+  ["zai", "1113", "proceed", 0],
+  ["zai", "1314", "proceed", 0],
+  ["zai", "1316", "proceed", 0],
+  ["zai", "1302", "retry", 1],
+  ["zai", "1313", "retry", 1],
+  ["openai", "1308", "retry", 1],
+] as const)("routes a code-only 429 from %s (%s)", async (provider, errorCode, action, retries) => {
+  const fixture = await recoverRateLimit({
+    assistant: buildEmbeddedRunnerAssistant({
+      provider,
+      stopReason: "error",
       errorMessage: "429 status code (no body)",
       errorCode,
-    });
+    }),
+  });
 
-    expect(fixture.recovery.action).toBe(action);
-    expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
-    expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
-  },
-);
+  expect(fixture.recovery.action).toBe(action);
+  expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
+  expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
+});
