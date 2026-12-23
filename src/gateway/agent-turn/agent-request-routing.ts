@@ -168,7 +168,6 @@ export async function prepareAgentRequestRouting(params: {
           sessionKey: requestedSessionKey,
           signal: params.admissionSignal,
           owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
-          rejectWhenStalled: true,
         });
       }
       loaded = await loadGatewaySessionEntryReadOnlyInWorker({

@@ -29,6 +29,7 @@ import {
   type SessionStopRequest,
   type SessionStopExecution,
 } from "../../sessions/session-controller.stop.js";
+import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import {
   isExplicitRunStopSource,
   notifySessionRunStopped,
@@ -43,6 +44,7 @@ import type { WorkerInferenceCancellation } from "../worker-environments/inferen
 import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
+  canRequesterStopWaitingRestartTurn,
   captureSessionAbortRequestOrigin,
   inputStartedBy,
   selectAuthorizedRpcSourceRuns,
@@ -95,6 +97,14 @@ export function prepareChatSessionAbort(
       agentId: params.agentId,
     },
     acceptsRequest,
+  );
+  const waitingTurns = captureWaitingRestartTurns(
+    {
+      sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
+      agentId: params.agentId,
+      sessionId: params.requiredSessionId,
+    },
+    resolveGatewayContext,
   );
   const sessionOrigin = captureSessionAbortRequestOrigin(params, acceptsRequest);
   const includesSource = (input: SessionControllerInput) =>
@@ -207,6 +217,7 @@ export function prepareChatSessionAbort(
     queuedPlan.hasUnauthorizedRuns ||
     refusedInputs.size > 0 ||
     refusedOperations.size > 0 ||
+    waitingTurns.turns.some((turn) => !canRequesterStopWaitingRestartTurn(turn, requester)) ||
     (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
   const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
   const hasUnauthorizedProtectedOwner =
@@ -289,6 +300,7 @@ export function prepareChatSessionAbort(
       ...capturedTargets.map(({ runId }) => runId),
       ...[...controllerRuns.values()].map(({ runId }) => runId),
       ...stopCapture.effects.flatMap((effect) => (effect.run?.runId ? [effect.run.runId] : [])),
+      ...waitingTurns.runIds,
       ...(params.requester.isAdmin && canCancelWorkerSession
         ? (workerCancellation?.runIds ?? [])
         : []),
@@ -399,6 +411,10 @@ export function prepareChatSessionAbort(
           result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
+        if (!hasUnauthorizedOwner && waitingTurns.stop()) {
+          result.aborted = true;
+          waitingTurns.runIds.forEach(recordRun);
+        }
       }
     };
     const isCommandStop = isExplicitRunStopSource(params.stopSource);
@@ -473,7 +489,7 @@ export function prepareChatSessionAbort(
       }
       params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
-      const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
+      const [worker, terminal, exec, waiting] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
           Promise.all([
@@ -483,6 +499,7 @@ export function prepareChatSessionAbort(
               .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
           ]),
           commands.settle(),
+          waitingTurns.settle(),
         ]),
       );
 
@@ -490,7 +507,7 @@ export function prepareChatSessionAbort(
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
       }
-      for (const settled of [worker, terminal, exec]) {
+      for (const settled of [worker, terminal, exec, waiting]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
         }

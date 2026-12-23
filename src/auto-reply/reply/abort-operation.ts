@@ -48,6 +48,7 @@ import {
   type SessionStopHookContext,
   type SessionStopRequest,
 } from "../../sessions/session-controller.stop.js";
+import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
@@ -69,6 +70,7 @@ export type ChannelStopCapture = {
   idleMcpRetirements: readonly NonNullable<ReturnType<typeof captureSessionMcpRuntimeRetirement>>[];
   commands: readonly ReturnType<typeof captureExecRequestCancellation>[];
   requestRunIds: ReadonlySet<string>;
+  waitingTurns?: readonly ReturnType<typeof captureWaitingRestartTurns>[];
 };
 
 function withChannelStopSession(
@@ -132,11 +134,20 @@ export function captureChannelSessionStop(params: {
     operations: candidates.flatMap((candidate) => candidate.capture.operations),
     resolveGatewayContext: params.resolveGatewayContext,
   });
-  return captureChannelStopResources(controller, params.sessionId, {
+  const capture = captureChannelStopResources(controller, params.sessionId, {
     sessionKey: key,
     sessionId: params.sessionId,
     agentId: params.agentId,
   });
+  const waitingTurns = captureWaitingRestartTurns(
+    { sessionKeys: key ? [key] : [], agentId: params.agentId, sessionId: params.sessionId },
+    params.resolveGatewayContext,
+  );
+  return {
+    ...capture,
+    requestRunIds: new Set([...capture.requestRunIds, ...waitingTurns.runIds]),
+    waitingTurns: [waitingTurns],
+  };
 }
 
 function captureChannelStopResources(
@@ -227,6 +238,7 @@ function combineChannelStopCaptures(
     ),
     commands: captures.flatMap((capture) => capture.commands),
     requestRunIds: new Set(captures.flatMap((capture) => [...capture.requestRunIds])),
+    waitingTurns: captures.flatMap((capture) => capture.waitingTurns ?? []),
   };
 }
 
@@ -284,12 +296,18 @@ export function abortSessionRunTargetWithOutcome(params: {
           params.assertCurrent?.();
           aborted = commands.cancel() || aborted;
         }
+        for (const waiting of resolveCapture().waitingTurns ?? []) {
+          params.assertCurrent?.();
+          aborted = waiting.stop() || aborted;
+        }
         return aborted ? "aborted" : "unchanged";
       },
       get settled() {
-        const settlement = Promise.all(
-          resolveCapture().commands.map((commands) => commands.settle()),
-        ).then(() => undefined);
+        const capture = resolveCapture();
+        const settlement = Promise.all([
+          ...capture.commands.map((commands) => commands.settle()),
+          ...(capture.waitingTurns ?? []).map((waiting) => waiting.settle()),
+        ]).then(() => undefined);
         params.retirements.push(settlement);
         return settlement;
       },

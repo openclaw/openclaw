@@ -1,5 +1,6 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { markPendingChatRecovery } from "../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
@@ -56,30 +57,28 @@ export function createAgentDatabaseStartupObservation(
           ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
           : undefined;
         const selected = sessionKey ? recovery?.sessions.get(sessionKey) : recovery?.completion;
-        const priority =
-          selected && sessionKey && !signal.aborted
-            ? recovery?.prioritize?.(sessionKey)
-            : undefined;
-        const interactive = options.rejectWhenStalled ? priority : undefined;
-        if (!interactive) {
-          priority?.release();
+        if (selected && sessionKey && !signal.aborted) {
+          recovery?.prioritize?.(sessionKey);
         }
         return selected && recovery
           ? racePromiseWithAbortSignal(
-              interactive?.admitted ??
-                (selected === recovery.completion
-                  ? selected
-                  : Promise.race([selected, recovery.completion])),
+              selected === recovery.completion
+                ? selected
+                : Promise.race([selected, recovery.completion]),
               signal,
-            )
-              .finally(interactive?.release)
-              .then(async () => {
-                const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
-                if (resume) {
-                  const replay = resume().then(() => retireWhenComplete(key, recovery));
-                  await racePromiseWithAbortSignal(replay, signal);
-                }
-              })
+            ).then(async () => {
+              const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
+              if (resume) {
+                const replay = resume().then(
+                  () => retireWhenComplete(key, recovery),
+                  (error: unknown) => {
+                    markPendingChatRecovery(error);
+                    throw error;
+                  },
+                );
+                await racePromiseWithAbortSignal(replay, signal);
+              }
+            })
           : undefined;
       };
       if (!pending || readAgentDatabaseAdmissionRefusal(agentId, options) !== pending.refusal) {

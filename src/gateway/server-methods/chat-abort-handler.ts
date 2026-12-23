@@ -32,6 +32,7 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import {
   waitForChatAbortAcknowledgment,
@@ -50,6 +51,7 @@ import { getWorkerInferenceSessionControl } from "../worker-environments/inferen
 import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
+  canRequesterStopWaitingRestartTurn,
   captureChatAbortAuthority,
   getChatRunAbortAuthority,
   inputStartedBy,
@@ -599,6 +601,30 @@ export async function handleChatAbortRequestWithLifecycle(
         stopSource: "client-run",
       });
       await respondRunStop(descendants, descendants?.execAborted);
+      return;
+    }
+    const waitingTurns = captureWaitingRestartTurns(
+      {
+        sessionKeys: [canonicalAbortSessionKey],
+        agentId: abortAgentId,
+        sessionId: requiredSessionId,
+        runId,
+      },
+      resolveGatewayContext,
+    );
+    if (waitingTurns.turns.length > 0) {
+      if (
+        waitingTurns.turns.some((turn) => !canRequesterStopWaitingRestartTurn(turn, runRequester))
+      ) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
+        return;
+      }
+      let aborted = false;
+      await stopWithoutCapturedRun("rpc", () => {
+        aborted = waitingTurns.stop();
+      });
+      await waitForChatAbortAcknowledgment(waitingTurns.settle());
+      respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
       return;
     }
     if (!workerCancellation?.runIds.length) {

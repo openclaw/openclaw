@@ -10,7 +10,10 @@ import {
   StateDatabaseAdmissionPendingError,
   isStateDatabaseAdmissionRefusal,
 } from "../infra/gateway-state-owner-errors.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isPendingChatRecovery,
+} from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import {
@@ -62,10 +65,16 @@ export function errorShapeFromError(
       ? renderStorageFailureSummary(storageFailure)
       : undefined;
   const shape = unavailableAuthority
-    ? errorShape(ErrorCodes.UNAVAILABLE, unavailableAuthority.message, {
-        retryable: true,
-        details: { code: "OPERATOR_ACCESS_UNAVAILABLE" },
-      })
+    ? isPendingChatRecovery(error)
+      ? errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "Your message was not sent. This conversation is waiting to continue work from before the Gateway restarted. Try again soon, or use Stop to end that work.",
+          { retryable: true, details: { code: "OPERATOR_ACCESS_UNAVAILABLE", accepted: false } },
+        )
+      : errorShape(ErrorCodes.UNAVAILABLE, unavailableAuthority.message, {
+          retryable: true,
+          details: { code: "OPERATOR_ACCESS_UNAVAILABLE" },
+        })
     : error instanceof AgentDatabaseAdmissionError
       ? createAgentDatabaseAdmissionErrorShape(error.refusal)
       : ended instanceof IncognitoSessionEndedError

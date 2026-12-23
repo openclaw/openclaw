@@ -364,9 +364,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     }
     let handlerStarted = false;
     const responseOutcome = (failure: ErrorShape) => {
+      const details = asOptionalRecord(failure.details);
       if (
         handlerStarted &&
-        asOptionalRecord(failure.details)?.code === "OPERATOR_ACCESS_UNAVAILABLE"
+        details?.code === "OPERATOR_ACCESS_UNAVAILABLE" &&
+        details.accepted !== false
       ) {
         failure.retryable = false;
         failure.message =

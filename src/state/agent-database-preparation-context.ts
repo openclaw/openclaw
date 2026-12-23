@@ -6,7 +6,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
-  prioritize?: (sessionKey: string) => { admitted: Promise<void>; release: () => void } | undefined;
+  prioritize?: (sessionKey: string) => void;
   deferred?: ReadonlyMap<string, () => Promise<void>> & {
     readonly pending?: ReadonlySet<Promise<void>>;
   };
@@ -25,7 +25,6 @@ export type AgentDatabasePreparation = {
       forWrite?: boolean;
       forInput?: boolean;
       sessionKey?: string;
-      rejectWhenStalled?: boolean;
     },
   ): Promise<void> | undefined;
 };
@@ -115,7 +114,6 @@ export function waitForAgentInputAdmission(
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     owner?: AgentDatabasePreparation;
-    rejectWhenStalled?: boolean;
   },
 ): Promise<void> | undefined {
   const owner = options.owner ?? preparation.getStore()?.();
@@ -142,7 +140,6 @@ export function waitForAgentInputAdmission(
       forWrite: recovering(selected) ? undefined : true,
       sessionKey,
       forInput: !recovering(selected),
-      rejectWhenStalled: options.rejectWhenStalled,
     });
   return (async () => {
     let sessionKey = options.sessionKey;

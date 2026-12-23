@@ -19,6 +19,7 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import { isPendingChatRecovery } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
@@ -450,11 +451,8 @@ export async function resolveSessionMutationAuthorizationAsync({
     params.method === "sessions.send" ||
     params.method === "sessions.dispatch" ||
     (params.method === "sessions.goal.update" && requestPreparation.authorizesAgentRun);
-  const sendsChatInput =
-    params.method === "chat.send" ||
-    params.method === "sessions.send" ||
-    params.method === "sessions.steer";
-  const chatParams = sendsChatInput ? asOptionalRecord(params.requestParams) : undefined;
+  const chatParams =
+    params.method === "chat.send" ? asOptionalRecord(params.requestParams) : undefined;
   const chatMessage =
     typeof chatParams?.message === "string"
       ? sanitizeChatSendMessageInput(chatParams.message)
@@ -528,13 +526,16 @@ export async function resolveSessionMutationAuthorizationAsync({
         release();
         return { error: input.error };
       }
-      if ((sendsChatInput || params.method === "agent") && !stopCommand) {
+      if (params.method === "chat.send" && !stopCommand) {
         await waitForAgentInputAdmission(input.agentId, {
           cfg,
           sessionKey: target.sessionKey,
           owner: params.context.agentDatabaseStartup,
           signal: preparationSignal,
-          rejectWhenStalled: true,
+        })?.catch((error: unknown) => {
+          if (!isPendingChatRecovery(error)) {
+            throw error;
+          }
         });
         preparationSignal?.throwIfAborted();
         request.assertInvocationCurrent?.();
