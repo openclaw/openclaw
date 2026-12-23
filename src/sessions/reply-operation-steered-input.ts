@@ -60,8 +60,6 @@ export function readUnsentTurnRecordings(
     const recording = readUnsentRecording(recorder);
     if (recording) {
       recordings.push(recording);
-    } else if (operation && recorder !== initial) {
-      steeredInputByOperation.get(operation)?.recordings?.delete(recorder);
     }
   }
   return recordings;

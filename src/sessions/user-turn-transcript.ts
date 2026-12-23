@@ -659,6 +659,8 @@ export function createUserTurnTranscriptRecorder(
       }
       assertCurrent?.();
       sentToProvider = true;
+      const rewrite = admissionOwner.rewriteRecording;
+      delete admissionOwner.rewriteRecording;
       if (params.onInputSubmitted) {
         try {
           void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
@@ -670,15 +672,17 @@ export function createUserTurnTranscriptRecorder(
       if (blocked || !revision || !admissionReceipt || !admittedMessage?.excludeFromContext) {
         return;
       }
-      admissionWrite = confirmPersistedRecording(admissionReceipt, revision, assertCurrent).then(
-        (result) => {
-          if (result) {
-            refreshAdmission(result.admission, result.message);
-            notifyOriginalInputCommitted({ anchor: result.admission, message: result.message });
-          }
-        },
-        handlePersistenceError,
-      );
+      admissionWrite = confirmPersistedRecording(
+        admissionReceipt,
+        revision,
+        assertCurrent,
+        rewrite,
+      ).then((result) => {
+        if (result) {
+          refreshAdmission(result.admission, result.message);
+          notifyOriginalInputCommitted({ anchor: result.admission, message: result.message });
+        }
+      }, handlePersistenceError);
     },
     markRuntimePersistencePending: (pending) => {
       runtimePersistencePromise = pending;
