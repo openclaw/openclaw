@@ -173,9 +173,9 @@ it.for([false, true])(
           }
           await fixture.restart();
           const lastInput = humanFirst ? wake : human;
-          const order = humanFirst
-            ? [human, answer, wake, wakeAnswer]
-            : [wake, wakeAnswer, human, answer];
+          const order = [human, answer, wake, wakeAnswer];
+          // A ready person may pass an earlier wake, but a later wake cannot pass the person.
+          const expectedOrders = humanFirst ? [order] : [order, [wake, wakeAnswer, human, answer]];
           await vi.waitFor(
             async () => {
               expect(
@@ -193,8 +193,8 @@ it.for([false, true])(
                 target,
               );
               const messages = history.messages.map((message) => JSON.stringify(message));
-              expect(messages.flatMap((row) => order.filter((text) => row.includes(text)))).toEqual(
-                order,
+              expect(expectedOrders).toContainEqual(
+                messages.flatMap((row) => order.filter((text) => row.includes(text))),
               );
             },
             { timeout: 30_000, interval: 250 },

@@ -166,6 +166,7 @@ export async function fetchPendingInputPage(
     const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
     if (view.queuedInputs === queuedAtRequest) {
       view.queuedInputs = reconcileQueuedInputs(
+        state,
         queuedAtRequest,
         page,
         result.inputReceipts,

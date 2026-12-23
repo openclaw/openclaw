@@ -466,6 +466,19 @@ export type PairedNodeWorkerHost = {
   stop(): Promise<void>;
 };
 
+async function prepareCommandReviewState(label: string, wsUrl: string) {
+  const [{ ensureNodeHostStateReady }, { configureNodeHost }] = await Promise.all([
+    import("../../../../src/node-host/startup-state-readiness.js"),
+    import("../../../../src/node-host/config.js"),
+  ]);
+  const { hostname, port } = new URL(wsUrl);
+  await ensureNodeHostStateReady();
+  await configureNodeHost({
+    fallbackDisplayName: label,
+    gateway: { host: hostname, ...(port ? { port: Number(port) } : {}) },
+  });
+}
+
 export async function createPairedNodeWorkerHost(
   requested: WireWorkerHostOptions,
 ): Promise<PairedNodeWorkerHost> {
@@ -504,6 +517,9 @@ export async function createPairedNodeWorkerHost(
         }),
       };
   const label = options.label ?? "node";
+  if (options.pluginRuntime?.manifest.commands.includes("system.run")) {
+    await prepareCommandReviewState(label, options.gateway.wsUrl);
+  }
   const nodeStateDir = path.join(options.root, `${label}-state`);
   const nodeHostRoot = path.join(nodeStateDir, "node-host");
   const nodeEnv = {

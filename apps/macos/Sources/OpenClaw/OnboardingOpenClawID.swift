@@ -21,7 +21,11 @@ extension OnboardingOpenClawIDService {
     }
 }
 
-enum OnboardingOpenClawIDIntent { case makeReachable, connect, joinNode }
+enum OnboardingOpenClawIDIntent {
+    case makeReachable, connect, joinNode
+    /// Replace the saved pairing of an upgraded claw, with that claw already chosen.
+    case reconnect
+}
 
 enum OnboardingOpenClawIDAction {
     case resumeV2, discardV2
@@ -49,6 +53,11 @@ enum OnboardingOpenClawIDStep: Equatable {
         case ownerDevice, memberDevice, clawOwner
     }
 
+    /// This Mac was already paired with the claw before its upgrade.
+    enum Reconnecting: Equatable {
+        case chat, chatAndTools
+    }
+
     case signIn
     case nodeInvitation
     case nodeConnection(claw: String, connected: Bool)
@@ -62,7 +71,7 @@ enum OnboardingOpenClawIDStep: Equatable {
     case reachable(hostname: String)
     /// The OpenClaw ID sign-in window is open.
     case signingIn
-    case requestV2(claw: String, member: Bool)
+    case requestV2(claw: String, member: Bool, reconnecting: Reconnecting? = nil)
     case compareV2(claw: String, code: String, approver: Approver)
     case kitV2(claw: String)
     case outstandingV2(claw: String)
@@ -102,6 +111,10 @@ enum OnboardingOpenClawIDProblem: Equatable {
     /// No owner decided on this Mac's request within the invite's seven days.
     case inviteExpired(claw: String)
     case signInFailed
+    /// The upgraded claw is not among this account's claws.
+    case notListed(claw: String, account: String, member: Bool)
+    /// The claw's address uses a protocol this app does not implement.
+    case updateRequired(claw: String)
 }
 
 extension OnboardingOpenClawIDStep {

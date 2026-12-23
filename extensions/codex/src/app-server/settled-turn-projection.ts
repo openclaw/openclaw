@@ -196,6 +196,7 @@ class HistoryProjection {
       throw new CodexHistoryRejection("invalid_content");
     }
     const isError = isErrorValue === true;
+    const maxResultBytes = this.oversized === "reject" ? MAX_PROJECTION_BYTES : MAX_TEXT_BYTES;
     const parts: string[] = [];
     let bytes = 0;
     for (const value of message.content) {
@@ -212,6 +213,7 @@ class HistoryProjection {
         }
         text = this.readBoundedText(
           value.type === "text" ? value.text : (value.content ?? value.text),
+          maxResultBytes,
         );
       }
       if (!text) {
@@ -219,7 +221,7 @@ class HistoryProjection {
       }
       if (!this.omitted) {
         bytes += Buffer.byteLength(text, "utf8") + (parts.length > 0 ? 1 : 0);
-        if (bytes > MAX_TEXT_BYTES) {
+        if (bytes > maxResultBytes) {
           this.exceedLimit("field_limit");
         }
       }
@@ -236,12 +238,7 @@ class HistoryProjection {
     const resultText =
       parts.join("\n") ||
       (isError ? "Tool failed without textual output." : "Tool completed without textual output.");
-    const output = this.requireBoundedText(
-      isError ? `${TOOL_ERROR_STATUS_PREFIX}${resultText}` : resultText,
-      isError
-        ? MAX_TEXT_BYTES + Buffer.byteLength(TOOL_ERROR_STATUS_PREFIX, "utf8")
-        : MAX_TEXT_BYTES,
-    );
+    const output = isError ? `${TOOL_ERROR_STATUS_PREFIX}${resultText}` : resultText;
     this.recordResult(id, name);
     this.appendItem({ type: "function_call_output", call_id: responsesCallId(id), output });
   }
