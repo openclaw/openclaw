@@ -34,6 +34,11 @@ import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
+import type { SessionControllerMailboxClaim } from "../../sessions/session-controller.contracts.js";
+import {
+  claimSessionControllerTask,
+  releaseSessionControllerClaim,
+} from "../../sessions/session-controller.mailbox.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
@@ -77,6 +82,7 @@ import { createReplyProbeModelLevelResolver } from "./reply-model-levels.js";
 import { recordReplyPreparationFailure } from "./reply-operation-run-state.js";
 import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
+import { resolveReplyTurnKind } from "./reply-turn-kind.js";
 import { createReplyTimingTracker, isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { prepareReplyWorkspace, replyForUnavailableWorkspace } from "./reply-workspace.js";
 import { withReplySessionDiffBaseline, type ReplyDiffBaseline } from "./session-diff-baseline.js";
@@ -128,6 +134,7 @@ async function resolveReplyFromConfig(
     });
   let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
+  let restoreClaim: SessionControllerMailboxClaim | undefined;
   try {
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
     const resolverTiming = createReplyTimingTracker({
@@ -935,7 +942,17 @@ async function resolveReplyFromConfig(
           restore: {
             signal: preparedReplyOpts?.abortSignal,
             runId: preparedReplyOpts?.runId,
-            onStart: () => typing.startTypingLoop(),
+            onStart: async () => {
+              const input = source.input;
+              if (input && !input.claim && input.mailbox.owner.active) {
+                restoreClaim = await claimSessionControllerTask(
+                  input,
+                  () => {},
+                  resolveReplyTurnKind(preparedReplyOpts),
+                );
+              }
+              await typing.startTypingLoop();
+            },
           },
         });
         workspaceNotice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
@@ -1073,6 +1090,9 @@ async function resolveReplyFromConfig(
     }
     return replyResult;
   } finally {
+    if (restoreClaim && !restoreClaim.operation) {
+      releaseSessionControllerClaim(restoreClaim);
+    }
     if (source.created) {
       retireUnadoptedReplySource(source.input);
     }

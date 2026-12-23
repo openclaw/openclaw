@@ -269,10 +269,11 @@ async function restoreSessionWorktree(params: {
 }): Promise<ManagedWorktreeRecord> {
   const { assertCurrent, binding, restore, sessionKey } = params;
   assertCurrent();
+  await restore.onStart?.();
+  assertCurrent();
   if (restore.runId) {
     emitAgentRunStatusEvent({ runId: restore.runId, sessionKey, phase: "preparing_workspace" });
   }
-  await restore.onStart?.();
   const deadline = new AbortController();
   const timer = setTimeout(
     () => deadline.abort(new Error("Worktree restore timed out")),
