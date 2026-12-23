@@ -171,6 +171,7 @@ const SESSIONS_PATCH_WRITE_SCOPE_MUTATIONS: ReadonlySet<string> = new Set([
   "sidebarRoot",
   "sidebarParentKey",
   "archived",
+  "requireIdle",
   "requestArchiveUndo",
   "snoozedUntil",
   "unread",

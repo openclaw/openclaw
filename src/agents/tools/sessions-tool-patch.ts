@@ -68,7 +68,9 @@ export function readSessionsToolPatch(params: Record<string, unknown>): Sessions
       if (typeof value !== "boolean") {
         throw new ToolInputError(`${field} must be boolean`);
       }
-      patch[field] = value;
+      if (field !== "requireIdle" || value) {
+        patch[field] = value;
+      }
     }
   }
   if (params.snoozedUntil !== undefined) {

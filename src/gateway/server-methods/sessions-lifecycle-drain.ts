@@ -105,9 +105,30 @@ function hasAuthoritativeSessionWork(
 export async function prepareIdleSessionArchive(
   params: SessionLifecycleParams,
 ): Promise<SessionLifecycleDrain> {
-  const { countActiveRunsForSession } =
-    await import("../../agents/subagents/registry/subagent-registry.js");
+  const { buildSubagentSessionListReadIndex, isSubagentRunLive, isSubagentRunQueued } =
+    await import("../../agents/subagents/registry/subagent-registry-read.js");
+  const { prepareSubagentSessionListReadCache } =
+    await import("../../agents/subagents/registry/subagent-registry-state.js");
   const { context, sessionId, sessionKeys, agentId, storePath } = params;
+  await Promise.all([
+    prepareSubagentSessionListReadCache(),
+    readSessionWorkerPlacementAsync(params),
+  ]);
+  const hasHelperWork = () => {
+    const index = buildSubagentSessionListReadIndex(Date.now(), sessionKeys, undefined, agentId);
+    return sessionKeys.some((key) => {
+      const own = index.latestRunsByChildSessionKey.get(key);
+      return (
+        isSubagentRunLive(own) ||
+        isSubagentRunQueued(own) ||
+        own?.pauseReason === "sessions_yield" ||
+        index.countActiveDescendantRuns(key) > 0 ||
+        index
+          .listDescendantRunsForRequester(key)
+          .some((run) => run.pauseReason === "sessions_yield")
+      );
+    });
+  };
   const scopes = sessionId ? [...sessionKeys, sessionId] : sessionKeys;
   const worker = getWorkerInferenceSessionControl(context.workerEnvironmentService);
   const hasAuthoritativeWork = () =>
@@ -127,7 +148,7 @@ export async function prepareIdleSessionArchive(
           }),
         )),
     ) ||
-    sessionKeys.some((key) => countActiveRunsForSession(key) > 0);
+    hasHelperWork();
   params.authorize?.();
   if (hasAuthoritativeWork()) {
     throw new SessionLifecycleDrainError(
