@@ -1,4 +1,8 @@
-import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import {
+  readRunExecutionGrant,
+  readRunOperatorAuthority,
+} from "../../agents/admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../../agents/agent-command-execution-identity.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -26,7 +30,6 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
-import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
@@ -274,6 +277,10 @@ export async function runCliFallbackCandidate(
         let droppedCliSessionReplacement = false;
         await params.prepareAgentRunStart();
         assertSettlementCurrent();
+        const current = buildFallbackCandidateTurnParams(params);
+        if (readRunExecutionGrant(params)?.permissionCeiling) {
+          current.toolsAllow = narrowToolsAllowToSenderCeiling(current.toolsAllow);
+        }
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
@@ -391,7 +398,7 @@ export async function runCliFallbackCandidate(
                   })
               : undefined,
           runParams: {
-            ...buildFallbackCandidateTurnParams(params),
+            ...current,
             ...readSourceReplyDeliveryRuntime(params.turn.followupRun.run)?.projectSessionPrompt(
               {
                 extraSystemPrompt: params.turn.followupRun.run.extraSystemPrompt,
@@ -434,7 +441,7 @@ export async function runCliFallbackCandidate(
                 fallbackActive: isFallbackAttempt(params),
                 inputProvenance: turn.followupRun.run.inputProvenance,
                 disableTools: turn.opts?.disableTools,
-                toolsAllow: readToolGrant(turn.opts),
+                toolsAllow: current.toolsAllow,
               }),
             ),
             modelProvider: params.provider,
