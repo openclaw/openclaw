@@ -134,6 +134,7 @@ export function HomeSession(input: Partial<Props>) {
   const context = createMemo(() => ({
     ...workContext(),
     selection: selection() || undefined,
+    automatic: input.homeDock && !selection() ? true : undefined,
   }));
   const owner = () => JSON.stringify([app.gateway.connection.gatewayUrl, agentId(), sessionKey()]);
   const attachSelectionText = (text: string) => {

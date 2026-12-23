@@ -135,7 +135,7 @@ it("projects only a Date-valid absolute provider retry deadline", () => {
   ).toBeUndefined();
 });
 
-it("ChatSendParamsSchema: admits bounded plugin page details while keeping ambient context closed", () => {
+it("ChatSendParamsSchema: admits bounded plugin page details and automatic context while keeping other fields closed", () => {
   const request = { sessionKey: "agent:main:main", message: "hello", idempotencyKey: "run-1" };
   const withContext = (override: object) => ({
     ...request,
@@ -145,6 +145,7 @@ it("ChatSendParamsSchema: admits bounded plugin page details while keeping ambie
     withContext({ detail: { board: "board-1", view: "stuck sessions" } }),
     withContext({ detail: { "line\nbreak": "reference" } }),
     withContext({ detail: { ["x".repeat(32)]: "x".repeat(128) } }),
+    withContext({ automatic: true }),
   );
   send.rejects(
     ...[
@@ -159,5 +160,6 @@ it("ChatSendParamsSchema: admits bounded plugin page details while keeping ambie
       { a: "1", b: "2", c: "3", d: "4", e: "5" },
     ].map((detail) => withContext({ detail })),
     withContext({ permission: "admin" }),
+    withContext({ automatic: "yes" }),
   );
 });

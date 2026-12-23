@@ -558,6 +558,7 @@ suite.define(() => {
         workContext: { sessionKey: workKey, title: "Deploy review" },
       });
       expect(sent.params.workContext).not.toHaveProperty("selection");
+      expect(sent.params.workContext).not.toHaveProperty("automatic");
       expect(sent.params.attachments ?? []).toHaveLength(0);
       expect(await sourceComposer.inputValue()).toBe(draft);
 

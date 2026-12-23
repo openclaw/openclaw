@@ -133,7 +133,7 @@ export function buildLocalUserMessage(
     timestamp: input.createdAt,
     __openclaw: {
       ...(input.appContext ? { appContext: input.appContext } : {}),
-      ...(input.workContext
+      ...(input.workContext && !input.workContext.automatic
         ? { workContext: { snapshot: input.workContext, text: input.text } }
         : {}),
       ...(input.runId ? { idempotencyKey: `${input.runId}:user` } : {}),

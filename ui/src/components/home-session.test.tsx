@@ -141,6 +141,7 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(homeHost.querySelector("openclaw-chat-pane")?.workContext).toEqual({
     page: "chat",
     title: "Active task",
+    automatic: true,
   });
   chatInputOwnerForContext(context).claim("page");
   const annotation = {
@@ -184,6 +185,7 @@ it("registers as the Home dock selection target only while active as Home and wr
     expect(view.container.querySelector("openclaw-chat-pane")?.workContext).toEqual({
       page: "chat",
       title: "Active task",
+      automatic: true,
     });
   });
   expect(homeHost.querySelector(".assistant-panel-context")).toBeNull();

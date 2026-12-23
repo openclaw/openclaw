@@ -30,7 +30,7 @@ async function expectNoVisibleContext(panel: Locator, title: string) {
   expect(await panel.locator(".agent-chat__composer-combobox textarea").isVisible()).toBe(true);
   expect(await panel.locator(".assistant-panel-context").count()).toBe(0);
   expect(await panel.locator(".chat-attachments-preview").count()).toBe(0);
-  expect(await panel.locator(".chat-context-attachment:visible").count()).toBe(0);
+  expect(await panel.locator(".chat-context-attachment").count()).toBe(0);
   for (const text of [title, "Working context captured"]) {
     expect(await panel.getByText(text).filter({ visible: true }).count()).toBe(0);
   }
@@ -165,7 +165,12 @@ suite.define(() => {
       expect(sent.params).toMatchObject({
         message: "Review the current work",
         sessionKey: homeKey,
-        workContext: { page: "chat", sessionKey: work.key, title: "Renamed workspace" },
+        workContext: {
+          page: "chat",
+          sessionKey: work.key,
+          title: "Renamed workspace",
+          automatic: true,
+        },
       });
       await panel.getByText("Review the current work", { exact: true }).waitFor();
       await expectNoVisibleContext(panel, "Renamed workspace");
@@ -253,7 +258,7 @@ suite.define(() => {
 
       await submit("What can I do here?");
       const listed = await sent(2);
-      expect(listed.workContext).toEqual({ page: "sessions" });
+      expect(listed.workContext).toEqual({ page: "sessions", automatic: true });
       await expectNoVisibleContext(panel, "Release review");
     });
   });

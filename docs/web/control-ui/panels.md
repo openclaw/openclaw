@@ -92,9 +92,11 @@ choose **Add to Home agent**. You can add a comment. Home sends the quote with y
 next message.
 
 **Current page.** Messages you send from the dock tell the agent which page or session
-is open beside it, including the session's title, workspace, and open file. The dock
-doesn't show this. On the full chat page, the title appears below the sent message.
-Commands that start with `/` or `!` don't include the current page.
+is open beside it, including the session's title, workspace, and open file. The
+conversation doesn't show this. If you also quote that session with
+**Add to Home agent**, its title appears below your message on the full chat page.
+Commands that start with `/` or `!` don't include the current page. Beside an
+incognito chat, the agent isn't told which chat it is.
 
 ## Plugin conversation docks
 

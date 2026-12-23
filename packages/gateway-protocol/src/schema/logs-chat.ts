@@ -395,6 +395,7 @@ export const ChatSendIntentSchema = closedObject({
 export type ChatSendIntent = Static<typeof ChatSendIntentSchema>;
 
 const ChatWorkContextSchema = closedObject({
+  automatic: Type.Optional(Type.Boolean()),
   page: Type.String({ minLength: 1, maxLength: CHAT_WORK_CONTEXT_LIMITS.page }),
   title: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.title })),
   sessionKey: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.sessionKey })),

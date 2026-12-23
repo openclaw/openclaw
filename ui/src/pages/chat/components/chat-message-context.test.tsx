@@ -45,6 +45,17 @@ describe("attached message context", () => {
     },
   );
 
+  it("leaves automatic context out of a sent message and keeps it in the outbox", () => {
+    const workContext = { ...snapshot, automatic: true };
+    const message = buildLocalUserMessage({ text, workContext, createdAt: 123 });
+    const { container } = mountSolid(() => <MessageWorkContext message={message} />);
+    expect(extractText(message)).toBe(text);
+    expect(container.querySelector("details")).toBeNull();
+    expect(
+      normalizeStoredQueueItem({ id: "queued", text, createdAt: 123, workContext }),
+    ).toMatchObject({ workContext });
+  });
+
   it("keeps untitled context identifiable and inspectable", () => {
     const message = buildLocalUserMessage({
       text,
