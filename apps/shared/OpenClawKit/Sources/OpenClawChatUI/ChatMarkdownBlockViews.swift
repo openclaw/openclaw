@@ -51,6 +51,7 @@ struct ChatCodeBlockView: View {
                     bodyScale: self.bodyScale,
                     isAnswer: self.isAnswer,
                     clippedLines: self.isLongDiagramSource ? ChatMermaidBlockView.sourceLines : nil)
+                    .modifier(ChatClippedSourceTap(block: self.isLongDiagramSource ? self.block : nil))
             }
         }
         .onChange(of: self.block, initial: true) { _, block in self.reader?.follow(block) }
@@ -127,6 +128,25 @@ struct ChatBlockFooterLabel: View {
         .contentShape(Rectangle())
     }
 }
+
+#if os(iOS)
+/// A diagram's clipped source has no footer, because its drawing is about to take the same height. Tapping it
+/// still opens the whole source.
+struct ChatClippedSourceTap: ViewModifier {
+    let block: ChatCodeBlock?
+    @Environment(\.openClawChatBlockReader) private var reader
+
+    func body(content: Content) -> some View {
+        if let block = self.block {
+            content
+                .onTapGesture { self.reader?.open(block, isShort: false) }
+                .accessibilityAction(named: "Show full code") { self.reader?.open(block, isShort: false) }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// Dissolves the last lines of clipped content into its block.
 struct ChatBlockClipFade: ViewModifier {

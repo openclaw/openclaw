@@ -233,6 +233,7 @@ struct ChatMermaidBlockView: View {
                 bodyScale: self.bodyScale,
                 isAnswer: self.isAnswer,
                 clippedLines: isClipped ? Self.sourceLines : nil)
+                .modifier(ChatClippedSourceTap(block: isClipped ? self.codeBlock : nil))
             if self.result != nil {
                 HStack(spacing: 6) {
                     Text("Couldn’t render this diagram")
@@ -434,7 +435,7 @@ struct ChatMermaidSvgView {
         #if os(macOS)
         let layout = "img{display:block;width:100%;height:auto;margin:auto 0}"
         #else
-        let layout = "body{box-sizing:border-box;padding:8px 16px 32px}img{max-width:100%;height:auto;margin:0 auto}"
+        let layout = "body{display:block;padding:8px 16px 32px}img{display:block;max-width:100%;margin:0 auto}"
         #endif
         // Script-free SVG stays an image; on the Mac auto margins center short diagrams without clipping tall ones.
         view.loadHTMLString("""

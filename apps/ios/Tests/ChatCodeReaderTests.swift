@@ -12,6 +12,13 @@ struct ChatCodeReaderTests {
         #expect(ChatCodeReaderText.withoutMarks(text) == code)
     }
 
+    @Test func `zero-width spaces in the code stay in it`() {
+        let code = "f(a\u{200B},b)\u{200B}\ng()"
+        let text = ChatCodeReaderText(code: code, language: nil, font: self.font)
+        #expect(!text.hasMarks)
+        #expect(text.value.string == code)
+    }
+
     @Test func `wrapped lines step in under their own indentation`() throws {
         let text = ChatCodeReaderText(code: "a\n    b\n", language: nil, font: self.font).value
         let styles = [0, 2].map { text.attribute(.paragraphStyle, at: $0, effectiveRange: nil) as? NSParagraphStyle }

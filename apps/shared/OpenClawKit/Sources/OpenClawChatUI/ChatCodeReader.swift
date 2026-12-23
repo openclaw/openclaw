@@ -8,7 +8,7 @@ struct ChatCodeReader: View {
     let block: ChatCodeBlock
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var text = NSAttributedString()
+    @State private var text: ChatCodeReaderText?
 
     private struct Input: Hashable {
         let code: String
@@ -29,7 +29,7 @@ struct ChatCodeReader: View {
                     ChatCodeReaderText(code: code, language: language, font: font)
                 }.value
                 guard !Task.isCancelled else { return }
-                self.text = text.value
+                self.text = text
             }
     }
 }
@@ -42,12 +42,15 @@ struct ChatCodeReaderText: @unchecked Sendable {
     private static let maxIndent = 16
 
     let value: NSAttributedString
+    /// False when the code has zero-width spaces of its own; it then wraps without added marks.
+    let hasMarks: Bool
 
     init(code: String, language: String?, font: UIFont) {
         let text = NSMutableAttributedString()
         var breaker = Breaker()
+        let hasMarks = !code.contains(Self.breakMark)
         func append(_ part: String, color: UIColor?) {
-            text.append(NSAttributedString(string: breaker.mark(part), attributes: [
+            text.append(NSAttributedString(string: hasMarks ? breaker.mark(part) : part, attributes: [
                 .font: font,
                 .foregroundColor: color ?? OpenClawIOSBrand.text,
             ]))
@@ -67,7 +70,7 @@ struct ChatCodeReaderText: @unchecked Sendable {
         var indent = 0
         while start < source.length {
             let line = source.lineRange(for: NSRange(location: start, length: 0))
-            let continues = start > 1 && source.character(at: start - 2) == mark
+            let continues = hasMarks && start > 1 && source.character(at: start - 2) == mark
             if !continues { indent = Self.indent(of: source, in: line) }
             let key = continues ? -1 - indent : indent
             let style = styles[key] ?? Self.style(indent: indent, continues: continues, column: column, font: font)
@@ -76,6 +79,7 @@ struct ChatCodeReaderText: @unchecked Sendable {
             start = NSMaxRange(line)
         }
         self.value = text
+        self.hasMarks = hasMarks
     }
 
     static let breakMark: Character = "\u{200B}"
@@ -143,8 +147,10 @@ struct ChatCodeReaderText: @unchecked Sendable {
 
 /// Selections leave the text view as the agent wrote them, without the break marks.
 private final class ChatCodeReaderUITextView: UITextView {
+    var hasMarks = false
+
     override func text(in range: UITextRange) -> String? {
-        super.text(in: range).map(ChatCodeReaderText.withoutMarks)
+        super.text(in: range).map { self.hasMarks ? ChatCodeReaderText.withoutMarks($0) : $0 }
     }
 
     override func copy(_: Any?) {
@@ -154,9 +160,9 @@ private final class ChatCodeReaderUITextView: UITextView {
 }
 
 private struct ChatCodeReaderTextView: UIViewRepresentable {
-    let text: NSAttributedString
+    let text: ChatCodeReaderText?
 
-    func makeUIView(context: Context) -> UITextView {
+    func makeUIView(context: Context) -> ChatCodeReaderUITextView {
         let view = ChatCodeReaderUITextView()
         view.textDragInteraction?.isEnabled = false
         view.isEditable = false
@@ -171,10 +177,11 @@ private struct ChatCodeReaderTextView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
-        guard view.attributedText != self.text else { return }
+    func updateUIView(_ view: ChatCodeReaderUITextView, context: Context) {
+        guard let text = self.text, view.attributedText != text.value else { return }
         let offset = view.contentOffset
-        view.attributedText = self.text
+        view.attributedText = text.value
+        view.hasMarks = text.hasMarks
         view.contentOffset = offset
     }
 }
