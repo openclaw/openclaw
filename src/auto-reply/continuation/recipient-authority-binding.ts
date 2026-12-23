@@ -91,7 +91,13 @@ export async function createContinuationRecipientAuthorityBinding(params: {
       recipients: [
         {
           sessionKey: params.requesterSessionKey,
-          authority: { state: "bound", epoch: requester.epoch },
+          authority: {
+            state: "bound",
+            epoch: requester.epoch,
+            ...(requester.recoveryPrincipalId
+              ? { recoveryPrincipalId: requester.recoveryPrincipalId }
+              : {}),
+          },
         },
       ],
       ...notice,

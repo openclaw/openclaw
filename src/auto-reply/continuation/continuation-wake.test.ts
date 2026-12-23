@@ -79,6 +79,10 @@ import {
   resetContinuationWakesForTest,
   settleContinuationWakesForTest,
 } from "./continuation-wake.js";
+import {
+  continuationRecipientAuthorityMap,
+  createContinuationRecipientAuthorityBinding,
+} from "./recipient-authority-binding.js";
 import { enqueueContinuationReturnDeliveries } from "./targeting.js";
 
 // mock-isolation: Synthetic model decisions; admission, queue, handoff and durable rows stay real.
@@ -164,8 +168,6 @@ it.each(["unbound", "matching legacy field", "mismatching legacy field"])(
       const text = "unfinished work";
       const owner = { type: "human" as const, id: "original" };
       assignSessionOwner({ agentId: AGENT_ID, sessionKey }, { owner, assignedBy: owner });
-      const { createContinuationRecipientAuthorityBinding } =
-        await import("./recipient-authority-binding.js");
       const binding = await createContinuationRecipientAuthorityBinding({
         requesterSessionKey: sessionKey,
       });
@@ -1444,6 +1446,58 @@ it("C13_item1_handover_A_to_B_deferred_wake_never_borrows_B_preserves_A_and_leav
     expect(authorityA.recoveryPrincipalId).toBe("owner-A");
   });
 });
+
+it.each([
+  ["with no target", undefined],
+  ["targeting its own session", "self"],
+] as const)(
+  "delivers the return of a new delegation %s to a session that has an owner",
+  async (_label, target) => {
+    await withWakeFixture(
+      `owned-return-${target ?? "default"}`,
+      async ({ sessionKey, prompts }) => {
+        answerTurns(prompts, "Handled the owned return.");
+        assignSessionOwner(
+          { agentId: AGENT_ID, sessionKey },
+          {
+            owner: { type: "human", id: "owner-A" },
+            assignedBy: { type: "human", id: "owner-A" },
+            assignedAt: Date.now(),
+          },
+        );
+        const binding = await createContinuationRecipientAuthorityBinding({
+          requesterSessionKey: sessionKey,
+          ...(target ? { targetSessionKey: sessionKey } : {}),
+        });
+        expect(binding).toEqual({
+          version: 1,
+          selection: "selected",
+          recipients: [
+            {
+              sessionKey,
+              authority: {
+                state: "bound",
+                epoch: expect.any(String),
+                recoveryPrincipalId: "owner-A",
+              },
+            },
+          ],
+          interruptionRequester: expect.objectContaining({
+            noticeTarget: expect.objectContaining({ ownerId: "owner-A" }),
+          }),
+        });
+
+        const row = await produceReturn(sessionKey, "owned return proof", {
+          recipientAuthorities: continuationRecipientAuthorityMap(binding, [sessionKey]),
+        });
+        await settleContinuationWakesForTest();
+
+        expect(prompts.join("\n")).toContain("owned return proof");
+        expect(ackedRows.has(row)).toBe(true);
+      },
+    );
+  },
+);
 
 it("C13_item1_legacy_f9fcd3a5_entry_without_recoveryPrincipalId_parses_and_stays_HELD_unacknowledged", async ({
   signal,
