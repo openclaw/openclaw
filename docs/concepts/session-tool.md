@@ -77,9 +77,8 @@ Related tools:
 ### Let one agent start sessions as you
 
 <Warning>
-The trusted agent can send messages under your name in existing chats, including
-shared chats you can write to. A worker report or event can prompt it to do this.
-It can also start workers with tools you denied it.
+Reports or events can prompt the trusted agent to message writable chats under
+your name, including shared chats, or start workers with tools you denied it.
 </Warning>
 
 Start the Gateway with the ID of one existing agent, such as `research`:
@@ -106,8 +105,8 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
 - For the named agent, `sessions_create` always starts a top-level worker as you. The agent cannot choose a child session instead.
-- For each `sessions_send`, the Gateway verifies your sign-in and checks whether you can message the chat. It refuses `notify` and `resume`.
-- Background sends need a saved, verifiable sign-in. A shared-token chat with only the built-in owner ID cannot send in the background, even to its own workers.
+- Each `sessions_send` checks your current sign-in and chat access. `notify` and `resume` are refused.
+- Background sends require a verifiable saved sign-in. A shared-token owner ID alone is insufficient, even for existing workers.
 - Sandboxed turns and turns started by anyone but the Gateway owner cannot act as you.
 
 To turn this off, restart without the option.

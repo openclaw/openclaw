@@ -178,6 +178,7 @@ type SessionsSendDeliveryParams = {
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   requestedSessionKey?: string;
   workerMessageOwner?: string;
+  workerMessageAuthority?: import("../admitted-run-operator-authority.types.js").AdmittedRunOperatorAuthority;
   allowActiveRunQueueDelivery?: boolean;
   onSteerPending?: (pending: boolean) => void;
   expectedSessionId?: string;
@@ -278,6 +279,10 @@ export async function trySessionsSendActiveRunDelivery(
         assertSenderWrite,
       );
       assertInputCurrent();
+      const sender = params.workerMessageAuthority;
+      if (params.workerMessageOwner && sender?.profileId !== params.workerMessageOwner) {
+        throw new Error("Cannot verify the sender for this active turn.");
+      }
       const steerTarget = () =>
         steerSessionControllerOperation({
           operation: activeOperation,
@@ -285,6 +290,22 @@ export async function trySessionsSendActiveRunDelivery(
           abortOnUnconfirmedTranscript: false,
           options: {
             steeringMode: "all",
+            ...(sender
+              ? {
+                  isInboundUserMessage: true,
+                  allowPendingUserInputAnswer: false,
+                  allowCollaborativeSteering:
+                    params.cfg.messages?.queue?.allowCollaborativeSteering === true,
+                  toolAuthorityOverlay: {
+                    sessionKey: params.sessionKey,
+                    operatorAuthority: sender,
+                    senderIsOwner: sender.grant.owner,
+                    traceAuthorized: sender.grant.owner,
+                    disableTools: false,
+                    inputProvenance,
+                  },
+                }
+              : {}),
             debounceMs: 0,
             ...(childReport ? { childReport } : {}),
             onInputSubmitted: () => params.onSteerPending?.(true),
@@ -352,6 +373,14 @@ export async function trySessionsSendActiveRunDelivery(
       }
       if (steer.status === "indeterminate") {
         throw new Error(steer.errorMessage);
+      }
+      if (sender && steer.reason === "collaborative_steering_disabled") {
+        if (params.cfg.messages?.queue?.collaborativeSteeringFallback === "reject") {
+          throw new Error(
+            "Collaborative steering is disabled. Wait for the other person's turn to finish.",
+          );
+        }
+        return {};
       }
       if (
         params.allowActiveRunQueueDelivery &&

@@ -293,7 +293,13 @@ export async function prepareSessionsSendCommunication(params: {
       );
     }
   };
-  let sendAccess: { assertCurrent: () => void; release: () => void } | undefined;
+  let sendAccess:
+    | Awaited<
+        ReturnType<
+          typeof import("../../gateway/session-sharing-authorization-async.js").prepareSessionPrincipalRunAuthority
+        >
+      >
+    | undefined;
   const close = () => {
     if (!closed) {
       closed = true;
@@ -748,7 +754,8 @@ export async function prepareSessionsSendCommunication(params: {
       ownedTask,
       sourceSandboxed: sandboxed,
       dispatchMessage,
-      workerMessageOwner: ownerRequest ? grant?.profileId : undefined,
+      workerMessageOwner: sendAccess?.authority.profileId,
+      workerMessageAuthority: sendAccess?.authority,
       inputProvenance,
       close,
     };
