@@ -325,7 +325,7 @@ export function createApprovalHandlers(
       if (
         rawParams.kind === "exec" &&
         typeof rawParams.note === "string" &&
-        [...rawParams.note].length <= 500
+        Array.from(rawParams.note).length <= 500
       ) {
         const { note: _legacyNote, ...decision } = rawParams;
         rawParams = decision;
