@@ -290,13 +290,18 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
-  it("executes an allowed command but blocks standalone assignments and arithmetic loops", async () => {
+  function allowEcho() {
     const echoPath = fs.realpathSync("/bin/echo");
     saveExecApprovals({
       version: 1,
       defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
       agents: { main: { allowlist: [{ pattern: echoPath }] } },
     });
+    return echoPath;
+  }
+
+  it("executes a directly allowlisted command without prompting", async () => {
+    const echoPath = allowEcho();
     const review = reviewer();
 
     const allowed = await tool(review, "allowlist").execute("direct-echo", {
@@ -310,7 +315,11 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).toHaveBeenCalledOnce();
     expect(review).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
+  });
 
+  it("blocks standalone assignments and arithmetic loops before process creation", async () => {
+    const echoPath = allowEcho();
+    const review = reviewer();
     for (const command of [
       `STATIC=value; ${echoPath} static-ok`,
       `for ((; 0; )); do ${echoPath} static-ok; done`,
