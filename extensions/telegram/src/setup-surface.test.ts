@@ -214,7 +214,17 @@ describe("Telegram setup", () => {
         runtime: createRuntimeSpies(),
       });
       expect(setTelegramReadsAllGroupMessages).not.toHaveBeenCalled();
-      await hook?.run({ cfg, runtime: createRuntimeSpies() });
+      await hook?.run({
+        cfg: {
+          ...cfg,
+          channels: {
+            telegram: {
+              accounts: { alerts: { enabled: false, botToken }, default: { botToken } },
+            },
+          },
+        },
+        runtime: createRuntimeSpies(),
+      });
       expect(setTelegramReadsAllGroupMessages).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ token: "stored-secret", readAll: false }),
       );
