@@ -291,9 +291,11 @@ openclaw models auth order clear --provider <id>
 | `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                            |
 | `order`                | Sets the profile priority for one agent and provider. It takes precedence over the `auth.order.<provider>` config key. `clear` removes the override. |
 
-Without `--profile-id`, pasting a key for an agent gives it its own key instead of
-replacing an inherited shared key. Other agents keep their saved keys. To rotate a
-shared profile instead, pass `--agent main --profile-id <id>`.
+Without `--profile-id`, pasting for an agent other than the shared credential
+owner (normally `main`) saves its own key instead of replacing the shared key.
+Pasting for the shared owner still changes the key used by agents without
+their own override. Use `--agent main --profile-id <id>` to rotate a specific
+shared profile.
 
 If a provider explicitly uses its key from config, an agent-only paste stops
 without changing saved keys. Select a saved account for that agent's model
