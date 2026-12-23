@@ -194,8 +194,9 @@ The commands you see depend on your config, channel, plugins, and skills.
     get a new filename. Exports include messages marked hidden.
 
     <Note>
-      In the [Control UI](/web/control-ui/chat), `/new` opens a separate chat.
-      Use `/reset` to reset the current session in place.
+      In the [Control UI](/web/control-ui/chat), `/new` normally opens a separate
+      chat, even from the main session. If you see **Reset conversation?**,
+      confirming resets the current conversation and keeps your dashboard.
     </Note>
 
   </Accordion>
