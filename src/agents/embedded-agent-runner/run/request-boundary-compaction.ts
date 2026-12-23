@@ -285,7 +285,7 @@ export function createRequestBoundaryCompaction(params: {
     };
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
-      source: { precomputed?: PromptCacheIdleCompaction; summaryContextWindow?: number },
+      source: { precomputed?: PromptCacheIdleCompaction; transportContextWindow?: number },
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
       let compactionError: Error | undefined;
@@ -586,7 +586,7 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
-      { summaryContextWindow: contextWindow },
+      { transportContextWindow: contextWindow },
     );
     failed = true;
     log.warn(

@@ -1192,7 +1192,11 @@ describe("warm text compaction at the request boundary", () => {
       contextTokenBudget: 32_000,
       systemPrompt: "Read a record. ".repeat(2_400),
     });
-    await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+    await expect(f.prepareRequest()).rejects.toThrow(
+      /exceeds the 8000-token model window .*fixed instructions and tools: \d+.*retained history: 0.*Use \/context detail/,
+    );
+    expect(requests).toHaveLength(0);
+    expect(f.onCompacted).not.toHaveBeenCalled();
   });
 
   async function oversizedHistory() {
@@ -1552,15 +1556,38 @@ describe("warm text compaction at the request boundary", () => {
     expect.soft(await summarize(26_000, 32_000)).toEqual(bounded);
   });
 
-  it("keeps the branch intact without a request when the reserve fills the transport window", async () => {
+  it("resumes after rebuilding a summary when the runner reserve fills the transport window", async () => {
     const f = await fixture({
       contextTokenBudget: 32_000,
       resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 512 }),
     });
+    const sessionId = f.session.sessionId;
+    const before = f.sessionManager.getBranch();
+    replies = ["summary", "done"];
+    await f.submit();
+    expect(completedCompactions(f.events)).toHaveLength(1);
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(requests[0]?.max_tokens).toBe(512);
+    await f.submit("continue");
+    expect(requests.map(isSummaryRequest)).toEqual([true, false]);
+    const sent = JSON.stringify(requests[1]?.messages);
+    expect(sent).toContain("current request");
+    expect(sent).not.toContain("Old detail.");
+    expect(f.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
+    expect(f.session.getLastAssistantText()).toBe("done");
+    expect(f.session.sessionId).toBe(sessionId);
+    expect(f.onCompacted).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the branch intact without a request when the reply fills the transport window", async () => {
+    const f = await fixture({
+      contextTokenBudget: 32_000,
+      resolveOutputTokens: () => ({ contextWindow: 512, maxTokens: 512 }),
+    });
     const before = structuredClone(f.sessionManager.getBranch());
     const messages = structuredClone(f.session.messages);
     replies = ["summary"];
-    await expect(f.prepareRequest(25_700)).rejects.toThrow("leave no room for history");
+    await expect(f.prepareRequest(25_700)).rejects.toThrow("No complete recent message fits");
     expect(requests).toHaveLength(0);
     expect(f.sessionManager.getBranch()).toEqual(before);
     expect(f.session.messages).toEqual(messages);

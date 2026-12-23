@@ -13,6 +13,7 @@ import { withSessionTranscriptWriteAssertion } from "../../config/sessions/trans
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { Model } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import { minPositiveContextTokens } from "../context-cache.js";
@@ -110,7 +111,6 @@ type CompactionWorkOptions = {
   minimumTail?: true;
   onSummaryReady?: () => void;
   warmSummary?: WarmCheckpointSummary;
-  summaryContextWindow?: number;
   precomputed?: PromptCacheIdleCompaction;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
@@ -504,10 +504,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const servingWindow = Math.min(
-        checkpointContextWindow(model, requestBudget?.contextWindow) ?? Number.POSITIVE_INFINITY,
-        options.summaryContextWindow ?? Number.POSITIVE_INFINITY,
-      );
+      const servingWindow =
+        checkpointContextWindow(model, requestBudget?.contextWindow) ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
       const measuredResponse =
@@ -531,7 +529,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         coldOptions.reasoning = resolveAgentReasoningOption(model, compactionThinkingLevel);
       }
       const reservedTokens = Math.max(
-        options.settings.reserveTokens,
+        options.mode === "auto" && requestBudget
+          ? requestBudget.reserveTokens
+          : options.settings.reserveTokens,
         resolveCompletionTokenReservation(
           model,
           coldOptions.maxTokens ?? model.maxTokens,
@@ -781,7 +781,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary: WarmCheckpointSummary | undefined,
     options: {
       timeoutMs: number;
-      summaryContextWindow?: number;
+      transportContextWindow?: number;
       reason?: "history_guard";
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
@@ -816,11 +816,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               },
             }
           : {}),
-        requestBudget: this.modelWindowRequestBudget(),
+        requestBudget: this.modelWindowRequestBudget(options.transportContextWindow),
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
-        summaryContextWindow: options.summaryContextWindow,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.precomputed ? { precomputed: options.precomputed } : {}),
       });
@@ -869,16 +868,30 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
   }
 
-  private modelWindowRequestBudget(): CompactionRequestBudget | undefined {
-    const contextWindow = this.model && checkpointContextWindow(this.model);
-    return typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
-      ? createCompactionRequestBudget({
-          contextWindow,
-          reserveTokens: this.settingsManager.getCompactionSettings().reserveTokens,
-          systemPrompt: this.agent.state.systemPrompt,
-          tools: this.agent.state.tools,
-        })
-      : undefined;
+  private modelWindowRequestBudget(
+    transportContextWindow?: number,
+  ): CompactionRequestBudget | undefined {
+    const modelWindow = this.model && checkpointContextWindow(this.model);
+    const contextWindow = Math.min(
+      modelWindow ?? Number.POSITIVE_INFINITY,
+      transportContextWindow ?? Number.POSITIVE_INFINITY,
+    );
+    if (!Number.isFinite(contextWindow)) {
+      return undefined;
+    }
+    const reserveTokens = this.settingsManager.getCompactionReserveTokens();
+    return createCompactionRequestBudget({
+      contextWindow,
+      reserveTokens:
+        transportContextWindow === undefined
+          ? reserveTokens
+          : resolveEffectiveCompactionReserveTokens({
+              contextTokenBudget: contextWindow,
+              reserveTokens,
+            }),
+      systemPrompt: this.agent.state.systemPrompt,
+      tools: this.agent.state.tools,
+    });
   }
 
   get autoCompactionEnabled(): boolean {
