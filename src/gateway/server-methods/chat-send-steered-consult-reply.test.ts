@@ -4,11 +4,8 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
-import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
-import {
-  TALK_CONSULT_ALREADY_DELIVERED_MESSAGE,
-  TALK_CONSULT_VOICE_REPLY_FIELD,
-} from "../../shared/talk-consult-voice-reply.js";
+import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../shared/run-failure-notice.js";
+import { TALK_CONSULT_VOICE_REPLY_FIELD } from "../../shared/talk-consult-voice-reply.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { broadcastChatError, broadcastChatFinal, broadcastChatTerminal } from "./chat-broadcast.js";
@@ -17,10 +14,6 @@ import {
   handOffSteeredConsultReply,
   STEERED_CONSULT_REPLY_TIMEOUT_MS,
 } from "./chat-send-steered-consult-reply.js";
-import {
-  rememberSteeredConsultSpokenText,
-  takeSteeredConsultVoiceFinal,
-} from "./chat-steered-consult-voice-final.js";
 import type { GatewayRequestContext } from "./types.js";
 
 vi.mock("./chat-broadcast.js", () => ({
@@ -66,6 +59,7 @@ function steer(
     } as unknown as GatewayRequestContext,
     session: { agentId: "main", clientRunId, sessionKey: "agent:main:main" },
     jobSession: captureAgentJobSession(undefined),
+    abortSignal: new AbortController().signal,
   });
   return true;
 }
@@ -181,7 +175,10 @@ describe("steered realtime Talk consult reply", () => {
     emit("lifecycle", { phase: "error", error: "provider failed" });
     await vi.waitFor(() =>
       expect(broadcastChatError).toHaveBeenCalledWith(
-        expect.objectContaining({ runId: "consult-error", errorMessage: "provider failed" }),
+        expect.objectContaining({
+          runId: "consult-error",
+          errorMessage: RUN_FAILURE_FALLBACK_SUMMARY,
+        }),
       ),
     );
     expect(dedupeStatuses("consult-error")).toEqual(["accepted", "error"]);
@@ -205,6 +202,7 @@ describe("steered realtime Talk consult reply", () => {
       undefined,
       "Provider is busy. Try again.",
     ],
+    ["a local diagnostic under default settings", {}, undefined, RUN_FAILURE_FALLBACK_SUMMARY],
     [
       "hidden provider details",
       { errorNotice: "Provider is busy. Try again." },
@@ -221,7 +219,7 @@ describe("steered realtime Talk consult reply", () => {
         steer("consult-private-error");
         emit("lifecycle", {
           phase: "error",
-          error: "PRIVATE_DIAGNOSTIC req-1234 at /home/agent/secret",
+          error: "PRIVATE_DIAGNOSTIC failed to persist /home/agent/.openclaw/agents/main/x.jsonl",
           ...notice,
         });
         await vi.waitFor(() => expect(broadcastChatError).toHaveBeenCalled());
@@ -298,44 +296,12 @@ describe("steered realtime Talk consult reply", () => {
     emit("tool", { phase: "start" });
     await vi.waitFor(() => expect(finalsFor("consult-interim-owned")).toHaveLength(1));
     expect(spokenText("consult-interim-owned")).toBe("Interim answer.");
-    expect(
-      takeSteeredConsultVoiceFinal(activeRun, {
-        role: "assistant",
-        content: [{ type: "text", text: "Interim  answer.\n\nFinal answer." }],
-      }),
-    ).toMatchObject({
-      connId: "talk-conn",
-      message: { content: [{ type: "text", text: "Final answer." }] },
-    });
 
     steer("consult-last-owned");
     emit("assistant", { itemId: "m2", text: "Final answer.", delta: "Final answer." });
     emit("lifecycle", { phase: "end" });
     await vi.waitFor(() => expect(finalsFor("consult-last-owned")).toHaveLength(1));
     expect(finalsFor("consult-last-owned")[0]).not.toHaveProperty("privateDisplay");
-    expect(takeSteeredConsultVoiceFinal(activeRun, { text: "Final answer." })).toBeUndefined();
     expect(resolveClientVoiceRunBinding).toHaveBeenCalledWith(activeRun);
-  });
-});
-
-describe("voice final of a Talk consult whose steered replies were spoken", () => {
-  it("removes only whole spoken segments and marks an emptied final", () => {
-    rememberSteeredConsultSpokenText("voice-run-1", "talk-conn", "Photos added.");
-    expect(
-      takeSteeredConsultVoiceFinal("voice-run-1", { text: "Photos added. Captions too." }),
-    ).toBeUndefined();
-    rememberSteeredConsultSpokenText("voice-run-2", "talk-conn", "Photos");
-    expect(takeSteeredConsultVoiceFinal("voice-run-2", { text: "Photos added." })).toBeUndefined();
-    rememberSteeredConsultSpokenText("voice-run-3", "talk-conn", "Photos added.");
-    const original = [{ type: "text", text: " Photos\nadded. " }];
-    expect(takeSteeredConsultVoiceFinal("voice-run-3", { content: original })).toEqual({
-      connId: "talk-conn",
-      projected: true,
-      message: {
-        content: [{ type: "text", text: TALK_CONSULT_ALREADY_DELIVERED_MESSAGE }],
-        [ASSISTANT_DISPLAY_CONTENT_FIELD]: original,
-      },
-    });
-    expect(takeSteeredConsultVoiceFinal("voice-run-3", { text: "Photos added." })).toBeUndefined();
   });
 });

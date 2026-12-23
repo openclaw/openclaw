@@ -41,7 +41,6 @@ import {
   subscribeAgentEvents,
 } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
-import { broadcastChatTerminal } from "./server-methods/chat-broadcast.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.js";
@@ -696,9 +695,10 @@ async function steerVoiceConsult(question: string, writes: () => number) {
   const before = writes();
   const runId = await toolCall(question);
   await vi.waitFor(() => expect(writes()).toBe(before + 1));
-  await vi.waitFor(() =>
-    expect(getRpcSourceForGateway(runId, context.resolveGatewayContext)).toBeUndefined(),
-  );
+  await vi.waitFor(() => {
+    const source = getRpcSourceForGateway(runId, context.resolveGatewayContext);
+    expect(source ? Boolean(source.adapter.cancelPendingReply) : true).toBe(true);
+  });
   return runId;
 }
 
@@ -741,17 +741,6 @@ function emitText(runId: string, itemId: string, text: string) {
   emitActive(runId, "assistant", { itemId, text, delta: text });
 }
 
-function publishFinal(runId: string, text: string) {
-  broadcastChatTerminal({
-    context,
-    runId,
-    sessionKey,
-    terminalEntry: undefined,
-    state: "final",
-    message: { role: "assistant", content: [{ type: "text", text }], text },
-  });
-}
-
 function voiceTexts(runId: string) {
   const finals = chatFinals(runId).filter(({ text }) => text !== null);
   const spoken = finals.filter((final) => final.connIds?.includes(connectionId));
@@ -771,31 +760,54 @@ it("speaks steered assistant text that the voice consult's final leaves out", as
   } finally {
     await active.finish();
   }
-  publishFinal(active.consultRunId, "CLI_FINAL_REPORT");
-  expect(voiceTexts(active.consultRunId)).toEqual(["CLI_FINAL_REPORT"]);
 });
 
-it("removes a steered reply from the voice consult's lifecycle final for its Talk connection", async () => {
+it("sends the voice consult's lifecycle final unchanged to every connection", async () => {
   await prepare({});
   context.addChatRun = (runId, entry) => context.chatRunState.registry.add(runId, entry);
   const unsubscribe = subscribeAgentEvents(await createHistoryEventHandler(context));
   const active = await startActiveTurn("CLI_FINAL_REPORT");
+  const code = "```ts\nconst a = 1;\n\nconst b = 2;\n```";
   try {
     const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
     emitText(active.runId, "m2", "STEERED_INTERIM_REPLY");
     emitActive(active.runId, "tool", { phase: "start", name: "read" });
     await vi.waitFor(() => expect(voiceTexts(steered)).toEqual(["STEERED_INTERIM_REPLY"]));
-    emitText(active.runId, "m3", "CLI_FINAL_REPORT");
+    emitText(active.runId, "m3", code);
     emitActive(active.runId, "lifecycle", { phase: "end" });
     await vi.waitFor(() =>
       expect(chatFinals(active.consultRunId).filter(({ text }) => text !== null)).toEqual([
-        { text: "STEERED_INTERIM_REPLY\n\nCLI_FINAL_REPORT" },
-        { text: "CLI_FINAL_REPORT", connIds: [connectionId] },
+        { text: `STEERED_INTERIM_REPLY\n\n${code}` },
       ]),
     );
   } finally {
     await active.finish();
     await unsubscribe();
+  }
+});
+
+it("stops a waiting steered voice consult by its exact run id without stopping the active run", async () => {
+  await prepare({});
+  const active = await startActiveTurn("CLI_FINAL_REPORT");
+  try {
+    const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
+    await expect(rpc("chat.abort", { sessionKey, runId: steered })).resolves.toMatchObject({
+      aborted: true,
+    });
+    await vi.waitFor(() =>
+      expect(getRpcSourceForGateway(steered, context.resolveGatewayContext)).toBeUndefined(),
+    );
+    emitText(active.runId, "m2", "LATE_REPLY_AFTER_STOP");
+    emitActive(active.runId, "tool", { phase: "start", name: "read" });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(voiceTexts(steered)).toEqual([]);
+    expect(
+      getRpcSourceForGateway(active.consultRunId, context.resolveGatewayContext),
+    ).toBeDefined();
+  } finally {
+    await active.finish();
   }
 });
 
@@ -818,8 +830,6 @@ it("gives commentary after a tool call to the newest of several steered voice co
   } finally {
     await active.finish();
   }
-  publishFinal(active.consultRunId, "SHARED_COMMENTARY_REPLY\n\nCLI_FINAL_REPORT");
-  expect(voiceTexts(active.consultRunId)).toEqual(["CLI_FINAL_REPORT"]);
 });
 
 it("leaves an answer that only ends with the voice consult to its own final", async () => {
@@ -833,8 +843,6 @@ it("leaves an answer that only ends with the voice consult to its own final", as
   } finally {
     await active.finish();
   }
-  publishFinal(active.consultRunId, "LAST_SEGMENT_ANSWER");
-  expect(voiceTexts(active.consultRunId)).toEqual(["LAST_SEGMENT_ANSWER"]);
 });
 
 it("leaves a voice consult beside a typed turn to the follow-up queue", async () => {

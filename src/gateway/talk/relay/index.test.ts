@@ -31,6 +31,7 @@ import {
   type RealtimeVoiceBridge,
   type RealtimeVoiceProviderCapabilities,
 } from "../../../talk/provider-types.js";
+import { rememberSteeredConsultReply } from "../../../talk/steered-consult-speech.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { expectObjectFields as expectRecordFields } from "../../../test-utils/mock-call-assertions.js";
 import { createChatRunState } from "../../server-chat-state.js";
@@ -1650,6 +1651,84 @@ describe("talk realtime gateway relay", () => {
       callId: fixture.callId,
       talkEvent: { type: "tool.result", payload: { result, forced: true }, final: true },
     });
+  });
+
+  async function speakSteeredReply(
+    session: { relaySessionId: string },
+    request: RealtimeVoiceBridgeCreateRequest | undefined,
+    text: string,
+    activeRunId = "run-active",
+  ) {
+    consultCall(request, "item-steered", "steered-call", "And the photos?");
+    await registerRun(session, "steered-call", "run-steered");
+    rememberSteeredConsultReply("run-steered", activeRunId, text);
+    await submitResult(session, "steered-call", { result: text });
+  }
+
+  it("settles a fully repeated forced final without another speech request", async () => {
+    const fixture = await createForcedConsultFixture([], {
+      supportsToolResultContinuation: true,
+      supportsToolResultSuppression: true,
+    });
+    await registerRun(fixture.session, fixture.callId, "run-active");
+    await speakSteeredReply(fixture.session, fixture.bridgeRequest, "Photos are added.");
+    fixture.sendUserMessage.mockClear();
+
+    await fixture.submit({ result: "Photos are added." });
+
+    expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+    expect(
+      findEventPayload(
+        fixture.events,
+        (payload) =>
+          payload.type === "toolResult" &&
+          payload.callId === fixture.callId &&
+          (payload.talkEvent as { final?: boolean } | undefined)?.final === true,
+      ),
+    ).toMatchObject({ talkEvent: { payload: { result: DELIVERED_RESULT, forced: true } } });
+  });
+
+  it.each([
+    {
+      label: "fully repeated",
+      final: "Photos are added.",
+      expected: [DELIVERED_RESULT, { suppressResponse: true }],
+    },
+    {
+      label: "partly repeated with a code block",
+      final: "Photos are added.\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```",
+      expected: [{ result: "```ts\nconst a = 1;\n\nconst b = 2;\n```" }, undefined],
+    },
+  ])("removes a spoken steered reply from a $label native final", async ({ final, expected }) => {
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    const { captured, session } = await createRunRelay({
+      supportsToolResultSuppression: true,
+      submitToolResult,
+    });
+    consultCall(captured.request, "call-1", "call-1", "Check the storage");
+    await speakSteeredReply(session, captured.request, "Photos are added.", "run-1");
+
+    await submitResult(session, "call-1", { result: final });
+
+    expect(submitToolResult).toHaveBeenLastCalledWith("call-1", ...expected);
+  });
+
+  it("keeps a final unchanged while the steered reply was not accepted by this relay", async () => {
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    const { captured, session } = await createRunRelay({
+      supportsToolResultSuppression: true,
+      submitToolResult,
+    });
+    consultCall(captured.request, "call-1", "call-1", "Check the storage");
+    rememberSteeredConsultReply("run-steered", "run-1", "Photos are added.");
+
+    await submitResult(session, "call-1", { result: "Photos are added." });
+
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { result: "Photos are added." },
+      undefined,
+    );
   });
 
   it("classifies forced interim and terminal results only from willContinue", async () => {
