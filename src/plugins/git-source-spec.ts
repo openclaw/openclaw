@@ -69,12 +69,14 @@ export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
 export function resolveLocalGitSourcePath(url: string): string | undefined {
   if (/^file:\/\//i.test(url)) {
     try {
+      // Git leaves unmatched escapes and %00 literal. Decode valid escapes only once.
+      const escaped = url.replace(/%(?![a-f0-9]{2})|%(?=00)/gi, "%25");
       if (path.sep === "\\") {
-        return fileURLToPath(url.replace(/%2f|%5c/gi, "/"));
+        return fileURLToPath(escaped.replace(/%2f|%5c/gi, "/"));
       }
       // Git decodes before discarding the host. Leave ".." for the filesystem
       // because the preceding component may be a symlink.
-      const decoded = decodeURIComponent(url.slice("file://".length));
+      const decoded = decodeURIComponent(escaped.slice("file://".length));
       const start = decoded.indexOf("/");
       return start === -1 || decoded.includes("\0") ? undefined : decoded.slice(start);
     } catch {
@@ -182,8 +184,7 @@ export function parseGitPluginSpec(raw: string): ParsedGitPluginSpec | null {
 
   const split = splitGitSpecRef(body);
   const base = split.base.trim();
-  // An unresolved file URL must never fall through as a remote with no checkout to protect.
-  if (!base || (/^file:\/\//i.test(base) && !resolveLocalGitSourcePath(base))) {
+  if (!base) {
     return null;
   }
 

@@ -262,9 +262,11 @@ describe("parseGitPluginSpec", () => {
     );
   });
 
-  it("rejects a file URL whose local checkout cannot be resolved", () => {
-    const url = pathToFileURL(path.resolve("repo")).href;
-    expect(parseGitPluginSpec(`git:${url}%ZZ`)).toBeNull();
+  it("keeps literal percent escapes in saved Git file URLs", () => {
+    const url = `${pathToFileURL(path.resolve("a repo")).href}%ZZ`;
+    expect(parseGitPluginSpec(`git:${url}`)).toMatchObject({ url, normalizedSpec: `git:${url}` });
+    expect(resolveLocalGitSourcePath(url)).toBe(path.resolve("a repo%ZZ"));
+    expect(resolveLocalGitSourcePath(`${url}%00`)).toBe(path.resolve("a repo%ZZ%00"));
   });
 
   it("treats a drive-relative Git source as local only on Windows", () => {
@@ -583,6 +585,29 @@ describe("installPluginFromGitSpec", () => {
     expect(commandArgvAt(1)).toEqual([...refProbe, "--ignore-skip-worktree-bits^{commit}"]);
     expect(commandArgvAt(2)).toEqual([...refProbe, "origin/--ignore-skip-worktree-bits^{commit}"]);
     expect(validatePackagePluginInstallSourceMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a redacted Git origin lookup failure without replacing the checkout", async () => {
+    const gitDir = trackedTempDirs.make("openclaw-git-origin-");
+    const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "note"), "keep");
+    mockGitCommands("", { code: 1, stderr: "no remote https://token:secret@example.invalid" });
+    const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
+    expectFailure(result, "no remote");
+    expect(result.error).not.toContain("secret");
+    await expect(read(target, "note")).resolves.toBe("keep");
+  });
+
+  it("suggests how to repair an unresolved Git file URL before replacing the checkout", async () => {
+    const gitDir = trackedTempDirs.make("openclaw-git-origin-");
+    const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "note"), "keep");
+    mockGitCommands("", "file:///repo%FF");
+    const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
+    expectFailure(result, "Check the checkout path and Git URL rewrites, then retry.");
+    await expect(read(target, "note")).resolves.toBe("keep");
   });
 
   it("keeps the existing managed repo when replacement install fails", async () => {

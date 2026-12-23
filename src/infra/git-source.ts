@@ -2,10 +2,11 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { pathExists } from "./fs-safe.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 
 type GitSourceFailure = {
-  action: "clone" | "checkout" | "resolve ref" | "resolve commit for";
+  action: "clone" | "checkout" | "resolve ref" | "resolve commit for" | "resolve source for";
   stdout: string;
   stderr: string;
 };
@@ -76,15 +77,31 @@ export async function acquireGitSource(params: {
   let originPath: string | undefined;
   if (params.resolveOriginPath) {
     const origin = await run(["git", "ls-remote", "--get-url"], params.repoDir);
-    const url = origin.stdout.replace(/\r?\n$/, "");
-    if (origin.code !== 0 || !url || /[\r\n]/.test(url)) {
-      await params.cleanupOnFailure?.();
-      return { ok: false, error: "failed to resolve Git source before replacement" };
+    if (origin.code !== 0) {
+      return await failure({ action: "resolve source for", ...origin });
     }
-    originPath = params.resolveOriginPath(url);
-    if (!originPath && /^file:\/\//i.test(url)) {
+    const url = origin.stdout.replace(/\r?\n$/, "");
+    const valid = url.length > 0 && !/[\r\n]/.test(url);
+    originPath = valid ? params.resolveOriginPath(url) : undefined;
+    if (!valid || (!originPath && /^file:\/\//i.test(url))) {
       await params.cleanupOnFailure?.();
-      return { ok: false, error: "failed to resolve local Git source before replacement" };
+      return {
+        ok: false,
+        error:
+          "Cannot resolve the Git source. Check the checkout path and Git URL rewrites, then retry.",
+      };
+    }
+    if (originPath) {
+      // Git tries the exact worktree or bare repo before falling back to <path>.git.
+      // Keep symlink/.. components intact until the filesystem resolves them.
+      const base = originPath.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
+      if (base && (await pathExists(`${base}.git`))) {
+        const isGitDir = async (candidate: string) =>
+          (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0;
+        if (!(await isGitDir(`${base}/.git`)) && !(await isGitDir(base))) {
+          originPath = `${base}.git`;
+        }
+      }
     }
   }
 

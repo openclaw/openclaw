@@ -159,7 +159,9 @@ describe("installSkillFromSource", () => {
     "file URL",
     "file URL with an encoded slash",
     "nested",
-    ...(process.platform === "win32" ? [] : ["colon", "symlink before ..", "insteadOf"]),
+    ...(process.platform === "win32"
+      ? []
+      : ["colon", "symlink before ..", "insteadOf", "repository suffix"]),
   ])("preserves a %s Git checkout that a forced install would replace", async (kind) => {
     const nested = kind === "nested" || kind === "colon";
     const relative = nested
@@ -180,6 +182,9 @@ describe("installSkillFromSource", () => {
       await fs.mkdir(child);
       await fs.symlink(child, sourceDir);
       input = `${pathToFileURL(sourceDir).href}%2F..%2Fdemo`;
+    } else if (kind === "repository suffix") {
+      await fs.symlink(repo, `${sourceDir}.git`);
+      input = pathToFileURL(sourceDir).href;
     } else if (kind === "insteadOf") {
       input = "https://example.invalid/demo.git";
       vi.stubEnv("HOME", root);
@@ -227,6 +232,19 @@ describe("installSkillFromSource", () => {
     expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toContain("name: demo");
     await expect(fs.stat(path.join(targetDir, ".git"))).rejects.toHaveProperty("code", "ENOENT");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "prefers an exact Git checkout over a sibling with a .git suffix",
+    async () => {
+      await initGitSkillRepo(sourceDir, "demo");
+      const targetDir = path.join(workspaceDir, "skills", "demo");
+      await initGitSkillRepo(targetDir, "old");
+      await fs.symlink(targetDir, `${sourceDir}.git`);
+      const result = await install({ spec: `git:${pathToFileURL(sourceDir).href}`, force: true });
+      expect(result.targetDir).toBe(targetDir);
+      expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toContain("name: demo");
+    },
+  );
 
   it("rejects an invalid explicit slug before inspecting malformed source content", async () => {
     await fs.mkdir(sourceDir);
