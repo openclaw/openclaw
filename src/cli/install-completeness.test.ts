@@ -40,6 +40,7 @@ it("reuses Doctor's probe to explain the same npx recovery without throwing", as
       target: "darwin-arm64",
     });
     expect(hint).toContain(`npm cache npx rm ${key}`);
+    expect(hint).toContain("--cache or npm_config_cache");
   });
   expect(probe).not.toHaveBeenCalled();
 });

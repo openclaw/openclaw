@@ -5,7 +5,7 @@ import { expectedCliError } from "./expected-cli-error.js";
 // owner so a nested repair works and a disabled helper stays disabled.
 export async function npxSetupHint(
   moduleUrl: string,
-  status?: FsSafeNativeStatus,
+  observed?: FsSafeNativeStatus,
 ): Promise<string | undefined> {
   if (process.platform !== "darwin" || process.versions.bun) {
     return undefined;
@@ -16,6 +16,7 @@ export async function npxSetupHint(
   if (!key) {
     return undefined;
   }
+  let status = observed;
   if (!status) {
     const { getFsSafeNativeStatus } = await import("@openclaw/fs-safe/config");
     status = await getFsSafeNativeStatus({ probe: true });
@@ -26,7 +27,8 @@ export async function npxSetupHint(
   return [
     `This npx copy of OpenClaw is missing ${status.packageName}, which macOS needs to create private files.`,
     "npm may have cached it under an older Node version or skipped optional packages.",
-    "With npm 11.2 or newer, remove just this cached copy from the same npm cache.",
+    "With npm 11.2 or newer, remove just this cached copy.",
+    "If you set --cache or npm_config_cache for npx, use the same setting for this command.",
     `  npm cache npx rm ${key}`,
     "Then rerun your original npx command on a supported Node version with optional packages enabled.",
   ].join("\n");
