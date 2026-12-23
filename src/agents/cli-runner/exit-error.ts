@@ -48,7 +48,9 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
     sessionId: params.sessionId,
     lane: params.lane,
     authMode:
-      !isFailoverError(error) || !error.provider || error.provider === params.provider
+      !isFailoverError(error) ||
+      ((error.reason === "auth" || error.reason === "auth_permanent") &&
+        (!error.provider || error.provider === params.provider))
         ? context.attemptedAuthMode
         : undefined,
   });
