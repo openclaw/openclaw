@@ -645,6 +645,11 @@ const readers: Readers & ThisType<ReaderContext> = {
     (scope) => ({ kind: "session-row-availability", scope }),
     (value) => value.result,
   ),
+  readContinuationRouteBlock: reader(
+    "continuation-route-block",
+    (scope) => ({ kind: "continuation-route-block", scope }),
+    (value) => value.blocked,
+  ),
 };
 
 function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {

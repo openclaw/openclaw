@@ -107,6 +107,7 @@ import type {
   SessionRetirementReadWorkerInput,
 } from "./session-retirement-read.types.js";
 import type {
+  ContinuationRouteBlockWorkerInput,
   SessionRowAvailabilityWorkerInput,
   SessionRowFactsWorkerInput,
   SessionRowFactsWorkerResult,
@@ -394,6 +395,7 @@ export type SessionHistoryWorkerInput =
   | SessionActivitySummarySourceWorkerInput
   | SessionRowPresenceWorkerInput
   | SessionRowAvailabilityWorkerInput
+  | ContinuationRouteBlockWorkerInput
   | SessionProjectionStatusWorkerInput
   | SessionMembersWorkerInput
   | SessionSuggestionsWorkerInput
@@ -554,6 +556,11 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-row-availability": {
       kind: "session-row-availability";
       result: ExactSessionEntryReadOnlyResult;
+    };
+    "continuation-route-block": {
+      kind: "continuation-route-block";
+      /** Undefined when there is no database to read. */
+      blocked: boolean | undefined;
     };
     "projection-status": boolean;
     "session-members": { kind: "session-members" } & SessionMembersSnapshot;
@@ -717,6 +724,9 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readEntryAvailability: (
       scope: SessionRowAvailabilityWorkerInput["scope"],
     ) => Promise<ExactSessionEntryReadOnlyResult>;
+    readContinuationRouteBlock: (
+      scope: ContinuationRouteBlockWorkerInput["scope"],
+    ) => Promise<boolean | undefined>;
     readProjectionStatus: CancellableSessionHistoryReader<"projection-status">;
     readIdentityEvidence: CancellableSessionHistoryReader<"session-identity-evidence", "evidence">;
     readExactEntries: (
