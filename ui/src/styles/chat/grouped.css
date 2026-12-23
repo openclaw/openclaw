@@ -597,11 +597,7 @@
 .chat-comment-preview__actions button svg {
   width: 14px;
   height: 14px;
-  fill: none;
-  stroke: currentColor;
   stroke-width: var(--chrome-icon-stroke);
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .chat-send-status__part > [aria-hidden="true"] {
@@ -1333,10 +1329,6 @@ button.chat-reply-attribution__target:disabled {
     position: relative;
     z-index: 1;
   }
-}
-
-.chat-reply-btn {
-  color: var(--muted);
 }
 
 .chat-group:has([data-copy-feedback]:not([hidden])) {
