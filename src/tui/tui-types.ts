@@ -1,6 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionProjectionState } from "../../packages/gateway-client/src/session-projection.js";
 import type { AgentSummary as GatewayAgentSummary } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionGoal } from "../config/sessions/types.js";
 import type { SessionScope } from "../config/types.base.js";
@@ -113,6 +114,8 @@ export type AgentEvent = {
 
 type ResponseUsageMode = "on" | "off" | "tokens" | "full";
 
+export type TuiBusyEnterMode = "auto" | "steer" | "queue";
+
 export type SessionInfo = {
   thinkingLevel?: string;
   thinkingLevels?: Array<{ id: string; label: string }>;
@@ -120,6 +123,7 @@ export type SessionInfo = {
   verboseLevel?: string;
   traceLevel?: string;
   reasoningLevel?: string;
+  effectiveQueueMode?: QueueMode;
   model?: string;
   modelProvider?: string;
   agentRuntime?: GatewayAgentRuntime;
@@ -225,6 +229,8 @@ export type TuiStateAccess = {
   autoMessageSent: boolean;
   toolsExpanded: boolean;
   showThinking: boolean;
+  emojiShortcodesEnabled?: boolean;
+  busyEnterMode?: TuiBusyEnterMode;
   connectionStatus: string;
   activityStatus: string;
   statusTimeout: ReturnType<typeof setTimeout> | null;

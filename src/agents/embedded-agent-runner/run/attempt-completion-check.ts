@@ -55,9 +55,8 @@ export function prepareAttemptCompletionCheck(
   }
   const observer = state.conversationScribe;
   const scribe = scribeCheck ? observer : undefined;
-  const memory = scribeCheck ? state.memoryScribe : undefined;
   const fileChanges = resolveUncheckedFileChanges(attempt);
-  if (!observer && !memory?.sources && !fileChanges) {
+  if (!observer && !fileChanges) {
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
@@ -66,15 +65,13 @@ export function prepareAttemptCompletionCheck(
   };
 
   return {
-    deferTerminalDelivery: Boolean(scribe || memory?.sources),
+    deferTerminalDelivery: Boolean(scribe),
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
       const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining = memory
-        ? memory.continueIncomplete(finalText)
-        : /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
-          ? undefined
-          : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
+      const remaining = /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
+        ? undefined
+        : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
       if (!remaining) {
         const notice = fileChanges?.takeNotice();
         return notice

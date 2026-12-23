@@ -29,7 +29,7 @@ export function normalizeBoundedContextLimits(selection: SessionTranscriptContex
 }
 
 export function selectBoundedContextRows<
-  T extends { serialized_bytes: number; prompt_checkpoint?: number | null },
+  T extends { serialized_bytes: number; prompt_checkpoint?: unknown },
 >(
   rows: Iterable<T>,
   headerBytes: number,
@@ -37,6 +37,8 @@ export function selectBoundedContextRows<
   boundary?: { serialized_bytes: number; matches: (row: T) => boolean },
 ): {
   selectedRows: T[];
+  /** Superseded prompt checkpoints left out on purpose; every other omission sets truncated. */
+  skippedRows: T[];
   serializedBytes: number;
   truncated: boolean;
   omittedRow?: T;
@@ -50,6 +52,7 @@ export function selectBoundedContextRows<
       ? boundary
       : undefined;
   const selectedRows: T[] = [];
+  const skippedRows: T[] = [];
   let serializedBytes = headerBytes + (reserved?.serialized_bytes ?? 0);
   let truncated = false;
   let omittedRow: T | undefined;
@@ -61,8 +64,9 @@ export function selectBoundedContextRows<
       omittedRow = row;
       break;
     }
-    if (limits && row.prompt_checkpoint === 1) {
+    if (limits && row.prompt_checkpoint) {
       if (checkpointSelected) {
+        skippedRows.push(row);
         continue;
       }
       checkpointSelected = true;
@@ -78,6 +82,7 @@ export function selectBoundedContextRows<
   }
   return {
     selectedRows,
+    skippedRows,
     serializedBytes,
     truncated,
     omittedRow,

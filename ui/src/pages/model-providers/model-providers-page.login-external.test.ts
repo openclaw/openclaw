@@ -102,6 +102,47 @@ describe("Models provider login", () => {
     );
   });
 
+  it("keeps Ollama Cloud separate from a connected local server", async () => {
+    const { context } = loginHarness({
+      providers: createAuthStatus([
+        { provider: "ollama", profiles: [], apiKey: { source: "config" } },
+      ]).providers,
+      capabilities: [
+        {
+          provider: "ollama-cloud",
+          groupId: "ollama",
+          apiKeySupported: true,
+          quickApiKeySetup: true,
+          quickApiKeyGroupLabel: "Ollama",
+        },
+      ],
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const card = page.querySelector('[data-models-catalog-provider="ollama"]');
+    expect(card?.querySelector("h3")?.textContent).toBe("Ollama Cloud");
+    expect(card?.querySelector("p")?.textContent).toBe("API key");
+  });
+
+  it("labels a setup key as an API key in the catalog", async () => {
+    const { context } = loginHarness({
+      capabilities: [
+        {
+          provider: "example",
+          apiKeySupported: true,
+          quickApiKeySetup: false,
+          loginOptions: [
+            loginOption("regional", "example", "Standard", "secret", { requiresSetup: true }),
+          ],
+        },
+      ],
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const card = page.querySelector('[data-models-catalog-provider="example"]');
+    expect(card?.querySelector("p")?.textContent).toBe("API key");
+  });
+
   it("connects either member of a combined provider card through its own auth owner", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, cancel } = loginHarness({

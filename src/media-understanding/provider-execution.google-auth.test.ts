@@ -176,7 +176,7 @@ it.each([
     key: "gcp-vertex-credentials",
     authorization: "Bearer synthetic-adc-token",
   },
-])("does not retry rate-limited Vertex audio from $source with Gemini keys", async (testCase) => {
+])("does not retry rate-limited Vertex audio from $source with another key", async (testCase) => {
   await withTestDir({ prefix: "openclaw-vertex-audio-auth-" }, async (dir) => {
     const credentialsPath = path.join(dir, "adc.json");
     await writeFile(
@@ -197,7 +197,7 @@ it.each([
           GOOGLE_APPLICATION_CREDENTIALS: credentialsPath,
           GOOGLE_CLOUD_PROJECT: "vertex-project",
           GOOGLE_CLOUD_LOCATION: "us-central1",
-          GOOGLE_CLOUD_API_KEY: "",
+          GOOGLE_CLOUD_API_KEY: "synthetic-other-vertex-key",
           GEMINI_API_KEY: "synthetic-gemini-key",
           GEMINI_API_KEYS: "synthetic-gemini-list-key",
           GOOGLE_API_KEY: "synthetic-google-key",

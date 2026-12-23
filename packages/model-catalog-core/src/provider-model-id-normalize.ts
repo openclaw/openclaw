@@ -24,6 +24,11 @@ export function normalizeGooglePreviewModelId(id: string): string {
   return GOOGLE_MODEL_ALIASES.get(id) ?? id;
 }
 
+/** Normalizes a `google/` id in another host's catalog. Google renamed Helium; hosts may still list the old id. */
+export function normalizeHostedGoogleModelId(id: string): string {
+  return id === "google/gemini-4-helium" ? id : normalizeGooglePreviewModelId(id);
+}
+
 export function normalizeTogetherModelId(id: string): string {
   return id === "moonshotai/Kimi-K2.5" ? "moonshotai/Kimi-K2.6" : id;
 }

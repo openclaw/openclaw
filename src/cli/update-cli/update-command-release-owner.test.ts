@@ -701,9 +701,9 @@ it("still refuses a foreign root when the unit serves the same state directory",
   const stateDir = path.join(home.home, "custom-state");
   facts.serviceRoot = other;
   facts.serviceStateDir = stateDir;
-  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  const env = { ...process.env, OPENCLAW_PROFILE: "work", OPENCLAW_STATE_DIR: stateDir };
   await expect(checkUpdateInstallationSlot(facts.root, env)).rejects.toThrow(
-    "not the invoking installation",
+    /not the invoking installation.*openclaw\.mjs --profile work update$/,
   );
 });
 

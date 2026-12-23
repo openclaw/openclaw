@@ -1,4 +1,5 @@
 import {
+  acceptsAudioBlocks,
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
   PROVIDER_MODEL_INPUT,
@@ -546,7 +547,23 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
-  const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
+  const admitted = runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog;
+  const privateOutcomes =
+    profileId &&
+    credential &&
+    selectedCredential?.source === "profile" &&
+    selectedCredential.requirement === "subscription" &&
+    acceptsAudioBlocks(attempt.model.api)
+      ? runtime?.accountCatalog?.readPublishedOutcomes(profileId, credential)
+      : undefined;
+  const providerInput = resolveAttemptProviderInput(
+    attempt.model,
+    attempt.config,
+    admitted,
+    runtime?.metadataSnapshot?.manifestRegistry,
+    profileId,
+    privateOutcomes,
+  );
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
   const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
   if (audio === "recording") {
@@ -657,7 +674,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ...input.providerPromptState,
     persistent: attempt.thinkLevel === "persistent",
     readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
-    transformPayload: createAttemptModelRequestTransformer(attempt, input.sessionAgentId),
+    transformPayload: createAttemptModelRequestTransformer(
+      attempt,
+      input.sessionAgentId,
+      input.providerPromptState.state,
+    ),
     ...(sessionFork
       ? {
           finalizePayload: (payload: Record<string, unknown>) =>

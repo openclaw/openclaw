@@ -1017,13 +1017,9 @@ suite.define(() => {
       await expect
         .poll(async () => (await gateway.getRequests("sessions.list", rosterMatch)).length)
         .toBeGreaterThan(listRequests);
-      const codingToggle = page.locator(
-        '[data-session-section="work"] .sidebar-session-group-toggle',
+      const namesLocator = page.locator(
+        '[data-session-section="ungrouped"] .sidebar-recent-session__name',
       );
-      await codingToggle.waitFor({ state: "visible" });
-      await expect.poll(() => codingToggle.getAttribute("aria-expanded")).toBe("false");
-      await codingToggle.click();
-      const namesLocator = page.locator(".sidebar-recent-session__name");
       await expect
         .poll(() => trimmedTextContents(namesLocator))
         .toContain("clawdbot · wt-1 · …0357");
@@ -1068,6 +1064,65 @@ suite.define(() => {
     }
   });
 
+  it("keeps status on the collapsed header and off both paging buttons", async () => {
+    const context = await suite.browser.newContext({
+      viewport: { width: 1440, height: 1600 },
+      serviceWorkers: "block",
+    });
+    try {
+      const page = await context.newPage();
+      const key = "agent:main:status-34";
+      const rows = (busy: boolean) =>
+        Array.from({ length: 35 }, (_, i) => ({
+          ...sessionRow(`agent:main:status-${i}`, `Status ${i}`, 100 - i),
+          ...(i === 0 ? { category: "Planning" } : {}),
+          ...(busy && i === 34 ? { yieldWaitReasons: ["background-command"] } : {}),
+          ...(busy && i === 33
+            ? {
+                status: "failed",
+                lastRunError: "Fixture failed",
+                agentStatus: { note: "Review", attention: "key", expiresAt: Date.now() + 120000 },
+              }
+            : {}),
+        }));
+      const gateway = await installMockGateway(page, {
+        sessionKey: "agent:main:main",
+        methodResponses: { "sessions.list": sessionsListResponse(rows(false)) },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const other = page.locator('[data-session-section="ungrouped"]');
+      const more = other.getByRole("button", { name: "Show more", exact: true });
+      const less = other.getByRole("button", { name: "Collapse", exact: true });
+      const setActivity = async (busy: boolean) => {
+        await gateway.setSessionsListResponse(sessionsListResponse(rows(busy)));
+        await gateway.emitGatewayEvent("sessions.changed", {
+          reason: "update",
+          sessionKey: key,
+          agentId: "main",
+        });
+      };
+      const toggle = other.locator(".sidebar-session-group-toggle");
+      await toggle.click();
+      const spinner = other.locator(".sidebar-session-group-status .sidebar-session-group-running");
+      await setActivity(true);
+      await spinner.waitFor();
+      await setActivity(false);
+      await spinner.waitFor({ state: "detached" });
+      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      await setActivity(true);
+      await spinner.waitFor();
+      await toggle.click();
+      await more.click();
+      await less.waitFor();
+      for (const button of [more, less]) {
+        expect(await button.getAttribute("aria-description")).toBeNull();
+        expect(await button.locator(":scope > *").count()).toBe(0);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   it("scrolls long session lists in short windows instead of squeezing sections", async () => {
     const baseTime = Date.parse("2026-07-01T16:00:00.000Z");
     const rows = [
@@ -1094,10 +1149,14 @@ suite.define(() => {
     });
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
-      await page.locator('[data-session-section="work"] .sidebar-session-group-toggle').click();
+      await page
+        .locator('[data-session-section="ungrouped"] [data-session-key="agent:main:work-0"]')
+        .waitFor();
+      expect(await page.locator('[data-session-section="work"]').count()).toBe(0);
       const loadMore = page
         .locator('[data-session-section="ungrouped"]')
         .getByRole("button", { name: "Show more" });
+      await loadMore.waitFor({ state: "visible" });
       const viewport = page.locator(".sidebar-shell__body");
       for (let pageIndex = 0; pageIndex < 3 && (await loadMore.isVisible()); pageIndex += 1) {
         const before = await viewport.evaluate((element) => element.scrollHeight);

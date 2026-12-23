@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -138,12 +138,17 @@ it.each<[AudioCase, Expected]>([
 ])("runCapability media auth case %# (%j): %j", checkAudioCase);
 
 it.each([
-  { capability: "video", model: undefined, pin: "gemini-3-flash-preview" },
-  { capability: "video", model: undefined, pin: "gemini-3-flash" },
-  { capability: "audio", model: "gemini-3-flash-preview", pin: "gemini-3-flash" },
+  { capability: "video", model: undefined, pin: "gemini-3-flash-preview", status: 200 },
+  { capability: "video", model: undefined, pin: "gemini-3-flash", status: 200 },
+  { capability: "audio", model: "gemini-3-flash-preview", pin: "gemini-3-flash", status: 200 },
+  { capability: "audio", model: "gemini-3-flash", pin: "gemini-3-flash", status: 429 },
 ] as const)(
-  "keeps the profile and request settings for $capability pin $pin",
-  async ({ capability, model, pin }) => {
+  "keeps the profile and request settings for $capability pin $pin on HTTP $status",
+  async ({ capability, model, pin, status }) => {
+    vi.stubEnv("GEMINI_API_KEY", "environment-key");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     authControl.forceMissingProvider = false;
     authControl.store = {
       version: 1,
@@ -155,6 +160,9 @@ it.each([
       headers,
     }: Pick<AudioTranscriptionRequest, "apiKey" | "headers">) => {
       requests.push({ apiKey, headers });
+      if (status === 429 && apiKey === "profile-key") {
+        throw new Error("HTTP 429 Too Many Requests");
+      }
       return { text: "Media description." };
     };
     await withTestDir({ prefix: "openclaw-media-profile-" }, async (agentDir) => {
@@ -185,8 +193,8 @@ it.each([
           },
         }),
       });
-      expect(result.decision.outcome).toBe("success");
       expect(requests).toEqual([{ apiKey: "profile-key", headers: { "x-media-route": "work" } }]);
+      expect(result.decision.outcome).toBe(status === 429 ? "failed" : "success");
     });
   },
 );

@@ -198,8 +198,15 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
   `410 unlinked` with a verified `succession`, it shows "This claw upgraded its security.
   Sign in to reconnect" and continues into v2 enrollment: an owner gets the approval or kit
   path, a member is told to ask the owner for a new invitation.
-- **Mac and iOS apps**: the same message when a pinned v1 claw returns a verified succession.
-  Follow-up work; older app versions show the existing "unlinked" message.
+- **Mac app**: verifies the unlink and succession against the Gateway key it pinned, stops
+  retrying, and offers sign-in with the successor already chosen. The v1 pairing stays saved
+  until the v2 one is installed or the person removes it. A present but unverifiable
+  `succession` is treated as unverified, not as a plain unlink. `OpenClawIDRetirement` in
+  OpenClawKit owns the check; `fixtures/v2/retirement.json` holds the shared cases.
+- **iOS app**: follow-up on the same OpenClawKit check. Older app versions show a connection
+  error.
+- **Later protocols**: the protocol lookup is unsigned, so clients only use an unknown value
+  to ask for an update. How a v2 claw announces a later protocol is not defined yet.
 
 ## Delivery
 
@@ -211,7 +218,7 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
 | 4   | claw-loader | Per-hostname build, upgraded-claw message, continuation                            |
 | 5   | openclaw    | Control UI setup/upgrade dialog and reconnect screen                               |
 
-PRs 2–4 build on PR 1. PR 5 builds on PR 3. Mac and iOS messaging follow.
+PRs 2–4 build on PR 1. PR 5 builds on PR 3. The Mac app followed; iOS messaging remains.
 
 ## Proof
 

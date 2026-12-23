@@ -6,20 +6,16 @@ read_when:
   - You need to configure Vertex AI credentials for a Gateway
 ---
 
-The bundled Google plugin routes `google-vertex/*` model requests through
-Google Cloud Vertex AI. This guide covers Application Default Credentials (ADC),
-including gcloud user credentials, service account keys, and metadata-server
-credentials on Google Cloud.
+The bundled Google plugin runs `google-vertex/*` models through
+Google Cloud Vertex AI. This guide covers Application Default Credentials (ADC):
+gcloud user credentials, service account keys, and attached service accounts.
 
 For an API key from Google AI Studio, use [Google (Gemini)](/providers/google).
 
 ## Prerequisites
 
-Start with an installed OpenClaw Gateway. If this is a new installation, complete
-[Getting started](/start/getting-started) first, then configure Vertex AI below.
-There is no dedicated Vertex AI onboarding auth choice.
-
-You need a Google Cloud project with billing enabled and an identity allowed to
+You need a running OpenClaw Gateway (see [Getting started](/start/getting-started)), a Google
+Cloud project with billing enabled, and an identity allowed to
 make Vertex AI requests, for example through `roles/aiplatform.user`.
 See [Google's ADC setup guide](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth).
 Enable the Vertex AI API for the project:
@@ -40,11 +36,9 @@ Choose the credential source available to the user that runs the Gateway.
     gcloud auth application-default login
     ```
 
-    This writes an ADC file that OpenClaw can discover. Run it as the Gateway's
-    operating-system user. Leave `GOOGLE_APPLICATION_CREDENTIALS` unset to use
-    this file; an explicit path takes precedence over gcloud's default file.
-
-    A regular `gcloud auth login` alone does not create user ADC.
+    Run it as the Gateway's operating-system user. A regular `gcloud auth login`
+    does not create ADC. Leave `GOOGLE_APPLICATION_CREDENTIALS` unset; it takes
+    precedence over this file.
 
   </Tab>
   <Tab title="Service account key">
@@ -58,19 +52,16 @@ Choose the credential source available to the user that runs the Gateway.
 
   </Tab>
   <Tab title="Attached service account">
-    On Google Cloud hosts with metadata-server credentials (for example, a GCE VM
-    with an attached service account), a credentials file is not required by the
-    request transport. However, automatic OpenClaw credential discovery requires
-    a recognized ADC file. For a metadata-only deployment, explicitly select ADC:
+    On Google Cloud hosts such as a GCE VM with an attached service account, no
+    credentials file is needed. Tell OpenClaw to use the host's identity:
 
     ```bash
     openclaw models auth paste-api-key --provider google-vertex
     # Paste exactly: gcp-vertex-credentials
     ```
 
-    This value is a marker, not a secret. The Google authentication library obtains
-    the access token from the host's identity. Project and location are still
-    required. Leave `GOOGLE_APPLICATION_CREDENTIALS` unset if no file is used.
+    This value is a marker, not a secret. Leave
+    `GOOGLE_APPLICATION_CREDENTIALS` unset.
 
   </Tab>
 </Tabs>
@@ -94,9 +85,8 @@ GOOGLE_CLOUD_LOCATION=global
 # GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/credentials.json
 ```
 
-An interactive shell's exports are not automatically inherited by an already
-running Gateway service. Use the Gateway's environment, then restart your Gateway
-after changing it. See [Environment variables](/help/environment).
+A Gateway service does not see variables exported in your shell. Restart the Gateway
+after you change its environment. See [Environment variables](/help/environment).
 
 Set the default model in `~/.openclaw/openclaw.json`:
 
@@ -110,11 +100,7 @@ Set the default model in `~/.openclaw/openclaw.json`:
 }
 ```
 
-The Google plugin supplies a static Vertex model catalog. You do not need a
-`models.providers` entry or an API key for ADC. With project, location, and a
-recognized ADC file (`authorized_user`, `service_account`, or `external_account`),
-OpenClaw discovers the ADC marker automatically. Metadata-only deployments use
-the stored marker described above.
+You do not need a `models.providers` entry or an API key for ADC.
 
 ### Audio transcription
 
@@ -148,23 +134,14 @@ above, including when a proxy adds its own authentication.
 
 ## Verify and chat
 
-List the bundled catalog, including models you have not configured:
-
 ```bash
 openclaw models list --refresh --all --provider google-vertex
-```
-
-`--refresh` loads provider discovery; it does not query a live Vertex model
-inventory or prove that a token can be obtained. Check local credential resolution:
-
-```bash
 openclaw models status
 ```
 
-Automatically discovered file credentials appear with `source=gcloud adc`.
-This label is also used for recognized service account files; it does not mean
-that a live request succeeded. To verify the complete path, open the terminal UI
-and send a message:
+Credentials from a file appear with `source=gcloud adc`, including service account files.
+Workload identity federation files (`external_account`) also work.
+These commands do not contact Vertex AI. To test a live request, open the terminal UI and send a message:
 
 ```bash
 openclaw tui
@@ -173,9 +150,8 @@ openclaw tui
 ## Troubleshooting
 
 - **Missing provider auth:** check the Gateway user's ADC file, project, and
-  location. Metadata-only hosts need the stored ADC marker. If an explicit
-  credentials path or `CLOUDSDK_CONFIG` is set, OpenClaw does not fall back to
-  another directory when that selected file is missing.
+  location. Hosts without a file need the stored ADC marker. If
+  `GOOGLE_APPLICATION_CREDENTIALS` or `CLOUDSDK_CONFIG` is set, OpenClaw looks only there.
 - **Project or location error:** set `GOOGLE_CLOUD_PROJECT` (or `GCLOUD_PROJECT`)
   and `GOOGLE_CLOUD_LOCATION` in the Gateway's environment.
 - **Permission denied:** check the requesting identity's Vertex AI permissions

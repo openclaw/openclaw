@@ -27,7 +27,8 @@ const MAX_VALUE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
 const MAX_LISTED_KEYS = 10;
 type StoredValue = { json: string; bytes: number; networkContent: boolean };
-type Projection = Map<string, StoredValue>;
+type Values = Map<string, StoredValue>;
+type Projection = Map<string | null, Values>;
 type StoreWrites = ReadonlyMap<string, StoredValue | null>;
 type WithOwnedTranscriptWrite = <T>(operation: () => T | Promise<T>) => Promise<T>;
 type SessionStore = {
@@ -98,12 +99,17 @@ function replayAdmitted(
   }
   const key = replayKey(target);
   discardReplaySnapshot(key);
-  if (projection.size > 1024) {
-    return projection;
-  }
+  let count = 0;
   let bytes = key.length * 2 + 256;
-  for (const [name, value] of projection) {
-    bytes += (name.length + value.json.length) * 2 + 128;
+  for (const [namespace, values] of projection) {
+    count += values.size;
+    bytes += (namespace?.length ?? 0) * 2 + 128;
+    for (const [name, value] of values) {
+      bytes += (name.length + value.json.length) * 2 + 128;
+    }
+  }
+  if (count > 1024) {
+    return projection;
   }
   const maxBytes = 8 * 1024 * 1024;
   if (bytes > maxBytes) {
@@ -187,11 +193,11 @@ function encode(value: unknown, networkContent: boolean): StoredValue {
   return { json, bytes, networkContent };
 }
 
-function mergeWrites(projection: Projection, writes: StoreWrites) {
+function mergeWrites(values: Values, writes: StoreWrites) {
   if (writes.size === 0) {
-    return projection;
+    return values;
   }
-  const next = new Map(projection);
+  const next = new Map(values);
   for (const [key, value] of writes) {
     if (value === null) {
       next.delete(key);
@@ -202,10 +208,10 @@ function mergeWrites(projection: Projection, writes: StoreWrites) {
   return next;
 }
 
-function applyWrites(projection: Projection, writes: StoreWrites, priorWrites?: StoreWrites) {
-  const next = mergeWrites(projection, writes);
-  if (next === projection) {
-    return projection;
+function applyWrites(values: Values, writes: StoreWrites, priorWrites?: StoreWrites) {
+  const next = mergeWrites(values, writes);
+  if (next === values) {
+    return values;
   }
   let bytes = 0;
   for (const value of next.values()) {
@@ -213,7 +219,7 @@ function applyWrites(projection: Projection, writes: StoreWrites, priorWrites?: 
   }
   if (bytes > MAX_TOTAL_BYTES) {
     throw new CodeModeStoreCapacityError(
-      priorWrites ? mergeWrites(projection, priorWrites) : undefined,
+      priorWrites ? mergeWrites(values, priorWrites) : undefined,
     );
   }
   return next;
@@ -222,7 +228,7 @@ function applyWrites(projection: Projection, writes: StoreWrites, priorWrites?: 
 export class CodeModeStoreCapacityError extends RangeError {
   readonly networkContent: boolean;
 
-  constructor(visible?: Projection) {
+  constructor(visible?: Values) {
     const hint = visible?.size ? describeStoredKeys(visible) : undefined;
     super(
       `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write.${hint?.text ?? ""}`,
@@ -231,9 +237,9 @@ export class CodeModeStoreCapacityError extends RangeError {
   }
 }
 
-function describeStoredKeys(projection: Projection) {
+function describeStoredKeys(values: Values) {
   const largest: [string, StoredValue][] = [];
-  for (const entry of projection) {
+  for (const entry of values) {
     const index = largest.findIndex(([, value]) => value.bytes < entry[1].bytes);
     if (index >= 0) {
       largest.splice(index, 0, entry);
@@ -247,7 +253,7 @@ function describeStoredKeys(projection: Projection) {
   const names = largest.map(
     ([key, value]) => `${JSON.stringify(key)} (${Math.ceil(value.bytes / 1024)} KiB)`,
   );
-  const more = projection.size - largest.length;
+  const more = values.size - largest.length;
   return {
     text: ` Stored keys, largest first: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
     networkContent: largest.some(([, value]) => value.networkContent),
@@ -259,15 +265,22 @@ function replay(entries: readonly unknown[]): Projection {
 }
 
 function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): Projection {
-  return applyWrites(
-    initial ?? new Map(),
-    new Map(
-      [...writes].map(([key, entry]) => [
-        key,
-        entry === null ? null : encode(entry.value, entry.networkContent),
-      ]),
-    ),
-  );
+  const next = new Map(initial);
+  for (const [namespace, scoped] of writes) {
+    next.set(
+      namespace,
+      applyWrites(
+        next.get(namespace) ?? new Map(),
+        new Map(
+          [...scoped].map(([key, entry]) => [
+            key,
+            entry === null ? null : encode(entry.value, entry.networkContent),
+          ]),
+        ),
+      ),
+    );
+  }
+  return next;
 }
 
 export type CodeModeSessionStoreAccess = ReturnType<typeof createCodeModeSessionStoreAccess>;
@@ -296,6 +309,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
   const owner = ctx.catalogRef;
   const store = owner ? stores.get(owner) : undefined;
   const scope = JSON.stringify([ctx.agentId, ctx.runId, ctx.sessionId, ctx.sessionKey]);
+  const namespace = ctx.pluginExecutionAuthority?.participationCeiling?.profileId ?? null;
   const sessionId = store?.manager.getSessionId();
   const target = store?.manager.getSessionTarget();
   const writes = new Map<string, StoredValue | null>();
@@ -390,7 +404,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
       throw new Error("Code Mode store/load is unavailable while the cell is committing.");
     }
     const proposed = new Map(writes).set(name, value);
-    applyWrites(current, proposed, writes);
+    applyWrites(current.get(namespace) ?? new Map(), proposed, writes);
     writes.set(name, value);
   };
   return {
@@ -403,7 +417,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
     async load(key: unknown): Promise<{ value?: unknown; networkContent: boolean }> {
       const name = readKey(key);
       const current = await projection();
-      const value = writes.has(name) ? writes.get(name) : current.get(name);
+      const value = writes.has(name) ? writes.get(name) : current.get(namespace)?.get(name);
       return value
         ? { value: JSON.parse(value.json) as unknown, networkContent: value.networkContent }
         : { networkContent: false };
@@ -419,7 +433,10 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
       committing = true;
       const pending = active.commitTail.then(async () => {
         const current = await projection();
-        const next = applyWrites(current, writes);
+        const next = new Map(current).set(
+          namespace,
+          applyWrites(current.get(namespace) ?? new Map(), writes),
+        );
         const set = Object.fromEntries(
           [...writes].flatMap(([key, value]) =>
             value ? [[key, JSON.parse(value.json) as unknown]] : [],
@@ -438,6 +455,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
               set,
               delete: deleted,
               networkContent,
+              ...(namespace === null ? {} : { participantProfileId: namespace }),
             }),
           ),
         );
