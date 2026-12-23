@@ -315,6 +315,7 @@ it("refuses members, shared credentials and tunnel connections", async ({ state 
         });
       }
     }
+    expect(await call({ action: "setup_forged" })).toMatchObject({ ok: false, code: "malformed" });
     expect(network).not.toHaveBeenCalled();
   } finally {
     await service.stop();

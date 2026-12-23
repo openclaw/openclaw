@@ -148,7 +148,14 @@ function remoteSetupEntries(status: OpenClawIdStatusResult): MenuEntry[] {
     status.protocol.offered === "v2" &&
     !status.link.linked &&
     !status.pendingSetup;
-  const blocker = offered ? makeReachableBlocker(status) : undefined;
+  if (!offered) {
+    return [];
+  }
+  const blocker =
+    status.status.state === "unconfigured"
+      ? t("openclawId.needsLoaderDomain")
+      : ((status.status.state === "failed" ? status.status.reason : undefined) ??
+        makeReachableBlocker(status));
   return blocker ? [statusRow("remote-setup", t("openclawId.remoteSetup"), "radio", blocker)] : [];
 }
 

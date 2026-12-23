@@ -217,10 +217,18 @@ async function verifySetupAccount(
   return held.account;
 }
 
+const SETUP_ACTIONS = [
+  "setup_key",
+  "setup_prepare",
+  "setup_commit",
+  "setup_resume",
+  "setup_cancel",
+] as const;
+
 async function handleSetup(
   opts: GatewayRequestHandlerOptions,
   service: OpenClawIdService,
-  action: string,
+  action: (typeof SETUP_ACTIONS)[number],
   params: Record<string, unknown>,
 ) {
   const connection = opts.client?.connectionSignal;
@@ -904,7 +912,12 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       return;
     }
     if (typeof params.action === "string" && params.action.startsWith("setup_")) {
-      await handleSetup(opts, service, params.action, params);
+      const setupAction = SETUP_ACTIONS.find((known) => known === params.action);
+      if (setupAction) {
+        await handleSetup(opts, service, setupAction, params);
+      } else {
+        refuse(opts, { code: "malformed", detail: "unknown setup action" });
+      }
       return;
     }
     if (params.action === "device_mail") {

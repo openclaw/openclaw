@@ -36,6 +36,8 @@ const enOpenClawIdDialogs = {
     remoteSign: "Sign in to confirm your account.",
     remoteUnsupported:
       "This browser can’t make a recovery kit here. Open this page over HTTPS, or on the computer that runs this claw, in Chrome 160 or later.",
+    remoteProfilesChanged:
+      "A profile on this Gateway changed during setup, so nothing was saved. Start again and save the new recovery kit.",
     remoteAddress: "Your address",
     remoteCheck: "Check name",
     remoteKit: "Save your recovery kit",

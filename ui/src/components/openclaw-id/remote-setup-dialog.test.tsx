@@ -1084,6 +1084,17 @@ it("starts with an unchecked new kit after canceling a rejected confirmation", a
   );
 });
 
+it("says a profile changed when the Gateway refuses to save setup", async () => {
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce({
+    code: "INVALID_REQUEST",
+    details: { code: "profile_links_changed" },
+    message: "Private server diagnostic",
+  });
+  await click("Switch remote access");
+  await shows("A profile on this Gateway changed during setup, so nothing was saved.");
+});
+
 it("names a Discovery without v2 when it refuses the setup confirmation", async () => {
   const request = await readyToSwitch(upgrade("available"));
   request.mockRejectedValueOnce(discoveryUnavailable);

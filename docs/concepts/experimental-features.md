@@ -159,10 +159,12 @@ No service URL has a production default yet. The Gateway reports `unconfigured` 
 
 ### Turn on remote access
 
-1. With the lab on, open the account menu (your avatar, bottom left of the sidebar) and choose **Sign in with OpenClaw ID**.
-2. Choose **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
-3. Save the recovery kit (`OCK1-…`) and confirm that you saved it. The kit never leaves the browser.
-4. Setup links the claw and approves this browser as an owner device. The address is `<name>-<account tag>.<loaderDomain>`. Without a link code, the claw is linked locally and you can publish it later.
+1. With the lab on, open the account menu (your avatar, bottom left of the sidebar).
+   - **v1:** choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
+   - **v2:** choose **Set up remote access**, then sign in.
+2. Choose a name. The address is `<name>-<account tag>.<loaderDomain>`.
+3. Save the recovery kit (`OCK1-…` on v1, `OCK2-…` on v2) and confirm that you saved it. The kit never leaves the browser.
+4. Finish setup. V1 approves this browser as an owner device and, without a link code, links the claw locally so you can publish it later. On v2, use the kit to add your first remote browser.
 
 You can do this on the computer that runs the claw (direct loopback), or as an **admin** through a personal sign-in such as Tailscale Serve, Cloudflare Access, another trusted proxy, or an enterprise principal. It is refused for shared token or password connections over the network, members, non-administrators, and connections over the OpenClaw ID tunnel.
 
@@ -170,18 +172,7 @@ Through a personal sign-in, setup also tries to [link OpenClaw ID to your profil
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
 
-With [v2 selected](/gateway/config-gateway#openclaw-id-protocol), the same people can do the first setup. Upgrading a v1 claw and resetting remote access still need a local connection.
-
-- Open the Control UI over HTTPS. Browsers cannot create the recovery kit on a plain `http://` address, except on localhost.
-- Sign in with your own OpenClaw ID. Setup refuses one that is linked to another profile, or a different one from the ID already linked to yours.
-
-#### Set up a server without a personal sign-in
-
-If you cannot use a personal sign-in, forward the Gateway port over SSH. This counts as a local connection.
-
-1. On your computer, run `ssh -N -L 18789:127.0.0.1:18789 user@gateway-host`. Use your Gateway's port on both sides, because the link in the next step includes it.
-2. On the Gateway host, run `openclaw dashboard --json --browser-only`.
-3. Within ten minutes, open its `browserUrl` in your computer's browser, then turn on remote access. Treat the link like a password.
+V2 is offered when you [select it](/gateway/config-gateway#openclaw-id-protocol). Its setup needs HTTPS or localhost, and refuses an OpenClaw ID linked to another profile. V2 upgrades and resets need a local connection. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
 
 ### Sign in with OpenClaw ID
 

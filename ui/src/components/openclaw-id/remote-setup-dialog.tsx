@@ -42,6 +42,8 @@ function upgradeFailure(error: unknown) {
       return "profilePage.openclawId.linkedElsewhere";
     case "profile_linked":
       return "profilePage.openclawId.profileLinked";
+    case "profile_links_changed":
+      return "openclawId.remoteProfilesChanged";
     case "upgrade_requires_https":
       return "openclawId.remoteRequiresHttps";
     case "upgrade_members_changed":
