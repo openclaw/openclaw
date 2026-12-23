@@ -218,6 +218,11 @@ export type ControlUiComposerTask = {
 
 export type ControlUiComposerHandle = {
   readonly draft: string;
+  /**
+   * True while the composer holds attachments or is still reading them. Text sent outside the
+   * composer leaves them behind.
+   */
+  readonly hasAttachments: boolean;
   setDraft: (text: string) => void;
   startTask: (options: { title: string; startedAt?: number }) => ControlUiComposerTask;
   propose: (

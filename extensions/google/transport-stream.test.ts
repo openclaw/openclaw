@@ -39,6 +39,7 @@ vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal)
 
 vi.mock("google-auth-library", () => ({
   GoogleAuth: googleAuthMock,
+  gcpMetadata: { resetIsAvailableCache: () => {} },
 }));
 
 let buildGoogleGenerativeAiParams: typeof import("./transport-stream.js").buildGoogleGenerativeAiParams;

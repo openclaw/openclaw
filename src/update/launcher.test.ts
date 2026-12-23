@@ -491,6 +491,27 @@ describe("resident update launcher", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "restarts through the service's Node link after its old target is removed",
+    async () => {
+      const { state, launcher } = await fixture(
+        "",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(node);
+      await fs.symlink(process.execPath, node);
+      await fs.rm(removed);
+      run.child.stdin.write("restart\n");
+      await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "reloads a rewritten launcher in the same process and keeps the trial's downtime",
     async () => {
       const { prefix, launcher } = await fixture(

@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { readProcessClockNs } from "./process-clock.js";
 import {
   createSqliteSourceFenceAdmission,
   type SqliteSourceFenceOwner,
@@ -20,7 +21,7 @@ import {
   type FenceFixtureOperations,
 } from "./sqlite-source-fence.test-support.js";
 import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
-import { readSqliteWorkerMonotonicNs, type SqliteWorkerStore } from "./sqlite-worker-contract.js";
+import type { SqliteWorkerStore } from "./sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 import { observeSqliteWorkerCommittedFacts } from "./sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
@@ -180,7 +181,7 @@ function persist(
     destination: destination.value,
     sources: [source.value, ...(command.alias ? [source.value] : [])],
     signal: controller.signal,
-    deadlineNs: options.deadlineNs ?? readSqliteWorkerMonotonicNs() + 30_000_000_000n,
+    deadlineNs: options.deadlineNs ?? readProcessClockNs() + 30_000_000_000n,
   });
   const result = fixture.broker.runOperation(
     fixture.store,

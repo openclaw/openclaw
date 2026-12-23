@@ -4,6 +4,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
@@ -396,10 +397,14 @@ export async function gatewayStatusCommand(
     });
   }
   if (reachable.length === 0 && probePass.discovery.length === 0) {
+    const portFlag = portOverride === undefined ? "" : ` --port ${portOverride}`;
+    const statusCommand = formatCliCommand(
+      `openclaw gateway status --deep --require-rpc${portFlag}`,
+    );
+    const portNote = portOverride === undefined ? " for the configured port" : "";
     warnings.push({
       code: "no_gateway_reachable",
-      message:
-        "No gateway answered any check and Bonjour discovery returned no local gateways. Run `openclaw gateway status --deep --require-rpc` to inspect service state, config paths, listener owners, and logs; include `ss -ltnp` or `lsof -nP -iTCP:<port> -sTCP:LISTEN` for the configured port when filing a report.",
+      message: `No gateway answered any check and Bonjour discovery returned no local gateways. Run \`${statusCommand}\` to inspect service state, config paths, listener owners, and logs; include \`ss -ltnp\` or \`lsof -nP -iTCP:${portOverride ?? "<port>"} -sTCP:LISTEN\`${portNote} when filing a report.`,
       targetIds: probePass.probed.map((entry) => entry.target.id),
     });
   }

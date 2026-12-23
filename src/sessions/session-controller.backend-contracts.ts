@@ -72,11 +72,13 @@ type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
 
 export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
+  waitForAutomation?: boolean;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
     prepareMessage?: () => Promise<string>;
     authorityKind?: "run" | "source-bound";
   };
+  orchestratorProfileId?: string;
   inboundAudio?: boolean;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
