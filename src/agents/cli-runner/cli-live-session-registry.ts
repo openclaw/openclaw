@@ -86,14 +86,14 @@ export async function prepareCliLiveSessionStart(
   if (liveSessions.has(buildCliLiveSessionKey(context)) || starting.has(signal)) {
     return;
   }
+  if (waiters.length === 0 && hasFreeSlot()) {
+    starting.add(signal);
+    return ensureCliLiveSessionMemory(context, signal);
+  }
   const run = context.params;
   const instance = run.admittedRunContext.operationalRunInstance;
   if (expiredSlotWaits.has(instance)) {
     throw createSessionLimitError(context);
-  }
-  if (waiters.length === 0 && hasFreeSlot()) {
-    starting.add(signal);
-    return ensureCliLiveSessionMemory(context, signal);
   }
   const entry = {
     signal,

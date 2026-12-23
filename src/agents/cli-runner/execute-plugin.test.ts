@@ -425,10 +425,14 @@ describe("plugin-owned CLI execution host boundary", () => {
     await vi.advanceTimersByTimeAsync(7 * 60_000);
     expect(watchdog.decide().action).toBe("observe");
     expect(userStarted).not.toHaveBeenCalled();
-    for (const parent of parents) await closeCliLiveSession(parent, "restart");
+    for (const parent of parents) {
+      await closeCliLiveSession(parent, "restart");
+    }
     await expect(interactive).resolves.toBe("observe");
     expect(userStarted).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
+    await runPlugin(retry, execute, { liveSession: true });
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it("rechecks host memory after a slot opens and releases a failed reservation", async () => {
