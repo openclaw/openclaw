@@ -769,63 +769,88 @@ private struct ChatComposerSkillsPage: View {
         }
     }
 
-    @ViewBuilder
     private func skillRow(_ skill: OpenClawChatComposerSkill, blocked: Bool) -> some View {
-        let isOn = self.caps.isOn(ChatComposerCapabilityFacts.skill(skill.key))
-        let invocation = self.viewModel.composerSkillInvocation(skill)
-        HStack(spacing: 12) {
-            Button {
-                self.viewModel.insertComposerSkill(skill)
-                self.onUsed()
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: invocation)
-                        .font(OpenClawChatTypography.mono(size: 15, weight: .regular, relativeTo: .body))
-                        .foregroundStyle(isOn ? Color.primary : Color.secondary)
-                    let detail = isOn ? skill.description : String(localized: "Off for this chat")
-                    if !detail.isEmpty {
-                        Text(verbatim: detail)
-                            .font(OpenClawChatTypography.settingsFootnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    if !isOn, let reason = self.turnOnUnavailableReason {
-                        Text(verbatim: reason).font(OpenClawChatTypography.settingsFootnote).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(blocked || !isOn)
-            .accessibilityHint(blocked ? Text("Remove attachments to use a skill.") : Text(verbatim: ""))
-            .accessibilityIdentifier("chat-composer-skill-\(skill.key)")
-            if !isOn, self.turnOnUnavailableReason == nil {
-                let busy = self.turningOn == skill.key
+        Group {
+            if self.caps.isOn(ChatComposerCapabilityFacts.skill(skill.key)) {
                 Button {
-                    self.turningOn = skill.key
-                    Task {
-                        let used = await self.viewModel.turnOnComposerSkillAndInsert(skill)
-                        self.turningOn = nil
-                        if used { self.onUsed() }
-                    }
+                    self.viewModel.insertComposerSkill(skill)
+                    self.onUsed()
                 } label: {
-                    Text("Turn on and use")
-                        .font(OpenClawChatTypography.settingsSubhead)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                        .opacity(busy ? 0 : 1)
-                        .overlay { if busy { ProgressView() } }
+                    self.skillText(skill, detail: skill.description, isOn: true)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(blocked || busy || self.turningOn != nil || self.viewModel.composerCapabilityMutationDisabled)
-                .accessibilityIdentifier("chat-composer-skill-turn-on")
+                .buttonStyle(.plain)
+                .disabled(blocked)
+                .accessibilityHint(blocked ? Text("Remove attachments to use a skill.") : Text(verbatim: ""))
+                .accessibilityIdentifier("chat-composer-skill-\(skill.key)")
+            } else if self.turnOnUnavailableReason != nil {
+                self.offSkillText(skill)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        self.offSkillText(skill)
+                        self.turnOnButton(skill, blocked: blocked).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        self.offSkillText(skill)
+                        self.turnOnButton(skill, blocked: blocked)
+                    }
+                }
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private func skillText(_ skill: OpenClawChatComposerSkill, detail: String, isOn: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: self.viewModel.composerSkillInvocation(skill))
+                .font(OpenClawChatTypography.mono(size: 15, weight: .regular, relativeTo: .body))
+                .foregroundStyle(isOn ? Color.primary : Color.secondary)
+            if !detail.isEmpty {
+                Text(verbatim: detail)
+                    .font(OpenClawChatTypography.settingsFootnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(isOn ? 2 : nil)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func offSkillText(_ skill: OpenClawChatComposerSkill) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            self.skillText(skill, detail: String(localized: "Off for this chat"), isOn: false)
+            if let reason = self.turnOnUnavailableReason {
+                Text(verbatim: reason).font(OpenClawChatTypography.settingsFootnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat-composer-skill-\(skill.key)")
+    }
+
+    private func turnOnButton(_ skill: OpenClawChatComposerSkill, blocked: Bool) -> some View {
+        let busy = self.turningOn == skill.key
+        let title = String(localized: "Turn on and use")
+        return Button {
+            self.turningOn = skill.key
+            Task {
+                let used = await self.viewModel.turnOnComposerSkillAndInsert(skill)
+                self.turningOn = nil
+                if used { self.onUsed() }
+            }
+        } label: {
+            Text(verbatim: title)
+                .font(OpenClawChatTypography.settingsSubhead)
+                .fontWeight(.medium)
+                .opacity(busy ? 0 : 1)
+                .overlay { if busy { ProgressView() } }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .disabled(blocked || busy || self.turningOn != nil || self.viewModel.composerCapabilityMutationDisabled)
+        .accessibilityLabel(Text(verbatim: "\(title), \(self.viewModel.composerSkillInvocation(skill))"))
+        .accessibilityHint(blocked ? Text("Remove attachments to use a skill.") : Text(verbatim: ""))
+        .accessibilityIdentifier("chat-composer-skill-turn-on")
     }
 
     private var turnOnUnavailableReason: String? {
