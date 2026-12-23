@@ -548,6 +548,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
                 modules.add("ui/src/lib/clipboard.ts");
+                modules.add("ui/src/lib/text-direction.ts");
                 modules.add("ui/src/components/copy-button-state.ts");
                 modules.add("ui/src/components/solid/copy-button.tsx");
                 modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
