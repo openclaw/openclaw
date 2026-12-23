@@ -12,7 +12,8 @@ import { PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
 
 const classifyProviderFailure = vi.hoisted(() => vi.fn());
-vi.mock("../provider-failover.js", () => ({
+vi.mock("../provider-failover.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../provider-failover.js")>()),
   classifyProviderFailoverSignalWithPlugin: classifyProviderFailure,
 }));
 
