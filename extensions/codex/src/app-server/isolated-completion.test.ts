@@ -112,7 +112,6 @@ describe("runCodexIsolatedCompletion", () => {
       await runCodexIsolatedCompletion(
         {
           ...createParams(),
-          purpose: "session-observer",
           streamParams,
           streamParamsMode: preferred ? "preferred" : undefined,
         },
