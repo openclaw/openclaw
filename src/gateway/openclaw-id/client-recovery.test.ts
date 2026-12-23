@@ -134,13 +134,17 @@ it("requires the same authenticated grant and approved registration at issue and
       for (const change of [
         ...changes,
         { liveGrant: { ...liveGrant, scopeDigest: digest(5) } },
-        { predecessorRevision: 2 },
-        { predecessorDigest: digest(6) },
         { registration: { ...registration, recoveryKey: replacements.signer.keys.mlDsa87 } },
       ]) {
         expect(decide({ authority: { ...authority, ...change }, pending })).toBeNull();
       }
       expect(decide({ authority, pending: { ...pending, challenge: digest(8) } })).toBeNull();
+      expect(
+        decide({
+          authority: { ...authority, predecessorRevision: 2, predecessorDigest: digest(6) },
+          pending,
+        }),
+      ).toEqual(pending);
       vi.setSystemTime(pending.expiresAtMs);
       expect(decide({ authority, pending })).toBeNull();
       return false;

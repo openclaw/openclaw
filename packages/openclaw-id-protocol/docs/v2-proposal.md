@@ -701,7 +701,13 @@ The Gateway's `clientRecovery` operations use the existing serialized claw write
 trusted setup owner supplies an independently approved public registration and root pin;
 `register` accepts only an account selector. Authentication and live grant lookup are
 owner dependencies, not proof fields. One pending request per account survives restart;
-a new one replaces it. Changing membership invalidates all requests at that predecessor.
+a new one replaces it. A membership change keeps other accounts' waiting requests, with the
+same code. A request is invalid once its own account is removed or its grant, role,
+recovery key or devices change, and after a reset, unlink, upgrade or new binding. The
+request's predecessor revision and digest record the state it was issued against;
+completion checks the live grant, scope and binding and commits against the current
+revision. A signed approval still names the current revision and digest, so an approver
+must sign again if membership changes first.
 A rejoined member needs a newly approved key matching the new live grant. Replacing
 the old registration drops that incarnation’s devices and pending request atomically.
 `complete` stores the pair, consumes the request and queues a `kit_used` owner notice
