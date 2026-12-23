@@ -525,19 +525,30 @@ describe("web_fetch extraction fallbacks", () => {
     );
   });
 
-  it.each([false, true])("rejects missing content (readability enabled: %s)", async (enabled) => {
-    installResponse(enabled ? EMPTY_HTML : "<html><body>hi</body></html>", "text/html");
-    if (enabled) {
-      mockProvider(async () => {
-        throw new Error("provider returned no content");
-      });
-    }
-    await expect(fetchPage(`readability-${enabled}`, { readability: enabled })).rejects.toThrow(
-      enabled
-        ? "Readability and basic HTML cleanup returned no content. Fetch provider test-fetch returned no usable content."
-        : "Readability disabled",
-    );
-  });
+  it.each([
+    ["disabled", "Readability disabled"],
+    ["empty", "Fetch provider test-fetch returned no usable content."],
+    ["quota", "Fetch provider test-fetch failed: HTTP 429 (rate limit or quota)."],
+  ] as const)(
+    "reports the reason when there is no readable HTML (%s)",
+    async (scenario, expected) => {
+      const enabled = scenario !== "disabled";
+      installResponse(enabled ? EMPTY_HTML : "<html><body>hi</body></html>", "text/html");
+      if (enabled) {
+        mockProvider(async () => {
+          if (scenario === "quota") {
+            throw Object.assign(new Error("upstream detail is not recovery guidance"), {
+              status: 429,
+            });
+          }
+          return { text: "" };
+        });
+      }
+      const run = fetchPage(`missing-content-${scenario}`, { readability: enabled });
+      await expect(run).rejects.toThrow(expected);
+      await expect(run).rejects.not.toThrow("upstream detail is not recovery guidance");
+    },
+  );
 
   it.each([
     [404, "Not Found", "Text/HTML; charset=utf-8", "x".repeat(12_000)],

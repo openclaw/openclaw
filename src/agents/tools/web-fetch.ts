@@ -699,7 +699,6 @@ export function createWebFetchTool(options?: {
                 : "";
               return null;
             }
-            unavailableFallbackHint = ` Fetch provider ${explicitProvider} returned no usable content.`;
             let rawPayload: unknown;
             try {
               rawPayload = await providerFallback.definition.execute(
@@ -708,6 +707,18 @@ export function createWebFetchTool(options?: {
               );
             } catch (error) {
               throwIfFetchAborted(signal);
+              const status = isRecord(error) ? (error.status ?? error.statusCode) : undefined;
+              const failure =
+                typeof status === "number" &&
+                Number.isInteger(status) &&
+                status >= 400 &&
+                status <= 599
+                  ? `: HTTP ${status}${status === 429 ? " (rate limit or quota)" : ""}`
+                  : error instanceof Error &&
+                      /quota|rate[ -]?limit|too many requests/i.test(error.message)
+                    ? ": rate limit or quota"
+                    : "";
+              unavailableFallbackHint = ` Fetch provider ${explicitProvider} failed${failure}.`;
               throw new Error(
                 `Fetch provider ${explicitProvider} failed: ${error instanceof Error ? error.message : String(error)}\n${nextStep()}`,
                 { cause: error },
@@ -720,6 +731,7 @@ export function createWebFetchTool(options?: {
               !providerText.trim() ||
               (accept && !accept(providerText))
             ) {
+              unavailableFallbackHint = ` Fetch provider ${explicitProvider} returned no usable content.`;
               return null;
             }
             const reportedFinalUrl = URL.parse(
