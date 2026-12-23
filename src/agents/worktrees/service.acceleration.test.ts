@@ -20,6 +20,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import * as stateLease from "../../state/openclaw-state-lease.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { captureWorktreeMutationHeartbeat } from "./allocation.test-support.js";
 import * as capacityStore from "./capacity-store.js";
 import * as capacity from "./capacity.js";
@@ -698,7 +699,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     acceleration = false;
     const existing = await service.create({ repoRoot: repo, name: "existing", baseRef: "HEAD" });
     acceleration = true;
-    const cloneStarted = createDeferredCore<string>();
+    const cloneStarted = createTestCheckpoint<string>();
     const finishClone = createDeferredCore();
     vi.mocked(backend.cloneTemplate).mockImplementationOnce(
       async (source, destination, options) => {
@@ -714,8 +715,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     const creation = service.create({ repoRoot: repo, name: "allocating", baseRef: "HEAD" });
     let collection: ReturnType<typeof service.gc> | undefined;
     try {
-      const destination = await awaitGateBeforeSettlement(
-        cloneStarted.promise,
+      const destination = await cloneStarted.waitBefore(
         creation,
         "Creation completed without starting a clone",
       );
@@ -793,7 +793,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
       },
     );
     const lease = await held.promise;
-    const templateRequested = createDeferredCore();
+    const templateRequested = createTestCheckpoint();
     const acquireLease = stateLease.withOpenClawStateLeaseAsync;
     vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation((options, ...args) => {
       if (options.scope === "core:managed-worktrees:mutation" && options.key === templateKey) {
@@ -804,8 +804,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     const pending = service.gc();
     try {
       await racePromiseWithAbortSignal(
-        awaitGateBeforeSettlement(
-          templateRequested.promise,
+        templateRequested.waitBefore(
           pending,
           "Collection completed without requesting template custody",
         ),
@@ -850,7 +849,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     const commonDir = await git(repo, "rev-parse", "--git-common-dir");
     const held = createDeferredCore();
     const release = createDeferredCore();
-    const queued = createDeferredCore();
+    const queued = createTestCheckpoint();
     const enqueue = gitExec.enqueueGitRefMutation;
     let holder: Promise<void> | undefined;
     let failedDestination: string | undefined;
@@ -882,11 +881,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
         (error: unknown) => error,
       );
     try {
-      await awaitGateBeforeSettlement(
-        queued.promise,
-        pending,
-        "Checkout ended before cleanup queued its branch deletion",
-      );
+      await queued.waitBefore(pending, "Checkout ended before cleanup queued its branch deletion");
       expect(failedDestination).toBeDefined();
       expect(await git(repo, "rev-parse", branch)).toBe(originalHead);
       await expect(fs.access(failedDestination!)).rejects.toMatchObject({ code: "ENOENT" });

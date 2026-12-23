@@ -7,7 +7,7 @@ import {
 import type { ModelRef } from "../model-ref-shared.js";
 import { hasCommittedOutboundDeliveryEvidence } from "./delivery-evidence.js";
 import { hasVisibleAgentPayload } from "./message-visibility.js";
-import type { EmbeddedAgentRunResult } from "./types.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./types.js";
 
 export const EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE = OPENAI_CYBER_REFUSAL_FAILOVER_CODE;
 
@@ -37,6 +37,10 @@ const NON_FAILOVER_REFUSAL_CATEGORIES = new Set([
   "refusal",
 ]);
 
+export function isFailoverProviderRefusal(refusal: EmbeddedAgentMeta["providerRefusal"]): boolean {
+  return refusal !== undefined && !NON_FAILOVER_REFUSAL_CATEGORIES.has(refusal.category ?? "");
+}
+
 function readReplaySafeEmbeddedRefusal(result: EmbeddedAgentRunResult) {
   return result.meta.agentMeta?.agentHarnessId === "openclaw" && result.meta.replayInvalid !== true
     ? result.meta.agentMeta.providerRefusal
@@ -54,8 +58,7 @@ export function isReplaySafeEmbeddedOpenAiCyberRefusal(params: {
 }
 
 export function isReplaySafeEmbeddedProviderRefusal(result: EmbeddedAgentRunResult): boolean {
-  const refusal = readReplaySafeEmbeddedRefusal(result);
-  return refusal !== undefined && !NON_FAILOVER_REFUSAL_CATEGORIES.has(refusal.category ?? "");
+  return isFailoverProviderRefusal(readReplaySafeEmbeddedRefusal(result));
 }
 
 export function isEmbeddedCyberFailoverTargetUsable(result: EmbeddedAgentRunResult): boolean {

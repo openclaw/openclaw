@@ -12,12 +12,15 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ExecTarget } from "../../infra/exec-approvals.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   type ToolGrant,
   isExactToolGrant,
   readToolGrant,
   toolGrantNames,
 } from "../../shared/tool-grant.js";
+import { formatAgentRuntimeName } from "../../status/agent-runtime-label.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
@@ -52,7 +55,7 @@ import {
   resolveWebSearchToolPolicy,
   type WebSearchToolPolicyParams,
 } from "../web-search-tool-policy.js";
-import { AgentHarnessPreflightError } from "./errors.js";
+import { AgentHarnessPreflightError, recordAgentHarnessPreflightOwner } from "./errors.js";
 import {
   collectHarnessSafeDeniedToolNames,
   policyDeniesAllTools,
@@ -61,6 +64,8 @@ import {
   type PluginHarnessToolPolicy,
 } from "./native-tool-deny-policy.js";
 import type { AgentHarness } from "./types.js";
+
+const log = createSubsystemLogger("agents/harness");
 
 export type AgentHarnessExecutionMetadata = Pick<
   AgentHarness,
@@ -80,7 +85,7 @@ type ExecutionEnvironmentFacts = {
   sandboxRequired: boolean;
   workspaceOnly: boolean;
   permissionMode?: EmbeddedRunAttemptParams["permissionMode"];
-  remoteExecution?: boolean;
+  execHost: ExecTarget;
   nativeRuntimeConsent?: string;
   toolPolicyRestricted?: boolean;
   workspaceRequired?: boolean;
@@ -99,6 +104,16 @@ function resolveAgentHarnessExecutionRestriction(
     return undefined;
   }
   const label = harness.label;
+  if (facts.execHost === "sandbox" && !facts.sandboxRequired) {
+    const runtime = formatAgentRuntimeName(harness.id, label);
+    log.warn(
+      `Cannot run ${runtime} with the sandbox execution target. Check tools.exec.host and any session or run override.`,
+    );
+    return {
+      reason: "sandbox-required",
+      message: `${runtime} runs outside the sandbox. Choose a compatible runtime or ask an administrator to review the execution host setting.`,
+    };
+  }
   const consented = facts.nativeRuntimeConsent === harness.id;
   const restrictions: Array<
     [applies: boolean | undefined, reason: ExecutionRestriction["reason"], message: string]
@@ -109,7 +124,7 @@ function resolveAgentHarnessExecutionRestriction(
       " runs on the Gateway host, but this chat requires a sandbox. Choose another runtime; this requirement cannot be removed.",
     ],
     [
-      facts.remoteExecution && !harness.remoteExecutionSupported,
+      facts.execHost === "node" && !harness.remoteExecutionSupported,
       "remote-execution",
       " runs on the Gateway host and cannot use this chat's remote execution environment. Choose another runtime or a local chat.",
     ],
@@ -182,12 +197,12 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
         (hasRememberedNativeRuntimeConsent(cfg, agentId, harness.id) ? harness.id : undefined))
       : undefined;
   return resolveAgentHarnessExecutionRestriction(harness, {
-    sandboxed: sandbox.sandboxed || exec.host === "sandbox",
-    sandboxRequired: sandbox.sandboxRequired || exec.host === "sandbox",
+    sandboxed: sandbox.sandboxed,
+    sandboxRequired: sandbox.sandboxRequired,
+    execHost: exec.host,
     workspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId }),
     permissionMode: entry.permissionMode,
     nativeRuntimeConsent,
-    remoteExecution: exec.host === "node",
     toolPolicyRestricted:
       nativeRuntimeConsent !== harness.id &&
       harness.conversationToolPolicySupport !== "exact" &&
@@ -362,10 +377,11 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     sessionEntry: nativeSource ? entry : undefined,
   });
   const restriction = resolveAgentHarnessExecutionRestriction(harness, {
-    sandboxed: params.sandbox?.enabled === true || runtime.sandboxed || exec.host === "sandbox",
+    sandboxed: params.sandbox?.enabled === true || runtime.sandboxed,
     nativeRuntimeConsent,
     workspaceRequired: params.requireWorkspaceOnly === true,
-    sandboxRequired: runtime.sandboxRequired || exec.host === "sandbox",
+    sandboxRequired: runtime.sandboxRequired,
+    execHost: exec.host,
     workspaceOnly:
       params.requireWorkspaceOnly === true ||
       resolveEffectiveToolFsWorkspaceOnly({
@@ -376,13 +392,14 @@ function assertPreparedAgentHarnessExecutionEnvironment(
       nativeSource && params.permissionMode === "full" && entry?.sessionId === params.sessionId
         ? (entry.permissionMode ?? params.permissionMode)
         : params.permissionMode,
-    remoteExecution: exec.host === "node",
   });
   if (restriction) {
-    throw new AgentHarnessPreflightError(restriction.message, {
+    const error = new AgentHarnessPreflightError(restriction.message, {
       scope: "harness",
       userMessage: restriction.message,
     });
+    recordAgentHarnessPreflightOwner(error, harness.id);
+    throw error;
   }
   const consented = nativeRuntimeConsent === harness.id;
   return {

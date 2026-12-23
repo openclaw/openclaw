@@ -4,12 +4,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   withAgentDeletion,
   type AgentDeletionOperation,
 } from "../agents/agent-lifecycle-registry.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { publishAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
@@ -157,18 +158,14 @@ function replacePolicy(
 }
 
 async function pauseDeletion(agentId: string) {
-  const started = createDeferred();
+  const started = createTestCheckpoint();
   const gate = createDeferred();
   const deletion = removeAgentPolicies(agentId, async () => {
     started.resolve();
     await gate.promise;
     return "committed";
   });
-  await awaitGateBeforeSettlement(
-    started.promise,
-    deletion,
-    "Deletion settled before roster commit",
-  );
+  await started.waitBefore(deletion, "Deletion settled before roster commit");
   return { deletion, finish: gate.resolve };
 }
 

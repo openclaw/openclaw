@@ -126,6 +126,22 @@ function finalRecoveredCompletion(recovery: HistoryCompletion) {
   return completion && !isNoFinalCompletion(completion) ? completion : undefined;
 }
 
+function matchesAssignedRun(known: KnownChild, runId: string): boolean {
+  return known.assignment.runId === runId;
+}
+
+function matchesRecoveredTurn(
+  known: KnownChild,
+  child: ChildState,
+  recovery: ThreadRecovery,
+): boolean {
+  return (
+    Boolean(recovery.nativeTurnId) &&
+    recovery.nativeTurnId === child.nativeTurnId &&
+    matchesAssignedRun(known, child.runId)
+  );
+}
+
 function transferQueuedModelExecution(
   child: ChildState,
   pending: KnownChild["pendingTurns"][number],
@@ -472,19 +488,13 @@ class Monitor {
             this.registerAgentPath(state, existing.childThreadId, recovery.agentPath);
           }
           const known = this.knownChildren.get(existing.childThreadId);
-          if (
-            existing.nativeTurnId &&
-            recovery.nativeTurnId === existing.nativeTurnId &&
-            known?.parent === state &&
-            known.assignment.runId === existing.runId
-          ) {
+          if (known?.parent === state && matchesRecoveredTurn(known, existing, recovery)) {
             this.recordRecoveredInterruptions(known, recovery);
           }
           if (
             recovery.nativeTurnState === "active" &&
-            recovery.nativeTurnId &&
-            recovery.nativeTurnId === existing.nativeTurnId &&
-            known?.assignment.runId === existing.runId &&
+            known &&
+            matchesRecoveredTurn(known, existing, recovery) &&
             !known.pendingTurns.length &&
             !existing.terminal &&
             !existing.settledWithoutCompletion &&
@@ -625,7 +635,7 @@ class Monitor {
           const known = this.knownChildren.get(childThreadId);
           if (
             known?.parent === state &&
-            known.assignment.runId === runId &&
+            matchesAssignedRun(known, runId) &&
             known.assignment.nativeTurnId === nativeTurnId
           ) {
             this.admitChildAssignment(
@@ -1960,7 +1970,7 @@ class Monitor {
       return child;
     }
     this.assignments.record(state, child);
-    const current = known.assignment.runId === child.runId;
+    const current = matchesAssignedRun(known, child.runId);
     const observed = known.observedTurns.get(child.nativeTurnId);
     if (!observed) {
       known.observedTurns.set(child.nativeTurnId, {
@@ -2011,7 +2021,7 @@ class Monitor {
     releaseNativeModelExecution(childState);
     childState.terminal = true;
     const known = this.knownChildren.get(childState.childThreadId);
-    if (known?.assignment.runId === childState.runId) {
+    if (known && matchesAssignedRun(known, childState.runId)) {
       known.assignment.terminal = true;
       known.assignment.unanchored = undefined;
       known.assignment.nativeTurnId = childState.nativeTurnId;
@@ -2031,7 +2041,8 @@ class Monitor {
     );
     const delivery = this.completionDelivery.deliverPending(state, childState);
     if (
-      known?.assignment.runId === childState.runId &&
+      known &&
+      matchesAssignedRun(known, childState.runId) &&
       known.pendingTurns[0]?.admittedSubmission &&
       this.isCurrentParent(state) &&
       !childState.cancellationRequested
@@ -2178,11 +2189,11 @@ class Monitor {
       }
     }
     this.dropEndedTurns(known, ended);
-    if (known.assignment.runId !== (child?.runId ?? runId)) {
+    if (!matchesAssignedRun(known, child?.runId ?? runId)) {
       if (
         !known.assignment.terminal ||
-        !verified.some(
-          ({ runId: id }) => (registered.get(id)?.runId ?? id) === known.assignment.runId,
+        !verified.some(({ runId: id }) =>
+          matchesAssignedRun(known, registered.get(id)?.runId ?? id),
         )
       ) {
         return;
@@ -2213,14 +2224,14 @@ class Monitor {
     { runId, nativeTurnId, childThreadId }: NativeSubagentAssignment,
     terminal: boolean,
   ): void {
-    const previous = known.assignment;
+    const sameRun = matchesAssignedRun(known, runId);
     known.assignment = {
       runId,
       childThreadId,
       nativeTurnId,
-      terminal: terminal || (previous.runId === runId && previous.terminal),
+      terminal: terminal || (sameRun && known.assignment.terminal),
     };
-    if (previous.runId !== runId) {
+    if (!sameRun) {
       this.refreshWaitDependency(known.parent, childThreadId);
     }
   }
@@ -2921,7 +2932,7 @@ class Monitor {
       options.retainSubscription !== false &&
       !this.disposed &&
       known?.parent.parentThreadId === childState.parentThreadId &&
-      known.assignment.runId === childState.runId
+      matchesAssignedRun(known, childState.runId)
     ) {
       this.updateChildThreadOwnership("retain", childState.childThreadId, this.retainChildThread);
     }

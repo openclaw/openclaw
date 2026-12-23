@@ -301,6 +301,74 @@ it.each([
   },
 );
 
+it("keeps the Persistent chain failure and continuation action without provider data", async () => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved?.content).toContain("Persistent lost the response chain");
+    expect(saved?.content).not.toContain("private");
+    expect(saved?.details).toMatchObject({
+      cause: { provider: "openai", code: "persistent_chain_lost" },
+      presentation: { title: "Persistent lost the response chain", recoveries: ["retry"] },
+    });
+    return { ok: true, value: undefined };
+  });
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:interrupted",
+      sessionId: "interrupted",
+    },
+    runId: "failed-run",
+    error: "Opaque private diagnostic",
+    errorObservation: { provider: "openai", providerErrorCode: "persistent_chain_lost" },
+  });
+});
+
+it("saves a credential gateway's missing key with vault guidance and no Models action", async () => {
+  expect.hasAssertions();
+  const guidance =
+    "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved?.content).toContain(guidance);
+    expect(saved?.details).toMatchObject({
+      cause: { provider: "anthropic", failoverReason: "auth", code: "gateway_credential_missing" },
+      presentation: {
+        title: "Credentials not found",
+        description: guidance,
+        recoveries: ["retry"],
+      },
+    });
+    return { ok: true, value: undefined };
+  });
+  for (const error of ["Opaque private diagnostic", guidance]) {
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:missing-key",
+        sessionId: "missing-key",
+      },
+      runId: "failed-run",
+      error,
+      errorObservation: {
+        provider: "anthropic",
+        failoverReason: "auth",
+        providerErrorCode: "gateway_credential_missing",
+        httpStatus: 401,
+      },
+    });
+  }
+});
+
 it("keeps the update-required code and its instructions in the failure notice", async () => {
   expect.hasAssertions();
   const message =

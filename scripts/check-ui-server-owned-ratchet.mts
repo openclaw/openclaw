@@ -11,8 +11,7 @@ const BASELINE_PATH = "config/ui-server-owned-allowlist.txt";
 const BASELINE_HEADER = [
   "# Control UI reads of usage and cost off transcript rows, per file.",
   "# Ratchet: counts may only shrink. Read the Gateway's projected fact or session row instead.",
-  "# Remaining: the prompt-size estimate for replies saved without contextUsage (#173854); it goes",
-  "# when every reply records contextUsage (follow-up f-reply-context-usage).",
+  "# Remaining: display of each reply's own projected usage and context snapshot.",
   "# Format: repo-relative path, tab, positive count. Zero-count files are omitted.",
   "",
 ].join("\n");

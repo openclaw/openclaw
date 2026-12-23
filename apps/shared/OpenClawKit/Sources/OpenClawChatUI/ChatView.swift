@@ -370,6 +370,21 @@ extension OpenClawChatView {
                 ChatReplyPill(viewModel: self.viewModel).chatColumn(column)
                 ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
                 #endif
+                #if os(iOS)
+                if self.composerIsReplaced || self.viewModel.usesSuggestionComposer,
+                   self.talkControl?.isEnabled == true, let showCall = self.talkControl?.showCall
+                {
+                    Button(action: showCall) {
+                        Label("Return to call", systemImage: "phone.fill")
+                            .font(OpenClawChatTypography.body)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat-show-talk")
+                    .chatColumn(column)
+                }
+                #endif
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 if self.composerIsReplaced {
                     // Nothing to write into: the status strip above stands in the composer's place.
@@ -779,12 +794,7 @@ extension OpenClawChatView {
             self.scroll.isKeyboardTransitioning = false
             self.scroll.readingPosition.safeAreaChanged()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            self.isKeyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            self.isKeyboardVisible = false
-        }
+        .modifier(ChatKeyboardVisibility(isVisible: self.$isKeyboardVisible))
         #endif
     }
 
@@ -893,6 +903,7 @@ extension OpenClawChatView {
             hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
+        let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
         let queueContinues = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
         let ungroupedLiveCell = cells.last.flatMap { cell in
             cell.id == .live && cell.group.runID == nil ? cell : nil
@@ -902,16 +913,22 @@ extension OpenClawChatView {
                 VStack(alignment: .leading, spacing: 0) {
                     self.transcriptListCell(cell, spacing: spacing, transcript: transcript, inputs: inputs)
                         .environment(\.openClawQueueContinues, queueContinues.contains(cell.id))
+                    if let answers = questions[cell.position] {
+                        OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
+                            .padding(.vertical, Layout.messageSpacing / 2)
+                    }
                 }
             }
         }
         if let ungroupedLiveCell {
             self.transcriptListCell(ungroupedLiveCell, spacing: spacing, transcript: transcript, inputs: inputs)
         }
+        let trailing = questions[nil] ?? []
         #else
         self.groupRows(shownGroups, transcript: transcript)
+        let trailing = self.viewModel.visibleQuestionCards
         #endif
-        OpenClawQuestionCards(viewModel: self.viewModel)
+        OpenClawQuestionCards(viewModel: self.viewModel, cards: trailing)
     }
 
     private func groupRows(

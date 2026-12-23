@@ -248,7 +248,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             removal: MacOpenClawIDFeature.isEnabled ? MacOpenClawIDDeviceStore.shared.lastRemoval() : nil,
             openClawIDAvailable: MacOpenClawIDFeature.isEnabled && MacOpenClawIDConfiguration.current() != nil,
             openClawIDSignInEnded: MacOpenClawIDFeature.isEnabled && MacOpenClawIDDeviceStore.shared.load()
-                .map(MacOpenClawIDDeviceStore.shared.needsSignIn) == true)
+                .map(MacOpenClawIDDeviceStore.shared.needsSignIn) == true,
+            openClawIDIssue: MacOpenClawIDFeature.isEnabled
+                ? MacOpenClawIDConnectionIssue.visible(.shared) : nil)
         if self.updater.isAvailable {
             self.renderer?.onInstallUpdate = { [weak self] in
                 guard let self, self.updater.isAvailable else { return }
@@ -268,6 +270,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             _ = self.state.connectionMode
             _ = self.state.hostsLocalGatewayWithRemotePrimary
             _ = self.gatewayManager.status
+            _ = MacOpenClawIDConnectionIssue.visible(.shared)
             _ = self.controlChannel.gatewayStatus
             _ = self.state.voiceWakeMeterActive
             _ = self.state.quickChatEnabled

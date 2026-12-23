@@ -258,11 +258,9 @@ export async function trySessionsSendActiveRunDelivery(
         return {};
       }
       let accepted = false;
-      let assertSenderWrite =
-        inputProvenance.sourceSessionKey &&
-        inputProvenance.sourceSessionKey !== params.sessionStoreTarget.canonicalKey
-          ? captureOwnedTranscriptSenderAssertion(inputProvenance.sourceSessionKey)
-          : undefined;
+      let assertSenderWrite = captureOwnedTranscriptSenderAssertion(
+        params.sessionStoreTarget.canonicalKey,
+      );
       let assertSessionWrite: (() => void) | undefined;
       const assertInputCurrent = () => {
         if (!accepted) {
@@ -477,7 +475,7 @@ export async function startSessionsSendAgentRun(
       admissionPending?: boolean;
     }>({
       method: "agent",
-      ...(caller && selection.requesterOrigin
+      ...(caller && (selection.requesterOrigin || params.workerMessageOwner)
         ? {
             agentToolCaller: {
               agentId: caller.agentId,

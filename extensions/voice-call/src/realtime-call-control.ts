@@ -3,6 +3,18 @@ import {
   type RealtimeVoiceAgentConsultToolPolicy,
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
+import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
+
+export function realtimeConversationUnavailableReason(
+  capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+  hasOpening: boolean,
+  consultPolicy: string | undefined,
+): string | undefined {
+  if (capabilities?.supportsPromptedSpeech === false && consultPolicy === "always") {
+    return "Select a model with prompted speech for consultPolicy always, or choose auto.";
+  }
+  return hasOpening ? capabilities?.initialGreetingUnavailableReason : undefined;
+}
 
 export const REALTIME_VOICE_END_CALL_TOOL_NAME = "openclaw_end_call";
 

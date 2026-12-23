@@ -30,18 +30,26 @@ export function hasCompletedPendingFinalDeliveryForRun(
   );
 }
 
-export function isCompletedRequesterSettleTurn(
+export function isCompletedRestartResumeSelection(
   entry: Pick<
     InternalSessionEntry,
     "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
   >,
+  selection: { sourceRunId?: string; parked?: boolean; interruptedOperation?: unknown },
 ): boolean {
-  return (
-    entry.status === "done" &&
-    !entry.lifecycleRunId &&
-    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
-    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
-  );
+  if (
+    entry.status !== "done" ||
+    entry.lifecycleRunId ||
+    !entry.lastRunId ||
+    (entry.activeWriterRunId && entry.activeWriterRunId !== entry.lastRunId)
+  ) {
+    return false;
+  }
+  return selection.sourceRunId
+    ? entry.lastRunId === selection.sourceRunId
+    : selection.parked === true &&
+        !selection.interruptedOperation &&
+        entry.lastRunId.startsWith("announce:requester-settle:");
 }
 
 export function restartResumeSelectionOwnsRetainedRun(

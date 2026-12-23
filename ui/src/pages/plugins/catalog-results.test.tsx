@@ -83,6 +83,21 @@ describe("renderPluginCatalogResults", () => {
     });
   });
 
+  it("offers a continuation instead of an empty state after a bounded sparse read", async () => {
+    const props = baseProps({
+      capabilities: "web-fetch",
+      result: { items: [], nextCursor: "sparse", manualContinuation: true },
+    });
+    const { container } = await mount(props);
+    const more = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Show more",
+    );
+    expect(more).toBeDefined();
+    expect(container.textContent).not.toContain(i18n.t("pluginsPage.noDiscoveryResults"));
+    more?.click();
+    expect(props.onLoadMore).toHaveBeenCalledOnce();
+  });
+
   it("keeps first installed catalog matches current without replacing their cards", async () => {
     const installed: PluginCatalogItem = {
       id: "installed",

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -93,7 +96,7 @@ function createStatsFixture() {
 }
 
 describe("createUsageCostCollectionAccess readSqliteStats", () => {
-  it.each(["truncate", "rewrite", "continuous"])(
+  it.each(["truncate", "rewrite", "continuous", "generation only", "timestamp only"])(
     "restarts only the invalidated scan when pages change (%s)",
     async (change) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -141,6 +144,17 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
             expect(recovered?.sizeBytes).toBe(expectedBytes());
             expect(afterPage).toHaveBeenCalledTimes(3);
             return;
+          }
+          if (change === "generation only" || change === "timestamp only") {
+            runOpenClawAgentWriteTransaction(({ db }) => {
+              db.prepare(
+                "INSERT OR REPLACE INTO transcript_rewrite_watermarks (session_id, generation, updated_at) VALUES (?, ?, ?)",
+              ).run(
+                sessionId,
+                change === "timestamp only" ? "rewrite-1" : "original",
+                change === "generation only" ? 2_001 : 2_000,
+              );
+            }, targetDatabase);
           }
           afterPage.mockImplementationOnce(rewrite);
           const result = await collection.access.readSqliteStats([marker, marker]);
@@ -361,11 +375,11 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           cold: false,
         });
 
-        // 5. A sparse tail still fits 117 rows after the 11 retained events on page one.
+        // 5. Appending a sparse tail reuses the cached 11-event prefix, scanning only the new rows.
         runOpenClawAgentWriteTransaction(
           (owner) => {
             const insert = createTranscriptEventInserter(owner.db, sessionId);
-            for (let index = 0; index < 118; index++) {
+            for (let index = 0; index < 129; index++) {
               insert({
                 seq: 4_000_000 + index,
                 createdAt: 4_000,
@@ -386,18 +400,232 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         rangeCalls.length = 0;
         const [sparse] = await collection.access.readSqliteStats([marker]);
         expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 4_000_117 },
-          { afterSeq: 4_000_116, maxSeq: 4_000_117 },
+          { afterSeq: 10, maxSeq: 4_000_128 },
+          { afterSeq: 4_000_127, maxSeq: 4_000_128 },
         ]);
         expect(sparse).toMatchObject({
-          eventCount: 129,
-          maxSeq: 4_000_117,
+          eventCount: 140,
+          maxSeq: 4_000_128,
           sizeBytes: expectedBytes(),
           lastMutationAtMs: 4_000,
+        });
+
+        // 6. When a persisted checkpoint lags behind the in-worker cache, the fresher cached prefix wins;
+        //    an in-place rewrite that bumps rewriteUpdatedAtMs invalidates both and forces a full scan.
+        const laggingCheckpoint = {
+          eventCount: 11,
+          maxSeq: 10,
+          size: fourth[0]!.sizeBytes,
+          mtimeMs: 3_000,
+          generation: "gen-rewrite-1",
+          rewriteUpdatedAtMs: 3_000,
+        };
+        const appendCollection = createUsageCostCollectionAccess({
+          input: {
+            kind: "usage-cost",
+            databases: [targetDatabase],
+            stores: [{ agentId, storePath: database.path, database: targetDatabase }],
+            archiveStorePaths: [database.path],
+            location: {
+              agentId,
+              databasePath: database.path,
+              storePath: database.path,
+              env: process.env,
+            },
+            operation: { kind: "refresh", pricingFingerprint: "test" },
+          },
+          target: () => targetDatabase,
+          readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
+          yieldRead: async () => {},
+          readCheckpoints: async () => [laggingCheckpoint],
+        });
+        runOpenClawAgentWriteTransaction(
+          (owner) => {
+            const insert = createTranscriptEventInserter(owner.db, sessionId);
+            insert({
+              seq: 4_000_129,
+              createdAt: 5_000,
+              eventJson: JSON.stringify({
+                ...createUsageTranscriptEntry(140),
+                id: "msg-140",
+                parentId: "msg-139",
+              }),
+            });
+            owner.db
+              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+              .run(5_000, sessionId);
+          },
+          { agentId, path: database.path },
+        );
+        rangeCalls.length = 0;
+        const [appended] = await appendCollection.access.readSqliteStats([marker]);
+        expect(rangeCalls).toEqual([{ afterSeq: 4_000_128, maxSeq: 4_000_129 }]);
+        expect(appended).toMatchObject({
+          eventCount: 141,
+          maxSeq: 4_000_129,
+          sizeBytes: expectedBytes(),
+          lastMutationAtMs: 5_000,
+        });
+
+        runOpenClawAgentWriteTransaction(
+          (owner) => {
+            const insert = createTranscriptEventInserter(owner.db, sessionId);
+            insert({
+              seq: 4_000_130,
+              createdAt: 6_000,
+              eventJson: JSON.stringify({
+                ...createUsageTranscriptEntry(141),
+                id: "msg-141",
+                parentId: "msg-140",
+              }),
+            });
+            owner.db
+              .prepare(
+                "UPDATE transcript_rewrite_watermarks SET updated_at = ? WHERE session_id = ?",
+              )
+              .run(6_000, sessionId);
+            owner.db
+              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+              .run(6_000, sessionId);
+          },
+          { agentId, path: database.path },
+        );
+        rangeCalls.length = 0;
+        const [rewrittenAndAppended] = await appendCollection.access.readSqliteStats([marker]);
+        expect(rangeCalls).toEqual([
+          { afterSeq: -1, maxSeq: 4_000_130 },
+          { afterSeq: 4_000_116, maxSeq: 4_000_130 },
+        ]);
+        expect(rewrittenAndAppended).toMatchObject({
+          eventCount: 142,
+          maxSeq: 4_000_130,
+          sizeBytes: expectedBytes(),
+          lastMutationAtMs: 6_000,
+          rewriteUpdatedAtMs: 6_000,
         });
       } finally {
         prepareSpy.mockRestore();
         readOnlyScope.close();
+      }
+    });
+  }, 30_000);
+
+  it("reads plain-JSON transcript page byte sizes from record headers without walking overflow pages", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const agentId = "main";
+      const sessionId = "usage-stats-header-bytes";
+      const database = openOpenClawAgentDatabase({ agentId });
+      const scope = resolveSqliteTranscriptScope({
+        agentId,
+        sessionId,
+        sessionKey: `agent:${agentId}:${sessionId}`,
+        storePath: database.path,
+      });
+      const events = [
+        { type: "session", version: CURRENT_SESSION_VERSION, id: sessionId },
+        {
+          ...createUsageTranscriptEntry(1),
+          id: "msg-1",
+          parentId: null,
+          padding: "x".repeat(64 * 1024),
+        },
+      ];
+      runOpenClawAgentWriteTransaction(
+        (owner) => {
+          writeSessionEntry(owner, scope.sessionKey, { sessionId, updatedAt: 2_000 });
+          const insert = owner.db.prepare(
+            "INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_utf8_bytes) VALUES (?, ?, ?, ?, ?)",
+          );
+          for (const [seq, event] of events.entries()) {
+            const eventJson = JSON.stringify(event);
+            insert.run(sessionId, seq, eventJson, 2_000, Buffer.byteLength(eventJson, "utf8"));
+          }
+          owner.db
+            .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+            .run(2_000, sessionId);
+        },
+        { agentId, path: database.path },
+      );
+
+      const expected = database.db
+        .prepare(
+          "SELECT SUM(octet_length(event_json)) AS bytes FROM transcript_events WHERE session_id = ?",
+        )
+        .get(sessionId) as { bytes: number };
+      const expectedSizeBytes = expected.bytes + events.length - 1;
+
+      const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-usage-stats-bytes-"));
+      const copy = path.join(copyDir, "agent.sqlite");
+      const readOnlyScope = new OpenClawAgentDatabaseReadOnlyScope();
+      try {
+        database.db.prepare("VACUUM INTO ?").run(copy);
+        const rebuild = new DatabaseSync(copy);
+        rebuild.exec("PRAGMA auto_vacuum = NONE; VACUUM;");
+        rebuild.close();
+        const inspect = new DatabaseSync(copy, { readOnly: true });
+        const pageSize = Number(inspect.prepare("PRAGMA page_size").get()?.page_size);
+        const overflowPages = inspect
+          .prepare(
+            "SELECT pageno FROM dbstat WHERE name = 'transcript_events' AND pagetype = 'overflow'",
+          )
+          .all()
+          .map(({ pageno }) => Number(pageno));
+        inspect.close();
+        expect(overflowPages.length).toBeGreaterThan(0);
+        const handle = fs.openSync(copy, "r+");
+        try {
+          for (const page of overflowPages) {
+            fs.writeSync(handle, Buffer.alloc(pageSize), 0, pageSize, (page - 1) * pageSize);
+          }
+        } finally {
+          fs.closeSync(handle);
+        }
+
+        const damaged = new DatabaseSync(copy, { readOnly: true });
+        try {
+          expect(() =>
+            damaged
+              .prepare(
+                "SELECT event_utf8_bytes FROM transcript_events WHERE session_id = ? AND event_json IS NOT NULL ORDER BY octet_length(event_json) DESC LIMIT 1",
+              )
+              .get(sessionId),
+          ).toThrow(/malformed/u);
+        } finally {
+          damaged.close();
+        }
+
+        const targetDatabase = { agentId, path: copy };
+        const collection = createUsageCostCollectionAccess({
+          input: {
+            kind: "usage-cost",
+            databases: [targetDatabase],
+            stores: [{ agentId, storePath: copy, database: targetDatabase }],
+            archiveStorePaths: [copy],
+            location: {
+              agentId,
+              databasePath: copy,
+              storePath: copy,
+              env: process.env,
+            },
+            operation: { kind: "refresh", pricingFingerprint: "test" },
+          },
+          target: () => targetDatabase,
+          readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
+          yieldRead: async () => {},
+        });
+        const [stats] = await collection.access.readSqliteStats([
+          { agentId, sessionId, storePath: copy },
+        ]);
+        expect(stats).toMatchObject({
+          eventCount: events.length,
+          maxSeq: events.length - 1,
+          sizeBytes: expectedSizeBytes,
+          lastMutationAtMs: 2_000,
+          cold: false,
+        });
+      } finally {
+        readOnlyScope.close();
+        fs.rmSync(copyDir, { recursive: true, force: true });
       }
     });
   }, 30_000);

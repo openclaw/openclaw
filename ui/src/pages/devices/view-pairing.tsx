@@ -434,8 +434,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                     <Show when={props.pendingCount === 0}>
                       <p class="device-pair-setup__waiting">
                         <Show when={!isNodeSetup()} fallback={t("devices.pairing.nodeWaiting")}>
-                          {}
-                          {t("devices.pairing.waiting")}{" "}
+                          <Show when={current().qrDataUrl}>{t("devices.pairing.waiting")} </Show>
                           <button
                             class="device-pair-setup__link"
                             type="button"

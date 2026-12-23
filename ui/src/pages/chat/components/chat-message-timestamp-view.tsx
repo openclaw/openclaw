@@ -165,9 +165,7 @@ export function extractGroupMeta(
   let cost = 0;
   let model: string | null = null;
   let hasUsage = false;
-  let maxPromptTokens = 0;
-  let maxLegacyPromptTokens = 0;
-  let hasContextUsage = false;
+  let promptTokens = 0;
   let usageUnavailable = false;
   let generationTokensPerSecond: number | undefined;
 
@@ -199,26 +197,15 @@ export function extractGroupMeta(
     }
     if (usage) {
       hasUsage = true;
-      const callInput = usage.input ?? 0;
-      const callCacheRead = usage.cacheRead ?? 0;
-      const callCacheWrite = usage.cacheWrite ?? 0;
-      input += callInput;
+      input += usage.input ?? 0;
       output += usage.output ?? 0;
-      cacheRead += callCacheRead;
-      cacheWrite += callCacheWrite;
-      // Estimate for replies saved without contextUsage; goes with follow-up f-reply-context-usage.
-      // An explicit snapshot wins over a legacy estimate in either order (#173854).
+      cacheRead += usage.cacheRead ?? 0;
+      cacheWrite += usage.cacheWrite ?? 0;
+      // Context size is the reply's own snapshot, never billing totals (#173854). Replies saved
+      // without one show no context %.
       const context = asOptionalRecord(usageRecord?.contextUsage);
       if (context?.state === "available" && typeof context.promptTokens === "number") {
-        hasContextUsage = true;
-        maxPromptTokens = Math.max(maxPromptTokens, context.promptTokens);
-      } else if (context?.state === "unavailable") {
-        hasContextUsage = true;
-      } else {
-        maxLegacyPromptTokens = Math.max(
-          maxLegacyPromptTokens,
-          callInput + callCacheRead + callCacheWrite,
-        );
+        promptTokens = Math.max(promptTokens, context.promptTokens);
       }
     }
     const c =
@@ -248,7 +235,6 @@ export function extractGroupMeta(
     return null;
   }
 
-  const promptTokens = hasContextUsage ? maxPromptTokens : maxLegacyPromptTokens;
   const contextPercent =
     contextWindow && promptTokens > 0
       ? Math.min(Math.round((promptTokens / contextWindow) * 100), 100)

@@ -4,7 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { StaleWorkerBuildError } from "./admission.js";
-import { getNodeBundleTunnelDeviceId } from "./node-carrier-binding.js";
+import { getNodeTunnelDeviceId } from "./node-carrier-binding.js";
 import type {
   WorkerPlacementDiskSpaceReader,
   WorkerPlacementRunnerAvailabilityReader,
@@ -141,7 +141,7 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
     if (device) {
       return device.status === "offline";
     }
-    const deviceId = getNodeBundleTunnelDeviceId(environment);
+    const deviceId = getNodeTunnelDeviceId(environment);
     return (
       deviceId !== undefined &&
       isExactAttachedEnvironment(environment, placement) &&

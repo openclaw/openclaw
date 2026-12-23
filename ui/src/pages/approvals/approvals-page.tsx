@@ -70,7 +70,7 @@ export function ApprovalsPage() {
     revocations: Map<string, string | null>;
     nextCursor: string | null;
     loadKind: "reset" | "more" | null;
-    error: string | null;
+    error: { kind: "reset" | "more"; message: string } | null;
     connected: boolean;
     approvalsAccess: boolean;
     client: GatewayBrowserClient | null;
@@ -151,6 +151,10 @@ export function ApprovalsPage() {
     return null;
   };
   const loadingMore = () => isPending(historyRead) && view().loadKind === "more";
+  const historyError = (kind: "reset" | "more") => {
+    const error = view().error;
+    return error?.kind === kind ? error.message : null;
+  };
   let stopEvents: (() => void) | undefined;
   useGatewayPage({
     getGateway: () => context.gateway,
@@ -259,7 +263,8 @@ export function ApprovalsPage() {
     if (reset) {
       state.historyRefreshPending = false;
     }
-    state.loadKind = reset ? "reset" : "more";
+    const kind = reset ? "reset" : "more";
+    state.loadKind = kind;
     state.error = null;
     publish();
     const isCurrent = () => isCurrentRequest(client, gateway, generation);
@@ -290,7 +295,7 @@ export function ApprovalsPage() {
         state.hasLoaded = true;
       } catch (error) {
         if (isCurrent()) {
-          state.error = formatUiError(error);
+          state.error = { kind, message: formatUiError(error) };
           state.hasLoaded = true;
         }
       } finally {
@@ -426,7 +431,7 @@ export function ApprovalsPage() {
           ) : null}
           {view().approvalsAccess ? (
             <ApprovalErrorNotice
-              error={view().error}
+              error={historyError("reset")}
               onRetry={() => void loadPage(true)}
               retryDisabled={!view().connected}
             />
@@ -492,23 +497,30 @@ export function ApprovalsPage() {
                       </For>
                     </ul>
                   )}
-                  <div class="data-table-pagination">
-                    <div class="data-table-pagination__info">{t("approvalHistory.retention")}</div>
-                    <div class="data-table-pagination__controls">
-                      {view().nextCursor ? (
+                  {view().nextCursor ? (
+                    <div class="data-table-pagination">
+                      <div class="data-table-pagination__controls">
+                        {historyError("more") ? (
+                          <InlineAlert tone="danger" compact>
+                            {historyError("more")}
+                          </InlineAlert>
+                        ) : null}
                         <button
+                          style={{ flex: "none" }}
                           disabled={!view().connected || loadingMore()}
                           onClick={() => void loadPage(false)}
                         >
                           {t(
                             loadingMore()
                               ? "approvalHistory.loadingMore"
-                              : "approvalHistory.loadMore",
+                              : historyError("more")
+                                ? "common.retry"
+                                : "approvalHistory.loadMore",
                           )}
                         </button>
-                      ) : null}
+                      </div>
                     </div>
-                  </div>
+                  ) : null}
                 </Loading>
               </SettingsSection>
             </>

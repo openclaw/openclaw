@@ -10,17 +10,24 @@ registerNewSessionSetupEnglish();
 export type DevicePlacementOption = Readonly<
   {
     deviceId: string;
-    commandTarget?: string;
     label: string;
     subtitle?: string;
     hideDetails?: boolean;
     remediation?: "enable-session-hosting" | "update-device";
     facts: readonly string[];
     selectable: boolean;
+    /** Listed first. Ignores the lock during a reload, so rows stay under the pointer. */
+    listedFirst: boolean;
     disabledReason?: string;
   } & Pick<
     DraftEnvironment,
-    "platform" | "workerSlots" | "workerHost" | "capabilities" | "invocableCommands"
+    | "platform"
+    | "workerSlots"
+    | "workerHost"
+    | "capabilities"
+    | "invocableCommands"
+    | "updateSupported"
+    | "updateStatus"
   >
 >;
 
@@ -44,11 +51,6 @@ function unavailableReason(
   }
   if (environment.status !== "available") {
     return t("newSession.deviceUnavailable");
-  }
-  if (environment.id.startsWith("node:ssh:")) {
-    return environment.capabilities?.includes("system.run")
-      ? undefined
-      : t("newSession.nodeCommandUnauthorized", { command: "system.run" });
   }
   if (environment.sessionHost !== true) {
     return t("newSession.sessionHostingDisabled");
@@ -93,18 +95,14 @@ export function projectDevicePlacements(
         return [];
       }
       const deviceId = environment.id.slice("node:".length).trim();
-      if (!deviceId) {
+      if (!deviceId || deviceId.startsWith("ssh:")) {
         return [];
       }
-      const disabledReason = placementDisabledReason ?? unavailableReason(environment, requirement);
-      const commandTarget = deviceId.startsWith("ssh:")
-        ? (environment.label ?? deviceId)
-        : undefined;
-      const facts = commandTarget
-        ? [t("newSession.sshCommands")]
-        : environmentMenuFacts(environment, {
-            connected: environment.status === "available",
-          });
+      const deviceReason = unavailableReason(environment, requirement);
+      const disabledReason = placementDisabledReason ?? deviceReason;
+      const facts = environmentMenuFacts(environment, {
+        connected: environment.status === "available",
+      });
       const priorityFacts =
         (environment.issues?.length ?? 0) > 0 || environment.status !== "available" ? 1 : 0;
       const visibleFacts =
@@ -117,31 +115,33 @@ export function projectDevicePlacements(
       return [
         {
           deviceId,
-          commandTarget,
-          label: commandTarget
-            ? `${commandTarget} · ${t("newSession.sshCommands")}`
-            : (environment.label ?? deviceId),
+          label: environment.label ?? deviceId,
           platform: environment.platform,
           hideDetails:
             !placementDisabledReason &&
             environment.status === "unavailable" &&
             !environment.issues?.length,
-          remediation:
-            placementDisabledReason || commandTarget
-              ? undefined
-              : environment.issues?.some((issue) => issue.code === "update-required")
-                ? "update-device"
-                : environment.status === "available" &&
-                    environment.sessionHost !== true &&
-                    !environment.issues?.length
-                  ? "enable-session-hosting"
-                  : undefined,
+          remediation: placementDisabledReason
+            ? undefined
+            : environment.issues?.some((issue) => issue.code === "update-required") ||
+                (environment.status === "unavailable" &&
+                  environment.updateStatus?.phase === "restarting")
+              ? "update-device"
+              : environment.status === "available" &&
+                  environment.sessionHost !== true &&
+                  !environment.issues?.length
+                ? "enable-session-hosting"
+                : undefined,
           facts: placementDisabledReason ? [placementDisabledReason] : visibleFacts,
           workerSlots: environment.workerSlots,
           workerHost: environment.workerHost,
           capabilities: environment.capabilities,
           invocableCommands: environment.invocableCommands,
+          updateSupported: environment.updateSupported,
+          updateStatus: environment.updateStatus,
           selectable: disabledReason === undefined,
+          listedFirst:
+            !deviceReason || Boolean(environment.updateSupported || environment.updateStatus),
           ...(disabledReason ? { disabledReason } : {}),
         },
       ];
@@ -185,7 +185,7 @@ export function resolveAutomaticDevicePlacementDisabledReason(
       ? unavailableReason(unavailable, DEFAULT_DEVICE_PLACEMENT)
       : t("newSession.noSessionHosts");
   }
-  return devices.some((device) => device.selectable && !device.deviceId.startsWith("ssh:"))
+  return devices.some((device) => device.selectable)
     ? undefined
     : devices.find((device) => sessionHostIds.has(`node:${device.deviceId}`))?.disabledReason;
 }
@@ -198,7 +198,7 @@ export function resolveSelectedDevicePlacement(
   const selected = devices.find((device) => device.deviceId === selection.deviceId);
   return {
     ready: selection.autoDevice
-      ? devices.some((device) => device.selectable && !device.deviceId.startsWith("ssh:"))
+      ? devices.some((device) => device.selectable)
       : !selection.deviceId || selected?.selectable === true,
     disabledReason: selection.autoDevice
       ? resolveAutomaticDevicePlacementDisabledReason(environments, devices)

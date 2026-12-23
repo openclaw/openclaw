@@ -1466,6 +1466,20 @@ extension AppStateIsolationTests {
         }
     }
 
+    @Test func `stale saved command blocks Resume but not Retry of an installed service`() async throws {
+        try await self.withNodeMigrationFixture { fixture in
+            let stale = GatewayLaunchAgentManager.InstalledServiceCLI(
+                prefix: fixture.cli.prefix, sqliteLibrary: nil, sourcePrefix: [fixture.cli.prefix[0], "/moved"])
+            let key = GatewayLaunchAgentManager.resumeCommandKey
+            try AppDefaults.standard.set(GatewayLaunchAgentManager.resumeData(for: stale), forKey: key)
+            defer { AppDefaults.standard.removeObject(forKey: key) }
+            let manager = GatewayProcessManager()
+            #expect(throws: GatewayHostingError.self) { try manager.nodeMigrationRetainedCLI() }
+            try fixture.writeService()
+            #expect(try manager.nodeMigrationRetainedCLI() == nil)
+        }
+    }
+
     @Test(arguments: ["same-entry", "service-index", "different-package"])
     func `explicit named rollback Retry reaches real candidate admission`(_ layout: String) async throws {
         try await self.withNodeMigrationFixture { fixture in

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256File } from "@openclaw/fs-safe/durability";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -11,7 +12,6 @@ import * as boundaryFileRead from "../../infra/boundary-file-read.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { writePersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store-write.js";
@@ -65,6 +65,7 @@ async function scan(requests: ScanRequest[]) {
     startedAtMs: Date.now(),
     nativeMode: "auto",
     path: process.env.PATH,
+    released: new Int32Array(new SharedArrayBuffer(requests.length * Int32Array.BYTES_PER_ELEMENT)),
     requests,
   });
   if (result.kind !== "scan") {
@@ -129,7 +130,7 @@ it("refreshes every agent from admitted metadata without inventory fallback in a
       description: `Workspace ${index}`,
     });
   }
-  vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(async (input) =>
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async (input) =>
     worker(structuredClone(input)),
   );
   const fallback = vi.spyOn(pluginSkills, "resolvePluginSkillRoots");

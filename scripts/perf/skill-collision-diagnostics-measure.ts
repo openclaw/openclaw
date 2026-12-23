@@ -76,6 +76,7 @@ if (values.worker) {
     kind: "scan" as const,
     nativeMode: getFsSafeNativeConfig().mode,
     path: "",
+    released: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     requests: [
       {
         key: "synthetic",
