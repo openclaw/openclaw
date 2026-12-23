@@ -1,5 +1,9 @@
 import { collectReplyMediaEntries } from "openclaw/plugin-sdk/channel-outbound";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import {
+  copyReplyPayloadMetadata,
+  hasOutboundReplyContent,
+  type ReplyPayload,
+} from "openclaw/plugin-sdk/reply-payload";
 
 // Keep sent-block media out of both delivery fields so outbound planning cannot restore it.
 export function deduplicateBlockSentMedia<
@@ -13,7 +17,8 @@ export function deduplicateBlockSentMedia<
     return payload;
   }
   if (remainingMedia.length === 0 && !payload.text) {
-    return undefined;
+    const controls = { ...payload, mediaUrl: "", mediaUrls: [], spokenText: "" };
+    return hasOutboundReplyContent(controls) ? payload : undefined;
   }
   const mediaUrl = sentBlockMediaUrls.has(payload.mediaUrl?.trim() ?? "")
     ? undefined

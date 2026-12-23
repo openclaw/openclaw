@@ -137,6 +137,7 @@ export function createReplyState(): TelegramReplyStateSlice {
     reasoningStepState: createTelegramReasoningStepState(),
     bufferedFinalSettlement: undefined,
     sentBlockMediaUrls: new Set<string>(),
+    failedMediaUrls: new Set<string>(),
     splitReasoningOnNextStream: false,
   };
 }
@@ -301,10 +302,10 @@ async function deliverReplyWithNormalization(
   if (!normalizedPayload) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
-  const deduped =
-    info.kind === "final"
-      ? deduplicateBlockSentMedia(normalizedPayload, turn.sentBlockMediaUrls)
-      : normalizedPayload;
+  const deduped = deduplicateBlockSentMedia(
+    normalizedPayload,
+    new Set([...turn.failedMediaUrls, ...(info.kind === "final" ? turn.sentBlockMediaUrls : [])]),
+  );
   if (!deduped) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }

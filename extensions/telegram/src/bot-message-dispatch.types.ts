@@ -165,6 +165,7 @@ export type TelegramReplyStateSlice = {
   reasoningStepState: TelegramReasoningStepState;
   bufferedFinalSettlement: TelegramBufferedFinalSettlement | undefined;
   sentBlockMediaUrls: Set<string>;
+  failedMediaUrls: Set<string>;
   splitReasoningOnNextStream: boolean;
 };
 
