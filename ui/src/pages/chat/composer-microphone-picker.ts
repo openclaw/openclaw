@@ -16,22 +16,14 @@ import {
 
 type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
-type CatalogEntries = TalkCatalogResult["realtime"]["providers"] | undefined;
-const keyed = (entries: CatalogEntries, ready?: boolean, selected?: string) =>
-  ready ? undefined : entries?.find((entry) => entry.id === selected && entry.apiKeyRequired)?.id;
-
-function voiceApiKeyProviders({ realtime, transcription }: TalkCatalogResult, speechMode: boolean) {
-  const dictation = keyed(
-    transcription?.providers,
-    transcription?.ready,
-    transcription?.activeProvider,
-  );
-  return {
-    talk: speechMode
-      ? dictation
-      : keyed(realtime?.providers, realtime?.ready, realtime?.activeProvider),
-    dictation,
-  };
+function keyed(
+  group: TalkCatalogResult["realtime"] | undefined,
+  ready = group?.ready,
+  selected = group?.activeProvider,
+) {
+  return ready
+    ? undefined
+    : group?.providers?.find((entry) => entry.id === selected && entry.apiKeyRequired)?.id;
 }
 
 type ComposerTalkCapabilityStatus = "deferred" | "checking" | "ready" | "unavailable" | "unknown";
@@ -73,10 +65,11 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogRead?: Promise<TalkCatalogResult>;
 
   readonly readDictationReady = async () => {
-    if (this.dictationStatus === "deferred") {
-      return "deferred" as const;
+    const status = this.dictationStatus;
+    if (status === "deferred") {
+      return status;
     }
-    if (this.dictationStatus === "unavailable" || this.dictationStatus === "unknown") {
+    if (status === "unavailable" || status === "unknown") {
       void this.loadCatalog();
     }
     for (;;) {
@@ -97,6 +90,10 @@ export class ComposerMicrophoneOwner extends EventTarget {
 
   subscribe(listener: () => void) {
     return listen(this, "change", listener);
+  }
+
+  private notify() {
+    this.dispatchEvent(new Event("change"));
   }
 
   syncCatalog(client: GatewayBrowserClient | null, connected: boolean, sessionKey?: string): void {
@@ -132,7 +129,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.splitTalkMissing = undefined;
     if (!client || !catalogConnected) {
       if (externalCatalog) {
-        this.dispatchEvent(new Event("change"));
+        this.notify();
       }
       return;
     }
@@ -142,7 +139,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (ready) {
       this.catalogRead = ready;
       this.realtimeStatus = this.dictationStatus = "ready";
-      this.dispatchEvent(new Event("change"));
+      this.notify();
       return;
     }
     void this.loadCatalog(!this.open);
@@ -164,7 +161,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     }
     this.release();
     this.open = false;
-    this.dispatchEvent(new Event("change"));
+    this.notify();
   };
 
   release(): void {
@@ -184,7 +181,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.loading = true;
     this.issue = null;
     const request = ++this.discoveryRequest;
-    this.dispatchEvent(new Event("change"));
+    this.notify();
     const result = await discoverRealtimeTalkInputs(
       () => requestPermission && this.open && request === this.discoveryRequest,
     ).catch(() => ({ devices: [], issue: "failed" as const }));
@@ -194,7 +191,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.devices = result.devices;
     this.issue = result.issue;
     this.loading = false;
-    this.dispatchEvent(new Event("change"));
+    this.notify();
   };
 
   private setCatalogChecking(checking: boolean): void {
@@ -219,7 +216,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     const readyVoice = readyVoiceByAgent(client);
     readyVoice.delete(agentId);
     this.setCatalogChecking(true);
-    this.dispatchEvent(new Event("change"));
+    this.notify();
     try {
       this.catalogRead = client.request<TalkCatalogResult>(
         "talk.catalog",
@@ -236,12 +233,14 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
       const talk = config?.config?.talk;
       this.dictationStatus = catalog.transcription?.ready === true ? "ready" : "unavailable";
-      this.apiKeyProviders = voiceApiKeyProviders(catalog, talk?.realtime?.mode === "stt-tts");
+      const split = talk?.realtime?.mode === "stt-tts";
+      const dictation = keyed(catalog.transcription);
+      this.apiKeyProviders = { talk: split ? dictation : keyed(catalog.realtime), dictation };
       if (!config) {
         this.realtimeStatus = "unavailable";
         return;
       }
-      if (talk?.realtime?.mode !== "stt-tts") {
+      if (!split) {
         this.splitTalkMissing = undefined;
         this.realtimeStatus = catalog.realtime?.ready === true ? "ready" : "unavailable";
         if (agentId && this.realtimeStatus === "ready" && this.dictationStatus === "ready") {
@@ -269,11 +268,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
       if (request === this.catalogRequest) {
         if (!this.apiKeyProviders.talk) {
-          this.apiKeyProviders.speech = keyed(
-            catalog.speech.providers,
-            speechReady,
-            speechProvider,
-          );
+          this.apiKeyProviders.speech = keyed(catalog.speech, speechReady, speechProvider);
         }
         const transcriptionReady = this.dictationStatus === "ready";
         this.splitTalkMissing = transcriptionReady
@@ -291,7 +286,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     } finally {
       if (request === this.catalogRequest) {
-        this.dispatchEvent(new Event("change"));
+        this.notify();
       }
     }
   }
