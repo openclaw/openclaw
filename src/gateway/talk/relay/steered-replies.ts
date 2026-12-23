@@ -18,7 +18,7 @@ export function streamSteeredRelayReplies(
     scope: { kind: "voice-session", voiceSessionId: session.id },
   });
   if (!target?.signal) {
-    return;
+    return undefined;
   }
   const existing = streamedRuns.get(session)?.get(target.runId);
   if (existing) {
@@ -30,7 +30,7 @@ export function streamSteeredRelayReplies(
   const forced =
     slot && session.harness.forcedConsults.handles().find((handle) => handle.id === slot[0]);
   if (!slot || !forced) {
-    return;
+    return undefined;
   }
   const registration = slot[1];
   const signal = target.signal;

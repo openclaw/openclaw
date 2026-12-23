@@ -98,8 +98,12 @@ it.each([
                 _event: string,
                 payload: { type: string; callId: string; result: unknown },
               ) => {
-                if (payload.type === "toolCall") call.resolve(payload.callId);
-                if (payload.type === "toolProgress") accepted.resolve(payload.result);
+                if (payload.type === "toolCall") {
+                  call.resolve(payload.callId);
+                }
+                if (payload.type === "toolProgress") {
+                  accepted.resolve(payload.result);
+                }
               },
             } as never,
             cfg: config,
@@ -136,7 +140,9 @@ it.each([
       });
       assert(registration.registered, "Missing Gateway run registration");
       const queueMessage = vi.fn(async () => {
-        if (!spoken) return;
+        if (!spoken) {
+          return;
+        }
         emitAgentEvent({
           runId,
           stream: "assistant",
@@ -279,36 +285,40 @@ it.each([
           },
         );
       });
-      const result = await getReplyFromConfig(
-        finalizeInboundContext({
-          ...authority.replyCaller,
-          AgentId: "main",
-          SessionKey: sessionTarget.canonicalKey,
-          Body: "Check the repository",
-          BodyForAgent: "Check the repository",
-          CommandAuthorized: false,
-          CommandInterpretationSuppressed: true,
-          InputProvenance: { kind: "internal_system", sourceTool: "openclaw_agent_consult" },
-        }),
-        {
-          toolsAllow: authority.toolsAllow,
-          operatorAuthority: authority.operatorAuthority,
-          turnAdoptionLifecycle: bindReplySourceInput(
-            { onAdopted: () => {} },
-            registration.entry.input,
-          ),
-          runId,
-          abortSignal: registration.controller.signal,
-        },
-        config,
-      ).finally(async () => {
+      let result: Awaited<ReturnType<typeof getReplyFromConfig>>;
+      try {
+        result = await getReplyFromConfig(
+          finalizeInboundContext({
+            ...authority.replyCaller,
+            AgentId: "main",
+            SessionKey: sessionTarget.canonicalKey,
+            Body: "Check the repository",
+            BodyForAgent: "Check the repository",
+            CommandAuthorized: false,
+            CommandInterpretationSuppressed: true,
+            InputProvenance: { kind: "internal_system", sourceTool: "openclaw_agent_consult" },
+          }),
+          {
+            toolsAllow: authority.toolsAllow,
+            operatorAuthority: authority.operatorAuthority,
+            turnAdoptionLifecycle: bindReplySourceInput(
+              { onAdopted: () => {} },
+              registration.entry.input,
+            ),
+            runId,
+            abortSignal: registration.controller.signal,
+          },
+          config,
+        );
+      } finally {
         registration.cleanup();
-        if (relay)
+        if (relay) {
           await stopTalkRealtimeRelaySession({
             relaySessionId: relay.relaySessionId,
             connId: "talk-authority-client",
           });
-      });
+        }
+      }
       await vi.mocked(runEmbeddedAgent).mock.results[0]?.value;
       expect([result].flat()).toContainEqual(expect.objectContaining(reply));
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();

@@ -1723,26 +1723,33 @@ describe("talk realtime gateway relay", () => {
     });
   });
 
-  it("keeps queued intermediate speech when a non-continuing native final completes", async () => {
-    const fixture = await createForcedConsultFixture(["native-call"]);
-    providerEvent(fixture.bridgeRequest, "response.created", { responseId: "earlier-response" });
-    const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
-    const final = fixture.submit({ result: "Original task complete" });
-    expect(fixture.submitToolResult).toHaveBeenCalledExactlyOnceWith(
-      "native-call",
-      { result: "Original task complete" },
-      undefined,
-    );
-    fixture.bridgeRequest?.onResponseDone?.({
-      status: "completed",
-      responseId: "earlier-response",
-    });
-    await middle;
-    await final;
-    expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("forty-two"),
-    );
-  });
+  it.each([false, true])(
+    "delivers a middle answer through a pending native consult before the original finishes (held acceptance=%s)",
+    async (heldAcceptance) => {
+      const accepted = createDeferred();
+      const fixture = await createForcedConsultFixture([], {
+        firstSubmission: heldAcceptance ? accepted.promise : undefined,
+      });
+      consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
+      const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
+      expect(fixture.submitToolResult).toHaveBeenCalledExactlyOnceWith(
+        "native-call",
+        { result: "forty-two" },
+        undefined,
+      );
+      const final = fixture.submit({ result: "Original task complete" });
+      expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+      accepted.resolve();
+      await middle;
+      expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+      fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
+      await final;
+      expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Original task complete"),
+      );
+      expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+    },
+  );
 
   it("uses native continuations for intermediate replies when the final uses native delivery", async () => {
     const accepted = createDeferred();
