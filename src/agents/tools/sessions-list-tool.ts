@@ -89,6 +89,7 @@ const SessionsListToolSchema = Type.Object({
 
 const SessionsListOutputSchema = Type.Object(
   {
+    batchInventory: Type.Optional(Type.Literal(true)),
     count: Type.Number(),
     sessions: Type.Array(SessionListRowSchema),
     hasMore: Type.Boolean(),
@@ -678,7 +679,7 @@ export function createSessionsListTool(opts?: {
         let count = retainedRows.length;
         let result = resultFor(count);
         if (opts?.compact?.(result)) {
-          const page = { ...result, sessions: [], batchInventory: true };
+          const page = { ...result, sessions: [], batchInventory: true as const };
           return textResult(JSON.stringify(page), page);
         }
         let text = JSON.stringify(result);

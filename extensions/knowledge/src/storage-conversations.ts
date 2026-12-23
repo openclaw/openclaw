@@ -143,7 +143,7 @@ function publishedWindow(
 
 export class StorageConversations extends StorageIngestion {
   async planConversations(
-    input: ConversationPlanInput & { batchLimit?: number },
+    input: ConversationPlanInput & { batchLimit?: number; unavailable?: number },
     access: VaultAccess,
   ) {
     if (
@@ -220,7 +220,12 @@ export class StorageConversations extends StorageIngestion {
       return {
         pending,
         ...(input.batchLimit !== undefined
-          ? { covered: [], coveredCount: covered.length, remaining }
+          ? {
+              covered: [],
+              coveredCount: covered.length,
+              remaining,
+              unavailable: input.unavailable ?? 0,
+            }
           : { covered }),
         ...(previousCursors.length ? { previousCursors } : {}),
       };

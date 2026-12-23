@@ -9,6 +9,7 @@ export class ConversationScribeWork {
   private readonly published = new Map<string, number>();
   private readonly completeHistory = new Set<string>();
   private readonly incompleteHistory = new Set<string>();
+  private readonly exhausted = new Set<string>();
   private readonly emptyHistory = new Set<string>();
   private readonly historyMessages = new Set<string>();
   private readonly previousCursors = new Map<
@@ -93,7 +94,12 @@ export class ConversationScribeWork {
             (s) => typeof s === "string" && s.startsWith("Scribe · "),
           )
         ) {
-          this.listed.set(row.key, typeof row.updatedAt === "number" ? row.updatedAt : undefined);
+          const activity = typeof row.updatedAt === "number" ? row.updatedAt : undefined;
+          if (this.batch && (!this.listed.has(row.key) || this.listed.get(row.key) !== activity)) {
+            this.remaining = undefined;
+            this.planned = false;
+          }
+          this.listed.set(row.key, activity);
         }
       }
     } else if (
@@ -115,9 +121,6 @@ export class ConversationScribeWork {
           this.inventory()?.sources.length
       ) {
         this.remaining = data.remaining;
-        for (const key of this.incompleteHistory) {
-          this.pending.delete(key);
-        }
       }
       for (const key of data.pending) {
         if (typeof key === "string" && !this.pending.has(key)) {
@@ -168,6 +171,9 @@ export class ConversationScribeWork {
         Array.isArray(data.messages)
       ) {
         const key = data.sessionKey;
+        if (this.exhausted.has(key)) {
+          return;
+        }
         if (data.offset === 0) {
           this.completeHistory.delete(key);
           this.readThrough.delete(key);
@@ -182,6 +188,9 @@ export class ConversationScribeWork {
           data.contentTruncated === true ||
           (data.truncated === true && data.contentTruncated !== false)
         ) {
+          if (this.batch && this.incompleteHistory.has(key)) {
+            this.exhausted.add(key);
+          }
           this.incompleteHistory.add(key);
           return;
         }
@@ -251,22 +260,31 @@ export class ConversationScribeWork {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
     const sources = [];
+    let unavailable = 0;
     let batchLimit = this.batch;
     for (const [sessionKey, updatedAt] of this.listed) {
       if (
         this.missing.has(sessionKey) ||
         this.emptyHistory.has(sessionKey) ||
-        this.incompleteHistory.has(sessionKey)
+        this.exhausted.has(sessionKey)
       ) {
         continue;
       }
       if (this.pending.has(sessionKey)) {
         batchLimit--;
-      } else if (sessionKey.length <= 512 && /^\S+$/.test(sessionKey) && updatedAt !== undefined) {
+      } else if (
+        sessionKey.length <= 512 &&
+        /^\S+$/.test(sessionKey) &&
+        updatedAt !== undefined &&
+        Number.isSafeInteger(updatedAt) &&
+        updatedAt >= 0
+      ) {
         sources.push({ sessionKey, updatedAt });
+      } else {
+        unavailable++;
       }
     }
-    return { sources, batchLimit: Math.max(0, batchLimit) };
+    return { sources, unavailable, batchLimit: Math.max(0, batchLimit) };
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -336,8 +354,12 @@ export class ConversationScribeWork {
         }
       }
     }
-    if (!hint && this.remaining && this.published.size < this.batch) {
+    const inventory = !hint && this.batch ? this.inventory() : undefined;
+    if (!hint && this.remaining && inventory?.batchLimit) {
       hint = `Skipped histories left slots open with ${this.remaining} remaining. Call knowledge_plan_conversations with sources: [] to refill this batch before ending.`;
+    }
+    if (!hint && inventory?.unavailable && !allowIncomplete) {
+      hint = `Count ${inventory.unavailable} listed chats with missing or invalid metadata as incomplete. Keep their checkpoints unchanged and end with Scribe status: needs attention.`;
     }
     if (!hint && this.incompleteHistory.size && !allowIncomplete) {
       hint =

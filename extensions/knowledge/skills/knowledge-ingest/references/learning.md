@@ -63,7 +63,9 @@ owner's time zone).
    with `sources: []` after the last page. Finish every returned `pending`
    conversation. If skipped or incomplete chats left slots free and `remaining`
    is positive, plan again with `sources: []` to fill those slots until the
-   target is reached or no candidates remain. Use the last `remaining` count.
+   target is reached or no candidates remain. Retry clipped pages as below
+   before refilling. Count `unavailable` rows as incomplete; they lack valid
+   listing metadata. Use the last `remaining` and `unavailable` counts.
    Report `Scribe status: on` with learned and remaining counts when the batch
    succeeds. Never checkpoint deferred rows.
    When the list returns session rows instead, send every page’s eligible keys
