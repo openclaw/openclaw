@@ -1267,13 +1267,11 @@ describe("runCodexAppServerAttempt", () => {
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
       "thread/unsubscribe",
       "config/read",
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
       "thread/unsubscribe",
     ]);
   });

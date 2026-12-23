@@ -102,6 +102,7 @@ function createFixedThreadRequest(threadId: string, methods: string[]) {
 
 const PREFLIGHT_METHODS = ["config/read", "configRequirements/read"];
 const COLD_RESUME_METHODS = [...PREFLIGHT_METHODS, "thread/read", "thread/resume"];
+const LEGACY_RESUME_METHODS = [...COLD_RESUME_METHODS, "thread/inject_items"];
 const WARM_RESUME_METHODS = [
   ...PREFLIGHT_METHODS,
   "thread/start",
@@ -2629,10 +2630,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1] as
       | Record<string, unknown>
       | undefined;
-    expect(request.mock.calls.map(([method]) => method)).toEqual([
-      ...COLD_RESUME_METHODS,
-      "thread/inject_items",
-    ]);
+    expect(request.mock.calls.map(([method]) => method)).toEqual(LEGACY_RESUME_METHODS);
     expect(resumeParams?.model).toBe("openai/gpt-oss-20b");
     expect(resumeParams?.modelProvider).toBe("lmstudio");
     expect(binding.threadId).toBe("thread-existing");
@@ -2916,7 +2914,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
     expect(binding.threadId).toBe("thread-existing");
     expect(binding.lifecycle).toEqual({ action: "resumed" });
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual(LEGACY_RESUME_METHODS);
   });
 
   it("starts a fresh Codex thread when context-engine sidecar metadata is no longer active", async () => {
@@ -3298,10 +3296,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       },
     });
 
-    expect(request.mock.calls.map(([method]) => method)).toEqual([
-      ...COLD_RESUME_METHODS,
-      "thread/inject_items",
-    ]);
+    expect(request.mock.calls.map(([method]) => method)).toEqual(LEGACY_RESUME_METHODS);
     expect(request.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toEqual(
       expect.objectContaining({
         config: {
