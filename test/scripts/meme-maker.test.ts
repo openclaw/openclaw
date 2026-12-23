@@ -39,6 +39,8 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
     script = path.join(root, "skill/scripts/meme.mjs");
   }
   const out = path.join(root, `meme.${format}`);
+  const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
+  const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
   const result = execFileAsync(
     testNodeExecPath,
     [
@@ -48,7 +50,7 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
       "render",
       template.id,
       "--text",
-      "\u001b[31m\u001b[KFish\u0007\u001b[0m\v&\fchips\uffff",
+      `\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f${chips}\uffff`,
       "--out",
       out,
     ],
