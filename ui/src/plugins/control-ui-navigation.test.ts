@@ -64,7 +64,7 @@ it("opens navigation actions through the sidebar menu owner for pointer and keyb
   const menuHost = {} as SidebarMenusOwner;
   const menus = createRoot((dispose) => {
     onTestFinished(dispose);
-    return createSidebarMenus({ host: menuHost, element: menuRoot, commit: async () => true });
+    return createSidebarMenus({ host: menuHost, commit: async () => true });
   });
   await menus.preloadMenuRenderer();
   const provider = providerFor(entries);

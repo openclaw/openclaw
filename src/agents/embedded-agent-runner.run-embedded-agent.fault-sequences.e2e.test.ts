@@ -822,6 +822,11 @@ it.each([
   { retryFirst: false, tool: "settled", status: 401, next: "last-model" },
   { retryFirst: false, tool: "settled", status: 401, next: "repairs" },
   { retryFirst: false, tool: "settled", status: 429, next: "rate-limit" },
+  { retryFirst: false, tool: "settled", status: 429, next: "rotate" },
+  { retryFirst: false, tool: "settled", status: 429, next: "last-model" },
+  { retryFirst: false, tool: "settled", status: 429, next: "exhaust" },
+  { retryFirst: false, tool: "settled", status: 429, next: "exhaust-only" },
+  { retryFirst: false, tool: "settled", status: 429, next: "shared-tpm" },
   { retryFirst: false, tool: "unsettled", status: 429, next: "rate-limit" },
   { retryFirst: true, tool: "settled", status: 429, next: "rate-limit" },
   { retryFirst: true, tool: "unsettled", status: 429, next: "rate-limit" },
@@ -875,7 +880,9 @@ it.each([
         errorMessage:
           status === 401
             ? "HTTP 401: invalid authentication credentials"
-            : "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
+            : next === "shared-tpm"
+              ? "429 Rate limit reached in organization org-example on tokens per min (TPM). Retry-After: 90 seconds"
+              : "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
       });
       const firstLimit = retryFirst
         ? buildEmbeddedRunnerAssistant({
@@ -886,9 +893,15 @@ it.each([
       const messages = [user, exec, executed, firstLimit];
       const lastModel = next === "last-model";
       const repairSettings = next === "repairs";
-      const sameModel = lastModel || repairSettings;
+      const noBackup = lastModel || next === "exhaust-only";
+      const exhausted = next === "exhaust" || next === "exhaust-only";
+      const secondProfileFails = status === 401 || lastModel || exhausted;
+      const sameModel = lastModel || repairSettings || next === "rotate";
       const winner = sameModel ? ["openai", "mock-1"] : ["groq", "mock-2"];
-      writeProfiles(agentDir, { openai: lastModel ? 3 : status === 401 ? 2 : 1, groq: !lastModel });
+      writeProfiles(agentDir, {
+        openai: lastModel ? 3 : next === "rate-limit" ? 1 : 2,
+        groq: !noBackup,
+      });
       const accountExchanges: string[] = [];
       if (repairSettings) {
         const exchange = vi.mocked(
@@ -982,9 +995,9 @@ it.each([
           return continueWithoutTools(params, limited, {});
         });
       }
-      if (retryFirst || status === 401) {
+      if (retryFirst || secondProfileFails) {
         runEmbeddedAttemptMock.mockImplementationOnce((params) => {
-          if (status === 401) {
+          if (secondProfileFails) {
             expect(params.authProfileId).toBe("openai:p2");
           }
           if (next === "prompt") {
@@ -1002,7 +1015,10 @@ it.each([
               ? "HTTP 402: insufficient credits"
               : limited.errorMessage;
           const nextFailure = { ...limited, errorMessage };
-          return continueWithoutTools(params, nextFailure, { providerRetryMaxDelayMs: 60_000 });
+          return continueWithoutTools(params, nextFailure, {
+            providerRetryMaxDelayMs: 60_000,
+            currentAttemptCompletedAssistant: nextFailure,
+          });
         });
       }
       if (repairSettings) {
@@ -1031,11 +1047,19 @@ it.each([
         });
       });
 
-      const config = makeProviderConfig(lastModel ? [] : ["groq/mock-2"]);
+      const config = makeProviderConfig(noBackup ? [] : ["groq/mock-2"]);
       if (lastModel) {
         config.auth = { order: { openai: ["openai:p1", "openai:p2", "openai:p3"] } };
       }
       const result = await runScenario({ agentDir, workspaceDir, config, runId });
+      expect(runEmbeddedAttemptMock.mock.calls[0]?.[0].authProfileId).toBe("openai:p1");
+      if (exhausted) {
+        const stats = await readUsageStats(agentDir);
+        for (const id of ["openai:p1", "openai:p2"]) {
+          expect(stats[id]?.cooldownReason, id).toBe("rate_limit");
+          expect(stats[id]?.cooldownUntil).toBeGreaterThan(Date.now());
+        }
+      }
       if (repairSettings) {
         expect(accountExchanges, "initial exchange and one reactive refresh per account").toEqual([
           "openai:p1",
@@ -1054,14 +1078,27 @@ it.each([
         runEmbeddedAttemptMock.mock.calls.map(([params]) => [params.provider, params.modelId]),
       ).toEqual([
         ["openai", "mock-1"],
-        ...(retryFirst || status === 401 ? [["openai", "mock-1"]] : []),
+        ...(retryFirst || secondProfileFails ? [["openai", "mock-1"]] : []),
         ...(repairFailedTool ? [["openai", "mock-1"]] : []),
         ...(repairSettings ? Array.from({ length: 4 }, () => winner) : []),
-        ...(tool === "settled" ? [winner] : []),
+        ...(tool === "settled" && next !== "exhaust-only" ? [winner] : []),
       ]);
       const transcript = await readMessages(target);
       expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
       expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
+      if (next === "exhaust-only") {
+        expect(outcome.result.meta.error).toMatchObject({
+          message: limited.errorMessage,
+          fallbackSafe: false,
+        });
+        expect(outcome.result.payloads).toEqual([
+          expect.objectContaining({
+            isError: true,
+            failure: expect.objectContaining({ failoverReason: "rate_limit" }),
+          }),
+        ]);
+        return;
+      }
       if (tool !== "settled") {
         expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
         return;

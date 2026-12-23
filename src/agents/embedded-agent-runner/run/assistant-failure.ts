@@ -36,6 +36,7 @@ import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import {
   classifyRateLimitWindow,
+  hasOrganizationTpmRateLimitEvidence,
   isRetryableProviderHttpStatus,
   shouldRetryFailoverSignal,
 } from "../../failover/retry-evidence.js";
@@ -349,11 +350,14 @@ export async function handleEmbeddedAssistantFailure(input: {
       listedModelRejected: listedModelRejection,
       profileRotated,
     });
-  const initialDecision = rateLimitHandoff
-    ? ({ action: "fallback_model", reason: "rate_limit" } as const)
-    : exhaustedUnclassifiedSilentError
-      ? ({ action: "fallback_model", reason: "unknown" } as const)
-      : resolveDecision(false);
+  const initialDecision =
+    rateLimitHandoff &&
+    continuation === "model_fallback" &&
+    hasOrganizationTpmRateLimitEvidence(assistantSignal?.message)
+      ? ({ action: "fallback_model", reason: "rate_limit" } as const)
+      : exhaustedUnclassifiedSilentError
+        ? ({ action: "fallback_model", reason: "unknown" } as const)
+        : resolveDecision(false);
   const authMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type
     : undefined;
@@ -473,6 +477,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     }
 
     const rotated = await input.failover.advanceAuthProfile(assistantFailoverReason, {
+      settledToolContinuation: Boolean(continuation),
       failoverProvider: activeErrorContext.provider,
       failoverModel: activeErrorContext.model,
       logFallbackDecision: logFailoverDecision,

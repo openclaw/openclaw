@@ -104,6 +104,7 @@ type AuthRetryTrace = TraceAttempt & { reason: FailoverReason };
 type TransientRetryReason = FailoverReason | "output_limit";
 
 type RateLimitAuthProfileContext = {
+  settledToolContinuation?: boolean;
   failoverProvider: string;
   failoverModel: string;
   logFallbackDecision: (decision: "fallback_model", extra?: { status?: number }) => void;
@@ -229,6 +230,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
       return false;
     }
     if (rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured) {
+      if (context.settledToolContinuation) {
+        return false;
+      }
       const status = resolveFailoverStatus("rate_limit");
       log.warn(
         `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${rateLimitProfileRotations} rotations; escalating to model fallback`,
