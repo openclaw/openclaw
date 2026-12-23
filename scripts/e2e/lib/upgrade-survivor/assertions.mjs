@@ -760,10 +760,45 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
 }
 
-function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
+function assertLegacyOperatorSessionArchive(firstResidentStart) {
   const stateDir = requireEnv("OPENCLAW_STATE_DIR");
   const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   const fixture = readJson(path.join(artifactRoot, "legacy-operator-pending-delivery.json"));
+  const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
+  const moves = fs
+    .readdirSync(runsDir)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => readJson(path.join(runsDir, name)))
+    .filter((run) => run.completedAt && !run.failedAt)
+    .flatMap((run) =>
+      run.targets
+        .filter((target) => target.validationBeforeArchive === "passed")
+        .flatMap((target) => target.completedMoves),
+    )
+    .filter((move) => move.kind === "legacy-store" && move.sourcePath === fixture.storePath);
+  if (firstResidentStart && moves.length === 0 && fs.existsSync(fixture.storePath)) {
+    const trial = readJson(path.join(stateDir, "git-install/releases/.trial"));
+    assert(trial.runId && trial.phase === "committed", "legacy session trial did not commit");
+    assert(
+      fs.lstatSync(fixture.storePath).isFile() &&
+        fs.readFileSync(fixture.storePath).equals(Buffer.from(fixture.original)),
+      "legacy session rollback source changed",
+    );
+    console.log("Original session bytes retained for rollback; archive required after restart.");
+    return;
+  }
+  const archived = moves.some((move) =>
+    readSessionArchiveBytes(move).equals(Buffer.from(fixture.original)),
+  );
+  assert(archived, "published update did not archive the original legacy session bytes");
+  if (!firstResidentStart) {
+    assert(!fs.existsSync(fixture.storePath), "legacy session source was not retired");
+  }
+}
+
+function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
+  const stateDir = requireEnv("OPENCLAW_STATE_DIR");
+  const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   for (const file of [updateJson, updateErr]) {
     assert(
       !fs.readFileSync(file, "utf8").includes("Legacy session entry state requires migration"),
@@ -813,24 +848,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
       ["pendingFinalDelivery"],
     );
   }
-  const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
-  const archived = fs
-    .readdirSync(runsDir)
-    .filter((name) => name.endsWith(".json"))
-    .map((name) => readJson(path.join(runsDir, name)))
-    .filter((run) => run.completedAt && !run.failedAt)
-    .flatMap((run) =>
-      run.targets
-        .filter((target) => target.validationBeforeArchive === "passed")
-        .flatMap((target) => target.completedMoves),
-    )
-    .some(
-      (move) =>
-        move.kind === "legacy-store" &&
-        move.sourcePath === fixture.storePath &&
-        readSessionArchiveBytes(move).toString("utf8") === fixture.original,
-    );
-  assert(archived, "published update did not archive the original legacy session bytes");
+  assertLegacyOperatorSessionArchive(resident);
   assert(liveRow, "startup removed the imported legacy session");
   assertStrict.equal(liveRow.current_session_id, "legacy-pending-delivery");
   const liveEntry = JSON.parse(liveRow.entry_json);
@@ -866,7 +884,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
     );
   }
   console.log(
-    "Published updater: legacy pending delivery imported into SQLite; original JSON archived unchanged and retained or verifiably retired.",
+    "Published updater: legacy pending delivery imported into SQLite; original JSON verified unchanged.",
   );
 }
 
@@ -2274,6 +2292,7 @@ const commands = {
     captureLegacyOperatorPendingDelivery(process.argv.slice(3)),
   "assert-legacy-operator-pending-delivery": () =>
     assertLegacyOperatorPendingDelivery(process.argv.slice(3)),
+  "assert-legacy-operator-session-archive": () => assertLegacyOperatorSessionArchive(false),
   "assert-legacy-operator-gateway": ([stage]) =>
     legacyOperator.assertLegacyOperatorGatewayState(stage || "candidate"),
   "legacy-operator-turn": ([stage]) => legacyOperator.runLegacyOperatorTurn(stage),

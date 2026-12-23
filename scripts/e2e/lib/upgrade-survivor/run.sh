@@ -3403,6 +3403,10 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
     phase legacy-operator-noop-service-stop stop_update_restart_probe_gateway "$COMMAND_TIMEOUT"
     phase legacy-operator-noop-foreground-start start_gateway
   fi
+  if [ "$last_update_restart_route" = "resident" ]; then
+    phase assert-legacy-session-archive node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
+      assert-legacy-operator-session-archive
+  fi
   phase legacy-operator-update-noop assert_legacy_operator_update_noop
   if [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then
     phase legacy-operator-noop-foreground-alive openclaw_e2e_process_alive "$gateway_pid"
