@@ -26,6 +26,12 @@ continuation. A session owner, another participant, or an administrator cannot
 replace a missing, revoked, or unavailable source. Those runs record a visible
 refusal in the conversation and need a new message.
 
+If the Gateway cannot check that access yet, for example while OpenClaw ID is still connecting,
+the interrupted work stays saved and continues when the check succeeds. Until then, new messages
+from the app return an "unavailable" error; send them again later, or use Stop in the app to end
+the interrupted work. Messages from connected channels, including `/stop`, wait until the check
+succeeds.
+
 ## What survives a restart
 
 | State                                                           | Behavior                                                                                               |
@@ -109,6 +115,7 @@ and `sessions.github.options` use their own data owners' readiness. Startup retr
 in the Control UI back off from 500 milliseconds to eight seconds.
 
 The Gateway logs an outcome for each recovery candidate under `restart-resume`.
+`waiting-for-access` means the person’s access cannot be checked yet.
 The summary counts resumed, skipped, and parked sessions, and includes `pendingShellCalls`
 when interrupted shell calls remain unresolved at startup. A resumed outcome means
 the continuation input was accepted. A parked outcome identifies a surviving yield
