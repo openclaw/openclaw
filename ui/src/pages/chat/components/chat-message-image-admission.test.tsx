@@ -590,7 +590,9 @@ it("keeps an uploaded preview usable in the viewer across ticket renewal", async
     .mockResolvedValueOnce(ticketResponse("first", 31_000))
     .mockResolvedValueOnce(imageResponse())
     .mockResolvedValueOnce(ticketResponse("renewed"))
-    .mockReturnValueOnce(replacement.promise);
+    .mockReturnValueOnce(replacement.promise)
+    .mockResolvedValueOnce(ticketResponse("retry"))
+    .mockResolvedValueOnce(imageResponse());
   vi.stubGlobal("fetch", fetch);
   const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
   draw([{ url: `media://inbound/${crypto.randomUUID()}.png` }], { onOpenImage });
@@ -601,8 +603,11 @@ it("keeps an uploaded preview usable in the viewer across ticket renewal", async
   expect(revoke).not.toHaveBeenCalledWith(original);
   imageButton().click();
   const viewer = onOpenImage.mock.calls[0]![0];
-  replacement.resolve(imageResponse());
+  replacement.resolve(new Response(null, { status: 503 }));
   await vi.advanceTimersByTimeAsync(0);
+  expect(imageElement()).toBe(image);
+  expect(revoke).not.toHaveBeenCalledWith(original);
+  await vi.advanceTimersByTimeAsync(5_000);
   expect(image.src).not.toBe(original);
   expect(revoke).toHaveBeenCalledWith(original);
   expect(revoke).not.toHaveBeenCalledWith(viewer.src);
