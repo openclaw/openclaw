@@ -401,13 +401,15 @@ describe("setup routing", () => {
 
   it("dispatches scripted onboarding controls", async () => {
     await runSetup(
-      "--non-interactive --accept-risk --team --gateway-port 18789 --install-daemon --skip-daemon --json --custom-text-input",
+      "--non-interactive --accept-risk --team --gateway-port 18789 --gateway-bind-display lan --install-daemon --skip-daemon --json --custom-text-input",
     );
     expectWizard({
       nonInteractive: true,
       acceptRisk: true,
       team: true,
       gatewayPort: 18789,
+      gatewayBind: undefined,
+      gatewayBindDisplay: "lan",
       installDaemon: false,
       json: true,
       customImageInput: false,

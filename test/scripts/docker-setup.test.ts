@@ -76,6 +76,7 @@ if [[ "\${1:-}" == "compose" ]]; then
   fi
   empty_json='{}'
   case "$*" in
+    *"dist/index.js onboard --help"*) printf '%s\n' "\${DOCKER_STUB_ONBOARD_HELP:---gateway-bind-display}"; exit 0 ;;
     *"config get agents.defaults.sandbox.mode"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_MODE:-}"; exit 0 ;;
     *"config get tools.sandbox.tools --json"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_TOOLS_JSON:-$empty_json}"; exit 0 ;;
     *"config get agents --json"*) printf '%s\n' "\${DOCKER_STUB_AGENTS_JSON:-$empty_json}"; exit 0 ;;
@@ -324,10 +325,10 @@ describe("scripts/docker/setup.sh", () => {
     for (const line of configLines) {
       expect(line).toContain(prestartContainerEnvFlags);
       expect(line).not.toContain("/mnt/c");
-      expect(line).not.toContain("OPENCLAW_DOCKER_SETUP_GATEWAY_BIND");
+      expect(line).not.toContain("--gateway-bind-display");
     }
     expect(log).toContain(
-      `run --rm --no-deps ${prestartContainerEnvFlags} -e OPENCLAW_DOCKER_SETUP_GATEWAY_BIND=lan --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output`,
+      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output --gateway-bind-display lan`,
     );
     expect(log).toContain(
       `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]`,
@@ -340,16 +341,23 @@ describe("scripts/docker/setup.sh", () => {
     expect(result.stdout).not.toContain("#token=");
   });
 
-  it("limits the selected bind hint to onboarding", async () => {
-    const { result, lines } = await runLoggedSetup({ OPENCLAW_GATEWAY_BIND: "loopback" });
-    expect(result.status).toBe(0);
-    expect(lines.filter((line) => line.includes("OPENCLAW_DOCKER_SETUP_GATEWAY_BIND"))).toEqual([
-      expect.stringContaining(
-        "-e OPENCLAW_DOCKER_SETUP_GATEWAY_BIND=loopback --entrypoint node openclaw-gateway dist/index.js onboard",
-      ),
-    ]);
-    expect(parseEnv(await read(".env")).OPENCLAW_DOCKER_SETUP_GATEWAY_BIND).toBeUndefined();
-  });
+  it.each([true, false])(
+    "limits the display argument to supporting images (supported=%s)",
+    async (supported) => {
+      const { result, lines } = await runLoggedSetup({
+        OPENCLAW_GATEWAY_BIND: "loopback",
+        DOCKER_STUB_ONBOARD_HELP: supported ? "--gateway-bind-display <mode>" : "Usage: onboard",
+      });
+      expect(result.status).toBe(0);
+      const onboard = lines.find((line) => line.includes("dist/index.js onboard --mode"));
+      expect(onboard).toBeDefined();
+      if (supported) {
+        expect(onboard).toContain("--gateway-bind-display loopback");
+      } else {
+        expect(onboard).not.toContain("--gateway-bind-display");
+      }
+    },
+  );
 
   it("allows ordinary spaces in host persistence paths and quotes generated mounts", async () => {
     await resetDockerLog(sandbox);
@@ -808,8 +816,6 @@ describe("scripts/docker/setup.sh", () => {
     expect(gateway.ports).toContain(`\${OPENCLAW_GATEWAY_PORT:-18789}:${listenerPort}`);
     for (const name of ["openclaw-gateway", "openclaw-cli"] as const) {
       expect(services[name]).toMatchObject({ env_file: [{ path: ".env", required: false }] });
-      expect(services[name].environment).not.toHaveProperty("OPENCLAW_GATEWAY_BIND");
-      expect(services[name].environment).not.toHaveProperty("OPENCLAW_DOCKER_SETUP_GATEWAY_BIND");
       expect(
         services[name].volumes.filter(
           (value) =>

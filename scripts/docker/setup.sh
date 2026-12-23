@@ -160,18 +160,19 @@ run_prestart_gateway() {
 }
 
 run_prestart_cli() {
-  local -a prestart_env=(
-    -e HOME=/home/node
-    -e OPENCLAW_HOME=/home/node
-    -e OPENCLAW_STATE_DIR=/home/node/.openclaw
-    -e OPENCLAW_CONFIG_PATH=/home/node/.openclaw/openclaw.json
-    -e OPENCLAW_CONFIG_DIR=/home/node/.openclaw
-    -e OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace
-  )
-  if [[ "${1:-}" == "onboard" ]]; then
-    prestart_env+=(-e "OPENCLAW_DOCKER_SETUP_GATEWAY_BIND=$OPENCLAW_GATEWAY_BIND")
-  fi
-  run_prestart_gateway "${prestart_env[@]}" \
+
+
+
+
+
+
+  run_prestart_gateway \
+    -e HOME=/home/node \
+    -e OPENCLAW_HOME=/home/node \
+    -e OPENCLAW_STATE_DIR=/home/node/.openclaw \
+    -e OPENCLAW_CONFIG_PATH=/home/node/.openclaw/openclaw.json \
+    -e OPENCLAW_CONFIG_DIR=/home/node/.openclaw \
+    -e OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace \
     --entrypoint node openclaw-gateway \
     dist/index.js "$@"
 }
@@ -828,13 +829,18 @@ else
   echo "Tailscale exposure: Off (use host-level tailnet/Tailscale setup separately)."
   echo "Install Gateway daemon: No (managed by Docker Compose)"
   echo ""
-  run_prestart_cli onboard \
-    --mode local \
-    --no-install-daemon \
-    --gateway-auth token \
-    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --skip-ui \
+  ONBOARD_ARGS=(
+    --mode local
+    --no-install-daemon
+    --gateway-auth token
+    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN
+    --skip-ui
     --suppress-gateway-token-output
+  )
+  if run_prestart_cli onboard --help | grep -F -- "--gateway-bind-display" >/dev/null; then
+    ONBOARD_ARGS+=(--gateway-bind-display "$OPENCLAW_GATEWAY_BIND")
+  fi
+  run_prestart_cli onboard "${ONBOARD_ARGS[@]}"
 fi
 
 echo ""
