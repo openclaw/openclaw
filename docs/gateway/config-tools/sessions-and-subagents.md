@@ -94,7 +94,7 @@ with more access, the target answers with the sender's limits:
 - If the target uses an agent plugin, CLI backend, or ACP, every request from a narrower session gets the **Read only** tools. A CLI backend that cannot limit its tools refuses the request. An ACP agent's own native tools follow that agent's settings.
 
 The agent named in [`--dangerously-allow-worker-messages-as-user`](/concepts/session-tool#let-one-agent-start-sessions-as-you)
-is exempt. It always keeps its own tools, whichever session messages it.
+is exempt. It keeps its own tools when another agent messages it.
 
 The request runs as a separate turn, even with `mode: "steer"`. Other messages wait for
 it and then run with their own permissions. With `mode: "notify"`, the target sees the

@@ -521,9 +521,11 @@ export async function executeSessionsSend(
       const senderMode =
         opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
       // A child's report to its completion owner keeps its own delivery and carries no ceiling.
-      // Neither does a request to the agent trusted at Gateway startup to act as the owner.
+      // Neither does another agent's request to the agent trusted at Gateway startup to act as
+      // the owner. That agent's own sends still limit its workers, even ones on the same agent.
       const senderCeiling =
-        getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId) ||
+        (targetAgentId !== requesterAgentId &&
+          getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId)) ||
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
         requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
         mode === "resume"
