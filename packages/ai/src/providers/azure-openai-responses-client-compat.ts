@@ -95,6 +95,8 @@ export function resolveAzureResponsesConfig(
 const resourceHost =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:openai\.azure\.com|services\.ai\.azure\.com|cognitiveservices\.azure\.com)$/u;
 
+export const AZURE_WEB_IQ_TARGET: unique symbol = Symbol.for("openclaw.azureWebIQTarget");
+
 export function isAzureWebIQEndpoint(
   baseUrl: string | undefined,
   azureTransport: boolean,
@@ -102,25 +104,21 @@ export function isAzureWebIQEndpoint(
   if (!baseUrl) {
     return false;
   }
-  let endpoint = baseUrl;
-  if (azureTransport) {
-    try {
-      const route = resolveManagedAzureResponsesConfig(baseUrl);
-      const packageRoute = resolveAzureResponsesConfig(baseUrl);
-      if (
-        packageRoute.baseUrl !== normalizeAzureBaseUrl(route.baseUrl) ||
-        (route.apiVersion !== undefined &&
-          route.apiVersion !== "v1" &&
-          route.apiVersion !== "preview")
-      ) {
-        return false;
-      }
-      endpoint = route.baseUrl;
-    } catch {
-      return false;
-    }
+  return isAzureWebIQClientRoute(
+    azureTransport
+      ? resolveManagedAzureResponsesConfig(baseUrl)
+      : { baseUrl, apiVersion: undefined },
+  );
+}
+
+export function isAzureWebIQClientRoute({
+  baseUrl,
+  apiVersion,
+}: AzureResponsesClientRoute): boolean {
+  if (apiVersion !== undefined && apiVersion !== "v1" && apiVersion !== "preview") {
+    return false;
   }
-  const url = URL.parse(endpoint);
+  const url = URL.parse(baseUrl);
   if (
     !url ||
     url.protocol !== "https:" ||

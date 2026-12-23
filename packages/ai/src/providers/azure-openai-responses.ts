@@ -20,6 +20,8 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { resolveAzureDeploymentNameFromMap } from "./azure-deployment-map.js";
 import {
+  AZURE_WEB_IQ_TARGET,
+  isAzureWebIQClientRoute,
   normalizeAzureBaseUrl,
   resolveAzureResponsesConfig,
 } from "./azure-openai-responses-client-compat.js";
@@ -37,7 +39,9 @@ import { buildBaseOptions } from "./simple-options.js";
 
 const AZURE_TOOL_CALL_PROVIDERS = new Set(["openai", "opencode", "azure-openai-responses"]);
 
-interface AzureOpenAIResponsesOptions extends BaseOpenAIStreamOptions {
+type AzureWebIQBinding = { [AZURE_WEB_IQ_TARGET]?: string };
+
+interface AzureOpenAIResponsesOptions extends BaseOpenAIStreamOptions, AzureWebIQBinding {
   reasoningEffort?: OpenAIRequestReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;
   azureApiVersion?: string;
@@ -53,7 +57,15 @@ export const streamAzureOpenAIResponses: StreamFunction<
   const stream = new AssistantMessageEventStream();
   const output = createResponsesAssistantOutput(model, "azure-openai-responses");
 
+  const configuredDeployment = resolveAzureDeploymentNameFromMap({
+    modelId: model.id,
+    deploymentMap: process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP,
+  });
+  const deploymentName = options?.azureDeploymentName || configuredDeployment;
   let requestContext: ProviderContext | undefined;
+  let resolvedRoute: ReturnType<typeof resolveAzureResponsesConfig> | undefined;
+  const requestRoute = () =>
+    (resolvedRoute ??= resolveAzureResponsesConfig(model.baseUrl, options));
   void runResponsesStreamLifecycle({
     stream,
     model,
@@ -61,7 +73,19 @@ export const streamAzureOpenAIResponses: StreamFunction<
     context,
     options,
     resolveRequestModel: (requestModel) => {
-      const { baseUrl } = resolveAzureResponsesConfig(requestModel.baseUrl, options);
+      const route = requestRoute();
+      const { baseUrl } = route;
+      const searchTarget = options?.[AZURE_WEB_IQ_TARGET];
+      if (
+        searchTarget !== undefined &&
+        (baseUrl !== normalizeAzureBaseUrl(searchTarget) ||
+          deploymentName !== configuredDeployment ||
+          !isAzureWebIQClientRoute(route))
+      ) {
+        throw new Error(
+          "Azure Responses route changed after Web IQ admission. Select a deployment on the intended resource before using hosted search.",
+        );
+      }
       if (
         options?.[PROVIDER_MODEL_INPUT]?.includes("audio") &&
         (!requestModel.baseUrl || baseUrl !== normalizeAzureBaseUrl(requestModel.baseUrl)) &&
@@ -87,7 +111,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
       if (options?.headers) {
         Object.assign(headers, options.headers);
       }
-      const { baseUrl, apiVersion } = resolveAzureResponsesConfig(requestModel.baseUrl, options);
+      const { baseUrl, apiVersion } = requestRoute();
       const clientOptions = {
         apiKey,
         dangerouslyAllowBrowser: true,
@@ -107,12 +131,6 @@ export const streamAzureOpenAIResponses: StreamFunction<
         : new AzureOpenAI({ ...clientOptions, apiVersion });
     },
     buildParams: async (requestModel, replayMode) => {
-      const deploymentName = options?.azureDeploymentName
-        ? options.azureDeploymentName
-        : resolveAzureDeploymentNameFromMap({
-            modelId: model.id,
-            deploymentMap: process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP,
-          });
       requestContext ??= options?.[PROVIDER_MODEL_INPUT]?.includes("audio")
         ? await resolveProviderContext(context, options)
         : context;
@@ -150,7 +168,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
 
 export const streamSimpleAzureOpenAIResponses: StreamFunction<
   "azure-openai-responses",
-  SimpleStreamOptions
+  SimpleStreamOptions & AzureWebIQBinding
 > = (model, context, options) => {
   const apiKey = requireApiKey(model.provider, options?.apiKey);
 
@@ -159,6 +177,7 @@ export const streamSimpleAzureOpenAIResponses: StreamFunction<
     ?.authProfileId;
   return streamAzureOpenAIResponses(model, context, {
     ...base,
+    [AZURE_WEB_IQ_TARGET]: options?.[AZURE_WEB_IQ_TARGET],
     authProfileId,
     reasoningEffort: resolveOpenAISimpleReasoningEffort(model, options?.reasoning),
   } satisfies AzureOpenAIResponsesOptions);

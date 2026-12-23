@@ -246,8 +246,8 @@ and a subscription administrator can [block it](https://learn.microsoft.com/en-u
 OpenClaw records reported search requests; token-cost estimates exclude unpriced search fees and are marked partial.
 
 Upgrades keep managed search or none until you opt in. Embedded Azure chat needs an eligible GPT
-deployment at an explicit `/openai/v1` Responses endpoint; enabling search does not change legacy URLs.
-Compatible v1 clients ignore dated image API versions. Foundry needs a backing model identified separately
+deployment at its configured `/openai/v1` endpoint. SDK resource overrides do not retarget embedded chat;
+legacy URLs stay unchanged. Compatible v1 clients ignore dated image API versions. Foundry needs a backing model identified separately
 from the deployment label or generic family hint. A selected managed provider wins. Disabling search or
 denying `web_search` removes hosted search; `web_fetch` is unchanged.
 

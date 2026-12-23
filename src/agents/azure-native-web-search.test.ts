@@ -31,10 +31,16 @@ it.each([
     expected: "native",
   },
   {
-    name: "different resource override",
+    name: "official package override does not promote a custom embedded URL",
+    baseUrl: "https://custom.example/openai/v1",
+    override: v1,
+    expected: "managed",
+  },
+  {
+    name: "package-only override does not move embedded chat",
     baseUrl: v1,
     override: "https://other.openai.azure.com/openai/v1",
-    expected: "managed",
+    expected: "native",
   },
 ])(
   "selects Web IQ from the embedded Azure client's actual route: $name",

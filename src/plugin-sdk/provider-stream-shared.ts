@@ -1,5 +1,6 @@
 import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
 import {
+  AZURE_WEB_IQ_TARGET,
   normalizeOpenAIReasoningEffort,
   resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
@@ -330,7 +331,11 @@ export function createOpenAIHostedWebSearchWrapper(
     if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
-    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
+    const requestOptions =
+      model.api === "azure-openai-responses"
+        ? { ...options, [AZURE_WEB_IQ_TARGET]: model.baseUrl }
+        : options;
+    return streamWithPayloadPatch(underlying, model, context, requestOptions, (payload) => {
       options?.openclawCodeModeAllowedHostedToolTypes?.add("web_search");
       const existingTools = Array.isArray(payload.tools) ? payload.tools : [];
       const filteredTools = existingTools.filter((tool) => {
