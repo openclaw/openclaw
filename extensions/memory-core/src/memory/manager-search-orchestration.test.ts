@@ -247,7 +247,7 @@ describe("memory index", () => {
       { provider: "openai", minScore: 0, ftsTokenizer: "trigram" },
       true,
     );
-    const query = vi.spyOn(provider(manager), "embed").mockResolvedValue([0, 0, 0, 0]);
+    using query = vi.spyOn(provider(manager), "embed").mockResolvedValue([0, 0, 0, 0]);
     memoryWarnings.mockClear();
 
     const zero = await manager.search("AI port");
@@ -258,7 +258,7 @@ describe("memory index", () => {
       "memory search: query embedding from mock is all zeros; vector recall skipped; check the embedding service and retry",
     ]);
 
-    query.mockRestore();
+    query.mockResolvedValue([1, 0, 0, 0]);
     memoryWarnings.mockClear();
     const normal = await manager.search("AI port");
     expectFixtureHit(normal);
