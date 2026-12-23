@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.19" href="/releases/2026.12.19">
-    Fixes for setup retries, chat recovery after updates, and interruptions in long conversations.
+    Fixes for setup retries, chat protection during update cleanup, and interruptions in long conversations.
   </Card>
   <Card title="v2026.12.17" href="/releases/2026.12.17">
     Patch fixes for interrupted chats, message delivery, updates and model settings.
