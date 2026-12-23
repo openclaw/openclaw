@@ -18,8 +18,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 // mock-isolation: The wire fixture must not mutate the host PATH.
 vi.mock("../infra/path-env.js", () => ({ ensureOpenClawCliOnPath: vi.fn() }));
-// mock-isolation: The synthetic peer has no admitted skill environment.
-vi.mock("../skills/runtime/env-overrides.js", () => ({ getActiveSkillEnvKeysCore: () => [] }));
 
 import { runAcpClientInteractive } from "./client.js";
 

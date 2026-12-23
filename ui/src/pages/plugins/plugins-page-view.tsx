@@ -118,7 +118,13 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   let returnPosition: { top: number; selection: string } | undefined;
   const catalogSelection = () => {
     const state = discovery();
-    return JSON.stringify([page().gateway.epoch, state.intent, state.category, state.query]);
+    return JSON.stringify([
+      page().gateway.epoch,
+      state.intent,
+      state.category,
+      state.capabilities,
+      state.query,
+    ]);
   };
   function RestoreCatalogScroll() {
     onSettled(() => {
@@ -538,10 +544,32 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   installProgress={page().consent.read().installProgress}
                   inventory={page().state.result?.plugins}
                   entryHref={(id) => pathForPluginCatalogEntry(id, page().context.basePath)}
-                  onIntentChange={(intent) => page().selectDiscovery({ intent, category: null })}
-                  onCategoryChange={(category) =>
-                    page().selectDiscovery({ intent: "all", category })
+                  onIntentChange={(intent) =>
+                    page().selectDiscovery({
+                      intent,
+                      category: null,
+                      capabilities: discovery().capabilities,
+                    })
                   }
+                  onCategoryChange={(category) =>
+                    page().selectDiscovery({
+                      intent: "all",
+                      category,
+                      capabilities: discovery().capabilities,
+                    })
+                  }
+                  onRemoveCapability={(slug) => {
+                    const { intent, category, capabilities } = discovery();
+                    page().selectDiscovery({
+                      intent,
+                      category,
+                      capabilities:
+                        capabilities
+                          ?.split(",")
+                          .filter((selected) => selected !== slug)
+                          .join(",") || undefined,
+                    });
+                  }}
                   onQueryChange={(nextQuery) => page().updateDiscoveryQuery(nextQuery)}
                   onOpenEntry={(id) => {
                     const top = catalogPanel.closest<HTMLElement>(".content")?.scrollTop;

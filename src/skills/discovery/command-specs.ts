@@ -112,6 +112,7 @@ type WorkspaceSkillCommandOptions = {
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   reservedNames?: Set<string>;
+  libraryOnly?: boolean;
   gatewayOnly?: boolean;
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
@@ -132,6 +133,7 @@ function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
         resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
     eligibility: opts?.eligibility,
     pluginMetadataSnapshot: opts?.pluginMetadataSnapshot,
+    libraryOnly: opts?.libraryOnly,
     gatewayOnly: opts?.gatewayOnly,
     executionWorkspaceDir: opts?.executionWorkspaceDir,
     executionWorkspaceFileHost: opts?.executionWorkspaceFileHost,
@@ -250,6 +252,7 @@ function assembleWorkspaceSkillCommandSpecs(
       description,
       modelVisible: isSkillPromptVisible(entry),
       skillSource: resolveSkillTelemetrySource(entry.skill),
+      ...(entry.librarySlug ? { librarySlug: entry.librarySlug } : {}),
       ...(dispatch ? { dispatch } : {}),
     };
     const fileHost = resolveSkillFileHost(entry.skill);
@@ -259,7 +262,11 @@ function assembleWorkspaceSkillCommandSpecs(
     specs.push(spec);
   }
 
-  if (skillFilter?.length !== 0 && hasExplicitPluginConfig(opts?.config?.plugins)) {
+  if (
+    !opts?.libraryOnly &&
+    skillFilter?.length !== 0 &&
+    hasExplicitPluginConfig(opts?.config?.plugins)
+  ) {
     const registry = loadPluginManifestRegistryForPluginRegistry({
       workspaceDir,
       config: opts?.config,
@@ -332,6 +339,7 @@ function assembleWorkspaceSkillCommandSpecs(
             description,
             modelVisible: false,
             promptTemplate,
+            bundleFormat: record.bundleFormat,
             sourceFilePath: filePath,
           });
         }

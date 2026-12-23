@@ -14,13 +14,14 @@ import type { ComposerActivityLayout } from "./chat-transcript-layout-owner.ts";
 type OpenActivity = (source: HTMLButtonElement) => void;
 
 export type ChatActivityPillsProps = {
+  navigate?: boolean;
   onLayout?: (layout: ComposerActivityLayout, detached?: boolean) => void;
   presented: boolean;
   approvalPending: boolean;
   subagents?: { activities: readonly ChatSubagentActivity[]; onOpen: OpenActivity };
   goal?: {
     value: SessionGoal;
-    executionConfirmed: boolean;
+    goalRunState?: GatewaySessionRow["goalRunState"];
     pending?: ChatGoalPending;
     onOpen: OpenActivity;
   };

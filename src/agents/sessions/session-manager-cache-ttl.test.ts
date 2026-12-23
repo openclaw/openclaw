@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { seedUnindexedTranscriptForTest } from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
@@ -137,6 +137,7 @@ it.each(["events", "bytes"] as const)(
   "preserves projected text and pre-cutoff ambiguity beyond the bounded %s window",
   async (cutoff) => {
     const fixture = await seedProjection(`projection-cutoff-${cutoff}`);
+    using freeze = vi.spyOn(Object, "freeze");
     const bounded = await SessionManager.openBoundedAsync(fixture.scope, {
       cwd: fixture.dir,
       maxEvents: cutoff === "events" ? 2 : 100,
@@ -150,17 +151,23 @@ it.each(["events", "bytes"] as const)(
     const shared = bounded[sessionManagerReadToolResultProjectionEntries]().find(
       (entry) => entry.id === fixture.checkpointId,
     );
+    const sharedData = shared && Reflect.get(shared, "data");
+    if (!isRecord(sharedData)) {
+      throw new Error("Missing borrowed projection metadata");
+    }
+    expect(
+      freeze.mock.calls.filter(([value]) => value === shared || value === sharedData),
+    ).toHaveLength(0);
     const exposed = bounded
       .getToolResultProjectionEntries()
       .find((entry) => entry.id === fixture.checkpointId);
-    const sharedData = shared && Reflect.get(shared, "data");
     const exposedData = exposed && Reflect.get(exposed, "data");
-    expect(isRecord(sharedData) && Object.isFrozen(sharedData)).toBe(true);
     if (!isRecord(exposedData)) {
       throw new Error("Missing writable projection metadata");
     }
     exposedData.sdkOnly = true;
     expect(sharedData).not.toHaveProperty("sdkOnly");
+    expect(exposedData.frozenToolResults).not.toBe(sharedData.frozenToolResults);
     expect(
       bounded.getToolResultProjectionEntries().find((entry) => entry.id === fixture.checkpointId),
     ).toBe(exposed);
@@ -177,10 +184,9 @@ it("keeps the projection prefix behind the admitted-turn read fence", async () =
   if (!admission.anchor) {
     throw new Error("missing admission anchor");
   }
-  for (const [key, replacement] of fixture.state.replacements) {
+  for (const key of fixture.state.replacements.keys()) {
     fixture.state.replacements.set(key, {
-      ...replacement,
-      content: [{ type: "text", text: "later replacement outside the fence" }],
+      texts: ["later replacement outside the fence"],
     });
   }
   const laterCheckpointId = await fixture.source.appendCustomEntryAsync(

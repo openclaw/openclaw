@@ -19,6 +19,7 @@ import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { closePreparedModelRuntimeSnapshots } from "../prepared-model-runtime.lifecycle.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { SessionManager } from "../sessions/session-manager.js";
@@ -116,8 +117,7 @@ it.for([
       const entered = createDeferredCore();
       const resume = createDeferredCore();
       const disposalEntered = createDeferredCore();
-      const cleanupTailEntered = createDeferredCore();
-      const finishDisposal = createDeferredCore();
+      const cleanupTailGate = createEnteredGate();
       const closed = createDeferredCore();
       const stopFactory = createDeferredCore();
       const forceDisposal = createDeferredCore();
@@ -250,8 +250,7 @@ it.for([
                 getPluginRuntimeGatewayRequestScope()?.pluginRegistry ===
                 selectedRegistry?.pluginRegistry;
               void track(async () => {
-                cleanupTailEntered.resolve();
-                await finishDisposal.promise;
+                await cleanupTailGate.hold();
                 values.push(db.prepare("SELECT value FROM answer").get()?.value);
               });
             },
@@ -327,14 +326,14 @@ it.for([
         }
         await racePromiseWithAbortSignal(disposalEntered.promise, signal);
         await withTestTimeout(
-          cleanupTailEntered.promise,
+          cleanupTailGate.entered,
           1_000,
           "Disposer remained blocked on a captured work signal",
         );
         expect
           .soft({ open: db.isOpen, disposalContextMatches, physicalDisposals })
           .toEqual({ open: true, disposalContextMatches: true, physicalDisposals: 0 });
-        finishDisposal.resolve();
+        cleanupTailGate.release();
         const outcomes = await Promise.allSettled(work);
         expect.soft(outcomes.map((outcome) => outcome.status)).toEqual(["fulfilled", "fulfilled"]);
         await closed.promise;
@@ -363,7 +362,7 @@ it.for([
         timeoutClock.enabled = false;
         vi.useRealTimers();
         resume.resolve();
-        finishDisposal.resolve();
+        cleanupTailGate.release();
         stopFactory.resolve();
         forceDisposal.resolve();
         await Promise.allSettled([...(pending ? [pending] : []), ...work]);

@@ -28,7 +28,12 @@ export async function runInteractiveOnboarding(
   }
 }
 
-async function launchHatchTui(workspace: string, local: boolean, agentId?: string): Promise<void> {
+async function launchHatchTui({
+  workspace,
+  local,
+  agentId,
+  sessionKey,
+}: Extract<GuidedOnboardingHandoff, { next: "hatch" }>): Promise<void> {
   const [{ launchTuiCli }, { DEFAULT_BOOTSTRAP_FILENAME }, fs, { readActiveGatewayLockIdentity }] =
     await Promise.all([
       import("../tui/tui-launch.js"),
@@ -36,14 +41,15 @@ async function launchHatchTui(workspace: string, local: boolean, agentId?: strin
       import("node:fs"),
       import("../infra/gateway-lock.js"),
     ]);
-  const hasBootstrap = fs.existsSync(path.join(workspace, DEFAULT_BOOTSTRAP_FILENAME));
+  const hasBootstrap =
+    !sessionKey && fs.existsSync(path.join(workspace, DEFAULT_BOOTSTRAP_FILENAME));
   const useLocal = local && !(await readActiveGatewayLockIdentity());
   restoreTerminalState("guided hatch tui", { resumeStdinIfPaused: false });
   try {
     await launchTuiCli({
       ...(useLocal ? { local: true } : {}),
       deliver: false,
-      ...(agentId ? { session: `agent:${agentId}:main` } : {}),
+      session: sessionKey ?? (agentId ? `agent:${agentId}:main` : undefined),
       ...(hasBootstrap ? { message: t("wizard.finalize.bootstrapHatchMessage") } : {}),
     });
   } finally {
@@ -53,11 +59,12 @@ async function launchHatchTui(workspace: string, local: boolean, agentId?: strin
 
 export type GuidedOnboardingHandoff =
   | { next: "browser" }
-  | { next: "foreground-gateway"; agentId?: string }
-  | { workspace: string; next: "hatch"; local: boolean; agentId?: string }
+  | { next: "foreground-gateway"; agentId?: string; firstRunChat: boolean }
+  | { workspace: string; next: "hatch"; local: boolean; agentId?: string; sessionKey?: string }
   | { workspace: string; next: "chat"; agentName?: string };
 
 export type GuidedOnboardingHandoffDeps = {
+  onForegroundGatewayReady?: () => Promise<void>;
   runSystemAgentChat?: (
     workspace: string,
     runtime: RuntimeEnv,
@@ -79,13 +86,15 @@ export async function runGuidedOnboardingHandoff(
     const { runQuickstartForegroundGateway } = await import("./onboard-quickstart-host.js");
     await runQuickstartForegroundGateway({
       runtime,
+      firstRunChat: handoff.firstRunChat,
+      ...(deps.onForegroundGatewayReady ? { onReady: deps.onForegroundGatewayReady } : {}),
       ...(handoff.agentId ? { agentId: handoff.agentId } : {}),
       ...(opts.suppressGatewayTokenOutput ? { suppressTokenOutput: true } : {}),
     });
     return;
   }
   if (handoff.next === "hatch") {
-    await launchHatchTui(handoff.workspace, handoff.local, handoff.agentId);
+    await launchHatchTui(handoff);
     return;
   }
   if (handoff.next === "browser") {

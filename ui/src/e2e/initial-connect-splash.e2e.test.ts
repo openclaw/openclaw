@@ -455,7 +455,7 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl);
       const surface = page.locator(".login-gate__card");
       const recoveryTitle = page.locator(".login-gate__failure-title");
-      const recovery = page.getByText("Browser origin not allowed", { exact: true });
+      const recovery = page.getByText("Page address not allowed", { exact: true });
       await waitForControlUiProofSurface(surface, [recovery]);
 
       await page.evaluate((pendingPresentation) => {

@@ -2,7 +2,7 @@ import { readGitHubPublicationSelectionRejectedError } from "@openclaw/gateway-p
 import type { Static } from "typebox";
 import type {
   GitHubPublicationPublisher,
-  GitHubPublicationSelection,
+  GitHubPublicationSelection as PublicationRequestSelection,
   SessionGitHubOptionsParamsSchema,
   SessionGitHubOptionsResultSchema,
   SessionGitHubPublicationResult,
@@ -14,7 +14,10 @@ import { formatUiError } from "../format-error.ts";
 import { generateUUID } from "../uuid.ts";
 
 export type GitHubPublicationOptions = Static<typeof SessionGitHubOptionsResultSchema>;
+// A human-facing selector chooses an account; requester resolution belongs only to agent calls.
+type GitHubPublicationSelection = Exclude<PublicationRequestSelection, { source: "requester" }>;
 type GitHubPublicationPresentation = {
+  branch?: string;
   canPublishShared: boolean;
   canPublishPersonal: boolean;
   personalReady: boolean;
@@ -39,12 +42,14 @@ export type GitHubPublicationPresentationBinding = {
   sync: (scope: GitHubPublicationPresentation | null) => void;
   view: (worktreeWithoutPr?: boolean) => GitHubPublicationView | undefined;
   reset: () => void;
+  settleTask: (parentRunEnded: boolean) => void;
   detach: () => void;
   readonly result: SessionGitHubPublicationResult | null;
 };
 type GitHubPublicationActivity = "read" | "publish" | "confirm";
 
 export type GitHubPublicationView = {
+  branch?: string;
   readiness: { read: Promise<void> | null; retired: Promise<void> };
   activity: GitHubPublicationActivity | null;
   canPublishShared: boolean;
@@ -145,8 +150,7 @@ export class GitHubPublicationOwner {
   invalidate(): void {
     if (
       this.attempt?.selection.source === "personal" ||
-      this.result?.publisher?.source === "personal" ||
-      (!this.locked && this.selection?.source === "personal")
+      this.result?.publisher?.source === "personal"
     ) {
       return;
     }
@@ -228,6 +232,17 @@ export class GitHubPublicationOwner {
         if (this.presented(presentation)) {
           this.resetPresentation();
           this.changed();
+        }
+      },
+      settleTask: (parentRunEnded) => {
+        if (this.result?.status === "published" && !this.busy && this.presented(presentation)) {
+          const options = this.options;
+          this.resetPresentation();
+          this.options = options;
+          this.changed();
+        }
+        if (parentRunEnded && this.options?.personal?.state === "connected") {
+          this.invalidate();
         }
       },
       detach: () => {
@@ -533,6 +548,7 @@ export class GitHubPublicationOwner {
       return undefined;
     };
     return {
+      branch: scope.branch,
       readiness: {
         read: this.readCompletion?.promise ?? null,
         retired: presentation.lifetime.promise,

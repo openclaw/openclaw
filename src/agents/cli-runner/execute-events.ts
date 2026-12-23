@@ -3,7 +3,12 @@ import type { ObservedToolResultContentSource } from "../../../packages/agent-co
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
-import { emitAgentEvent, type AgentEventStream } from "../../infra/agent-events.js";
+import {
+  emitAgentEvent,
+  emitAgentEventWithAssistantSourceIfCurrent,
+  type AgentAssistantSourceReceipt,
+  type AgentEventStream,
+} from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { markToolExecutionLivenessDiagnosticEvent } from "../../infra/diagnostic-tool-execution-liveness.js";
 import { projectProgressCardChannelUpdate } from "../../session-cards/progress-card-channel-summary.js";
@@ -34,6 +39,7 @@ import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
@@ -62,21 +68,36 @@ export function createCliEventHandlers(params: {
   const context = params.context;
   const runParams = context.params;
   const emitLiveEvents = runParams.executionMode !== "side-question";
-  const emitLiveEvent = (stream: AgentEventStream, data: () => Record<string, unknown>) => {
+  const assistantSource: AgentAssistantSourceReceipt = {
+    itemId: cliAssistantItemId(runParams.runId),
+  };
+  const emitLiveEvent = (
+    stream: AgentEventStream,
+    data: () => Record<string, unknown>,
+    source?: AgentAssistantSourceReceipt,
+  ) => {
     if (emitLiveEvents) {
-      emitAgentEvent({ runId: runParams.runId, stream, data: data() });
+      emitAgentEventWithAssistantSourceIfCurrent(
+        { runId: runParams.runId, stream, data: data() },
+        source,
+      );
     }
   };
   let observedCliActivity = false;
   let compactionActive = false;
   let nativeCompaction: NonNullable<CliOutput["nativeCompaction"]> | undefined;
   let onCompactionActiveChange: (() => void) | undefined;
-  const signaledPhases = new Set<"tool_execution_started" | "assistant_output_started">();
-  const signalExecutionPhase = (phase: "tool_execution_started" | "assistant_output_started") => {
+  type ExecutionPhase =
+    | "model_call_started"
+    | "tool_execution_started"
+    | "assistant_output_started";
+  const signaledPhases = new Set<ExecutionPhase>();
+  const signalExecutionPhase = (phase: ExecutionPhase) => {
     if (signaledPhases.has(phase)) {
       return;
     }
     signaledPhases.add(phase);
+    settleRecreatedNotice(runParams.sessionKey, runParams);
     runParams.onExecutionPhase?.({
       phase,
       provider: runParams.provider,
@@ -546,14 +567,21 @@ export function createCliEventHandlers(params: {
       sourceText,
       context.backendResolved.textTransforms?.output,
     );
-    emitLiveEvent("assistant", () => ({
-      itemId: cliAssistantItemId(runParams.runId),
-      text: preparedText,
-      delta: replace
-        ? ""
-        : applyPluginTextReplacements(sourceDelta, context.backendResolved.textTransforms?.output),
-      ...(replace ? { replace } : {}),
-    }));
+    emitLiveEvent(
+      "assistant",
+      () => ({
+        itemId: assistantSource.itemId,
+        text: preparedText,
+        delta: replace
+          ? ""
+          : applyPluginTextReplacements(
+              sourceDelta,
+              context.backendResolved.textTransforms?.output,
+            ),
+        ...(replace ? { replace } : {}),
+      }),
+      assistantSource,
+    );
   };
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
@@ -588,6 +616,10 @@ export function createCliEventHandlers(params: {
       return;
     }
     if (modelProgress) {
+      signalExecutionPhase("model_call_started");
+      if (text || delta) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking");
     }
     if (text || delta) {
@@ -602,6 +634,10 @@ export function createCliEventHandlers(params: {
 
   const emitCliThinkingProgress = ({ progressTokens, modelProgress }: CliThinkingProgress) => {
     if (!params.toolTracking.shouldSuppressAssistantOutput() && modelProgress) {
+      signalExecutionPhase("model_call_started");
+      if (progressTokens > 0) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking_tokens");
     }
     observedCliActivity = true;
@@ -615,6 +651,8 @@ export function createCliEventHandlers(params: {
 
   return {
     emitLiveEvents,
+    assistantSource,
+    signalModelCallStarted: () => signalExecutionPhase("model_call_started"),
     emitCliToolInputDelta,
     emitCliDisplayToolUseStart: (event: CliToolUseStartDelta) => emitToolUseStart(event, false),
     emitCliDisplayToolResult: (event: CliToolResultDelta) => emitToolResult(event, false),

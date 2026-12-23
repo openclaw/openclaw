@@ -20,6 +20,7 @@ import {
 } from "../agents/harness/runtime-plugin-load-plan.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { SessionManager } from "../agents/sessions/index.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { clearAgentRunContext } from "../infra/agent-run-registry.js";
@@ -299,6 +300,10 @@ export async function loadSetupInferencePluginGeneration(params: {
         metadataSnapshot: generation.metadataSnapshot,
         preferBuiltPluginArtifacts,
         selections: [params.selection],
+        // This generation is private and discarded after the check. Loading only the
+        // selected route's owners avoids recapturing unrelated Gateway plugins.
+        basePluginIds: [],
+        getConfiguredHarnessRuntimes: () => [],
       }),
     );
     if (!pluginRegistry) {
@@ -423,7 +428,7 @@ export async function verifySetupInference(
     return {
       ok: false,
       status: "unavailable",
-      error: "No OpenClaw config exists. Run `openclaw onboard` first.",
+      error: `No OpenClaw config exists. Run \`${formatRecoveryCommand("openclaw onboard")}\` first.`,
     };
   }
   if (!snapshot.valid) {
@@ -560,7 +565,7 @@ export async function verifySetupInferenceConfig(
       error:
         params.modelTarget === "primary"
           ? "No primary model is configured for this agent. Choose one in Model Setup, then retry."
-          : "No agent model is configured. Run `openclaw onboard` first.",
+          : `No agent model is configured. Run \`${formatRecoveryCommand("openclaw onboard")}\` first.`,
     };
   }
   const route = params.agentDir

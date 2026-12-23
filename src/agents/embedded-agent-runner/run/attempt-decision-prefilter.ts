@@ -304,6 +304,7 @@ export async function evaluateAttemptDecisionToolPrefilter(
     undefined,
     isCurrent,
     () => isDecisionAssistanceEligible(readConfig(), params.agentId),
+    { onProfileRejection: "unavailable" },
   );
   params.signal.throwIfAborted();
   params.assertActive();

@@ -309,7 +309,10 @@ export async function collectPluginDoctorStateMigrationPlans(
 }
 
 export async function runPluginDoctorStateMigrationPlans(params: {
-  detected: Pick<LegacyStateDetection, "stateDir" | "oauthDir" | "doctorOnlyStateMigrations">;
+  detected: Pick<
+    LegacyStateDetection,
+    "stateDir" | "oauthDir" | "doctorOnlyStateMigrations" | "invocationPurpose"
+  >;
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   plannedActions?: readonly PlannedPluginDoctorAction[];
@@ -320,6 +323,7 @@ export async function runPluginDoctorStateMigrationPlans(params: {
     env: params.env,
     stateDir: params.detected.stateDir,
     oauthDir: params.detected.oauthDir,
+    invocationPurpose: params.detected.invocationPurpose,
   };
   const warnings: string[] = [];
   const collected = await collectPluginDoctorStateMigrationPlans(input, {
@@ -469,13 +473,8 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   const stateDir = resolveStateDir(env);
   const input = { config, env, stateDir, oauthDir: resolveOAuthDir(env, stateDir) };
   const inspectDisabled = Boolean(params.inspectPluginIds && params.inspectDisabled);
-  const run = async (
-    repairAuthority?: PluginDoctorRepairAuthority,
-    certifyCompletion = true,
-  ): Promise<MigrationMessages> => {
-    const warnings: string[] = [];
-    repairAuthority?.assertCurrent();
-    const collected = await collectPluginDoctorStateMigrationPlans(input, {
+  const collect = (warnings: string[], repairAuthority?: PluginDoctorRepairAuthority) =>
+    collectPluginDoctorStateMigrationPlans(input, {
       includeDoctorOnly: true,
       phase: "after-session-repair",
       repairAuthority,
@@ -485,6 +484,13 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
       pluginIds: params.inspectPluginIds,
       includeDisabled: !repairAuthority && inspectDisabled,
     });
+  const run = async (
+    repairAuthority?: PluginDoctorRepairAuthority,
+    certifyCompletion = true,
+  ): Promise<MigrationMessages> => {
+    const warnings: string[] = [];
+    repairAuthority?.assertCurrent();
+    const collected = await collect(warnings, repairAuthority);
     if (!repairAuthority && !params.inspectPluginIds) {
       if (collected.plans.length > 0) {
         warnings.push(

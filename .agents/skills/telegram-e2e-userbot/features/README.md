@@ -122,9 +122,10 @@ rejects that many consecutive matching requests before the control disarms.
 `{ method, at, doneAt, status, chat }`, where `doneAt` marks response completion
 and `chat` is only `private` or `group` (never an id). Nonempty `getUpdates`
 responses use `{ method, at, doneAt, status, updates }` with only the update count;
-empty long-poll responses stay unlogged. File downloads appear as log-only
-`file` rows without paths; hold/reject controls do not match them. The log can
-show that no call reached Telegram inside a flood window.
+empty long-poll responses stay unlogged. Every row also carries `family`
+(`ipv4` or `ipv6`). File downloads appear as `file` rows without paths; hold
+controls do not match them, but `telegramApiReject` with `"method": "file"`
+does. The log can show that no call reached Telegram inside a flood window.
 
 ```json
 {
@@ -159,6 +160,30 @@ call that retries keeps hanging. The rejection event records `hang: true`.
 
 ```json
 { "type": "telegramApiReject", "method": "getFile", "reset": "hang", "times": 12 }
+```
+
+For a download that drops mid-file, use `reset: "mid-body"` with
+`"method": "file"`: the proxy forwards the download, sends the headers and half
+the body, then resets the connection.
+
+To fault one route of the Gateway's transport ladder (IPv6 resets while IPv4
+works, as on some NAT or carrier paths), run with `--dual-stack-api` and add
+`"family": "ipv6"`. The adapter then serves `localhost` on `::1` and
+`127.0.0.1`; the Gateway's default route connects over IPv6 and its IPv4-only
+fallback over IPv4. Only requests from the named family match and consume
+`times`, so a large `times` keeps that route broken for the whole run. This
+applies to Bot API calls such as `getFile`: file downloads go through the SSRF
+guard, which prefers IPv4 on every route, so fault downloads by count instead
+(for example `"method": "file", "reset": "mid-body", "times": 3`).
+
+```json
+{
+  "type": "telegramApiReject",
+  "method": "getFile",
+  "family": "ipv6",
+  "reset": "before-forward",
+  "times": 50
+}
 ```
 
 Select `deleteMessage` without a body filter to reject the next cleanup deletion.

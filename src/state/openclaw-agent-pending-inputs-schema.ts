@@ -1,7 +1,10 @@
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { parseSqliteTableDefinition } from "../infra/sqlite-schema-contract-assembly.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
-import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import {
+  getAdmittedSqliteSchemaFacts,
+  type SqliteSchemaFacts,
+} from "../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
@@ -26,8 +29,7 @@ export function interruptHistoricalPendingInputs(
 const ensurePendingTable = createSqliteSchemaEnsurer(
   () =>
     extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, SESSION_PENDING_INPUTS_TABLE, {
-      endMarker: "-- Processing completion",
-      includeEndMarker: false,
+      endMarker: "ON session_pending_inputs(session_key, session_id, seq DESC);",
       errorMessage: "OpenClaw pending-input schema marker is missing.",
     }),
   {
@@ -74,15 +76,25 @@ function ensurePendingInputConsumptionColumn(db: EngineConnection): void {
   ensureColumn(db, SESSION_PENDING_INPUTS_TABLE, "consumed_event_id TEXT");
 }
 
+const consumptionColumns = new WeakMap<SqliteSchemaFacts, boolean>();
+
 export function hasPendingInputConsumptionColumn(db: EngineConnection): boolean {
   const schema = getAdmittedSqliteSchemaFacts(db);
-  if (schema) {
-    const sql = schema.tableSql.get(SESSION_PENDING_INPUTS_TABLE);
-    return (
-      sql !== undefined &&
-      sql !== null &&
-      parseSqliteTableDefinition(sql, SESSION_PENDING_INPUTS_TABLE).columns.has("consumed_event_id")
-    );
+  return schema
+    ? admittedSchemaHasPendingInputConsumptionColumn(schema)
+    : tableHasColumn(db, SESSION_PENDING_INPUTS_TABLE, "consumed_event_id");
+}
+
+export function admittedSchemaHasPendingInputConsumptionColumn(schema: SqliteSchemaFacts): boolean {
+  const retained = consumptionColumns.get(schema);
+  if (retained !== undefined) {
+    return retained;
   }
-  return tableHasColumn(db, SESSION_PENDING_INPUTS_TABLE, "consumed_event_id");
+  const sql = schema.tableSql.get(SESSION_PENDING_INPUTS_TABLE);
+  const present =
+    sql !== undefined &&
+    sql !== null &&
+    parseSqliteTableDefinition(sql, SESSION_PENDING_INPUTS_TABLE).columns.has("consumed_event_id");
+  consumptionColumns.set(schema, present);
+  return present;
 }

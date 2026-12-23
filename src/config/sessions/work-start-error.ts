@@ -19,12 +19,32 @@ export class SessionReplayAdmissionConflictError extends SessionWorkStartChanged
   }
 }
 
+/** Why a turn's session stopped matching what it was admitted against. Logged in the message. */
+export type SessionWorkStartChange =
+  | "session replaced"
+  | "session removed"
+  | "session replaced or removed"
+  | "session state changed"
+  | "session created"
+  | "session source changed"
+  | "turn interrupted"
+  | "reply operation changed"
+  | "entry not saved"
+  | "cron claim lost"
+  | "cron run state changed";
+
+export function formatSessionWorkStartChange(
+  sessionKey: string,
+  change: SessionWorkStartChange,
+): string {
+  return `Session "${sessionKey}" changed while starting work (${change}). Retry.`;
+}
+
 export function createSessionWorkStartChangedError(
   sessionKey: string,
+  change: SessionWorkStartChange,
 ): SessionWorkStartChangedError {
-  return new SessionWorkStartChangedError(
-    `Session "${sessionKey}" changed while starting work. Retry.`,
-  );
+  return new SessionWorkStartChangedError(formatSessionWorkStartChange(sessionKey, change));
 }
 
 export function isSessionWorkStartInvalidatedError(

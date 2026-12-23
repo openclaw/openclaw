@@ -18,6 +18,8 @@ import {
   validateEnvironmentsAdoptSuggestedProfileParams,
   type SuggestedWorkerProfileSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { resolveAgentSshNodes } from "../../agents/tools/ssh-nodes.js";
 import { readConfigFileSnapshotForWrite, resolveConfigSnapshotHash } from "../../config/io.js";
 import { resolveSuggestedWorkerProfile } from "../../plugins/worker-profile-suggestions.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js";
@@ -33,7 +35,7 @@ import {
   WRITE_SCOPE,
   authorizeOperatorScopesForRequiredScope,
 } from "../method-scopes.js";
-import { readKnownNodeCatalog } from "../node-catalog-read.js";
+import { readKnownNodeCatalog, withSshNodes } from "../node-catalog-read.js";
 import {
   isNodeCommandAllowed,
   resolveNodeCommandAllowlist,
@@ -41,7 +43,7 @@ import {
 } from "../node-command-policy.js";
 import { readNodeSessionWithheldCommands, type NodeSession } from "../node-registry.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import { resolveWorkerPlacementCapabilities } from "../worker-environments/placement-capabilities.js";
 import type { WorkerEnvironmentServiceRecord } from "../worker-environments/service-contract.js";
@@ -321,7 +323,7 @@ function summarizeNodeEnvironment(
     id: `node:${node.nodeId}`,
     type: "node",
     label: node.displayName ?? node.nodeId,
-    status: node.connected ? "available" : "unavailable",
+    status: node.connected || node.nodeId.startsWith("ssh:") ? "available" : "unavailable",
     ...(platform ? { platform } : {}),
     sessionHost: node.sessionHost === true,
     ...(node.connected && node.workerHost ? { workerHost: { ...node.workerHost } } : {}),
@@ -342,6 +344,8 @@ function summarizeNodeEnvironment(
     ...(invocableCommands.length > 0 ? { invocableCommands } : {}),
     ...(requiredNodeCommand ? { requiredNodeCommand } : {}),
     ...(node.issues?.length ? { issues: [...node.issues] } : {}),
+    ...(node.updateSupported ? { updateSupported: true } : {}),
+    ...(node.updateStatus ? { updateStatus: { ...node.updateStatus } } : {}),
   };
 }
 export async function listGatewayEnvironments(
@@ -349,11 +353,12 @@ export async function listGatewayEnvironments(
   inventory = readWorkerInventory(context, false),
   runtimeId?: string,
   includeDesktopSetup = false,
+  agentId?: string,
 ): Promise<EnvironmentSummary[]> {
   const placement = runtimeId ? resolveWorkerPlacementCapabilities(runtimeId) : undefined;
   const { nodes, connectedNodes } = await readKnownNodeCatalog(
     context.nodeRegistry,
-    placement?.executionMode === "worker-turn" ? "worker-environments" : "environments",
+    runtimeId?.trim() === OPENCLAW_AGENT_RUNTIME_ID ? "worker-environments" : "environments",
   );
   const managedCloudNodeIds = new Set(
     inventory.workers.flatMap((environment) =>
@@ -380,7 +385,11 @@ export async function listGatewayEnvironments(
   }
   return [
     gateway,
-    ...nodes
+    ...withSshNodes(
+      nodes,
+      config,
+      agentId ? (resolveAgentSshNodes(config, agentId) ?? {}) : config.gateway?.nodes?.ssh,
+    )
       .filter((node) => !inventory.unreadable.length && !managedCloudNodeIds.has(node.nodeId))
       .map((node) =>
         summarizeNodeEnvironment(
@@ -498,6 +507,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           inventory,
           params.runtimeId,
           params.includeDesktopSetup,
+          params.agentId,
         );
       }
       const profiles =
@@ -601,7 +611,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         return summarizeWorkerEnvironment(
           await service.createWithRequest({
             ...options.params,
-            provisionSource: captureQueuedOperatorRecoverySource(captured?.authority) ?? {
+            provisionSource: captureOrdinaryOperatorRecoverySource(captured?.authority) ?? {
               kind: "unavailable",
             },
             beforeProvision: () => invocation.assertCurrent(),

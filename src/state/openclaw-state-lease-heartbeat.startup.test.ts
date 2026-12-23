@@ -108,3 +108,37 @@ it.each(["deadline", "expiry", "lost"] as const)("fails startup at %s", async (e
     await heartbeat.stop();
   }
 });
+
+it("retries a verified startup lease before its original expiry", async () => {
+  const expiresAt = Date.now() + 2_000;
+  const onLost = vi.fn();
+  const renewDuringStartup = vi.fn(async (): Promise<number | "retry"> => Date.now() + 2_000);
+  renewDuringStartup.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1_001);
+    });
+    return "retry";
+  });
+  const heartbeat = startOpenClawStateLeaseHeartbeat({
+    path: "/synthetic-private-state/lease.sqlite",
+    identity: { scope: "test:startup", key: "retry", owner: "private-owner" },
+    leaseMs: 2_000,
+    heartbeatMs: 666,
+    acquiredAt: Date.now(),
+    expiresAt,
+    renewDuringStartup,
+    onLost,
+  });
+  const worker = workers[0];
+  assert(worker);
+  try {
+    await vi.advanceTimersByTimeAsync(1_667);
+    expect(Atomics.load(worker.shared, state.expiresAt)).toBe(BigInt(expiresAt));
+    await vi.advanceTimersByTimeAsync(433);
+    expect(renewDuringStartup).toHaveBeenCalledTimes(2);
+    expect(onLost).not.toHaveBeenCalled();
+    expect(Atomics.load(worker.shared, state.expiresAt)).toBeGreaterThan(BigInt(Date.now()));
+  } finally {
+    await heartbeat.stop();
+  }
+});

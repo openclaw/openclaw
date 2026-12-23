@@ -1,4 +1,4 @@
-import type { SessionConfig } from "@github/copilot-sdk";
+import type { CreateSessionOptions, InfiniteSessionConfig } from "@microsoft/copilot-sdk";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentHarnessAttemptResult as AgentHarnessAttemptResultContract,
@@ -56,7 +56,7 @@ export type AttemptParamsLike = Omit<AgentHarnessAttemptParamsV2, "hostCapabilit
   cwd?: string;
   enableSessionTelemetry?: boolean;
   hooksConfig?: CopilotHooksConfig;
-  infiniteSessionConfig?: SessionConfig["infiniteSessions"];
+  infiniteSessionConfig?: InfiniteSessionConfig;
   initialReplayState?: AgentHarnessAttemptParamsV2["initialReplayState"] & {
     journalValidated?: boolean;
     sdkSessionId?: string;
@@ -101,10 +101,10 @@ export interface CopilotAttemptDeps {
   pool: CopilotClientPool;
   operation?: CopilotAttemptOperation;
   onSessionEstablished?: (info: {
-    compactionSessionConfig?: SessionConfig;
+    compactionSessionConfig?: CreateSessionOptions;
     sdkSessionId: string;
     pooledClient: PooledClient;
-    sessionConfig: SessionConfig;
+    sessionConfig: CreateSessionOptions;
   }) => void | Promise<void>;
   onDeferredCompaction?: (info: {
     abort: () => void;

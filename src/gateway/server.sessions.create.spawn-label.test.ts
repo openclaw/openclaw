@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { setupSessionCreateHandlerTestHarness } from "./server.sessions.create.test-support.js";
 import type { TrustedSessionCreation } from "./session-creation-provenance.js";
@@ -76,9 +77,9 @@ test("sessions.create still claims spawn labels without the trusted flag", async
   await seedParents();
   const [first, second] = parents;
   expect((await spawnChild(first)).ok).toBe(true);
-  expect(await spawnChild(second)).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_REQUEST", message: "label already in use: r1" },
+  expectRpcFailure(await spawnChild(second), {
+    code: "INVALID_REQUEST",
+    message: "label already in use: r1",
   });
 });
 
@@ -92,10 +93,7 @@ test("sessions.create claims the label when a non-spawn creation carries the fla
     inheritedToolPolicy: undefined,
     unclaimedLabel: true,
   });
-  expect(agentRun).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_REQUEST", message: "label already in use: r1" },
-  });
+  expectRpcFailure(agentRun, { code: "INVALID_REQUEST", message: "label already in use: r1" });
 });
 
 test("sessions.create rejects unclaimedLabel from wire arguments", async () => {
@@ -105,8 +103,8 @@ test("sessions.create rejects unclaimedLabel from wire arguments", async () => {
     label: "wire-title",
     unclaimedLabel: true,
   });
-  expect(fromWire).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_REQUEST", message: expect.stringContaining("unclaimedLabel") },
+  expectRpcFailure(fromWire, {
+    code: "INVALID_REQUEST",
+    message: expect.stringContaining("unclaimedLabel"),
   });
 });

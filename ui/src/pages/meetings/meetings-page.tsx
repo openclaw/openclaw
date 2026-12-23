@@ -21,6 +21,7 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorReadAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
+import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
@@ -597,9 +598,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           signal: operation.abort.signal,
           current: () => selection().selector === selector,
           accept: (result) => {
-            const bytes = Uint8Array.from(atob(result.data), (character) =>
-              character.charCodeAt(0),
-            );
+            const bytes = base64ToBytes(result.data);
             const url = URL.createObjectURL(new Blob([bytes], { type: result.mimeType }));
             const anchor = document.createElement("a");
             try {

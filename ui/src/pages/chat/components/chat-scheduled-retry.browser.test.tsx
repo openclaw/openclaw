@@ -1,48 +1,111 @@
 import { createSignal } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { i18n } from "../../../i18n/index.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
-import { createChatRetryTimer } from "./chat-scheduled-retry.tsx";
+import { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 
 afterEach(() => vi.useRealTimers());
 
-it("retires a local wait when its scope changes without losing manual retry or details", async () => {
+it("formats the retry time in the interface language, like the explanation above it", async () => {
+  const initialLocale = i18n.getLocale();
+  onTestFinished(() => i18n.setLocale(initialLocale));
+  await i18n.setLocale("de");
+  const resetAt = new Date(Date.now() + 86_400_000).setHours(14, 30, 0, 0);
+  const [armedRunId, setArmedRunId] = createSignal<string>();
+  const view = mountSolid(() => (
+    <ChatNotice
+      item={{
+        kind: "notice",
+        key: "failure",
+        label: "",
+        text: "",
+        timestamp: 1,
+        runError: {
+          runId: "failed-run",
+          summary: "Quota exhausted",
+          cause: { provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt: resetAt },
+        },
+      }}
+      recovery={{
+        sessionKey: "agent:main:retry",
+        currentAgentId: "main",
+        failureActionsRunId: "failed-run",
+        onRetryRun: () => {},
+        retryTimer: { runId: armedRunId(), prepare: () => undefined, cancel: () => {} },
+      }}
+    />
+  ));
+  const card = () => view.container.querySelector(".chat-run-failure--card");
+  const time = new Date(resetAt).toLocaleTimeString("de", { hour: "numeric", minute: "2-digit" });
+  await expect
+    .poll(() => card()?.querySelector(".chat-run-failure__description")?.textContent)
+    .toContain(time);
+  expect(
+    [...(card()?.querySelectorAll("button") ?? [])].map((button) => button.textContent?.trim()),
+  ).toContainEqual(expect.stringContaining(time));
+  setArmedRunId("failed-run");
+  flush();
+  expect(card()?.querySelector(".chat-run-failure__title")?.textContent).toContain(time);
+});
+
+it("retires a local wait when its scope changes without losing manual retry or the explanation", async () => {
   const now = Date.now();
-  const [resetAt, setResetAt] = createSignal(now + 120_000);
+  const [resetAt, setResetAt] = createSignal<number>();
   const retry = vi.fn();
   const [draft, setDraft] = createSignal("");
   const [snapshot, setSnapshot] = createSignal(0);
+  const [aborted, setAborted] = createSignal<boolean>();
   const [draftRevision, setDraftRevision] = createSignal(0);
   const [presented, setPresented] = createSignal(true);
   const [connection, setConnection] = createSignal(1);
   const [model, setModel] = createSignal("original");
   const [switching, setSwitching] = createSignal(false);
-  const props: Parameters<typeof createChatRetryTimer>[0] = () => {
-    snapshot();
-    return {
-      connected: true,
-      sessionKey: "agent:main:retry",
-      currentSessionId: "session",
-      currentAgentId: "main",
-      draft: draft(),
-      draftRevision: draftRevision(),
-      ownsComposer: presented(),
-      modelSwitching: switching(),
-      sending: false,
-      selectedSession: {
-        key: "agent:main:retry",
+  const sessionKey = "agent:main:retry";
+  const state = makeChatPageHost({ requestHandlers: {}, sessionKey, currentSessionId: "session" });
+  state.autoRetryRunId = "failed-run";
+  state.sessionsResult = {
+    ts: now,
+    path: "sessions",
+    count: 1,
+    defaults: { modelProvider: null, model: null, contextTokens: null },
+    sessions: [
+      {
+        key: sessionKey,
         kind: "direct",
         status: "failed",
         lastRunId: "failed-run",
-        sessionModelRevision: model(),
+        updatedAt: now,
+        get abortedLastRun() {
+          return aborted();
+        },
+        get sessionModelRevision() {
+          return model();
+        },
       },
-    };
+    ],
   };
+  const pendingSwitch = { [sessionKey]: Promise.resolve(true) };
+  Object.defineProperty(state, "chatModelSwitchPromises", {
+    get: () => (switching() ? pendingSwitch : {}),
+  });
   const view = mountSolid(() => {
-    const timer = createChatRetryTimer(props, connection);
+    const timer = createChatPaneRetryTimer(
+      state,
+      () => {
+        snapshot();
+        return state;
+      },
+      () => ({
+        draft: draft(),
+        draftRevision: draftRevision(),
+        ownsComposer: presented(),
+        addingCollaborator: false,
+      }),
+      connection,
+    );
     return (
       <ChatNotice
         item={{
@@ -74,19 +137,27 @@ it("retires a local wait when its scope changes without losing manual retry or d
       />
     );
   });
-  const toggle = view.container.querySelector<HTMLButtonElement>(".chat-run-failure__toggle")!;
-  const panel = view.container.querySelector<HTMLElement>(".chat-run-failure__panel")!;
-  await userEvent.click(toggle);
-  await phase(panel, "open");
-  expect(panel.ownerDocument).toBe(toggle.ownerDocument);
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Quota exhausted",
-  );
-  await userEvent.keyboard("{Escape}");
-  await phase(panel, "hidden");
+  const card = () => view.container.querySelector(".chat-run-failure--card");
+  await expect
+    .poll(() => card()?.querySelector(".chat-run-failure__description")?.textContent?.trim())
+    .toBeTruthy();
+  expect(card()?.textContent).not.toContain("Quota exhausted");
 
+  expect(view.queryByRole("button", { name: "Cancel" })).toBeNull();
+  setResetAt(now + 120_000);
+  flush();
+  expect(view.getByRole("button", { name: "Cancel" })).not.toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+  setAborted(false);
+  flush();
+  view.getByRole("button", { name: "Cancel" }).click();
+  flush();
+  setSnapshot(1);
+  flush();
+  expect(view.getByRole("button", { name: /^Try at / })).not.toBeNull();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const changes: Array<readonly [() => void, () => void]> = [
+    [() => setAborted(true), () => setAborted(false)],
     [() => setDraft("edited"), () => setDraft("")],
     [() => setDraftRevision(1), () => setDraftRevision(2)],
     [() => setPresented(false), () => setPresented(true)],
@@ -99,6 +170,9 @@ it("retires a local wait when its scope changes without losing manual retry or d
     view.getByRole("button", { name: /^Try at / }).click();
     flush();
     expect(view.getByRole("button", { name: "Cancel" })).not.toBeNull();
+    expect(
+      card()?.querySelector(".chat-run-failure__description")?.textContent?.trim(),
+    ).toBeTruthy();
     change();
     flush();
     restore();
@@ -115,14 +189,15 @@ it("retires a local wait when its scope changes without losing manual retry or d
   await vi.advanceTimersByTimeAsync(120_000);
   expect(retry).not.toHaveBeenCalled();
   vi.setSystemTime(now);
-  setResetAt(now + 30 * 24 * 60 * 60 * 1_000);
+  const longReset = now + 30 * 24 * 60 * 60 * 1_000;
+  setResetAt(longReset);
   flush();
   view.getByRole("button", { name: /^Try at / }).click();
   flush();
   await vi.advanceTimersByTimeAsync(2_147_483_647);
   expect(retry).not.toHaveBeenCalled();
   expect(view.queryByRole("button", { name: "Cancel" })).not.toBeNull();
-  await vi.advanceTimersByTimeAsync(resetAt() - Date.now());
+  await vi.advanceTimersByTimeAsync(longReset - Date.now());
   expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
   retry.mockClear();
   vi.setSystemTime(now);
@@ -130,7 +205,7 @@ it("retires a local wait when its scope changes without losing manual retry or d
   flush();
   view.getByRole("button", { name: /^Try at / }).click();
   flush();
-  setSnapshot(1);
+  setSnapshot(2);
   flush();
   expect(
     view.queryByRole("button", { name: "Cancel" }),

@@ -153,6 +153,7 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
     };
     const message: TelegramMessagePipeline = {
       ...createTelegramMessagePipeline(params),
+      refreshBufferedMessages: async (entries) => entries,
       releaseDispatchDedupeClaims: () => undefined,
       claimMessageDispatchDedupe: async () => ({ process: true, claims: [] }),
       resolveTelegramSessionState: async () => ({

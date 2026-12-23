@@ -288,7 +288,7 @@ export class CliSessionHistoryIndex {
     this.pendingImportBytes = 0;
   }
 
-  finish(): void {
+  finish(covered?: ReadonlyMap<number, number>): void {
     this.flushImports();
     executeSqliteQuerySync(
       this.database,
@@ -464,7 +464,7 @@ export class CliSessionHistoryIndex {
       ).rows;
       runSqliteImmediateTransactionSync(this.database, () => {
         for (const imported of batch) {
-          if (!mergeCliHistoryRow(imported, store)) {
+          if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
             if (this.hasAggregates) {
               this.noteImportedCoverage(imported);
             }

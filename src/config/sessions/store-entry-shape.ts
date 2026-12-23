@@ -136,6 +136,10 @@ export function projectCanonicalSessionEntryShape(
     normalizePendingTranscriptRepair(canonicalValue.pendingTranscriptRepair),
   );
   setOptionalField("fallbackNotice", normalizeFallbackNotice(canonicalValue.fallbackNotice));
+  setOptionalField(
+    "ultrafastFallbackNotice",
+    normalizeUltrafastFallbackNotice(canonicalValue.ultrafastFallbackNotice),
+  );
   setOptionalField("memoryFlush", normalizeMemoryFlush(canonicalValue.memoryFlush));
   const archiveReason = normalizeSessionEntryArchiveReason(canonicalValue.archiveReason);
   if (canonicalValue.archivedAt !== undefined) {
@@ -284,6 +288,18 @@ export function normalizeFallbackNotice(
   const reason = normalizeOptionalString(value.reason);
   return selectedModel && activeModel
     ? { kind: "active", selectedModel, activeModel, ...(reason ? { reason } : {}) }
+    : undefined;
+}
+
+function normalizeUltrafastFallbackNotice(
+  value: unknown,
+): SessionEntry["ultrafastFallbackNotice"] | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const model = normalizeOptionalString(value.model);
+  return model && (value.speed === "fast" || value.speed === "standard")
+    ? { model, speed: value.speed }
     : undefined;
 }
 

@@ -2,7 +2,14 @@
 import { createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import * as iconLoader from "../../plugins/icon-loader.ts";
+import {
+  createClient,
+  createContext,
+  createGateway,
+} from "../../plugins/plugins-page.test-support.ts";
 import {
   docsServer,
   docsTools,
@@ -51,9 +58,39 @@ it.each(["root", "skills", "connectors", "libraries", "library:missing"] as cons
         },
       }),
     });
+    const [attachments, setAttachments] = createSignal(menu.attachments);
+    if (view === "root") {
+      menu.attachments = {
+        get imagesOnly() {
+          return attachments().imagesOnly;
+        },
+      };
+      menu.pluginActions = [
+        {
+          key: "a",
+          pluginId: "example",
+          pluginName: "Example",
+          label: "Run",
+          icon: "plug",
+          disabled: false,
+          running: false,
+          run: vi.fn(),
+        },
+      ];
+    }
     const snapshot = () => ({ ...menu, capabilityMenu: { ...menu.capabilityMenu! } });
     const [props, setProps] = createSignal(snapshot());
-    const mounted = mountSolid(() => <ChatComposerPlusMenu menu={props()} />);
+    const load = vi.spyOn(iconLoader, "fetchPluginIconBlobUrl").mockResolvedValue("blob:example");
+    onTestFinished(() => {
+      load.mockRestore();
+    });
+    const { client } = createClient(async () => {
+      throw new Error("Unexpected RPC");
+    });
+    const mounted = mountSolid(() => <ChatComposerPlusMenu menu={props()} />, {
+      wrapper: createSolidApplicationContextProvider(createContext(createGateway(client).gateway))
+        .wrapper,
+    });
     flush();
     expect(skillName).not.toHaveBeenCalled();
     mounted.container.querySelector<HTMLButtonElement>(".agent-chat__input-btn--attach")!.click();
@@ -72,6 +109,11 @@ it.each(["root", "skills", "connectors", "libraries", "library:missing"] as cons
       (content.querySelector('[data-value="server:docs"]') as HTMLElement).click();
       await waitForSolid(() => expect(content.textContent).toContain("Search documents"));
     }
+    const artwork = () => content.querySelector('[data-value="plugin:example"] img');
+    if (view === "root") {
+      await waitForSolid(() => expect(artwork()).not.toBeNull());
+    }
+    const original = artwork();
     const observer = new MutationObserver(() => {});
     observer.observe(mounted.container, { childList: true, subtree: true });
     onTestFinished(() => observer.disconnect());
@@ -88,6 +130,7 @@ it.each(["root", "skills", "connectors", "libraries", "library:missing"] as cons
       };
     };
     const children = [...content.querySelectorAll("*")];
+    setAttachments((current) => ({ ...current }));
     refresh();
     expect(observer.takeRecords()).toHaveLength(0);
     expect([...content.querySelectorAll("*")]).toEqual(children);
@@ -98,6 +141,12 @@ it.each(["root", "skills", "connectors", "libraries", "library:missing"] as cons
         capability.webSearchBaseEnabled = false;
         refresh();
         expect(item("toggle-web-search")).toMatchObject({ checked: "false", disabled: true });
+        setAttachments({ imagesOnly: true });
+        flush();
+        expect(content.querySelector('[data-value="photo"]')).not.toBeNull();
+        expect(content.querySelector('[data-value="file"]')).toBeNull();
+        expect(artwork()).toBe(original);
+        expect(load).toHaveBeenCalledOnce();
         break;
       case "skills":
         capability.skills![0]!.name = "Renamed skill";

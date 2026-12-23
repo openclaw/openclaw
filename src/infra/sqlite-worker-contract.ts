@@ -4,6 +4,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
 import type { PostgresPoolEndpoints } from "./postgres-sync/pool-state.js";
+import { readProcessClockNs } from "./process-clock.js";
 import type { SqliteDatabaseAdmissions } from "./sqlite-database-admission.js";
 import {
   SQLITE_WORKER_SOURCE_FENCE,
@@ -15,6 +16,7 @@ import type { SqliteWorkerStateContext } from "./sqlite-worker-state-context.js"
 import type { SqliteWorkerTransferHandle } from "./sqlite-worker-transfer.js";
 
 export {
+  SqliteWorkerAdmissionTimeoutError,
   SqliteWorkerError,
   wrapSqliteWorkerError,
   retainSqliteWorkerErrorCode,
@@ -57,12 +59,6 @@ export type SqliteWorkerDatabaseAuthority = {
   created?: (identity: DatabasePathIdentity) => void;
   acquireSchema(): { assertCurrent(): void; release(): void };
 };
-
-const processMonotonicClock = process.hrtime;
-
-export function readSqliteWorkerMonotonicNs(): bigint {
-  return processMonotonicClock.bigint();
-}
 
 export type SqliteWorkerOperations = Record<string, { input: unknown; output: unknown }>;
 export type SqliteWorkerCommand<Operations extends SqliteWorkerOperations> = {
@@ -164,6 +160,7 @@ export type SqliteWorkerReply = {
   id: number;
   transactionCount?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
+  lockHolderOperation?: string;
   cleanupFailure?: OpenClawStateWorkerErrorPayload;
   walCheckpoint?: SqliteWorkerWalCheckpoint;
 } & (
@@ -190,6 +187,7 @@ export type SqliteWorkerReply = {
     }
 );
 
+export const SQLITE_WORKER_ADMISSION_DEADLINE_MS = 1_000;
 export const SQLITE_WORKER_MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 export const SQLITE_WORKER_MAX_RESULT_BYTES = 64 * 1024 * 1024;
 
@@ -200,19 +198,6 @@ export const SqliteWorkerOpenRefusedError = resolveGlobalSingleton(
       constructor(readonly originalError: unknown) {
         super("SQLite worker admission was refused before agent open", { cause: originalError });
         this.name = "SqliteWorkerOpenRefusedError";
-      }
-    },
-);
-
-export const SqliteWorkerAdmissionTimeoutError = resolveGlobalSingleton(
-  Symbol.for("openclaw.sqliteWorkerAdmissionTimeoutError"),
-  () =>
-    class AdmissionTimeoutError extends Error {
-      readonly code = "admission-timeout";
-
-      constructor() {
-        super("SQLite host admission timed out; retry after transaction rollback");
-        this.name = "SqliteWorkerAdmissionTimeoutError";
       }
     },
 );
@@ -240,11 +225,10 @@ export function readSqliteWorkerAdmissionDecision(message: unknown):
   const decision = new Int32Array(message.decision);
   const deadlineNs =
     typeof message.deadlineMs === "number" && Number.isFinite(message.deadlineMs)
-      ? readSqliteWorkerMonotonicNs() +
-        BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
+      ? readProcessClockNs() + BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
       : undefined;
   const expired = () => {
-    if (deadlineNs !== undefined && readSqliteWorkerMonotonicNs() >= deadlineNs) {
+    if (deadlineNs !== undefined && readProcessClockNs() >= deadlineNs) {
       if (Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT) === REQUESTED) {
         Atomics.notify(decision, 0);
       }

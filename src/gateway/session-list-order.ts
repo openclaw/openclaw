@@ -32,8 +32,9 @@ export function compareSessionEntryPairs(
   a: SessionEntryPair,
   b: SessionEntryPair,
   sortBy: SessionsListParams["sortBy"] = "updatedAt",
+  ignoreSharedPins = false,
 ): number {
-  if (sortBy === "updatedAt") {
+  if (sortBy === "updatedAt" && !ignoreSharedPins) {
     const aPinnedAt = sessionEntryPin(a);
     const bPinnedAt = sessionEntryPin(b);
     if (aPinnedAt !== bPinnedAt) {
@@ -83,6 +84,7 @@ export function mergeSessionEntryPages(
   limit: number | undefined,
   sortBy: SessionsListParams["sortBy"] = "updatedAt",
   personalPinRank?: SessionPinRank,
+  extendPage?: (page: SessionEntryPair[]) => SessionEntryPair[],
 ): SessionEntryPair[] {
   if (limit === 0) {
     return [];
@@ -109,8 +111,15 @@ export function mergeSessionEntryPages(
   while (heads.length && entries.length < pageEnd) {
     const head = heads.shift()!;
     entries.push(head.pair);
-    if (entries.length === limit || ++head.index === head.page.length) {
+    if (entries.length === limit) {
       continue;
+    }
+    head.index++;
+    if (head.index === head.page.length) {
+      head.page = extendPage?.(head.page) ?? head.page;
+      if (head.index >= head.page.length) {
+        continue;
+      }
     }
     head.pair = head.page[head.index]!;
     head.pin =

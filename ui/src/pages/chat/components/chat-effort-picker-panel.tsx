@@ -8,6 +8,7 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { ChatAccessProgramControl } from "./chat-access-program-control.tsx";
 import { formatEffortLabel, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
+import "./chat-effort-picker-panel.css";
 
 function ChatPreferenceSegments<T extends string>(props: {
   label: string;
@@ -417,7 +418,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 ref={liveValue(committedSliderValue)}
                 data-chat-thinking-slider="true"
                 data-chat-thinking-values={view()
-                  .sliderStops.map((stop) => stop.value)
+                  .sliderStops.map((stop) => stop.value || "default")
                   .join(",")}
                 aria-label={t("chat.selectors.thinkingLevel")}
                 aria-valuetext={view().reasoningValueLabel}
@@ -497,7 +498,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   "chat-controls__reasoning-option--selected": view().onlyStopSelected,
                 },
               ]}
-              data-chat-thinking-option={view().onlyStop?.value}
+              data-chat-thinking-option={view().onlyStop?.value || "default"}
               type="button"
               aria-pressed={view().onlyStopSelected ? "true" : "false"}
               disabled={props.thinkingDisabled}

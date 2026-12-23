@@ -3,11 +3,18 @@ import { loadCronJobsStore } from "../../cron/store.js";
 import { copyReplyPayloadMetadata, isReplyPayloadStatusNotice } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 
-const UNSCHEDULED_REMINDER_NOTE =
-  "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.";
+const UNSCHEDULED_REMINDER_NOTE = "Note: This reply won’t trigger a reminder on its own.";
 
 const NO_REMINDER_CREATED_NOTE =
-  "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  "Note: OpenClaw didn’t create a new reminder or automation. Check whether one already exists before scheduling another.";
+
+// Existing replies can already carry either legacy note. Don’t append a second one.
+const REMINDER_NOTES = [
+  UNSCHEDULED_REMINDER_NOTE,
+  NO_REMINDER_CREATED_NOTE,
+  "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.",
+  "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.",
+].map((note) => note.toLowerCase());
 
 const REMINDER_COMMITMENT_PATTERNS: RegExp[] = [
   /\b(?:i\s*['’]?ll|i will)\s+(?:make sure to\s+)?(?:remind|ping|follow up|follow-up|check (?:back|on)|circle back)\b/i,
@@ -25,11 +32,7 @@ const DIRECT_REMINDER_CONFIRMATIONS = [
 
 function resolveReminderNote(text: string, checkCompletion: boolean): string | undefined {
   const normalized = normalizeLowercaseStringOrEmpty(text).trim();
-  if (
-    !normalized ||
-    normalized.includes(UNSCHEDULED_REMINDER_NOTE.toLowerCase()) ||
-    normalized.includes(NO_REMINDER_CREATED_NOTE.toLowerCase())
-  ) {
+  if (!normalized || REMINDER_NOTES.some((note) => normalized.includes(note))) {
     return undefined;
   }
   if (REMINDER_COMMITMENT_PATTERNS.some((pattern) => pattern.test(text))) {

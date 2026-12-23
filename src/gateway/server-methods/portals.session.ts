@@ -5,6 +5,9 @@ import {
   validateSessionPortalListParams,
   validateSessionPortalOpenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
+import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   createPortalOperations,
   redactPortalSummary,
@@ -14,7 +17,26 @@ import { captureSessionPortalTarget } from "../worker-environments/session-porta
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
-function sessionPortalOwner(options: GatewayRequestHandlerOptions, environmentId: string) {
+export function assertGatewayPortalOpenPolicy(
+  context: Pick<GatewayRequestHandlerOptions["context"], "getRuntimeConfig">,
+) {
+  try {
+    assertGatewayToolActionAllowed("portal", "open", context.getRuntimeConfig());
+  } catch (error) {
+    if (error instanceof ToolAuthorizationError) {
+      throw new ToolAuthorizationError(
+        operatorRefusalText("gateway-tool-policy-denies", "open a portal"),
+      );
+    }
+    throw error;
+  }
+}
+
+function sessionPortalOwner(
+  options: GatewayRequestHandlerOptions,
+  environmentId: string,
+  opening = false,
+) {
   const access = options.sessionAccessAuthority;
   const environments = options.context.workerEnvironmentService;
   const service = options.context.portalService;
@@ -25,6 +47,9 @@ function sessionPortalOwner(options: GatewayRequestHandlerOptions, environmentId
     throw new Error(
       "This conversation requires sandbox isolation; attached machine previews are unavailable",
     );
+  }
+  if (opening) {
+    assertGatewayPortalOpenPolicy(options.context);
   }
   const target = captureSessionPortalTarget(
     environments,
@@ -93,7 +118,7 @@ function sessionPortalOwner(options: GatewayRequestHandlerOptions, environmentId
 
 function sessionPortalError(error: unknown) {
   return errorShape(
-    ErrorCodes.INVALID_REQUEST,
+    error instanceof ToolAuthorizationError ? ErrorCodes.FORBIDDEN : ErrorCodes.INVALID_REQUEST,
     error instanceof Error ? error.message : "Session preview request failed",
   );
 }
@@ -125,7 +150,7 @@ export const sessionPortalHandlers: GatewayRequestHandlers = {
     "portal.session.open",
     validateSessionPortalOpenParams,
     async (options) => {
-      const portals = sessionPortalOwner(options, options.params.environmentId);
+      const portals = sessionPortalOwner(options, options.params.environmentId, true);
       options.respond(true, await portals.open(options.params));
     },
     sessionPortalError,

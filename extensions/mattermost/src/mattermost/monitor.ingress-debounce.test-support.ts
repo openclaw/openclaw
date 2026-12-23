@@ -1,9 +1,9 @@
+import path from "node:path";
 import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import {
-  closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
   observeChannelIngressQueueWrite,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
@@ -13,8 +13,10 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, expect, it, vi, type Mock } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
 type Post = {
@@ -57,10 +59,32 @@ export function registerMattermostIngressDebounceTests(harness: {
   startTransport: (config: OpenClawConfig, abort: AbortController, ready: () => void) => Transport;
 }) {
   const { testConfig, mockState } = harness;
-  const dirs = useAutoCleanupTempDirTracker(afterEach);
+  const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      // Disposed collectors can leave asynchronous database resources behind.
+      const closed = await Promise.allSettled(
+        [...dirs.dirs].map((directory) =>
+          sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+            path.join(directory, "state", "openclaw.sqlite"),
+          ),
+        ),
+      );
+      const errors = closed.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Mattermost debounce fixture database cleanup failed.");
+      }
+      cleanup();
+    }),
+  );
   const contexts = () => mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx);
   function fixture(signal: AbortSignal, debounceMs = 1_000, liveConfig = false) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const stateDir = dirs.make("openclaw-mm-batch-");
     const queue = createChannelIngressQueueForTests<{
       version: 1;
       receivedAt: number;
@@ -68,7 +92,7 @@ export function registerMattermostIngressDebounceTests(harness: {
     }>({
       channelId: "mattermost",
       accountId: "default",
-      stateDir: dirs.make("openclaw-mm-batch-"),
+      stateDir,
     });
     mockState.ingressQueue = queue;
     const config: OpenClawConfig = {
@@ -157,29 +181,46 @@ export function registerMattermostIngressDebounceTests(harness: {
     const bodies = () => contexts().map((ctx) => ctx.BodyForAgent);
     const drain = () => join(Promise.all(collectors.map(({ collector }) => collector.drain())));
     const close = async () => {
+      const errors: unknown[] = [];
       for (const provider of providers) {
-        provider.abort.abort();
-        provider.close();
+        try {
+          provider.abort.abort();
+        } catch (error) {
+          errors.push(error);
+        }
+        try {
+          provider.close();
+        } catch (error) {
+          errors.push(error);
+        }
       }
       try {
         for (const { keys, collector } of collectors) {
           for (const key of keys) {
-            collector.cancelKey(key);
+            try {
+              collector.cancelKey(key);
+            } catch (error) {
+              errors.push(error);
+            }
           }
         }
         const stopped = await Promise.allSettled([
-          ...providers.map((p) => p.monitor),
-          ...collectors.map(({ collector }) => collector.drain()),
+          ...providers.map(async (p) => await p.monitor),
+          ...collectors.map(async ({ collector }) => await collector.drain()),
         ]);
-        const failure = stopped.find((result) => result.status === "rejected");
-        if (failure?.status === "rejected") {
-          throw failure.reason;
-        }
+        errors.push(
+          ...stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+        );
       } finally {
         mockState.ingressQueue = undefined;
-        closeOpenClawStateDatabaseForTest();
         signal.removeEventListener("abort", onAbort);
         vi.useRealTimers();
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Mattermost debounce fixture shutdown failed.");
       }
     };
     const flush = async (id: string) => {
@@ -194,7 +235,19 @@ export function registerMattermostIngressDebounceTests(harness: {
         pending.map((id) => expect.objectContaining({ id, attempts: 0 })),
       );
     };
-    const f = { config, queue, start, post, arrived, join, bodies, drain, flush, expectQueue };
+    const f = {
+      config,
+      queue,
+      stateDir,
+      start,
+      post,
+      arrived,
+      join,
+      bodies,
+      drain,
+      flush,
+      expectQueue,
+    };
     return Object.assign(f, { [Symbol.asyncDispose]: close });
   }
 
@@ -488,5 +541,34 @@ export function registerMattermostIngressDebounceTests(harness: {
     await f.drain();
     expect(f.bodies()).toEqual(["first\nsecond"]);
     await f.expectQueue();
+  });
+
+  describe("Mattermost debounce fixture cleanup", () => {
+    const observeFixture = useIngressFixtureCleanup("sync");
+
+    async function receiveBeforeCleanup(signal: AbortSignal, fail: boolean) {
+      await using f = fixture(signal, 0);
+      const observation = observeFixture(f.stateDir);
+      mockState.dispatchInboundMessage.mockImplementation(async (params) => {
+        await params.replyOptions.turnAdoptionLifecycle.onAdopted();
+      });
+      const provider = await f.start();
+      void provider.monitor
+        .then(() => {
+          observation.stopped();
+        })
+        .catch(() => {});
+      await f.post(provider, { id: "owned-cleanup", message: "cleanup" });
+      await f.drain();
+      await f.expectQueue();
+      await observation.finish(
+        fail ? new Error("deliberate debounce fixture test failure") : undefined,
+      );
+    }
+
+    it("closes its database before removing a successful fixture", ({ signal }) =>
+      receiveBeforeCleanup(signal, false));
+    it.fails("closes its database before removing a failed fixture", ({ signal }) =>
+      receiveBeforeCleanup(signal, true));
   });
 }

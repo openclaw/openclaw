@@ -142,6 +142,29 @@ it.each([32, 48, 64])(
   },
 );
 
+it("moves one overflow base survivor into an ordinary slot only for the reduced plan", () => {
+  const ordinary = Array.from({ length: 63 }, (_, i) => `ordinary-${i}`);
+  const scenarios = "base legacy-operator-state custom-plugin-siblings";
+  const plan = (maxParallel: number, requested = scenarios) =>
+    planGroups(
+      ["update-restart-auth", ...ordinary, "published-upgrade-survivor"].join(" "),
+      "2026.10.35 2026.12.5",
+      requested,
+      { maxParallel },
+    );
+  const base = plan(32);
+  expect(plan(48)).toEqual(base);
+  expect(base[63]?.docker_lanes).toMatch(/^ordinary-/u);
+  const promoted = plan(64);
+  expect(promoted.slice(0, 63)).toEqual(base.slice(0, 63));
+  expect(cells(promoted.slice(63, 64))).toEqual([["openclaw@2026.10.35", "base"]]);
+  expect(promoted.toSorted((a, b) => a.label.localeCompare(b.label))).toEqual(
+    base.toSorted((a, b) => a.label.localeCompare(b.label)),
+  );
+  const expanded = `${scenarios} meeting-transcripts-sqlite`;
+  expect(plan(64, expanded)).toEqual(plan(32, expanded));
+});
+
 it("retains unsupported baseline cells for the lane planner to report as omitted", () => {
   const baselines = "2026.7.1 2026.8.1";
   const scenarios = "mobile-pairing-reconnect watchos-direct-node";
@@ -191,4 +214,18 @@ it.each([
       expect(group.timeout_minutes).toBe(90);
     }
   }
+});
+
+it("starts release-update-survivor on the first refill without displacing the initial wave", () => {
+  const plan = (maxParallel: number) =>
+    planGroups(
+      "update-first-hop-compat published-upgrade-survivor release-update-survivor",
+      "2026.11.33",
+      "base legacy-operator-state custom-plugin-siblings",
+      { maxParallel },
+    );
+  const base = plan(32);
+  const promoted = plan(64);
+  expect(promoted[64]?.docker_lanes).toBe("release-update-survivor");
+  expect(promoted).toEqual([...base.slice(0, 64), base.at(-1), ...base.slice(65, -1), base[64]]);
 });

@@ -81,6 +81,7 @@ export type ResolvedAgentConfig = {
   workspaceFileMode?: AgentEntry["workspaceFileMode"];
   agentDir?: string;
   model?: AgentEntry["model"];
+  modelProfile?: AgentEntry["modelProfile"];
   models?: AgentEntry["models"];
   params?: AgentEntry["params"];
   runtime?: AgentEntry["runtime"];
@@ -272,7 +273,9 @@ const SESSION_AGENT_SELECTION_CONTEXT = {
   hint: "Pass an agentId, an agent-scoped session key, or a prepared fallbackAgentId.",
 };
 
-function resolveSelectedSessionAgentId(params: SessionAgentResolutionParams): string | undefined {
+export function resolveSelectedSessionAgentId(
+  params: SessionAgentResolutionParams,
+): string | undefined {
   if (classifySessionKeyShape(params.sessionKey) === "malformed_agent") {
     throw new Error("Malformed agent session key; refusing default-agent resolution.");
   }
@@ -440,6 +443,7 @@ export function resolveAgentConfig(
     workspaceFileMode: entry.workspaceFileMode ?? agentDefaults?.workspaceFileMode,
     agentDir: entry.agentDir,
     model: entry.model,
+    modelProfile: entry.modelProfile,
     ...(entry.models ? { models: entry.models } : {}),
     ...(entry.params ? { params: entry.params } : {}),
     ...(entry.runtime ? { runtime: entry.runtime } : {}),
@@ -576,7 +580,7 @@ export function tryResolveConfiguredAgentWorkspaceDir(
   return configured ? stripNullBytes(resolveUserPath(configured, env)) : undefined;
 }
 
-type AgentDirResolutionEnv = { env?: NodeJS.ProcessEnv; homedir?: () => string };
+type AgentDirResolutionEnv = { env?: NodeJS.ProcessEnv; homedir?: () => string; stateDir?: string };
 
 export function resolveEffectiveAgentDir(
   cfg: OpenClawConfig,
@@ -588,7 +592,7 @@ export function resolveEffectiveAgentDir(
   const env = deps?.env ?? process.env;
   return configured
     ? resolveUserPath(configured, env, deps?.homedir)
-    : path.join(resolveStateDir(env, deps?.homedir), "agents", id, "agent");
+    : path.join(deps?.stateDir ?? resolveStateDir(env, deps?.homedir), "agents", id, "agent");
 }
 
 export function resolveAgentDir(

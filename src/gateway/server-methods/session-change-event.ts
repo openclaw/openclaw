@@ -236,7 +236,11 @@ function broadcastSessionsChanged(
         : [],
     ...resolvePrivateSessionEventBroadcastScope(payload.sessionKey, scope),
     ...(read && projection
-      ? { prepareSessionProjection: prepareSessionEventProjection(projection, read) }
+      ? {
+          prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+            reuseEnvelope: true,
+          }),
+        }
       : {}),
   };
   const query = snapshotTarget(payload, scope);
@@ -411,13 +415,14 @@ export function emitSessionsChanged(
   options: {
     accessChanged?: boolean;
     rowScope?: "runtime";
+    rowAlreadyPublished?: boolean;
     preparedPublication?: boolean;
     sessionRows?: SessionRowReadView;
     catalogOnly?: boolean;
   } = {},
 ): void {
   const catalogOnly = options.catalogOnly && payload.reason === "groups" && !payload.sessionKey;
-  if (!options.preparedPublication && !catalogOnly) {
+  if (!options.preparedPublication && !options.rowAlreadyPublished && !catalogOnly) {
     sessionChanges.emit(
       payload.sessionKey
         ? {

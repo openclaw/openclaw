@@ -159,9 +159,12 @@ export async function readDarwinProcessTree(
   return result;
 }
 
-export function* readDarwinProcessCensus(timeoutMs: number): Generator<DarwinCensusProcess> {
+export function* readDarwinProcessCensus(
+  timeoutMs: number,
+  pids?: readonly number[],
+): Generator<DarwinCensusProcess> {
   const deadline = performance.now() + timeoutMs;
-  const rows = census(deadline).map(topology);
+  const rows = census(deadline, pids).map(topology);
   for (const row of rows) {
     remaining(deadline);
     yield row;

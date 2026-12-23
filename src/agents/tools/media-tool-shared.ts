@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
 import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import type { decodeDataUrl } from "../../media/image-data-url.js";
 import { getDefaultLocalRootsCore } from "../../media/local-media-access.js";
 import {
@@ -351,8 +352,9 @@ export function normalizeMediaReferenceList(candidates: string[], dedupe = true)
   const seen = new Set<string>();
   for (const candidate of candidates) {
     const trimmed = candidate.trim();
-    const key = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
-    if (!key || (dedupe && seen.has(key))) {
+    const reference = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
+    const key = dedupe ? normalizeMediaReferenceSource(reference) : reference;
+    if (!reference || (dedupe && seen.has(key))) {
       continue;
     }
     seen.add(key);
@@ -558,6 +560,7 @@ export async function loadMediaToolReferences<T>(params: {
             ...(params.toolName === "image_generate" && reference.isHttpUrl
               ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
               : {}),
+            ...(reference.isHttpUrl ? { bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } : {}),
             ...(timeout?.signal || params.signal
               ? { requestInit: { signal: timeout?.signal ?? params.signal } }
               : {}),

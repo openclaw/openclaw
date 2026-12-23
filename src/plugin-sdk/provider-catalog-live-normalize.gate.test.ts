@@ -63,6 +63,29 @@ describe("live discovery unknown-model gate", () => {
       shown: ["venice-llm"],
     },
     {
+      name: "only chat endpoints override an explicit non-chat mode",
+      rows: [
+        { id: "a", mode: "image_generation", endpoints: ["/images/generate"] },
+        { id: "b", mode: "video_generation", capabilities: ["generate"] },
+        { id: "c", mode: "music", features: ["generate"] },
+        { id: "d", mode: "embedding", supported_endpoints: ["generate"] },
+        { id: "e", mode: "completion", supported_endpoints: ["/v1/completions"] },
+        { id: "f", mode: "image_generation", supported_endpoints: ["/v1/chat/completions"] },
+        { id: "g", mode: "reranking", endpoints: ["/v1/responses"] },
+        { id: "h", mode: "text-generation", endpoints: ["generate"] },
+        { id: "i", mode: "embedding", capabilities: ["completion_chat"] },
+        { id: "j", endpoints: ["generate"] },
+        { id: "k", capabilities: ["embedding", "completion"] },
+        {
+          id: "l",
+          mode: "music",
+          features: ["generate"],
+          supported_endpoints: ["/v1/chat/completions"],
+        },
+      ],
+      shown: ["f", "g", "h", "i", "j", "k", "l"],
+    },
+    {
       name: "LiteLLM mode",
       rows: [
         { id: "proxy-chat", object: "model", mode: "chat" },
@@ -142,6 +165,13 @@ describe("live discovery unknown-model gate", () => {
     });
   });
 
+  it.each(["generate", "/images/generate", "/v1/completions"])(
+    "keeps %s unknown without a model kind",
+    (endpoint) => {
+      expect(readLiveModelChatCapability({ supported_endpoints: [endpoint] })).toBeUndefined();
+    },
+  );
+
   it("does not read Together's language type as chat on its own", () => {
     expect(readLiveModelChatCapability({ id: "base", type: "language" })).toBeUndefined();
   });
@@ -163,6 +193,53 @@ describe("live discovery unknown-model gate", () => {
 });
 
 describe("live listing reasoning without row metadata", () => {
+  it.each([
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "nemochonk-flash-422b-a24b-preview",
+    "mistralai/mistral-5-nano",
+    "mistralai/mistral-5-flash",
+  ])("fills sparse chat capabilities for %s without importing vendor pricing or limits", (id) => {
+    const route = {
+      ...fallback,
+      api: "openai-completions" as const,
+      models: [
+        makeConfiguredModel({
+          id: "mistralai/other",
+          name: "Other",
+          reasoning: false,
+          input: ["text"],
+        }),
+      ],
+    };
+    const [model] = buildOpenAICompatibleLiveModels(
+      [{ id, context_length: 24576, max_completion_tokens: 4096 }],
+      route,
+    );
+    expect(model).toMatchObject({
+      id,
+      input: ["text", "image"],
+      reasoning: true,
+      contextWindow: 24576,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0 },
+      compat: { thinkingLevels: ["low", "high", "max"], defaultThinkingLevel: "high" },
+      thinkingLevelMap: { xhigh: "max" },
+    });
+    expect(model?.compat?.supportsTemperature).toBeUndefined();
+    const [restricted] = buildOpenAICompatibleLiveModels(
+      [{ id, input_modalities: ["text"], reasoning: false }],
+      route,
+    );
+    expect(restricted).toMatchObject({ input: ["text"], reasoning: false });
+    expect(restricted?.compat?.thinkingLevels).toBeUndefined();
+    const [toolsOnly] = buildOpenAICompatibleLiveModels(
+      [{ id, supported_parameters: ["tools"] }],
+      route,
+    );
+    expect(toolsOnly?.reasoning).toBe(false);
+    expect(toolsOnly?.compat?.supportsReasoningEffort).toBeUndefined();
+  });
+
   it("takes reasoning from the bundled model row, never from the id's wording", () => {
     const listed = buildOpenAICompatibleLiveModels(
       [

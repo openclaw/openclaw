@@ -7,7 +7,7 @@ import { noteCommittedSharedAuthStoreOwnership } from "../../src/agents/auth-pro
 import { getRuntimeAuthProfileStoreMetadataRevision } from "../../src/agents/auth-profiles/runtime-snapshots.js";
 import type { PreparedGenerationFacts } from "../../src/gateway/server-methods/chat-metadata-facts.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -130,8 +130,7 @@ async function measure(mode: "baseline" | "candidate", pair: number) {
   assert.equal(current, iterations);
   let sampledAllocationBytes: number | undefined;
   if (values.allocations) {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledAllocationBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   console.log(

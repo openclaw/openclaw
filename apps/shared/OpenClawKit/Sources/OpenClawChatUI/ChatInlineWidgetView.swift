@@ -297,6 +297,8 @@ struct ChatInlineWidgetView: View {
     let widgetID: ChatInlineWidgetID
     #if os(iOS)
     @Environment(\.chatWidgetPages) private var widgetPages
+    @State private var presentation = ChatInlineWidgetPresentation()
+    @State private var expandedHost: ChatInlineWidgetHost?
     #endif
 
     private var resolverReady: Bool {
@@ -333,6 +335,7 @@ struct ChatInlineWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            #if !os(iOS)
             if let title = self.preview.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 Text(title)
                     .font(OpenClawChatTypography.footnote)
@@ -340,21 +343,40 @@ struct ChatInlineWidgetView: View {
                     .foregroundStyle(OpenClawChatTheme.muted)
             }
 
+            #endif
             #if canImport(WebKit) && (os(iOS) || os(macOS))
             if let browserUnavailableReason {
                 Text(browserUnavailableReason)
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(OpenClawChatTheme.muted)
             } else if let resolvedResource {
+                #if os(iOS)
+                self.interactiveWidget(resource: resolvedResource)
+                #else
                 self.renderedWidget(resource: resolvedResource)
+                #endif
             } else if self.unavailable {
+                #if os(iOS)
+                self.unavailableLine
+                #else
                 Text("Widget unavailable")
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(OpenClawChatTheme.muted)
+                #endif
             } else {
                 ProgressView()
                     .controlSize(.small)
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: self.preview.inlineWidgetHeight)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(OpenClawChatTheme.muted.opacity(0.24))
+                            .allowsHitTesting(false)
+                    }
+                    #else
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    #endif
             }
             #else
             Text("Widget unavailable")
@@ -393,7 +415,10 @@ struct ChatInlineWidgetView: View {
                 }
             }
             #if os(iOS)
-            .sheet(item: self.$sharedImage) { item in
+            .sheet(item: Binding(
+                get: { self.expandedHost == nil ? self.sharedImage : nil },
+                set: { self.sharedImage = $0 }))
+            { item in
                 ChatInlineWidgetShareSheet(image: item.image)
             }
             #endif
@@ -401,6 +426,86 @@ struct ChatInlineWidgetView: View {
     }
 
     #if canImport(WebKit) && (os(iOS) || os(macOS))
+    #if os(iOS)
+    private var widgetTitle: String? {
+        let title = self.preview.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title?.isEmpty == false ? title : nil
+    }
+
+    /// A failed preview leaves one quiet line in its place, named by the widget when it has a name.
+    private var unavailableLine: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "square.grid.2x2")
+                .font(OpenClawChatTypography.footnote)
+                .accessibilityHidden(true)
+            if let widgetTitle {
+                Text(verbatim: widgetTitle)
+                    .font(OpenClawChatTypography.footnote)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text("Unavailable")
+                    .font(OpenClawChatTypography.footnote)
+            } else {
+                Text("Widget unavailable")
+                    .font(OpenClawChatTypography.footnote)
+                Spacer(minLength: 0)
+            }
+        }
+        .foregroundStyle(OpenClawChatTheme.muted)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat-widget-unavailable")
+    }
+
+    /// The preview is the widget's own content. The expand control floats over its corner so the
+    /// document keeps the full row width; everything else in the preview stays interactive.
+    private func interactiveWidget(resource: OpenClawChatWidgetResource) -> some View {
+        self.renderedWidget(resource: resource)
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    self.expandedHost = self.presentation.host
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(OpenClawChatTypography.captionSemiBold)
+                        .frame(width: 28, height: 28)
+                        .modifier(ChatImageViewerGlass())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(OpenClawChatTheme.assistantText)
+                .accessibilityLabel("Expand widget")
+                .accessibilityValue(Text(verbatim: self.widgetTitle ?? ""))
+                .accessibilityIdentifier("chat-widget-expand")
+            }
+            .fullScreenCover(item: self.$expandedHost) { host in
+                NavigationStack {
+                    ChatExpandedWidgetDocument(host: host)
+                        .ignoresSafeArea(edges: .bottom)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button {
+                                    self.expandedHost = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                }
+                                .accessibilityLabel("Close")
+                                .accessibilityIdentifier("chat-widget-close")
+                            }
+                            ToolbarItem(placement: .primaryAction) {
+                                Menu { self.exportActions } label: {
+                                    Image(systemName: "ellipsis")
+                                }
+                                .accessibilityLabel("More options")
+                                .accessibilityIdentifier("chat-widget-more")
+                            }
+                        }
+                }
+                .sheet(item: self.$sharedImage) { ChatInlineWidgetShareSheet(image: $0.image) }
+            }
+    }
+    #endif
+
     private func renderedWidget(resource: OpenClawChatWidgetResource) -> some View {
         ChatInlineWidgetWebView(
             widgetID: self.widgetID,
@@ -410,6 +515,9 @@ struct ChatInlineWidgetView: View {
             snapshotRequest: self.snapshotRequest,
             onFailure: { self.handleLoadFailure(resource: resource) },
             onSnapshot: self.handleSnapshot)
+            #if os(iOS)
+                .environment(\.chatWidgetPresentation, self.presentation)
+            #endif
             .id([
                 resource.url.absoluteString,
                 resource.tlsFingerprintSHA256 ?? "",
@@ -420,28 +528,32 @@ struct ChatInlineWidgetView: View {
             .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(OpenClawChatTheme.muted.opacity(0.24), lineWidth: 1)
+                    .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
-            .chatActionContextMenu {
-                Button {
-                    self.requestSnapshot(for: .copy)
-                } label: {
-                    Text("Copy image")
-                        .font(OpenClawChatTypography.body)
-                }
+            .chatActionContextMenu { self.exportActions }
+    }
 
-                Button {
-                    self.requestSnapshot(for: .save)
-                } label: {
-                    #if os(macOS)
-                    Text("Save image…")
-                        .font(OpenClawChatTypography.body)
-                    #else
-                    Text("Save image")
-                        .font(OpenClawChatTypography.body)
-                    #endif
-                }
-            }
+    @ViewBuilder
+    private var exportActions: some View {
+        Button {
+            self.requestSnapshot(for: .copy)
+        } label: {
+            Text("Copy image")
+                .font(OpenClawChatTypography.body)
+        }
+
+        Button {
+            self.requestSnapshot(for: .save)
+        } label: {
+            #if os(macOS)
+            Text("Save image…")
+                .font(OpenClawChatTypography.body)
+            #else
+            Text("Save image")
+                .font(OpenClawChatTypography.body)
+            #endif
+        }
     }
 
     private func requestSnapshot(for action: ChatInlineWidgetSnapshotRequest.Action) {
@@ -579,6 +691,9 @@ struct ChatInlineWidgetView: View {
     private func setResolvedResource(_ resource: OpenClawChatWidgetResource?) {
         #if canImport(WebKit) && (os(iOS) || os(macOS))
         if self.resolvedResource != resource || resource == nil {
+            #if os(iOS)
+            self.expandedHost = nil
+            #endif
             self.snapshotRequest = nil
         }
         #endif
@@ -819,6 +934,7 @@ private struct ChatInlineWidgetWebView {
     let widgetID: ChatInlineWidgetID
     #if os(iOS)
     @Environment(\.chatWidgetPages) var pages
+    @Environment(\.chatWidgetPresentation) var presentation
     #endif
     let resource: OpenClawChatWidgetResource
     let loadGeneration: UUID
@@ -872,6 +988,7 @@ private struct ChatInlineWidgetWebView {
 #if os(iOS)
 extension EnvironmentValues {
     @Entry var chatWidgetPages: ChatInlineWidgetPageRegistry?
+    @Entry fileprivate var chatWidgetPresentation: ChatInlineWidgetPresentation?
 }
 
 struct ChatWidgetReaderPosition: Equatable {
@@ -979,17 +1096,31 @@ private final class ChatInlineWidgetPage {
 /// Each representable owns its container. SwiftUI can dismantle the old container after the page
 /// has moved into its replacement; that teardown must not cancel the new host's navigation.
 @MainActor
-private final class ChatInlineWidgetHost: UIView {
+private final class ChatInlineWidgetHost: UIView, Identifiable {
     let page: ChatInlineWidgetPage
     weak var registry: ChatInlineWidgetPageRegistry?
+    weak var expandedContainer: UIView?
+    var mounted = true
 
     init(page: ChatInlineWidgetPage, registry: ChatInlineWidgetPageRegistry?) {
         self.page = page
         self.registry = registry
         super.init(frame: .zero)
-        page.webView.frame = self.bounds
         page.webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        self.addSubview(page.webView)
+        self.attachDocument(to: self)
+    }
+
+    func attachDocument(to container: UIView) {
+        self.page.webView.frame = container.bounds
+        container.addSubview(self.page.webView)
+    }
+
+    func detachDocument() {
+        self.page.webView.removeFromSuperview()
+        self.page.delegate.snapshotCapture.invalidate()
+        self.page.delegate.onFailure = {}
+        self.page.delegate.onSnapshot = { _ in }
+        if let registry { registry.detached(self.page) } else { self.page.retireIfDetached() }
     }
 
     @available(*, unavailable)
@@ -998,26 +1129,53 @@ private final class ChatInlineWidgetHost: UIView {
     }
 }
 
+@MainActor
+private final class ChatInlineWidgetPresentation {
+    weak var host: ChatInlineWidgetHost?
+}
+
+private struct ChatExpandedWidgetDocument: UIViewRepresentable {
+    let host: ChatInlineWidgetHost
+
+    func makeCoordinator() -> ChatInlineWidgetHost {
+        self.host
+    }
+
+    func makeUIView(context _: Context) -> UIView {
+        let container = UIView()
+        self.host.expandedContainer = container
+        self.host.attachDocument(to: container)
+        return container
+    }
+
+    func updateUIView(_: UIView, context _: Context) {}
+
+    static func dismantleUIView(_ container: UIView, coordinator host: ChatInlineWidgetHost) {
+        guard host.page.webView.superview === container else { return }
+        host.expandedContainer = nil
+        if host.mounted { host.attachDocument(to: host) } else { host.detachDocument() }
+    }
+}
+
 extension ChatInlineWidgetWebView: UIViewRepresentable {
     func makeUIView(context _: Context) -> ChatInlineWidgetHost {
         let page = self.pages?.page(for: self) ?? ChatInlineWidgetPage(self)
         page.delegate.snapshotCapture.invalidate()
-        return ChatInlineWidgetHost(page: page, registry: self.pages)
+        let host = ChatInlineWidgetHost(page: page, registry: self.pages)
+        self.presentation?.host = host
+        return host
     }
 
     func updateUIView(_ host: ChatInlineWidgetHost, context _: Context) {
-        guard host.page.webView.superview === host else { return }
+        guard let container = host.page.webView.superview,
+              container === host || container === host.expandedContainer else { return }
         self.updateWebView(host.page.webView, coordinator: host.page.delegate)
     }
 
     static func dismantleUIView(_ host: ChatInlineWidgetHost, coordinator _: Void) {
-        let page = host.page
-        guard page.webView.superview === host else { return }
-        page.webView.removeFromSuperview()
-        page.delegate.snapshotCapture.invalidate()
-        page.delegate.onFailure = {}
-        page.delegate.onSnapshot = { _ in }
-        if let registry = host.registry { registry.detached(page) } else { page.retireIfDetached() }
+        host.mounted = false
+        guard host.page.webView.superview === host else { return }
+        host.detachDocument()
     }
 }
 #elseif os(macOS)

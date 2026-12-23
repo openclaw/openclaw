@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import {
+  normalizeTrimmedStringList,
+  normalizeUniqueTrimmedStringList,
+} from "@openclaw/normalization-core/string-normalization";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { moveArrayEntry } from "../array-order.ts";
 import { pathDisplayName } from "../path-display.ts";
@@ -41,37 +44,49 @@ export function collectKnownSessionGroups(
 
 const DEFAULT_SESSION_SECTION_ORDER = ["ungrouped", "groups", "work"] as const;
 
+function insertMissingSections(
+  order: string[],
+  index: number,
+  prefix: "category" | "catalog",
+  names: ReadonlySet<string>,
+): void {
+  if (names.size === 0) {
+    return;
+  }
+  const tail = order.splice(index);
+  for (const name of names) {
+    order.push(`${prefix}:${name}`);
+  }
+  for (const token of tail) {
+    order.push(token);
+  }
+}
+
 export function normalizeSessionSectionOrder(
   stored: readonly string[],
   knownGroups: readonly string[],
   knownCatalogIds: readonly string[] = [],
 ): string[] {
-  const groups = normalizeUniqueTrimmedStringList(knownGroups);
-  const knownGroupSet = new Set(groups);
-  const catalogIds = normalizeUniqueTrimmedStringList(knownCatalogIds);
-  const knownCatalogIdSet = new Set(catalogIds);
-  const order = (normalizeSessionSectionOrderTokens(stored) ?? []).filter((token) => {
+  const missingGroups = new Set(normalizeTrimmedStringList(knownGroups));
+  const unseenCatalogs = new Set(normalizeTrimmedStringList(knownCatalogIds));
+  const order: string[] = [];
+  let firstBuiltInIndex: number | undefined;
+  for (const token of normalizeSessionSectionOrderTokens(stored) ?? []) {
     if (token.startsWith("category:")) {
-      return knownGroupSet.has(token.slice("category:".length));
+      if (!missingGroups.delete(token.slice("category:".length))) {
+        continue;
+      }
+    } else if (token.startsWith("catalog:")) {
+      if (!unseenCatalogs.delete(token.slice("catalog:".length))) {
+        continue;
+      }
+    } else {
+      firstBuiltInIndex ??= order.length;
     }
-    if (token.startsWith("catalog:")) {
-      return knownCatalogIdSet.has(token.slice("catalog:".length));
-    }
-    return true;
-  });
-
-  for (const group of groups) {
-    const token = `category:${group}`;
-    if (order.includes(token)) {
-      continue;
-    }
-    const firstBuiltInIndex = order.findIndex((entry) =>
-      DEFAULT_SESSION_SECTION_ORDER.includes(
-        entry as (typeof DEFAULT_SESSION_SECTION_ORDER)[number],
-      ),
-    );
-    order.splice(firstBuiltInIndex < 0 ? order.length : firstBuiltInIndex, 0, token);
+    order.push(token);
   }
+
+  insertMissingSections(order, firstBuiltInIndex ?? order.length, "category", missingGroups);
 
   for (const [index, sectionId] of DEFAULT_SESSION_SECTION_ORDER.entries()) {
     if (order.includes(sectionId)) {
@@ -84,10 +99,9 @@ export function normalizeSessionSectionOrder(
     const previousId = DEFAULT_SESSION_SECTION_ORDER[index - 1]!;
     order.splice(order.indexOf(previousId) + 1, 0, sectionId);
   }
-  const unseenCatalogTokens = catalogIds
-    .map((catalogId) => `catalog:${catalogId}`)
-    .filter((token) => !order.includes(token));
-  order.splice(order.indexOf("work") + 1, 0, ...unseenCatalogTokens);
+  if (unseenCatalogs.size > 0) {
+    insertMissingSections(order, order.indexOf("work") + 1, "catalog", unseenCatalogs);
+  }
   return order;
 }
 
@@ -105,15 +119,10 @@ type SidebarGroupableRow = {
   owner?: GatewaySessionRow["owner"];
   workContext?: { path: string };
   kind?: string;
-  workSession?: boolean;
-  acpSession?: boolean;
 };
 
-function automaticSidebarSection(row: SidebarGroupableRow): "groups" | "work" | "ungrouped" {
-  if (row.kind === "group") {
-    return "groups";
-  }
-  return row.workSession || row.acpSession ? "work" : "ungrouped";
+function automaticSidebarSection(row: SidebarGroupableRow) {
+  return row.kind === "group" ? "groups" : "ungrouped";
 }
 
 export function sidebarReturnSection(
@@ -128,7 +137,7 @@ export function sidebarReturnSection(
   if (row.category?.trim()) {
     return section === "groups" && !row.pinned ? section : null;
   }
-  return fromPersonalPin && section !== "work" ? section : null;
+  return fromPersonalPin ? section : null;
 }
 
 export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
@@ -146,8 +155,7 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   const pinned: Row[] = [];
   const threads: Row[] = [];
   const groups: Row[] = [];
-  const coding: Row[] = [];
-  const automaticSections = { groups, work: coding, ungrouped: threads };
+  const automaticSections = { groups, ungrouped: threads };
   const grouped = new Map<string, SidebarSessionSection<Row>>();
   const knownGroups =
     grouping === "category" ? normalizeUniqueTrimmedStringList(options.knownGroups) : [];
@@ -220,7 +228,6 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   if (groups.length > 0 || hasGroupsReturnTarget) {
     orderedSections.push({ id: "groups", groups: true, rows: groups });
   }
-  orderedSections.push({ id: "work", work: true, rows: coding });
   const catalogIds = normalizeUniqueTrimmedStringList(options.catalogIds);
   orderedSections.push(
     ...catalogIds.map((catalogId): SidebarSessionSection<Row> => ({
