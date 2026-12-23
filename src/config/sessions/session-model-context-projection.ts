@@ -16,6 +16,7 @@ import {
   jsonSetPath,
   jsonType,
   jsonValid,
+  jsonValue,
 } from "../../infra/database-engine/json-values.js";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { supportsNodeSqliteJsonb } from "../../infra/node-sqlite.js";
@@ -104,11 +105,21 @@ export function projectModelContextEventSql(
     event,
     paths.map((path) => sql.val(path)),
   );
-  const modelEvent = /* kysely-allow-raw: Project a bounded receipt flag and decode compressed tool events only once. */ sql<string>`CASE WHEN ${role} = 'toolResult' THEN (
-    SELECT json_remove(CASE WHEN json_extract(receipt, '$.message.details.status') NOT IN (${sql.join(SETTLED_TOOL_RESULT_STATUSES)})
-      OR json_extract(receipt, '$.message.details.reason') = 'missing_tool_result'
-      THEN json_set(receipt, '$.message.openclawUnsettledToolResult', json('true'))
-      ELSE receipt END, '$.message.details')
+  const receipt = sql.ref("receipt");
+  const status = jsonPathValue(db, receipt, sql.lit("$.message.details.status"));
+  const reason = jsonPathValue(db, receipt, sql.lit("$.message.details.reason"));
+  const unsettled = jsonSetPath(
+    db,
+    receipt,
+    sql.lit("$.message.openclawUnsettledToolResult"),
+    jsonValue(db, sql.lit("true")),
+    true,
+  );
+  const marked = /* kysely-allow-raw: Only carry the unsettled fact across the projection. */ sql`CASE
+    WHEN ${status} NOT IN (${sql.join(SETTLED_TOOL_RESULT_STATUSES)}) OR ${reason} = 'missing_tool_result'
+    THEN ${unsettled} ELSE ${receipt} END`;
+  const modelEvent = /* kysely-allow-raw: Decode a compressed tool event only once. */ sql<string>`CASE WHEN ${role} = 'toolResult' THEN (
+    SELECT ${jsonRemovePaths(db, marked, [sql.lit("$.message.details")])}
     FROM (SELECT ${projected} AS receipt LIMIT 1)
   ) ELSE ${projected} END`;
   const boundedEvent = toolResultOmission
