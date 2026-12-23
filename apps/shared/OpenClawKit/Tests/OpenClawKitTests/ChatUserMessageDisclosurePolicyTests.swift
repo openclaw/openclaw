@@ -116,6 +116,13 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(trail + map + " forecast") == trail)
     }
 
+    @Test func `literal link syntax in inline code does not shorten the candidate`() throws {
+        let link = "[Trail](https://example.org/" + String(repeating: "x", count: 700) + ") "
+        let text = link + "`[label](` " + String(repeating: "forecast ", count: 100)
+        let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(preview.hasPrefix(link + "`[label](` forecast"))
+    }
+
     @Test func `a complete word at the rendering limit keeps its line`() throws {
         let title = String(repeating: "ridge ", count: 224)
         let text = "Intro\n\n[Trail](https://example.org/ \"\(title)hill\") forecast for Saturday"

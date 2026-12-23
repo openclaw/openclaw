@@ -821,16 +821,11 @@ enum ChatUserMessageDisclosurePolicy {
         if finishWord {
             let excerpt = text[..<end]
             let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
-            let link = ChatMarkdownPreprocessor.lastLinkEnd(in: String(excerpt)) ?? text.startIndex
-            let tail = excerpt[link...]
-            if let destination = tail.range(of: "](", options: .backwards),
-               let opener = tail[..<destination.lowerBound].lastIndex(of: "["),
-               opener > text.startIndex,
-               units.distance(from: units.startIndex, to: opener) >= self.collapsedCharacterLimit
-            {
-                end = opener
+            let link = ChatMarkdownPreprocessor.lastPreviewLink(in: text, before: end)
+            if let link, link.upperBound > end, link.lowerBound > text.startIndex {
+                end = link.lowerBound
             } else if !text[end].isWhitespace {
-                let boundary = max(space, link)
+                let boundary = max(space, link?.upperBound ?? text.startIndex)
                 if units.distance(from: units.startIndex, to: boundary) >= self.collapsedCharacterLimit {
                     end = boundary
                 }
