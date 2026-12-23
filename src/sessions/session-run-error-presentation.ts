@@ -6,6 +6,7 @@ import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
 import {
   CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
+  CLAUDE_CODE_PAIRED_LOGIN_PRESENTATION,
   CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
   HARNESS_UPDATE_PRESENTATION,
   readProviderRunFailurePresentation,
@@ -107,6 +108,7 @@ export function projectSessionRunFailurePresentation(params: {
     if (observation.provider === "claude-cli") {
       const login = [
         CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
+        CLAUDE_CODE_PAIRED_LOGIN_PRESENTATION,
         CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
       ].find((candidate) => params.summary === formatRunFailurePresentationText(candidate));
       if (login) {

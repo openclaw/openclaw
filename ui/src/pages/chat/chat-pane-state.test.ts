@@ -5,6 +5,7 @@ import type { SessionsListResult } from "../../api/types.ts";
 import { reconcileSessionHistory } from "../../lib/sessions/reconcile.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
@@ -12,7 +13,10 @@ import {
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
-import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import {
+  bindChatPaneRunRecovery,
+  createChatPaneRunRecoveryActions,
+} from "./chat-pane-run-recovery.ts";
 import { applySelectedSessionProjection, SessionParticipationTracker } from "./chat-pane-state.ts";
 
 function projectionState(): Parameters<typeof applySelectedSessionProjection>[0] {
@@ -555,7 +559,71 @@ describe("failed run recovery actions", () => {
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
-  it("only opens Claude sign-in for the active failure and drops the handoff after switching chats", async () => {
+  it.each([
+    ["claude-cli", "operator.admin", true, false, true, false],
+    ["anthropic", "operator.admin", true, false, false, true],
+    ["claude-cli", "operator.admin", true, true, false, true],
+    ["claude-cli", "operator.read", true, false, false, false],
+    ["claude-cli", "operator.admin", false, false, false, false],
+  ] as const)(
+    "gates %s login for %s, method=%s cloud=%s",
+    (provider, scope, advertised, cloud, allowed, remote) => {
+      const client = createGatewayBrowserClientFixture();
+      const key = "agent:main:main";
+      const state = createTestPageState(makeChatHost({ client, sessionKey: key, connected: true }));
+      state.sessionsResult = {
+        ts: 1,
+        path: "",
+        count: 1,
+        defaults: { model: null, modelProvider: null, contextTokens: null },
+        sessions: [
+          {
+            key,
+            kind: "direct",
+            updatedAt: 1,
+            sessionId: "original",
+            status: "failed",
+            lastRunId: "failed",
+            execNode: "retained-node",
+            ...(cloud
+              ? {
+                  placement: {
+                    state: "requested" as const,
+                    generation: 1,
+                    createdAtMs: 1,
+                    updatedAtMs: 1,
+                    stateChangedAtMs: 1,
+                  },
+                }
+              : {}),
+          },
+        ],
+      };
+      const context = createInitializationContext(client);
+      context.gateway.snapshot.hello = gatewayHelloForMethods(
+        advertised ? ["models.authLogin"] : [],
+        [scope],
+      );
+      const actions = bindChatPaneRunRecovery(
+        state,
+        context,
+        { canSend: true, isCurrent: () => true },
+        undefined,
+      );
+      expect(actions.remoteClaudeHost?.(provider)).toBe(remote);
+      const notice = {
+        runId: "failed",
+        summary: "Failed",
+        cause: { provider, failoverReason: "auth" as const },
+      };
+      if (!advertised || scope !== "operator.admin") {
+        expect(actions.readClaudeSignInTarget).toBeUndefined();
+      }
+      expect(Boolean(actions.readClaudeSignInTarget?.(notice))).toBe(allowed);
+    },
+  );
+
+  it("only resolves the sign-in target for the active failure in its original chat", () => {
     const state = {
       sessionKey: "session-a",
       connected: true,
@@ -563,22 +631,24 @@ describe("failed run recovery actions", () => {
       chatSending: false,
       handleSendChat: vi.fn(async () => {}),
     };
-    const startClaudeLogin = vi.fn(async (current: () => boolean) => {
-      expect(current()).toBe(true);
-      state.sessionKey = "session-b";
-      expect(current()).toBe(false);
-    });
+    const target = {
+      agentId: "main",
+      client: createGatewayBrowserClientFixture({ request: vi.fn() }),
+    };
     const actions = createChatPaneRunRecoveryActions(state, {
       canSend: true,
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
-      startClaudeLogin,
+      claudeSignInTarget: () => target,
     });
-    await actions.onClaudeSignIn?.("old-run");
-    expect(startClaudeLogin).not.toHaveBeenCalled();
-    await actions.onClaudeSignIn?.("run-a");
-    await actions.onClaudeSignIn?.("run-a");
-    expect(startClaudeLogin).toHaveBeenCalledTimes(1);
+    expect(
+      actions.readClaudeSignInTarget?.({ runId: "old-run", summary: "Example" }),
+    ).toBeUndefined();
+    expect(actions.readClaudeSignInTarget?.({ runId: "run-a", summary: "Example" })).toBe(target);
+    state.sessionKey = "session-b";
+    expect(
+      actions.readClaudeSignInTarget?.({ runId: "run-a", summary: "Example" }),
+    ).toBeUndefined();
     expect(state.handleSendChat).not.toHaveBeenCalled();
   });
 

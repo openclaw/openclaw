@@ -101,6 +101,11 @@ export const CLAUDE_CODE_HOST_LOGIN_PRESENTATION = {
     "Run claude auth login on the computer running OpenClaw. Use the same user account and Claude configuration as OpenClaw, then try again.",
 } satisfies RunFailurePresentation;
 
+export const CLAUDE_CODE_PAIRED_LOGIN_PRESENTATION = {
+  title: CLAUDE_CODE_HOST_LOGIN_PRESENTATION.title,
+  description: "Run claude auth login on the paired device that runs Claude Code, then try again.",
+} satisfies RunFailurePresentation;
+
 export const CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION = {
   title: CLAUDE_CODE_HOST_LOGIN_PRESENTATION.title,
   description:

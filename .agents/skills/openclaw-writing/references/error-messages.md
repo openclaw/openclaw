@@ -44,7 +44,7 @@ For other surfaces, follow [settings and recovery links](product-text.md#setting
 
 Name the sign-in or key the failed request actually used. A provider can have several accounts, and even a CLI can use an API key. A working Anthropic key doesn't mean Claude Code is signed in. If the account is unknown, don't guess or send the reader to an unrelated key editor.
 
-- Say **Sign in** only if the action starts sign-in. If another app owns the login, name the app and the computer where the reader needs to sign in.
+- Say **Sign in** only if the action starts sign-in. When a host app can start browser approval, run it on the computer that owns the login and open the approval page in the reader’s browser. Don’t send the reader to a terminal. Keep approval URLs and codes in the private sign-in flow, never in chat history. If that handoff isn’t available, name the app and computer where the reader needs to sign in.
 - For a rejected key, take the reader to that key. Verify the right account comes into view and receives focus, including after reload.
 - Don't describe a temporary refresh problem, missing permission, or unavailable account as an expired login. Say what the service confirmed.
 

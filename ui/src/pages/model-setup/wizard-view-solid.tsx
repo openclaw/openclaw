@@ -52,6 +52,7 @@ export type WizardViewProps = {
   cancellationNotice?: string | null;
   cancellationFeedback?: JSX.Element;
   browserSignIn?: boolean;
+  externalCodeInput?: boolean;
   signInIcon?: JSX.Element;
   value: unknown;
   onValueChange: (value: unknown) => void;
@@ -334,7 +335,13 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                               <WizardStepControls
                                 presentation="model-setup"
                                 step={state().step}
-                                externalAuthInput={state().externalAuthInput}
+                                externalAuthInput={
+                                  state().externalAuthInput
+                                    ? props.externalCodeInput
+                                      ? "code"
+                                      : "redirect"
+                                    : undefined
+                                }
                                 signInIcon={props.signInIcon}
                                 brandId={props.state.authBrandId}
                                 providerLabel={props.state.authLabel}

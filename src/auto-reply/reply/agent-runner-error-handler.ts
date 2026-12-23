@@ -44,6 +44,7 @@ import { hasReplyOperationExecutionStarted } from "../../sessions/session-contro
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import {
   CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
+  CLAUDE_CODE_PAIRED_LOGIN_PRESENTATION,
   CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
 } from "../../shared/provider-run-failure-presentation.js";
 import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
@@ -462,9 +463,11 @@ export async function handleAgentExecutionError(params: {
     return await settleFailure(
       {
         text: formatRunFailurePresentationText(
-          err.authMode === "native"
-            ? CLAUDE_CODE_HOST_LOGIN_PRESENTATION
-            : CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
+          turn.getActiveSessionEntry()?.execHost === "node"
+            ? CLAUDE_CODE_PAIRED_LOGIN_PRESENTATION
+            : err.authMode === "native"
+              ? CLAUDE_CODE_HOST_LOGIN_PRESENTATION
+              : CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
         ),
         summaryAsTitle: true,
       },

@@ -214,6 +214,46 @@ describe("executeAgentTurn: authentication failures", () => {
     }
   });
 
+  it.each(["gateway", "node"] as const)(
+    "uses active %s placement for Claude sign-in despite a retained device binding",
+    async (execHost) => {
+      const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
+      followupRun.run.messageProvider = "webchat";
+      state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+      state.runCliAgentMock.mockRejectedValueOnce(
+        new FailoverError(
+          "Failed to authenticate: OAuth session expired and could not be refreshed",
+          {
+            provider: "claude-cli",
+            reason: "auth",
+            status: 401,
+            authMode: "native",
+          },
+        ),
+      );
+      const executeAgentTurn = await getExecuteAgentTurnForTest();
+      const params = createMinimalRunAgentTurnParams({ followupRun });
+      const result = await executeAgentTurn({
+        ...params,
+        getActiveSessionEntry: () => ({
+          sessionId: followupRun.run.sessionId,
+          updatedAt: 1,
+          execHost,
+          execNode: "paired-device",
+        }),
+      });
+      expect(result).toMatchObject({
+        kind: "final",
+        payload: {
+          isError: true,
+          text: expect.stringContaining(
+            execHost === "node" ? "on the paired device" : "on the computer running OpenClaw",
+          ),
+        },
+      });
+    },
+  );
+
   it.each([
     [
       "native",

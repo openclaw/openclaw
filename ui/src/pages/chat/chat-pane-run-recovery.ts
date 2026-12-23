@@ -1,10 +1,10 @@
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { pathForTerminalSession } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { normalizeChatModelProviderId } from "../../lib/chat/model-ref.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   readModelProviderSettingsAction,
@@ -32,7 +32,7 @@ export function bindChatPaneRunRecovery(
     | "isCurrent"
     | "latestFailedRunId"
     | "remoteClaudeHost"
-    | "startClaudeLogin"
+    | "claudeSignInTarget"
     | "onRefreshRunFailure"
     | "onStartNewSession"
     | "runFailureModelsAction"
@@ -47,34 +47,27 @@ export function bindChatPaneRunRecovery(
   const selected = () => selectedChatSessionRow(state);
   const agentId = resolveChatAgentId(state);
   const client = state.client;
-  const remote = () => {
+  const remote = (provider?: string) => {
     const row = selected();
-    return Boolean(row?.execNode) || isCloudWorkerPlacementState(row?.placement?.state);
+    // New Claude CLI failures carry host-specific guidance. Older Anthropic receipts do not.
+    return (
+      isCloudWorkerPlacementState(row?.placement?.state) ||
+      (provider === "anthropic" && Boolean(row?.execNode))
+    );
   };
   return createChatPaneRunRecoveryActions(state, {
     ...options,
     latestFailedRunId: () => chatFailureRunId(state.chatRunError, selected()),
-    remoteClaudeHost: remote(),
-    startClaudeLogin:
-      agentId && client && state.connected && state.terminalAvailable && selected() && !remote()
-        ? async (isCurrent) => {
-            const { startClaudeCodeLoginTerminal } =
-              await import("../../lib/sessions/catalog-terminal.ts");
-            const current = () =>
-              isCurrent() &&
-              state.client === client &&
-              Boolean(state.terminalAvailable) &&
-              Boolean(selected()) &&
-              !remote();
-            const result = await startClaudeCodeLoginTerminal(client, agentId, current);
-            if (current()) {
-              context.navigate("terminal", {
-                pathname: pathForTerminalSession(result.sessionId, context.basePath),
-                search: "",
-                hash: "",
-              });
-            }
-          }
+    remoteClaudeHost: remote,
+    claudeSignInTarget:
+      agentId &&
+      client &&
+      selected() &&
+      canCallGatewayMethod(context.gateway.snapshot, "models.authLogin", "operator.admin")
+        ? (notice) =>
+            state.client === client && selected() && !remote(notice.cause?.provider)
+              ? { agentId, client }
+              : undefined
         : undefined,
     runFailureModelsAction: modelSettingsAgentId
       ? (provider) =>
@@ -138,8 +131,8 @@ export function createChatPaneRunRecoveryActions(
     openFailureModelPicker?: () => void;
     onStartNewSession?: (harnessUpdateSummary?: string) => void;
     runFailureModelsAction?: (provider: string) => ModelProviderSettingsAction | undefined;
-    remoteClaudeHost?: boolean;
-    startClaudeLogin?: (isCurrent: () => boolean) => Promise<void>;
+    remoteClaudeHost?: (provider?: string) => boolean;
+    claudeSignInTarget?: NonNullable<ChatProps["readClaudeSignInTarget"]>;
     onRefreshRunFailure?: () => void;
   },
 ): Pick<
@@ -150,7 +143,7 @@ export function createChatPaneRunRecoveryActions(
   | "onStartNewSession"
   | "runFailureModelsAction"
   | "remoteClaudeHost"
-  | "onClaudeSignIn"
+  | "readClaudeSignInTarget"
   | "onRefreshRunFailure"
 > {
   const sessionKey = state.sessionKey;
@@ -243,12 +236,8 @@ export function createChatPaneRunRecoveryActions(
         }
       : undefined,
     remoteClaudeHost: options.remoteClaudeHost,
-    onClaudeSignIn: options.startClaudeLogin
-      ? async (runId) => {
-          if (canAct(runId)) {
-            await options.startClaudeLogin?.(() => canAct(runId));
-          }
-        }
+    readClaudeSignInTarget: options.claudeSignInTarget
+      ? (notice) => (canAct(notice.runId) ? options.claudeSignInTarget?.(notice) : undefined)
       : undefined,
     onRefreshRunFailure: options.onRefreshRunFailure
       ? (runId) => {

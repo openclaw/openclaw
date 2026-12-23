@@ -21,6 +21,7 @@ import { wizardHandlers } from "./wizard.js";
 
 const hooks = vi.hoisted(() => ({
   login: vi.fn(),
+  resolveContext: vi.fn(),
   choices: vi.fn<() => ProviderAuthChoiceMetadata[]>(),
   activate: vi.fn<typeof SetupExecution.activateGatewaySetupInference>(),
   admission: vi.fn(),
@@ -29,6 +30,9 @@ const hooks = vi.hoisted(() => ({
 vi.mock("./models-list-result.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./models-list-result.js")>()),
   buildModelsListResult: hooks.catalog,
+}));
+vi.mock("../../commands/models/auth-context.js", () => ({
+  resolveModelsAuthContext: hooks.resolveContext,
 }));
 vi.mock("../../commands/models/auth.js", () => ({ runModelsAuthLoginFlowForGateway: hooks.login }));
 vi.mock("../../plugins/provider-auth-choices.js", async (importOriginal) => ({
@@ -216,6 +220,47 @@ describe("models.authLogin ownership", () => {
     expectRejected(respond, { code: "INVALID_REQUEST" });
     expect(h.tracker.wizardSessions.size).toBe(0);
     expect(hooks.login).not.toHaveBeenCalled();
+  });
+
+  it("hands native CLI approval to a private wizard without saving a profile or changing models", async () => {
+    hooks.choices.mockReturnValue([
+      {
+        pluginId: "fixture",
+        providerId: "fixture",
+        methodId: "cli",
+        choiceId: "native",
+        choiceLabel: "Native login",
+      },
+    ]);
+    const h = harness();
+    const approval = "https://provider.example/authorize";
+    const signIn = vi.fn(
+      async ({ openUrl, prompter }: Pick<ModelsAuthLoginFlowOptions, "openUrl" | "prompter">) => {
+        await openUrl?.(approval);
+        const answer = await prompter.text({ message: "Enter the code", sensitive: true });
+        expect(answer).toBe("synthetic-answer");
+      },
+    );
+    hooks.resolveContext.mockResolvedValue({
+      providers: [{ id: "fixture", auth: [{ id: "cli", runNativeLogin: signIn }] }],
+    });
+    const params = { sessionId: "login", authChoice: "fixture/native" };
+    expectRejected(await h.invoke("models.authLogin", { ...params, selectModel: true }), {
+      code: "INVALID_REQUEST",
+    });
+    expect(signIn).not.toHaveBeenCalled();
+    const started = await h.invoke("models.authLogin", params);
+    expectReply(started, { sessionId: "login" });
+    const step = expectDefined((await h.next()).step, "native approval");
+    expect(step).toMatchObject({ type: "text", sensitive: true, externalUrl: approval });
+    const completed = await h.invoke("wizard.next", {
+      sessionId: "login",
+      answer: { stepId: step.id, value: "synthetic-answer" },
+    });
+    expectReply(completed, { done: true, status: "done" });
+    expect(signIn).toHaveBeenCalledTimes(1);
+    expect(hooks.login).not.toHaveBeenCalled();
+    expect(hooks.activate).not.toHaveBeenCalled();
   });
 
   it("requires an unset primary before selecting a regional key’s first model", async () => {

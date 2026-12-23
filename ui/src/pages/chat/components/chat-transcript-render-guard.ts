@@ -119,7 +119,7 @@ export function transcriptContextDependencies(
     | "onStartNewSession"
     | "runFailureModelsAction"
     | "remoteClaudeHost"
-    | "onClaudeSignIn"
+    | "readClaudeSignInTarget"
     | "onRefreshRunFailure"
     | "failureActionsRunId"
     | "failureRetirement"
@@ -144,7 +144,7 @@ export function transcriptContextDependencies(
       props.onStartNewSession,
       item.runError ? props.runFailureModelsAction : undefined,
       item.runError ? props.remoteClaudeHost : undefined,
-      item.runError ? props.onClaudeSignIn : undefined,
+      item.runError ? props.readClaudeSignInTarget : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
       ...(item.runError && item.runError.runId === props.failureActionsRunId
         ? [props.runActive, props.sessionKey]

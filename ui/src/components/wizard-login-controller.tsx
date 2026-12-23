@@ -101,6 +101,7 @@ export function createWizardLogin(options: {
       doneMessage?: string;
       doneDescription?: string;
       doneAction?: WizardViewProps["doneAction"];
+      externalCodeInput?: boolean;
     } = {},
   ): WizardViewProps {
     const current = state();
@@ -114,6 +115,7 @@ export function createWizardLogin(options: {
       doneMessage: viewOptions.doneMessage,
       doneDescription: viewOptions.doneDescription,
       doneAction: viewOptions.doneAction,
+      externalCodeInput: viewOptions.externalCodeInput,
       cancellationFeedback,
       value: draft().value,
       onValueChange: (value) => {

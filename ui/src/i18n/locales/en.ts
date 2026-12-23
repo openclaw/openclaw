@@ -1438,11 +1438,13 @@ const startupEnglish = {
         "For a saved account, reconnect it in Models. For Claude Code, run `claude auth login` on the paired device.",
       claudeSetup: "View setup instructions",
       claudeSignIn: "Sign in to Claude Code",
-      claudeOpening: "Opening sign-in…",
+      claudeSignedIn: "You’re signed in to Claude Code.",
+      claudeNotResent: "Your message hasn’t been resent.",
       claudeSignInHint: "Approve the sign-in in your browser, then return to Chat and try again.",
       claudeUnknownHint:
-        "For a saved account, reconnect it in Models. For Claude Code, sign in again in the terminal that opens.",
-      claudeLaunchFailed: "Couldn’t open the sign-in terminal.",
+        "For a saved account, reconnect it in Models. For Claude Code, approve the sign-in in your browser, then return here.",
+      claudeLaunchFailed:
+        "Couldn’t start Claude Code sign-in. Try again or view the setup instructions.",
       openModels: "Open Models",
       chooseAnotherModel: "Choose another model",
       failedRepeatCount: "{count} times",

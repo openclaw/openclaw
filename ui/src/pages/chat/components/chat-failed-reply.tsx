@@ -95,18 +95,22 @@ function RunFailure(props: ChatNoticeProps) {
       chooseModel: Boolean(activeRecovery()?.onChooseRunFailureModel),
     }),
   );
-  const canSignInToClaude = () => {
+  const claudeAuthFailure = () => {
     const cause = failure().cause;
     return (
-      activeRecovery()?.onClaudeSignIn &&
       cause?.failoverReason === "auth" &&
       (cause.provider === "claude-cli" || cause.provider === "anthropic")
     );
   };
-  const signInToClaude = async () => {
-    if (canSignInToClaude()) {
-      await activeRecovery()?.onClaudeSignIn?.(failure().runId);
+  const claudeTarget = () => {
+    const recovery = activeRecovery();
+    const initialNotice = failure();
+    const target = recovery?.readClaudeSignInTarget?.(initialNotice);
+    if (!target) {
+      return undefined;
     }
+    const retry = isSingleFailure(props.item.repeatCount) && recovery?.onRetryRun;
+    return { ...target, retry: retry ? () => retry(initialNotice.runId) : undefined };
   };
   const feedback = () => {
     const recovery = retired() ? undefined : props.recovery;
@@ -225,8 +229,13 @@ function RunFailure(props: ChatNoticeProps) {
           feedback={feedback()}
           title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}
-          remoteClaudeHost={props.recovery?.remoteClaudeHost}
-          onClaudeSignIn={canSignInToClaude() ? signInToClaude : undefined}
+          remoteClaudeHost={props.recovery?.remoteClaudeHost?.(failure().cause?.provider)}
+          claudeAuthFailure={claudeAuthFailure()}
+          readClaudeSignInTarget={
+            claudeAuthFailure() && activeRecovery()?.readClaudeSignInTarget
+              ? claudeTarget
+              : undefined
+          }
           details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
           repeatCount={props.item.repeatCount}
           actions={actions()}

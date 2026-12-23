@@ -25,25 +25,9 @@ function discard(terminal: PreparedTerminal): void {
   terminal.connection.dispose();
 }
 
-export function prepareCatalogTerminal(
+export async function prepareCatalogTerminal(
   client: TerminalGatewayClient,
   params: SessionsCatalogStartTerminalParams,
-  isCurrent: () => boolean,
-): Promise<TerminalOpenResult> {
-  return prepareTerminal(client, { catalog: params }, isCurrent);
-}
-
-export function prepareClaudeCodeLoginTerminal(
-  client: TerminalGatewayClient,
-  agentId: string,
-  isCurrent: () => boolean,
-): Promise<TerminalOpenResult> {
-  return prepareTerminal(client, { claudeCodeLoginFor: agentId }, isCurrent);
-}
-
-async function prepareTerminal(
-  client: TerminalGatewayClient,
-  launch: { catalog: SessionsCatalogStartTerminalParams } | { claudeCodeLoginFor: string },
   isCurrent: () => boolean,
 ): Promise<TerminalOpenResult> {
   if (!isCurrent()) {
@@ -57,9 +41,8 @@ async function prepareTerminal(
   );
   let sink: TerminalSink | null = null;
   let exit: Parameters<TerminalSink["onExit"]>[0] | null = null;
-  let openedSessionId: string | undefined;
   try {
-    const buffer: TerminalSink = {
+    const result = await connection.start(params, {
       onData: (data) => (sink ? sink.onData(data) : void output.push(data)),
       onReplay: (replay) => {
         if (sink) {
@@ -72,26 +55,10 @@ async function prepareTerminal(
         exit = info;
         sink?.onExit(info);
       },
-    };
-    const result =
-      "catalog" in launch
-        ? await connection.start(launch.catalog, buffer)
-        : await connection.open({ agentId: launch.claudeCodeLoginFor, cols: 80, rows: 24 }, buffer);
-    openedSessionId = result.sessionId;
+    });
     if (!isCurrent()) {
+      void connection.close(result.sessionId);
       throw new Error(t("terminal.startCancelled"));
-    }
-    if ("claudeCodeLoginFor" in launch) {
-      if (exit) {
-        throw new Error(t("terminal.deliveryFailed"));
-      }
-      await connection.input(result.sessionId, "claude auth login\r");
-      if (exit) {
-        throw new Error(t("terminal.deliveryFailed"));
-      }
-      if (!isCurrent()) {
-        throw new Error(t("terminal.startCancelled"));
-      }
     }
     if (prepared.size >= 8) {
       const oldest = prepared.values().next().value;
@@ -117,9 +84,6 @@ async function prepareTerminal(
     prepared.add(terminal);
     return result;
   } catch (error) {
-    if (openedSessionId) {
-      void connection.close(openedSessionId);
-    }
     connection.dispose();
     throw error;
   }
