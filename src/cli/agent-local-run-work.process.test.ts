@@ -35,7 +35,6 @@ async function runLocal(params: {
   const fixture = createCliProcessFixture(root, {
     TMPDIR: root,
     NO_COLOR: "1",
-    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
   });
   const parentTask = `PARENT-RUN-WORK-${randomUUID()}`;
   const outputs: string[] = [];
@@ -75,7 +74,7 @@ async function runLocal(params: {
     },
   });
   try {
-    const config = localAgentModelConfig(root, server.baseUrl, ["openai"]);
+    const config = localAgentModelConfig(root, server.baseUrl, []);
     config.tools = { ...config.tools, exec: { mode: "full" } };
     await fixture.writeConfig(config);
     childStartedAt = performance.now();
