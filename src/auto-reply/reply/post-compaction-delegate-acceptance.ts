@@ -19,6 +19,11 @@ import { surfaceDurableContinuationNotice } from "../continuation/continuation-n
 import { buildContinuationSpawnInterruptedNotice } from "../continuation/custody/spawn-interrupted-notice.js";
 import type { DelegateAdmissionEvidence } from "../continuation/delegate-dispatch-accepted-children.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
+import {
+  loadRequesterSessionEntry,
+  matchesRequesterOccurrence,
+  type RequesterOccurrence,
+} from "../continuation/requester-occurrence.js";
 import { withContinuationOwner } from "../continuation/system-event-ownership.js";
 import type { ChainState } from "../continuation/types.js";
 import type {
@@ -40,22 +45,65 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
     );
     return;
   }
+  const occurrence: RequesterOccurrence = {
+    sessionId: sourceSessionId,
+    ...(sourceLifecycleRevision ? { lifecycleRevision: sourceLifecycleRevision } : {}),
+    ...(sourceOwnerAbsent ? { ownerAbsent: true as const } : {}),
+  };
+  const occurrenceMatches = (): boolean => {
+    try {
+      return matchesRequesterOccurrence(
+        loadRequesterSessionEntry(params.entry.sessionKey),
+        occurrence,
+      );
+    } catch {
+      return false;
+    }
+  };
+  const warnHeld = () =>
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because requester occurrence changed or is unreadable`,
+    );
+  if (!occurrenceMatches()) {
+    warnHeld();
+    return;
+  }
   const notice = buildContinuationSpawnInterruptedNotice({
     sessionKey: params.entry.sessionKey,
     source: { kind: "queue-entry", entryId: params.entry.id },
     task: params.entry.task,
-    expectedRequesterOccurrence: {
-      sessionId: sourceSessionId,
-      ...(sourceLifecycleRevision ? { lifecycleRevision: sourceLifecycleRevision } : {}),
-      ...(sourceOwnerAbsent ? { ownerAbsent: true as const } : {}),
-    },
+    expectedRequesterOccurrence: occurrence,
   });
   // Insert-if-absent under the entry-derived key: a redelivery after a crash
   // between this insert and the entry's settlement resolves to the same row.
-  const enqueued = await enqueueSessionDeliveryWithStatus(
-    notice,
-    params.queueContext ?? captureContinuationQueueContext(),
-  );
+  let staleAtCommit = false;
+  let enqueued: Awaited<ReturnType<typeof enqueueSessionDeliveryWithStatus>>;
+  try {
+    enqueued = await enqueueSessionDeliveryWithStatus(
+      notice,
+      params.queueContext ?? captureContinuationQueueContext(),
+      {
+        assertBeforeCommit: () => {
+          if (!occurrenceMatches()) {
+            staleAtCommit = true;
+            throw new Error("requester occurrence changed before interrupted notice commit");
+          }
+        },
+      },
+    );
+  } catch (error) {
+    if (staleAtCommit) {
+      warnHeld();
+      return;
+    }
+    throw error;
+  }
+  // The session row lives in the agent database, so the queue commit cannot
+  // lock it: recheck before surfacing. Durable delivery checks it once more.
+  if (!occurrenceMatches()) {
+    warnHeld();
+    return;
+  }
   if (notice.kind === "systemEvent" && enqueued.status !== "unknown") {
     await surfaceDurableContinuationNotice({
       entryId: enqueued.id,

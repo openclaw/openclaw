@@ -432,12 +432,17 @@ function prepareSessionDeliveryEntry(
 export async function enqueueSessionDeliveryWithStatus(
   params: QueuedSessionDeliveryPayload,
   context: OpenClawStateWorkerContext,
+  options?: {
+    /** Runs before each write grant, commit included; throwing refuses the insert. */
+    assertBeforeCommit?: () => void;
+  },
 ): Promise<SessionDeliveryEnqueueResult> {
   const entry = prepareSessionDeliveryEntry(params);
   const { status: current } = await publishSessionDelivery(
     entry,
     "sessionDelivery.enqueue",
     context,
+    options?.assertBeforeCommit,
   );
   const status = current === "completed" || current === "pending" ? current : "unknown";
   return { id: entry.id, status };
@@ -478,15 +483,25 @@ function publishSessionDelivery<
   entry: QueuedSessionDelivery,
   type: Key,
   context: OpenClawStateWorkerContext,
+  assertBeforeCommit?: () => void,
 ): Promise<SessionDeliveryWorkerOperations[Key]["output"]> {
   const input = prepareEntry(entry, "insert");
-  const publish = (assertCurrent: () => void) =>
-    runOpenClawStateWorkerOperation(context, (scope) => scope.execute<Key>({ type, input }), {
-      assertCurrent,
-      createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [
-        context.admission.databasePath,
-      ]),
-    });
+  const publish = (assertAdmission: () => void) => {
+    const assertCurrent = () => {
+      assertAdmission();
+      assertBeforeCommit?.();
+    };
+    return runOpenClawStateWorkerOperation(
+      context,
+      (scope) => scope.execute<Key>({ type, input }),
+      {
+        assertCurrent,
+        createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [
+          context.admission.databasePath,
+        ]),
+      },
+    );
+  };
   if (entry.kind === "mediaCandidate") {
     return publish(() => context.admission.assertCurrent());
   }

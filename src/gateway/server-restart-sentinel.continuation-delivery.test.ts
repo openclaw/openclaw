@@ -102,6 +102,7 @@ describe("restart recovery of queued continuation deliveries", () => {
     });
     mocks.parseSessionThreadInfo.mockReset();
     mocks.parseSessionThreadInfo.mockReturnValue({ baseSessionKey: null, threadId: undefined });
+    mocks.resolveSessionAgentId.mockReset().mockReturnValue("agent-from-key");
     mocks.loadSessionEntry.mockReset();
     mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
       cfg: { commands: { ownerAllowFrom: ["+15550002"] } },
@@ -434,6 +435,7 @@ describe("restart recovery of queued continuation deliveries", () => {
       await import("../infra/session-delivery-queue-storage.js");
     const { captureContinuationQueueContext } =
       await import("../auto-reply/continuation/queue-context.js");
+    await storeRequester({ sessionId: "orig-s1", lifecycleRevision: "orig-r1" });
     await enqueueQueueEntryInterruptedNotice({
       entry: {
         id: "pc-entry-unchanged-1",
@@ -453,17 +455,8 @@ describe("restart recovery of queued continuation deliveries", () => {
         row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-unchanged-1",
     );
     expect(noticeRow).toBeDefined();
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
     mocks.enqueueSystemEvent.mockClear();
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      agentId: "main",
-      entry: { sessionId: "orig-s1", lifecycleRevision: "orig-r1", updatedAt: 2 },
-      store: {},
-      storePath: "/tmp/sessions.json",
-      canonicalKey: "agent:main:main",
-      storeKeys: ["agent:main:main"],
-      legacyKey: undefined,
-    });
     await deliverQueuedSessionDelivery({
       deps: {} as never,
       stateDir: testState.stateDir,
@@ -478,19 +471,28 @@ describe("restart recovery of queued continuation deliveries", () => {
     ownerColumns?: { type: string | null; id: string | null };
   };
 
+  function setRequesterOwnerColumns(ownerColumns: {
+    type: string | null;
+    id: string | null;
+  }): void {
+    const { changes } = openOpenClawAgentDatabase({ agentId: "main", env: testState.env })
+      .db.prepare(
+        "UPDATE session_nodes SET owner_actor_type = ?, owner_actor_id = ? WHERE session_key = ?",
+      )
+      .run(ownerColumns.type, ownerColumns.id, "agent:main:main");
+    expect(Number(changes)).toBe(1);
+  }
+
   // The notice check reads the owner columns itself, so these cases need a stored row.
   async function storeRequester({ ownerColumns, ...current }: StoredRequester): Promise<void> {
     const sessionKey = "agent:main:main";
     const scope = { agentId: "main", env: testState.env, sessionKey };
     await upsertSessionEntryCore(scope, { ...current, updatedAt: 2 });
+    // The notice reads the requester through the real store of its own agent.
+    mocks.resolveSessionAgentId.mockReturnValue("main");
     const database = openOpenClawAgentDatabase({ agentId: "main", env: testState.env });
     if (ownerColumns) {
-      const { changes } = database.db
-        .prepare(
-          "UPDATE session_nodes SET owner_actor_type = ?, owner_actor_id = ? WHERE session_key = ?",
-        )
-        .run(ownerColumns.type, ownerColumns.id, sessionKey);
-      expect(Number(changes)).toBe(1);
+      setRequesterOwnerColumns(ownerColumns);
     }
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
@@ -614,6 +616,7 @@ describe("restart recovery of queued continuation deliveries", () => {
         await import("../infra/session-delivery-queue-storage.js");
       const { captureContinuationQueueContext } =
         await import("../auto-reply/continuation/queue-context.js");
+      await storeRequester({ sessionId: "ownerless-s1" });
       await enqueueQueueEntryInterruptedNotice({
         entry: {
           id: "pc-entry-ownerless",
@@ -633,6 +636,7 @@ describe("restart recovery of queued continuation deliveries", () => {
           row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-ownerless",
       );
       expect(noticeRow).toBeDefined();
+      expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
       mocks.enqueueSystemEvent.mockClear();
       await storeRequester({ sessionId: "ownerless-s1", ownerColumns });
       await deliverQueuedSessionDelivery({
@@ -641,6 +645,115 @@ describe("restart recovery of queued continuation deliveries", () => {
         entry: noticeRow!,
       }).catch(() => undefined);
       expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  const startOwnerlessNotice = async () => {
+    const { enqueueQueueEntryInterruptedNotice } =
+      await import("../auto-reply/reply/post-compaction-delegate-acceptance.js");
+    return () =>
+      enqueueQueueEntryInterruptedNotice({
+        entry: {
+          id: "pc-entry-race",
+          kind: "postCompactionDelegate",
+          sessionKey: "agent:main:main",
+          sourceSessionId: "ownerless-s1",
+          sourceOwnerAbsent: true,
+          task: "post-compaction ownerless race task",
+          createdAt: Date.now(),
+          enqueuedAt: Date.now(),
+          retryCount: 0,
+        },
+      });
+  };
+  const loadRaceNoticeRow = async () => {
+    const { loadPendingSessionDeliveries } =
+      await import("../infra/session-delivery-queue-storage.js");
+    const { captureContinuationQueueContext } =
+      await import("../auto-reply/continuation/queue-context.js");
+    const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    return pending.find(
+      (row) => row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-race",
+    );
+  };
+  const changedRequesters: { change: string; current: StoredRequester }[] = [
+    { change: "was replaced", current: { sessionId: "ownerless-s2" } },
+    {
+      change: "gained a revision",
+      current: { sessionId: "ownerless-s1", lifecycleRevision: "r2" },
+    },
+    {
+      change: "gained an owner",
+      current: { sessionId: "ownerless-s1", ownerColumns: { type: "human", id: "alice" } },
+    },
+    ...undecodableOwners.map(({ label, ownerColumns }) => ({
+      change: `has an owner with ${label}`,
+      current: { sessionId: "ownerless-s1", ownerColumns },
+    })),
+  ];
+
+  it.each([{ change: "is missing", current: undefined }, ...changedRequesters])(
+    "queue-entry notice is neither queued nor surfaced when the requester $change before the enqueue",
+    async ({ current }) => {
+      const enqueueNotice = await startOwnerlessNotice();
+      if (current) {
+        await storeRequester(current);
+      }
+      await enqueueNotice();
+      expect(await loadRaceNoticeRow()).toBeUndefined();
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+      expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { label: "a decodable identity", ownerColumns: { type: "human", id: "alice" } },
+    ...undecodableOwners,
+  ])(
+    "queue-entry notice is neither queued nor surfaced when an owner with $label appears during the enqueue",
+    async ({ ownerColumns }) => {
+      const enqueueNotice = await startOwnerlessNotice();
+      await storeRequester({ sessionId: "ownerless-s1" });
+      // The pre-enqueue check runs synchronously, so this change lands before the commit.
+      const enqueued = enqueueNotice();
+      setRequesterOwnerColumns(ownerColumns);
+      await enqueued;
+      expect(await loadRaceNoticeRow()).toBeUndefined();
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+      expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(changedRequesters)(
+    "queue-entry notice stays queued but is not surfaced when the requester $change after the commit",
+    async ({ current }) => {
+      const enqueueNotice = await startOwnerlessNotice();
+      await storeRequester({ sessionId: "ownerless-s1" });
+      const storage = await import("../infra/session-delivery-queue-storage.js");
+      const enqueueWithStatus = storage.enqueueSessionDeliveryWithStatus;
+      const enqueueSpy = vi
+        .spyOn(storage, "enqueueSessionDeliveryWithStatus")
+        .mockImplementationOnce(async (...args) => {
+          const result = await enqueueWithStatus(...args);
+          await storeRequester(current);
+          return result;
+        });
+      try {
+        await enqueueNotice();
+        expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        enqueueSpy.mockRestore();
+      }
+      const noticeRow = await loadRaceNoticeRow();
+      expect(noticeRow).toBeDefined();
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+      expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: noticeRow!,
+      }).catch(() => undefined);
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
     },
   );
 
