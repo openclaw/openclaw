@@ -7,6 +7,6 @@ export function isPluginPage([widget, other]: readonly BoardWidget[]): boolean {
     widget?.contentKind === "plugin" &&
     widget.presentation === "full-bleed" &&
     widget.sizeW === BOARD_GRID_COLUMNS &&
-    !widget.pluginKind?.startsWith("session:")
+    !/^(session|browser):/u.test(widget.pluginKind ?? "")
   );
 }

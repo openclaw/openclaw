@@ -103,7 +103,8 @@ Set `boardPresentation: null` to restore the default.
 
 A plugin can pin its own full-page board with `board.widget.put`,
 `placement: { size: "full" }`, and `presentation: "full-bleed"`. Alone on its tab, it
-fills the dashboard; in the iPhone and iPad app, below the widget bar.
+fills the dashboard beside chat. In the iPhone and iPad app, it fills the space below
+its widget bar unless someone picked another size.
 
 ## Show a website fullscreen
 

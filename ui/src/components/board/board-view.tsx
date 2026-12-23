@@ -23,7 +23,11 @@ import {
   type BoardViewMethods,
   type BoardViewElement,
 } from "./board-view-state.ts";
-import type { BoardWidgetCellMethods, BoardWidgetCellProps } from "./board-widget-cell-options.ts";
+import {
+  BOARD_SIZE_PRESETS,
+  type BoardWidgetCellMethods,
+  type BoardWidgetCellProps,
+} from "./board-widget-cell-options.ts";
 import { BoardWidgetCell } from "./board-widget-cell.solid.tsx";
 
 registerEnglishCatalog(registerBoardDocumentEnglish);
@@ -91,7 +95,9 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     const activeRects = rects.filter((rect) => activeNames.has(rect.name));
     const fullWidth = activeWidgets.length === 1 && activeWidgets[0]?.sizeW === BOARD_GRID_COLUMNS;
     const pluginPage =
-      isPluginPage(activeWidgets) && Boolean(props.pageWidgetName || isNativeMobileHost());
+      isPluginPage(activeWidgets) &&
+      (Boolean(props.pageWidgetName) ||
+        (isNativeMobileHost() && activeWidgets[0]?.sizeH === BOARD_SIZE_PRESETS.xl.h));
     const page =
       fullWidth &&
       (pluginPage ||

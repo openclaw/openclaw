@@ -160,6 +160,7 @@ it.each([
   ["the same board in a browser", undefined, {}, false],
   ["the same widget pinned without it", "ios", { presentation: undefined }, false],
   ["a narrower one", "ios", { sizeW: 8 }, false],
+  ["one saved at another height", "ios", { sizeH: 5, heightMode: "fixed" }, false],
   ["a full-bleed HTML widget", "ios", { contentKind: "html" }, false],
   ["a full-bleed report", "ios", { pluginKind: "session:report" }, false],
 ] as const)("keeps the bar and fills the page only for %s", async (_, platform, widget, page) => {
@@ -169,6 +170,7 @@ it.each([
     pluginKind: "example:board",
     presentation: "full-bleed",
     sizeW: 12,
+    sizeH: 8,
     ...widget,
   });
   const board = snapshot({
@@ -193,6 +195,7 @@ it("leaves the page layout while a plugin's board has company", async () => {
     pluginKind: "example:board",
     presentation: "full-bleed",
     sizeW: 12,
+    sizeH: 8,
   });
   const alone = snapshot({ widgets: [plugin] });
   const element = mountDocument({
