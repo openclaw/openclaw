@@ -167,12 +167,6 @@ export function readSubagentCancellation(card: LaunchCard & Pick<ToolCard, "isEr
   };
 }
 
-export function ownSessionLaunchCalls(cards: readonly ToolCard[]): Set<string> {
-  return new Set(
-    cards.flatMap((card) => (card.callId && readLaunch(card)?.ownSession ? [card.callId] : [])),
-  );
-}
-
 function readAddressedSessionKey(card: LaunchCard): string | undefined {
   const launch = readLaunch(card);
   if (launch) {
@@ -248,7 +242,7 @@ export function addressedSession(
       )
     )
   ) {
-    return { name: text(asRecord(call.args)?.label) };
+    return {};
   }
   return {
     name: row

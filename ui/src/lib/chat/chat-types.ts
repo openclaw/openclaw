@@ -538,7 +538,7 @@ export type ToolCard = {
   details?: unknown;
   liveDiffStat?: { added: number; removed: number };
   exitCode?: number;
-  bridgeDispatchStarted?: boolean;
+  scriptInputRejected?: true;
   isError?: boolean;
   activity?: AgentActivityItem;
   live?: boolean;

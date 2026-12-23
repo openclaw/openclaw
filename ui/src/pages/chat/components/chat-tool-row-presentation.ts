@@ -1,15 +1,26 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
+import {
+  resolveExecTitle,
+  unwrapToolCallForDisplay,
+} from "../../../../../src/agents/tool-display-call.js";
+import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
-import { execTargetLabel, resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
+import {
+  PATCH_TOOL_NAMES,
+  execTargetLabel,
+  resolveToolCallInput,
+} from "../../../lib/chat/tool-call-input.ts";
 import type { ToolCallView } from "../../../lib/chat/tool-call-view.ts";
+import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   readSubagentCancellation,
   resolveSessionLaunchPresentation,
 } from "../chat-spawned-subagent.ts";
+
+registerChatToolLabelsEnglish();
 
 const TOOL_ROW_VERB_KEYS = {
   read: ["reading", "read", "readFailed", "read"],
@@ -76,51 +87,56 @@ export function formatSessionLaunchLimit(
   return undefined;
 }
 
-export function toolOperationLabel(
-  operationLabel: (
+export type ToolOperation = { label: string; hasTarget?: boolean; delivery?: boolean };
+
+export function toolOperation(
+  catalogOperation: (
     card: ToolCard,
     outcome: ToolCardOutcome,
-    addressed: { name?: string; names?: string[] } | undefined,
-    detail: string | undefined,
-    toolName: string,
-    args: Record<string, unknown> | null,
-  ) => string,
+    addressed?: { name?: string; names?: string[] },
+    detail?: string,
+  ) => ToolOperation | undefined,
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string; names?: string[] },
   detail = card.activity?.meta,
-): string {
+): ToolOperation {
   const launch = resolveSessionLaunchPresentation(card, outcome);
   if (launch) {
-    return (
-      formatSessionLaunchLimit(launch) ??
-      [t(`chat.toolCards.launch.${launch.kind}.${launch.phase}`), addressed?.name ?? launch.label]
-        .filter(Boolean)
-        .join(" ")
-    );
+    return {
+      label:
+        formatSessionLaunchLimit(launch) ??
+        [t(`chat.toolCards.launch.${launch.kind}.${launch.phase}`), addressed?.name ?? launch.label]
+          .filter(Boolean)
+          .join(" "),
+    };
   }
   const call = unwrapToolCallForDisplay(card);
   const args = asNullableRecord(call.args);
   const input = resolveToolCallInput(call.name, args);
   if (input.kind === "command") {
-    const exec = input.exec;
-    if (typeof args?.command === "string" && args.command.trim()) {
-      const target = exec && execTargetLabel(args, card.details);
-      const key =
-        outcome === "running"
-          ? "chat.toolCards.runningCommand"
-          : outcome === "succeeded" || (outcome === "failed" && card.exitCode !== undefined)
-            ? "chat.toolCards.ranCommand"
-            : "chat.toolCards.runCommand";
-      const label = t(key, { command: commandPreview(args.command) });
-      return target ? `${target} · ${label}` : label;
+    const command = typeof args?.command === "string" ? args.command : undefined;
+    if (command?.trim()) {
+      const preview = commandPreview(command);
+      const key = byOutcome(
+        outcome,
+        "runningCommand",
+        "ranCommand",
+        outcome === "unrecorded" ? "runCommand" : undefined,
+      );
+      const label = key ? t("chat.toolCards." + key, { command: preview }) : preview;
+      const target = input.exec && execTargetLabel(args, card.details);
+      return { label: target ? `${target} · ${label}` : label };
     }
-    if (exec && typeof args?.title === "string" && args.title.trim()) {
-      return args.title.trim();
+    const title = input.exec && resolveExecTitle(args);
+    if (title) {
+      return { label: title };
     }
-    return t(
-      `chat.toolCards.${byOutcome(outcome, "executingCode", "executedCode", "codeExecution")}`,
-    );
+    return {
+      label: t(
+        `chat.toolCards.${byOutcome(outcome, "executingCode", "executedCode", "codeExecution")}`,
+      ),
+    };
   }
   const verb = resolveToolRowVerb(input, outcome);
   const target =
@@ -130,7 +146,7 @@ export function toolOperationLabel(
         ? input.pattern
         : input.path && pathDisplayName(input.path);
   if (verb && target) {
-    return `${verb} ${target}`;
+    return { label: `${verb} ${target}` };
   }
   const cancellation = readSubagentCancellation(card);
   if (cancellation) {
@@ -140,7 +156,27 @@ export function toolOperationLabel(
         : cancellation.stopped
           ? "stoppedSubagent"
           : "stopSubagent";
-    return [t("chat.toolCards." + action), addressed?.name].filter(Boolean).join(" ");
+    return { label: [t("chat.toolCards." + action), addressed?.name].filter(Boolean).join(" ") };
   }
-  return operationLabel(card, outcome, addressed, detail, call.name, args);
+  const name = call.name.trim().toLowerCase();
+  if (PATCH_TOOL_NAMES.has(name)) {
+    return {
+      label: t(
+        `chat.toolCards.${byOutcome(outcome, "changingFiles", "changedFiles", "fileChanges")}`,
+      ),
+    };
+  }
+  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+  const action = catalogOperation(card, outcome, addressed, detail);
+  if (action) {
+    return context && !action.hasTarget
+      ? {
+          ...action,
+          label: t("chat.toolCards.namedOperation", { action: action.label, name: context }),
+        }
+      : action;
+  }
+  return {
+    label: [resolveToolDisplayIdentity(call.name).label, context].filter(Boolean).join(" "),
+  };
 }

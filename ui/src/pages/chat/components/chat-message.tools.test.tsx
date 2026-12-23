@@ -364,7 +364,7 @@ describe("grouped chat rendering", () => {
     expect(items.filter((item) => item.kind === "stream")).toHaveLength(1);
     renderActivityGroup(groups, { showReasoning: false, isToolMessageExpanded: () => true });
     await settleToolBridges(harness.view);
-    expect(elementText(".chat-activity-group__label")?.trim()).toBe("Ran commands");
+    expect(elementText(".chat-activity-group__label")?.trim()).toBe("Ran echo");
     expectCount(".chat-tool-row", 2);
   });
 
@@ -454,8 +454,8 @@ describe("grouped chat rendering", () => {
   it("distinguishes missing results from unknown outcomes in raw command history", async () => {
     const call = createAssistantMessage(
       [
-        createToolCall("check", "exec", { command: "check-workspace" }),
-        createToolCall("list", "exec", { command: "list-workspace" }),
+        createToolCall("check", "exec", { command: "git push origin update" }),
+        createToolCall("list", "exec", { command: "git status --short" }),
       ],
       { timestamp: 1 },
     );
@@ -463,18 +463,19 @@ describe("grouped chat rendering", () => {
       timestamp: 2,
       isError: false,
     });
-    const renderRawHistory = async (messages: TestMessage[]) => {
+    const renderRawHistory = async (messages: TestMessage[], expanded = true) => {
       renderActivityGroup(groupsOf(buildItems({ messages })), {
         showReasoning: false,
         runActive: false,
         ...expandedTools,
+        isToolExpanded: () => expanded,
       });
       await settleToolBridges(harness.view);
     };
 
     await renderRawHistory([call, completed]);
-    expect(elementText(".chat-activity-group__summary")).toContain("Ran commands");
-    expect(elementText(".chat-activity-group__summary")).not.toContain("Outcome unknown");
+    expect(elementText(".chat-activity-group__summary")).toContain("Ran git status");
+    expect(elementText(".chat-activity-group__summary")).not.toContain("Unconfirmed");
     expect(harness.view.textContent).toContain("No result available.");
 
     const unknown = createToolResultMessage("check", "exec", "Execution response.", {
@@ -483,8 +484,10 @@ describe("grouped chat rendering", () => {
         toolOutput: { source: "execution", modelInput: "unverified", outcome: "unknown" },
       },
     });
-    await renderRawHistory([call, completed, unknown]);
-    expect(elementText(".chat-activity-group__summary")).toContain("Outcome unknown");
+    await renderRawHistory([call, completed, unknown], false);
+    expect(elementText(".chat-activity-group__body")).toContain("Outcome unknown");
+    expect(elementText(".chat-activity-group__label")).toBe("git push");
+    expect(elementText(".chat-activity-status")).toContain("Unconfirmed");
   });
 
   it("keeps aggregate expansion and accessibility ids stable when groups append", () => {
@@ -524,6 +527,37 @@ describe("grouped chat rendering", () => {
     expect(initialSummary.getAttribute("aria-controls")).toBe(initialBodyId);
     expectCount(".chat-tool-msg-summary", 4);
   });
+
+  it.each([
+    [
+      "dispatch_action",
+      { tool: { name: "sessions_send" }, result: { details: { status: "queued" } } },
+      "Message queued",
+    ],
+    [
+      "message",
+      { messageDelivery: { status: "settled", partialDelivery: true } },
+      "Message partially delivered",
+    ],
+    ["message", { messageDelivery: { status: "failed" } }, "Message delivery failed"],
+    ["message", { sentBeforeError: true }, "Delivery unconfirmed"],
+    ["sessions_send", { status: "forbidden" }, "Couldn’t send message"],
+    [
+      "dispatch_action",
+      {
+        tool: { name: "message" },
+        result: { details: { deliveryStatus: "partial_failed", sentBeforeError: true } },
+      },
+      "Message partially delivered",
+    ],
+  ] as const)(
+    "shows the recorded delivery on a standalone %s result (%j)",
+    async (name, details, label) => {
+      const message = createToolResultMessage("receipt", name, "…", { details });
+      await renderToolMessage(message, { isToolMessageExpanded: () => false });
+      expect(elementText(".chat-tool-msg-summary")?.trim()).toBe(label);
+    },
+  );
 
   function renderStandaloneResult(id: string, name: string, text: string, ...media: object[]) {
     return renderToolMessage(

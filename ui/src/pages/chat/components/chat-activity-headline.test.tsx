@@ -5,12 +5,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { projectAgentToolActivity } from "../../../../../src/infra/agent-activity-events.js";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
+import { buildChatItems } from "../chat-thread-build.ts";
+import { createProps } from "../chat-thread.test-support.ts";
 import { createActivityGroupHarness } from "./chat-message-native.test-support.tsx";
 import {
   createAssistantMessage,
   createMessageEntry,
   createToolCall,
   createToolGroup,
+  createToolResultBlock,
   createToolResultMessage,
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
@@ -70,6 +73,141 @@ function label() {
 function query(part: string) {
   return container.querySelector<HTMLElement>(`.chat-activity-group__${part}`);
 }
+
+it.each([
+  [{ status: "error", targetDisposition: "not_accepted" }, "1 sent · 1 failed"],
+  [{ status: "error", error: "The connection closed." }, "1 sent · 1 unconfirmed"],
+  [{ status: "error", middlewareError: true }, "1 sent · 1 unconfirmed"],
+  [{ status: "error", selfHold: { acceptance: "uncertain" } }, "1 sent · 1 unconfirmed"],
+  [{ status: "queued" }, "1 sent · 1 queued"],
+  [{ status: "started", retained: { acceptance: "not_accepted" } }, "1 sent · 1 deferred"],
+  [{ status: "timeout", sentBeforeError: true }, "2 sent · Reply timed out"],
+  [
+    { status: "error", sentBeforeError: true, targetDisposition: "queued" },
+    "2 sent · Reply unavailable",
+  ],
+  [{ status: "accepted", replyWait: { status: "unavailable" } }, "2 sent · Reply unavailable"],
+  [{ status: "ok" }, "Sent 2 messages"],
+] as const)(
+  "summarizes delivery without putting task titles in the group (%j)",
+  async (receipt, expected) => {
+    const send = (id: string) =>
+      createToolCall(id, "sessions_send", {
+        label: `Review the Gateway configuration flow and saved connection state on ${id}`,
+        message: "The release notes are ready.",
+      });
+    const messages = [
+      createAssistantMessage([send("iOS"), send("macOS")]),
+      createToolResultMessage("iOS", "sessions_send", '{"status":"ok"}'),
+      createToolResultMessage("macOS", "sessions_send", JSON.stringify(receipt), {
+        isError: receipt.status === "error" || receipt.status === "timeout",
+      }),
+    ];
+    const groups = buildChatItems(createProps({ messages })).filter(
+      (item) => item.kind === "group",
+    );
+    await renderActivityFixture(groups, { showToolCalls: true, showReasoning: false });
+    expect(query("summary")?.textContent?.trim()).toBe(expected);
+  },
+);
+
+it.each([
+  ["dispatch_action", "accepted", "Sent message"],
+  ["toolName", "queued", "Message queued"],
+  ["tool_name", "error", "Delivery unconfirmed"],
+] as const)(
+  "recovers the %s delivery receipt from history without the original call",
+  async (field, status, expected) => {
+    const details = { status };
+    const output =
+      field === "dispatch_action"
+        ? createToolResultMessage("send", field, "…", {
+            details: { tool: { name: "sessions_send" }, result: { details } },
+          })
+        : createAssistantMessage([
+            {
+              type: "toolResult",
+              toolCallId: "send",
+              [field]: "sessions_send",
+              details,
+              isError: status === "error",
+              content: "…",
+            },
+          ]);
+    const messages = [
+      output,
+      createAssistantMessage([createToolCall("read", "read", { path: "release.md" })]),
+      createToolResultMessage("read", "read", "Release notes", { isError: false }),
+    ];
+    const groups = buildChatItems(createProps({ messages })).filter(
+      (item) => item.kind === "group",
+    );
+    await renderActivityFixture(groups, { showToolCalls: true, showReasoning: false });
+    expect(query("summary")?.textContent?.trim()).toBe(expected);
+  },
+);
+
+it("keeps the latest workboard operation when only one entry has prepared activity", async () => {
+  const create = entryGroup(
+    "create",
+    createToolResultMessage("create", "workboard_create", "Created", { isError: false }),
+  );
+  const complete = group("complete", [
+    { ...prepared("complete", "completed"), name: "workboard_complete" },
+  ]);
+  await renderActivityFixture([create, complete], { showToolCalls: true, showReasoning: false });
+  expect(label()).toBe("Completed workboard card");
+  await renderActivityFixture([complete, create], { showToolCalls: true, showReasoning: false });
+  expect(label()).toBe("Created workboard card");
+});
+
+it("keeps an unannotated send failure visible alongside a prepared read", async () => {
+  const result = createToolResultMessage("send", "sessions_send", "…", {
+    isError: true,
+    details: { status: "forbidden" },
+  });
+  await renderActivityFixture(
+    [group("read", [prepared("read", "completed")]), entryGroup("send", result)],
+    { showToolCalls: true, showReasoning: false },
+  );
+  expect(query("summary")?.textContent?.trim()).toBe("Couldn’t send message");
+});
+
+it.each([
+  [
+    "knowledge_save_page",
+    { id: "notes", revision: 2, hash: "3".repeat(64) },
+    "Saved knowledge page",
+  ],
+  ["knowledge_save_page", { state: "conflict" }, "Knowledge update not applied"],
+  ["knowledge_save_page", { state: "accepted" }, "Knowledge update pending"],
+  ["knowledge_save_page", { status: "ok" }, "Knowledge update unconfirmed"],
+  [
+    "knowledge_remember",
+    { receipt: null, items: [{ status: "duplicate" }] },
+    "Knowledge already saved",
+  ],
+] as const)(
+  "summarizes the publication receipt after a lookup (%s, %j)",
+  async (name, result, expected) => {
+    const entries = [
+      createMessageEntry(
+        "calls",
+        createAssistantMessage([
+          createToolCall("read", "knowledge_lookup", {}),
+          createToolCall("save", name, {}),
+        ]),
+      ),
+      createMessageEntry("read", createToolResultMessage("read", "knowledge_lookup", "Notes")),
+      createMessageEntry("save", createToolResultMessage("save", name, JSON.stringify(result))),
+    ];
+    await renderActivityFixture([createToolGroup("publication", entries)], {
+      showToolCalls: true,
+      showReasoning: false,
+    });
+    expect(label()).toBe(expected);
+  },
+);
 
 function entryGroup(
   key: string,
@@ -210,6 +348,23 @@ it("shows a command once when its live activity group is expanded", async () => 
   expect(container.textContent?.split(command)).toHaveLength(2);
 });
 
+it("keeps a failed check in the details while work continues and after the run ends", async () => {
+  const args = { command: "pnpm test sidebar" };
+  const groups = [group("current", [toolActivity("exec", args, true)], "active-run", args)];
+  for (const runActive of [true, false]) {
+    await renderActivityFixture(groups, { ...liveOptions, runActive });
+    advanceTimersByTime(200);
+    expect(query("summary")?.textContent?.trim()).toBe("Test run");
+  }
+  await renderActivityFixture(groups, {
+    ...liveOptions,
+    runActive: false,
+    isToolMessageExpanded: () => true,
+  });
+  expect(container.textContent).toContain(args.command);
+  expect(container.textContent).toMatch(/failed|error/i);
+});
+
 it("shows the recorded automation action without expanding the live activity group", async () => {
   const args = { action: "list" };
   const activity = projectAgentToolActivity({
@@ -245,6 +400,7 @@ it.each([
   ["crabbox", { action: "create" }, "running", "Creating Crabbox"],
   ["browser", { action: "status" }, "completed", "Checked browser status"],
   ["file_fetch", {}, "failed", "Fetch file"],
+  ["exec", { command: "git push" }, "failed", "git push"],
   ["message", { action: "send", dryRun: true }, "running", "Preview: Send message"],
 ] as const)(
   "uses the recorded %s action in the closed group (%j, %s)",
@@ -278,7 +434,91 @@ it.each([
   },
 );
 
-it("keeps the icon paired with the current action and restores the aggregate icon", async () => {
+it.each([
+  [
+    "message",
+    {
+      ok: false,
+      deliveryStatus: "partial_failed",
+      sentBeforeError: true,
+      messageDelivery: { status: "settled", partialDelivery: true },
+    },
+    true,
+    "Message partially delivered",
+  ],
+  [
+    "message",
+    {
+      deliveryStatus: "suppressed",
+      suppressionReason: "adapter_returned_no_identity",
+      sentBeforeError: true,
+      messageDelivery: { status: "settled", partialDelivery: true },
+    },
+    true,
+    "Delivery unconfirmed",
+  ],
+  ["message", { status: "error", middlewareError: true }, true, "Delivery unconfirmed"],
+  [
+    "sessions_send",
+    { status: "error", targetDisposition: "not_accepted" },
+    true,
+    "Couldn’t send message",
+  ],
+  ["conversations_turn", { status: "queued" }, true, "Message queued"],
+  ["conversations_send", {}, true, "Delivery unconfirmed"],
+  ["conversations_turn", { status: "sent" }, true, "Sent · reply unavailable"],
+  [
+    "sessions_send",
+    { status: "accepted", replyWait: { status: "unavailable" } },
+    false,
+    "Sent · reply unavailable",
+  ],
+  ["dispatch_action", { status: "timeout", sentBeforeError: true }, true, "Sent · reply timed out"],
+] as const)(
+  "shows the delivery outcome of %s while the parent run is still active (%j)",
+  async (name, receipt, isError, expected) => {
+    const destination = {
+      sessionKey: "agent:main:dashboard:review",
+      message: "Please check the release",
+    };
+    const dispatch = name === "dispatch_action";
+    const args = dispatch
+      ? { id: "openclaw:core:sessions_send", args: destination }
+      : name === "message"
+        ? { action: "send" }
+        : destination;
+    const item = projectAgentToolActivity({
+      name,
+      args,
+      toolCallId: "turn",
+      phase: "result",
+      isError,
+    });
+    await renderActivityFixture(
+      [
+        ...(isError ? [group("reading", [prepared("read")])] : []),
+        entryGroup(
+          "current",
+          createAssistantMessage(
+            [
+              createToolCall("turn", name, args),
+              createToolResultBlock("turn", name, JSON.stringify(receipt), {
+                isError,
+                details: dispatch ? { status: "timed_out" } : receipt,
+              }),
+            ],
+            { runId: "active-run", activity: [item] },
+          ),
+        ),
+      ],
+      liveOptions,
+    );
+    advanceTimersByTime(200);
+    expect(query("summary")?.textContent?.trim()).toBe(expected);
+  },
+);
+
+it("keeps the icon paired with the current action as the group settles", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
   const search = toolActivity("web_search", { query: "API docs" });
   const args = { code: "return null", query: "API docs" };
@@ -299,9 +539,8 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   expect(label()).toBe("Searching the web for “API docs”");
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
-  expect(label()).toBe("Running commands, searching");
-  expect(icon()?.getAttribute("aria-hidden")).toBe("true");
-  expect(icon()?.getAttribute("aria-label")).toBeNull();
+  expect(label()).toBe("Searching the web for “API docs”");
+  expect(icon()?.getAttribute("aria-label")).toBe("web_search");
 });
 
 const liveOptions = {
@@ -482,9 +721,7 @@ it("uses the newest group's live card label without inheriting an earlier failur
   expect(label()).toBe("Editing a.ts");
 
   await renderActivityFixture(groups, { ...opts, runActive: false });
-  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe(
-    "File reads, changing files",
-  );
+  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe("Changing files");
 });
 
 it.each(["failed", "blocked"] as const)(
@@ -502,6 +739,20 @@ it.each(["failed", "blocked"] as const)(
     } else {
       expect(summary).toContain("failed");
     }
+  },
+);
+
+it.each(["failed", "blocked"] as const)(
+  "keeps the script's own %s outcome after a successful child step",
+  async (status) => {
+    const parent = { ...prepared("parent", status), name: "exec", title: "Build release notes" };
+    await renderActivityFixture(
+      [nestedStep("write", parent, { ...prepared("child", "completed"), name: "write" })],
+      { ...liveOptions, runActive: false },
+    );
+    expect(query("summary")?.textContent).toMatch(
+      status === "failed" ? /Script failed · Build release notes/ : /Script.*Has blocked activity/,
+    );
   },
 );
 
@@ -649,7 +900,7 @@ it("keeps an expanded execution's disclosure and live label between child comman
   expect(label()).toBe("Running commands");
   draw("completed");
   expect(query("summary")).toBe(disclosure);
-  expect(label()).toBe("Ran commands");
+  expect(label()).toBe("Ran printf");
 });
 
 it("shows a fast mode change as a note without taking over the activity headline", async () => {

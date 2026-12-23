@@ -34,7 +34,8 @@ import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon, ToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
-import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
+import { isDeliveryTool } from "./chat-tool-delivery.ts";
+import { catalogToolOperation, resolveToolOperation } from "./chat-tool-operation-copy.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-model.ts";
 import {
@@ -110,7 +111,7 @@ function ToolRowContent(props: {
       <Match when={readSubagentCancellation(props.card) && props.addressed?.name}>
         <span class={["chat-tool-row__title", { "text-shimmer": props.running }]}>
           <span class="chat-tool-row__verb">
-            {resolveToolOperationLabel(props.card, props.outcome)}
+            {resolveToolOperation(props.card, props.outcome).label}
           </span>{" "}
           <span class="chat-tool-row__subagent-name">{props.addressed?.name}</span>
         </span>
@@ -209,10 +210,10 @@ function SessionLaunchRowContent(props: {
   );
 }
 
-export function ToolCardRow(props: ToolCardProps) {
+export function ToolCardRow(props: ToolCardProps & { displayCard?: ToolCard }) {
   let disclosureContent: HTMLSpanElement | undefined;
   const syncOverflow = (event: Event) => syncToolDisclosureOverflow(event, disclosureContent);
-  const card = () => props.card;
+  const card = () => props.displayCard ?? props.card;
   const inline = () =>
     props.options.inlineCommands &&
     (view().kind === "command" || view().kind === "read" || view().kind === "search");
@@ -244,7 +245,7 @@ export function ToolCardRow(props: ToolCardProps) {
       ),
     { lazy: true },
   );
-  const operation = createMemo(() => catalogToolOperation(card(), outcome(), addressed()), {
+  const operation = createMemo(() => catalogToolOperation(props.card, outcome(), addressed()), {
     lazy: true,
   });
   const rowLabel = () => {
@@ -252,12 +253,12 @@ export function ToolCardRow(props: ToolCardProps) {
     return verb && view().target
       ? `${verb} ${view().target}`
       : (operation()?.label ??
-          resolveToolOperationLabel(
-            card(),
+          resolveToolOperation(
+            props.card,
             outcome(),
             addressed(),
             resolveToolDisplay({ name: card().name, args: card().args, detailMode: "raw" }).detail,
-          ));
+          ).label);
   };
   const blockedImage = () =>
     outcome() === "blocked" && unwrapToolCallForDisplay(card()).name === "view_image";
@@ -280,6 +281,13 @@ export function ToolCardRow(props: ToolCardProps) {
       (state !== "blocked" && state !== "unknown" && state !== "unrecorded")
     ) {
       return undefined;
+    }
+    if (
+      state === "unknown" &&
+      card().toolOutput?.outcome === "unknown" &&
+      view().kind === "command"
+    ) {
+      return "outcomeUnknown";
     }
     if (!inline() && (view().kind !== "generic" || launch() || !operation()?.showOutcome)) {
       return undefined;
@@ -364,7 +372,7 @@ export function ToolCardRow(props: ToolCardProps) {
         )}
       </Show>
       <Show when={!props.options.expanded && !launch()?.capacity}>
-        <ToolOutcomeSummary card={card()} />
+        <ToolOutcomeSummary card={card()} delivery={operation()?.delivery} />
       </Show>
       <span class="chat-tool-row__chevron" aria-hidden="true">
         <Icon name="chevronRight" />
@@ -378,6 +386,7 @@ export function ToolCardRow(props: ToolCardProps) {
         {
           "chat-tool-row--running": running(),
           "chat-tool-row--command": view().kind === "command",
+          "chat-tool-row--delivery": isDeliveryTool(display().name),
           [`chat-tool-row--${linkedRow()}`]: Boolean(linkedRow()),
         },
       ]}
@@ -411,26 +420,37 @@ function ToolMessageSummary(props: {
   const summary = createMemo(() => {
     const { singleToolCard, toolCards, markdown, images, isStandaloneToolMessage } = props.state;
     const hasImages = images.length > 0;
-    const toolNames = [...new Set(toolCards.map((card) => card.name))];
-    const singleToolDisplay = singleToolCard
+    const call = singleToolCard && unwrapToolCallForDisplay(singleToolCard);
+    const singleToolDisplay = call
       ? resolveToolDisplay({
-          name: singleToolCard.name,
-          args: singleToolCard.args,
+          name: call.name,
+          args: call.args,
           detailMode: "explain",
         })
       : null;
-    if (singleToolCard && unwrapToolCallForDisplay(singleToolCard).name === "view_image") {
+    if (
+      singleToolCard &&
+      call &&
+      (call.name === "view_image" || isDeliveryTool(call.name) || call.name === "message")
+    ) {
       const outcome = resolveToolCardOutcome(singleToolCard, props.options.runActive);
-      return {
-        singleToolDisplay,
-        toolMessageLabel:
-          outcome === "succeeded" && images.length > 1
+      const operation = resolveToolOperation(singleToolCard, outcome);
+      if (call.name !== "message" || operation.delivery) {
+        const toolMessageLabel =
+          call.name === "view_image" && outcome === "succeeded" && images.length > 1
             ? t("chat.toolCards.viewedImages", { count: String(images.length) })
-            : resolveToolOperationLabel(singleToolCard, outcome),
-        toolSummaryLabel: undefined,
-        toolPreview: "",
-      };
+            : call.name !== "view_image" && outcome === "failed" && !operation.delivery
+              ? t("chat.toolCards.group.couldNotSend")
+              : operation.label;
+        return {
+          singleToolDisplay,
+          toolMessageLabel,
+          toolSummaryLabel: undefined,
+          toolPreview: "",
+        };
+      }
     }
+    const toolNames = [...new Set(toolCards.map((card) => card.name))];
     const singleToolDisplayDetail =
       singleToolCard && singleToolDisplay
         ? resolveCollapsedToolDetail(singleToolCard, singleToolDisplay.detail)
@@ -562,7 +582,8 @@ export function ToolCardBody(
     <>
       <Show when={!props.options.hideSummary}>
         <ToolCardRow
-          card={props.displayCard}
+          card={props.card}
+          displayCard={props.displayCard}
           options={props.options}
           hasChildren={props.hasChildren}
         />

@@ -8,137 +8,42 @@ import {
 import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-web-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
-import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
+import {
+  operationRole,
+  registerChatToolOperationsEnglish,
+} from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
-import { PATCH_TOOL_NAMES } from "../../../lib/chat/tool-call-input.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { byOutcome, toolOperationLabel } from "./chat-tool-row-presentation.ts";
+import {
+  type ChannelDelivery,
+  messageDeliveryState,
+  readConversationDelivery,
+  readSessionSendAction,
+} from "./chat-tool-delivery.ts";
+import { byOutcome, toolOperation, type ToolOperation } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
 
-export const resolveToolOperationLabel = toolOperationLabel.bind(null, secondaryToolOperationLabel);
+export const resolveToolOperation = toolOperation.bind(null, catalogToolOperation);
 
-export function secondaryToolOperationLabel(
-  card: ToolCard,
-  outcome: ToolCardOutcome,
-  addressed: { name?: string; names?: string[] } | undefined,
-  detail: string | undefined,
-  toolName: string,
-  args: Record<string, unknown> | null,
-) {
-  const name = toolName.trim().toLowerCase();
-  if (name === "get_goal") {
-    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
-  }
-  if (name === "sessions_send") {
-    const result = {
-      ...asNullableRecord(card.details),
-      ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
-    };
-    let action = outcome === "running" ? "sending" : "send";
-    if (
-      (outcome === "failed" || outcome === "succeeded") &&
-      result.sentBeforeError === true &&
-      (result.status === "timeout" || result.status === "error")
-    ) {
-      action = result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
-    } else if (outcome === "succeeded") {
-      action = "unconfirmed";
-      if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
-        action = "sent";
-      } else if (result.status === "queued") {
-        action = "queued";
-      } else if (
-        result.status === "started" &&
-        asNullableRecord(result.retained)?.acceptance === "not_accepted"
-      ) {
-        action = "deferred";
-      }
-    }
-    const targetName =
-      addressed?.name ?? (typeof args?.label === "string" ? args.label.trim() : undefined);
-    return t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
-      name: targetName ?? "",
-    });
-  }
-  if (PATCH_TOOL_NAMES.has(name)) {
-    return t(
-      `chat.toolCards.${byOutcome(outcome, "changingFiles", "changedFiles", "fileChanges")}`,
-    );
-  }
-  if (name === "view_image") {
-    const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
-    return t(`chat.toolCards.${key}`);
-  }
-  if (name === "ask_user") {
-    const key = byOutcome(outcome, "askingQuestion", "askedQuestion", "questionRequest");
-    return t(
-      `chat.toolCards.${key}${Array.isArray(args?.questions) && args.questions.length > 1 && key !== "questionRequest" ? "s" : ""}`,
-    );
-  }
-  if (name === "agents_wait") {
-    if (outcome === "running") {
-      return t("chat.toolCards.waitingForAgents");
-    }
-    const action = outcome === "succeeded" ? "waitedFor" : "waitFor";
-    return addressed?.names?.length
-      ? t(`chat.toolCards.${action}NamedAgents`, {
-          names: new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(addressed.names),
-        })
-      : t(`chat.toolCards.${action}Agents`);
-  }
-  if (name === "skills_search" || name === "skills_read") {
-    const action =
-      name === "skills_search"
-        ? byOutcome(outcome, "searchingSkills", "searchedSkills", "skillSearch")
-        : byOutcome(outcome, "readingSkill", "readSkill", "readSkill");
-    const skillTarget = name === "skills_search" ? args?.query : args?.name;
-    return [
-      t(`chat.toolCards.${action}`),
-      typeof skillTarget === "string" ? skillTarget.trim() : undefined,
-    ]
-      .filter(Boolean)
-      .join(" ");
-  }
-  if (name === "subagents" && args?.action === "list") {
-    return t(
-      `chat.toolCards.${byOutcome(outcome, "listingSubagents", "listedSubagents", "listSubagents")}`,
-    );
-  }
-  const sessionLabel =
-    name === "sessions_history"
-      ? byOutcome(outcome, "readingChat", "readChat", "chatRead")
-      : name === "sessions_search"
-        ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
-        : undefined;
-  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
-  const action = !sessionLabel ? catalogToolOperation(card, outcome, addressed) : undefined;
-  if (action) {
-    return context && !action.hasTarget
-      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
-      : action.label;
-  }
-  return [
-    sessionLabel ? t(`chat.toolCards.${sessionLabel}`) : resolveToolDisplayIdentity(toolName).label,
-    context,
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-const catalog: Readonly<Record<string, object>> =
+type Operation = { [operationRole]?: "result" | "request"; action?: string };
+const catalog: Readonly<Record<string, Readonly<Record<string, Operation>>>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
 export function defaultAutomationLabel() {
   return t("chat.toolCards.operationLabels.automations.default.action");
 }
 
-function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+function operationDetails(card: ToolCard) {
   const details = asNullableRecord(card.details);
+  return asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+}
+
+function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
   const receipt = {
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
-    ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
+    ...operationDetails(card),
   };
   if (receipt.ok === false) {
     return { ok: false };
@@ -172,8 +77,7 @@ function describedNodeName(selector: unknown, details: unknown): string | undefi
 }
 
 function completedMediaGenerationPhase(card: ToolCard, kind: string) {
-  const details = asNullableRecord(card.details);
-  const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+  const receipt = operationDetails(card);
   if (receipt?.action === "status" || receipt?.duplicateGuard === true) {
     return "action";
   }
@@ -201,8 +105,7 @@ function completedMediaGenerationPhase(card: ToolCard, kind: string) {
 }
 
 function completedCrabboxPhase(card: ToolCard, operation: "create" | "stop") {
-  const details = asNullableRecord(card.details);
-  const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+  const receipt = operationDetails(card);
   if (operation === "create" && typeof receipt?.reused === "boolean") {
     return receipt.reused ? "reused" : "done";
   }
@@ -243,7 +146,9 @@ const knowledgePublicationTools = new Set([
   "knowledge_withdraw",
 ]);
 
-function knowledgePublicationQualifier(receipt: Record<string, unknown> | null | undefined) {
+function knowledgePublicationQualifier(
+  receipt: Record<string, unknown> | null | undefined,
+): "operationPendingPublication" | "operationNotApplied" | "operationUnknown" | undefined {
   switch (receipt?.state) {
     case "published":
       return undefined;
@@ -268,11 +173,80 @@ function knowledgePublicationQualifier(receipt: Record<string, unknown> | null |
   return "operationUnknown";
 }
 
+export function isSubagentListInput(args: Record<string, unknown> | null): boolean {
+  return args !== null && (normalizeOptionalString(args.action) ?? "list") === "list";
+}
+
+function commonOperationLabel(
+  name: string,
+  args: Record<string, unknown> | null,
+  outcome: ToolCardOutcome,
+  addressed?: { names?: string[] },
+) {
+  if (name === "get_goal") {
+    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
+  }
+  if (name === "view_image") {
+    const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
+    return t(`chat.toolCards.${key}`);
+  }
+  if (name === "ask_user") {
+    const key = byOutcome(outcome, "askingQuestion", "askedQuestion", "questionRequest");
+    return t(
+      `chat.toolCards.${key}${Array.isArray(args?.questions) && args.questions.length > 1 && key !== "questionRequest" ? "s" : ""}`,
+    );
+  }
+  if (name === "agents_wait") {
+    if (outcome === "running") {
+      return t("chat.toolCards.waitingForAgents");
+    }
+    const action = outcome === "succeeded" ? "waitedFor" : "waitFor";
+    return addressed?.names?.length
+      ? t(`chat.toolCards.${action}NamedAgents`, {
+          names: new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(addressed.names),
+        })
+      : t(`chat.toolCards.${action}Agents`);
+  }
+  if (name === "skills_search" || name === "skills_read") {
+    const action =
+      name === "skills_search"
+        ? byOutcome(outcome, "searchingSkills", "searchedSkills", "skillSearch")
+        : byOutcome(outcome, "readingSkill", "readSkill", "readSkill");
+    const skillTarget = name === "skills_search" ? args?.query : args?.name;
+    return [
+      t(`chat.toolCards.${action}`),
+      typeof skillTarget === "string" ? skillTarget.trim() : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (name === "subagents" && isSubagentListInput(args)) {
+    return t(
+      `chat.toolCards.${byOutcome(outcome, "listingSubagents", "listedSubagents", "listSubagents")}`,
+    );
+  }
+  const sessionLabel =
+    name === "sessions_history"
+      ? byOutcome(outcome, "readingChat", "readChat", "chatRead")
+      : name === "sessions_search"
+        ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
+        : undefined;
+  return sessionLabel && t(`chat.toolCards.${sessionLabel}`);
+}
+
 export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
-  addressed?: { name?: string },
-): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
+  addressed?: { name?: string; names?: string[] },
+  detail = card.activity?.meta,
+):
+  | (ToolOperation & {
+      showOutcome?: true;
+      publication?: "published" | "unchanged" | ReturnType<typeof knowledgePublicationQualifier>;
+      role?: Operation[typeof operationRole];
+      channelDelivery?: ChannelDelivery;
+    })
+  | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(
@@ -280,6 +254,39 @@ export function catalogToolOperation(
       ? safeParseJsonRecord(call.args)
       : call.args,
   );
+  const common = commonOperationLabel(name, args, outcome, addressed);
+  if (common) {
+    const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+    return {
+      label:
+        context && (name === "sessions_history" || name === "sessions_search")
+          ? common + " " + context
+          : common,
+      hasTarget: true,
+    };
+  }
+  if (name === "sessions_send") {
+    const action = readSessionSendAction(card, outcome);
+    const targetName = normalizeOptionalString(args?.sessionKey)
+      ? addressed?.name
+      : normalizeOptionalString(args?.label);
+    if (action === "failed") {
+      return {
+        hasTarget: true,
+        delivery: true,
+        label: targetName
+          ? t("chat.toolCards.group.couldNotSendNamed", { name: targetName })
+          : t("chat.toolCards.group.couldNotSend"),
+      };
+    }
+    return {
+      hasTarget: true,
+      delivery: action !== "send",
+      label: t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
+        name: targetName ?? "",
+      }),
+    };
+  }
   const mediaGenerator =
     name === "image_generate" || name === "music_generate" || name === "video_generate";
   if (name === "toolsearch" || name === "tool_search") {
@@ -316,20 +323,47 @@ export function catalogToolOperation(
       }),
       hasTarget: true,
       showOutcome: true,
+      role: outcome === "succeeded" ? "result" : undefined,
     };
   }
-  if (outcome === "succeeded" && (name === "conversations_send" || name === "conversations_turn")) {
-    const status =
-      asNullableRecord(card.details)?.status ??
-      safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""))?.status;
-    const receipt =
-      status === "sent" ||
-      status === "queued" ||
-      status === "suppressed" ||
-      (name === "conversations_turn" && (status === "replied" || status === "timeout"))
-        ? status
-        : "unknown";
-    return { label: t(`chat.toolCards.conversationDelivery.${receipt}`) };
+  if (name === "message") {
+    const state = messageDeliveryState(card, args, outcome);
+    if (state) {
+      const broadcast = args?.action === "broadcast";
+      if (state === "dryRun") {
+        const action = broadcast ? "broadcast" : "send";
+        return {
+          label: t("chat.toolCards.operationPreview", {
+            action: t(`chat.toolCards.operationLabels.message.${action}.done`),
+          }),
+        };
+      }
+      if (state === "sent") {
+        return {
+          label: broadcast
+            ? t("chat.toolCards.operationLabels.message.broadcast.done")
+            : t("chat.toolCards.sessionSend.sent"),
+          channelDelivery: state,
+          delivery: true,
+        };
+      }
+      const key =
+        broadcast && state === "failed"
+          ? "broadcastFailed"
+          : broadcast && state === "partial"
+            ? "broadcastPartial"
+            : state;
+      return {
+        label: t(`chat.toolCards.conversationDelivery.${key}`),
+        channelDelivery: state,
+        delivery: true,
+        hasTarget: true,
+      };
+    }
+  }
+  const delivery = readConversationDelivery(card, name, outcome);
+  if (delivery) {
+    return { label: t(`chat.toolCards.conversationDelivery.${delivery}`), delivery: true };
   }
   let labelName = name;
   if (name === "knowledge_merge" && args?.undo === true) {
@@ -397,8 +431,7 @@ export function catalogToolOperation(
             : action?.replaceAll(".", "_");
   let operation = key && Object.hasOwn(labels, key) ? key : "default";
   if (name === "browser" && operation === "navigate" && outcome === "succeeded") {
-    const details = asNullableRecord(card.details);
-    const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    const receipt = operationDetails(card);
     if (receipt?.browserDownload === true || asNullableRecord(receipt?.download)) {
       operation = "download";
     }
@@ -416,6 +449,7 @@ export function catalogToolOperation(
   if (!Object.hasOwn(labels, operation)) {
     return undefined;
   }
+  let publication: "published" | "unchanged" | undefined;
   let qualifier: ReturnType<typeof knowledgePublicationQualifier>;
   const preview = args?.dryRun === true && operation !== "preview";
   let phase = preview
@@ -425,6 +459,21 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
+  if (phase === "done" && (name === "memory_forget" || name === "memory_store")) {
+    const receipt =
+      operationDetails(card) ??
+      safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""));
+    if (name === "memory_forget") {
+      if (receipt?.action === "candidates" || receipt?.found === 0) {
+        return { label: t("chat.toolCards.operationLabels.memory_recall.default.done") };
+      }
+      if (receipt?.action !== "deleted") {
+        phase = "action";
+      }
+    } else if (receipt?.action !== "created") {
+      phase = receipt?.action === "already_present" ? "unchanged" : "action";
+    }
+  }
   if (name === "session_project" && operation === "move" && phase === "done") {
     const status =
       asNullableRecord(card.details)?.status ?? safeParseJsonRecord(card.outputText ?? "")?.status;
@@ -451,8 +500,7 @@ export function catalogToolOperation(
   }
   const remember = name === "knowledge_remember";
   if (phase === "done" && (remember || knowledgePublicationTools.has(name))) {
-    const details = asNullableRecord(card.details);
-    const structured = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    const structured = operationDetails(card);
     const result =
       structured &&
       (remember ? "receipt" in structured : "state" in structured || "revision" in structured)
@@ -467,17 +515,20 @@ export function catalogToolOperation(
       result.items.every((item: unknown) => asNullableRecord(item)?.status === "duplicate");
     if (name === "knowledge_reconcile_evidence" && receipt?.state === "preview") {
       operation = "preview";
-    } else if (!allDuplicates) {
+    } else if (allDuplicates) {
+      publication = "unchanged";
+    } else {
       qualifier =
         operation === "preview" ? "operationUnknown" : knowledgePublicationQualifier(receipt);
       if (qualifier) {
         phase = "action";
+      } else {
+        publication = "published";
       }
     }
   } else if (phase === "done" && (name === "knowledge_relink" || name === "knowledge_verify")) {
-    const details = asNullableRecord(card.details);
     const result = {
-      ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
+      ...operationDetails(card),
       ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
     };
     if (name === "knowledge_relink") {
@@ -527,7 +578,26 @@ export function catalogToolOperation(
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
   const hasTarget = Boolean(query || target);
+  let role =
+    phase === "done" && !publication && operation !== "preview"
+      ? labels[operation]?.[operationRole]
+      : undefined;
+  if (phase === "requested") {
+    role = "request";
+  } else if (phase === "linked" || phase === "reused" || publication === "published") {
+    role = "result";
+  }
   return qualifier
-    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }), hasTarget }
-    : { label: named, hasTarget, showOutcome: true };
+    ? {
+        label: t(`chat.toolCards.${qualifier}`, { action: named }),
+        hasTarget,
+        publication: qualifier,
+      }
+    : {
+        label: named,
+        hasTarget,
+        showOutcome: true,
+        publication,
+        role,
+      };
 }

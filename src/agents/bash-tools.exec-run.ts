@@ -82,7 +82,7 @@ import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
-import { resolveExecTitle } from "./tool-display-exec.js";
+import { resolveExecTitle } from "./tool-display-call.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
 import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 

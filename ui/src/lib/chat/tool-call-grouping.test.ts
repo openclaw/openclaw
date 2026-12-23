@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { summarizeToolGroup } from "./tool-call-grouping.ts";
+import { summarizeOperations } from "../../pages/chat/components/chat-activity-summary.ts";
+import type { ToolCard } from "./chat-types.ts";
+import { summarizeToolGroup as summarize } from "./tool-call-grouping.ts";
+
+function summarizeToolGroup(
+  items: Parameters<typeof summarize>[0],
+  options: Omit<Parameters<typeof summarize>[1], "describe"> = {},
+) {
+  const summary = summarize(items, { ...options, describe: summarizeOperations });
+  return [summary.label, summary.issue].filter(Boolean).join(" · ");
+}
 
 type ToolGroupSummaryInput = Parameters<typeof summarizeToolGroup>[0][number];
 
@@ -17,23 +27,15 @@ describe("summarizeToolGroup", () => {
     ...extra,
   });
 
-  it("distinguishes launched subagents from the launcher's other operations", () => {
-    const launches = ["story", "puzzle", "cafe"].map((id) =>
-      prepared(`tool:${id}`, "Sub-agent", { name: "sessions_spawn", toolCallId: id }),
-    );
+  it("counts completed subagent launches but does not turn a refused launch into a worker", () => {
+    const start = prepared("one", "Sub-agent", { name: "sessions_spawn" });
     expect(
-      summarizeToolGroup([prepared("search", "Find notes", { name: "custom_tool" }), ...launches]),
-    ).toBe("Launched subagents");
-    expect(summarizeToolGroup(launches.slice(0, 1))).toBe("Launched subagents");
-    expect(summarizeToolGroup(launches, { ownSessionLaunches: new Set(["story"]) })).toBe(
-      "Launched subagents",
-    );
-    const refused = prepared("tool:refused", "Sub-agent", {
-      name: "sessions_spawn",
-      toolCallId: "refused",
-      status: "failed",
-    });
-    expect(summarizeToolGroup([...launches, refused])).toBe("Tool calls, launched subagents");
+      summarizeToolGroup([
+        start,
+        { ...start, itemId: "two" },
+        { ...start, itemId: "refused", status: "failed" },
+      ]),
+    ).toBe("Launched 2 agents");
   });
 
   it("replaces running state with the same operation's outcome without counting suppressed siblings", () => {
@@ -43,20 +45,25 @@ describe("summarizeToolGroup", () => {
         prepared("tool:call", "Inspect", { toolCallId: "call", status: "failed" }),
         prepared("command:call", "Command", { toolCallId: "call", suppressChannelProgress: true }),
       ]),
-    ).toBe("Tool calls");
-    const read = prepared("tool:shared", "Read", { name: "read", toolCallId: "shared" });
-    const command = prepared("tool:shared", "Command", { name: "exec", toolCallId: "shared" });
+    ).toBe("Tool calls · failed");
+    const write = prepared("tool:shared", "Write", { name: "write", toolCallId: "shared" });
+    const command = prepared("tool:shared", "Command", {
+      name: "exec",
+      toolCallId: "shared",
+      status: "failed",
+    });
     expect(
-      summarizeToolGroup([read, command], {
+      summarizeToolGroup([write, command], {
+        cards: new Map([[command, { id: "shared", name: "exec", args: { command: "git push" } }]]),
         activityKeys: new Map([
-          [read, "run-a:shared"],
+          [write, "run-a:shared"],
           [command, "run-b:shared"],
         ]),
       }),
-    ).toBe("Read files, ran commands");
+    ).toBe("Updated files · git push failed");
   });
 
-  it("keeps approval and unknown outcomes but leaves failed and skipped steps to their rows", () => {
+  it("keeps the blocking outcome visible ahead of missing results and skipped calls", () => {
     expect(
       summarizeToolGroup([
         prepared("quiet", "Wait", { hideFromChannelProgress: true }),
@@ -66,7 +73,7 @@ describe("summarizeToolGroup", () => {
         prepared("unknown", "Outcome unknown", { status: undefined }),
         prepared("unpaired", "Run build", { status: undefined, unpairedCall: true }),
       ]),
-    ).toBe("Tool calls · Has blocked activity · Outcome unknown");
+    ).toBe("Tool calls · Has blocked activity");
   });
 
   it("describes recorded blocked activity without counting attempts or negating successful work", () => {
@@ -80,98 +87,67 @@ describe("summarizeToolGroup", () => {
     expect(summarizeToolGroup([first, blockedWrite("second")])).toBe(
       "File changes · Has blocked activity",
     );
-    expect(summarizeToolGroup([read, first])).toBe(
-      "Read files, file changes · Has blocked activity",
-    );
+    expect(summarizeToolGroup([read, first])).toBe("File changes · Has blocked activity");
   });
 
-  it("names a recorded command execution independently of success", () => {
+  it("distinguishes failed commands from active or skipped commands", () => {
     const command = prepared("command", "Exec", { name: "exec", status: "failed" });
-    expect(summarizeToolGroup([command])).toBe("Commands");
+    expect(summarizeToolGroup([command])).toBe("Command failed");
     expect(summarizeToolGroup([{ ...command, status: "running" }])).toBe("Running commands");
-    const executedCommands = new Set(["command"]);
-    expect(summarizeToolGroup([command], { executedCommands })).toBe("Ran commands");
-    expect(summarizeToolGroup([{ ...command, status: "skipped" }], { executedCommands })).toContain(
+    const missing = { id: "command", name: "exec", args: { command: "git push" }, exitCode: 127 };
+    expect(summarizeToolGroup([command], { cards: new Map([[command, missing]]) })).toBe(
+      "git push failed",
+    );
+    const skipped = { ...command, status: "skipped" as const };
+    expect(summarizeToolGroup([skipped], { cards: new Map([[skipped, missing]]) })).toBe(
       "Commands",
     );
   });
 
-  it("combines skill exploration with reads and searches beside commands", () => {
-    expect(
-      summarizeToolGroup([
-        prepared("command", "Exec", { name: "exec" }),
-        prepared("search", "Skill Search", { name: "skills_search" }),
-        prepared("read", "Skill Read", { name: "skills_read" }),
-        prepared("wait", "Wait for Agents", { name: "agents_wait" }),
-        prepared("question", "Ask User", { name: "ask_user" }),
-      ]),
-    ).toBe("Read files, ran commands, waited for agents, asked questions");
-  });
-
   it.each([
-    ["completed", "completed", "Changed files", "Read and changed files"],
-    ["completed", "running", "Changing files", "Read files, changing files"],
-    ["failed", "failed", "File changes", "Read files, file changes"],
-    [
-      undefined,
-      undefined,
-      "File changes · Outcome unknown",
-      "Read files, file changes · Outcome unknown",
-    ],
+    ["completed", "completed", "Updated files"],
+    ["completed", "running", "Changing files"],
+    ["failed", "failed", "File changes failed"],
+    ["failed", "completed", "Some file changes failed"],
+    ["skipped", "skipped", "Read files"],
+    [undefined, undefined, "File changes · Unconfirmed"],
   ] as const)(
-    "combines edit and write work without losing its state (%s, %s)",
-    (editStatus, writeStatus, expected, withRead) => {
+    "keeps the phase of mixed file operations (%s, %s)",
+    (editStatus, writeStatus, expected) => {
       const actions = [
+        prepared("read", "Read", { name: "read" }),
         prepared("edit", "Edit", { name: "edit", status: editStatus }),
         prepared("write", "Write", { name: "write", status: writeStatus }),
       ];
       expect(summarizeToolGroup(actions)).toBe(expected);
-      expect(summarizeToolGroup([prepared("read", "Read", { name: "read" }), ...actions])).toBe(
-        withRead,
-      );
+      expect(summarizeToolGroup(actions.toReversed())).toBe(expected);
     },
   );
 
-  it("has no activity label when all prepared work is quiet", () => {
-    expect(summarizeToolGroup([])).toBe(
-      summarizeToolGroup([prepared("quiet", "Wait", { hideFromChannelProgress: true })]),
+  it("keeps a recorded interruption beside completed work and drops quiet activity", () => {
+    expect(summarizeToolGroup([prepared("read", "Read", { hideFromChannelProgress: true })])).toBe(
+      "",
     );
-    expect(summarizeToolGroup([])).toBe("");
-  });
-
-  it("summarizes related work across tools without listing their implementation names", () => {
-    const actions = (names: string[]) =>
-      names.map((name, index) => prepared(String(index), name, { name }));
-    expect(
-      summarizeToolGroup(
-        actions([
-          "exec",
-          "read",
-          "edit",
-          "skills_search",
-          "skills_read",
-          "get_goal",
-          "knowledge_grep",
-          "knowledge_record",
-          "create_goal",
-        ]),
-      ),
-    ).toBe("Read and changed files, ran commands");
-    const memory = actions([
-      "sessions_send",
-      "knowledge_remember",
-      "knowledge_record",
-      "knowledge_edit_body",
-    ]);
-    expect(
-      summarizeToolGroup([...memory, prepared("wait", "Wait", { name: "wait", status: "failed" })]),
-    ).toBe("Read and updated memory, sent messages, tool calls");
-    expect(
-      summarizeToolGroup([
-        prepared("read", "Memory Get", { name: "memory_get" }),
-        prepared("edit", "Edit body", { name: "knowledge_edit_body", status: "failed" }),
+    const command = prepared("command", "Exec", {
+      name: "exec",
+      status: undefined,
+      unpairedCall: true,
+    });
+    const write = prepared("write", "Write", { name: "write" });
+    const test = prepared("test", "Test", { name: "exec", status: "failed" });
+    const options = {
+      cards: new Map([
+        [command, { id: "command", name: "exec" }],
+        [test, { id: "test", name: "exec", args: { command: "pnpm test" } }],
       ]),
-    ).toBe("Read memory");
+      interrupted: (card: ToolCard) => card.id === "command",
+    };
+    expect(summarizeToolGroup([write, command], options)).toBe(
+      "Updated files · Interrupted actions",
+    );
+    expect(summarizeToolGroup([write, test, command], options)).toBe(
+      "Updated files · Interrupted actions",
+    );
   });
 
   it("keeps unknown-tool summaries bounded as new tools appear and preserves their phase", () => {
@@ -183,25 +159,399 @@ describe("summarizeToolGroup", () => {
     expect(summarizeToolGroup(actions.slice(0, 2))).toBe("Used tools");
     expect(summarizeToolGroup(actions)).toBe("Used tools");
     expect(summarizeToolGroup([{ ...actions[0]!, status: "running" }])).toBe("Using tools");
-    expect(summarizeToolGroup([{ ...actions[0]!, status: "failed" }])).toBe("Tool calls");
+    expect(summarizeToolGroup([{ ...actions[0]!, status: "failed" }])).toBe("Tool calls · failed");
   });
 
+  function group(...cards: Omit<ToolCard, "id">[]) {
+    const items = cards.map(
+      ({ name, activity }, index) => activity ?? prepared(String(index), name, { name }),
+    );
+    return summarizeToolGroup(items, {
+      cards: new Map(items.map((item, i) => [item, { id: item.itemId, ...cards[i]! }])),
+    });
+  }
+
   it.each([
-    ["skills_search", "completed", "Searched", "Read files"],
-    ["skills_search", "running", "Searching", "Read files, searching"],
-    ["skills_search", "failed", "Searches", "Read files, searches"],
-    ["memory_get", "completed", "Read memory", "Read files"],
-    ["knowledge_edit_body", "completed", "Updated memory", "Read files, updated memory"],
+    ["read", {}, "File reads failed"],
+    ["grep", {}, "File searches failed"],
+    ["sessions_spawn", { visible: true }, "Couldn't open child chat"],
+  ] as const)("keeps a failed %s visible beside a successful write", (name, args, expected) => {
+    const failed = { name, args, activity: prepared("failed", name, { name, status: "failed" }) };
+    expect(group({ name: "write" }, failed)).toContain(expected);
+  });
+
+  it("distinguishes failed file work from pending publication", () => {
+    const fail = (id: string, name: string) => ({
+      name,
+      activity: prepared(id, name, { name, status: "failed" }),
+    });
+    expect(group(fail("a", "read"), fail("b", "read"), fail("c", "write"))).toBe(
+      "File operations failed",
+    );
+    expect(
+      group(
+        { name: "knowledge_save_page", details: { state: "accepted" } },
+        { ...fail("search", "web_search"), args: { query: "release notes" } },
+      ),
+    ).toBe("Web search failed · Knowledge update pending");
+  });
+
+  it("keeps a blocked operation visible across tool families in either order", () => {
+    const command = {
+      name: "exec",
+      args: { command: "pnpm test" },
+      activity: prepared("test", "Exec", { name: "exec", status: "failed" }),
+    };
+    const blocked = {
+      name: "automations",
+      args: { action: "add" },
+      activity: prepared("job", "Automations", { name: "automations", status: "blocked" }),
+    };
+    expect(group(command, blocked)).toBe("Create automation · Has blocked activity");
+    expect(group(blocked, command)).toBe("Create automation · Has blocked activity");
+  });
+
+  it("groups chats with a recorded subagent list, including a normalized action", () => {
+    const chats = { name: "sessions_list" };
+    expect(group(chats, { name: "subagents" })).toBe("Listed chats");
+    expect(group(chats, { name: "subagents", args: { action: " list " } })).toBe(
+      "Checked chats and subagents",
+    );
+  });
+
+  it("keeps verification attempts in the details, including a retry with corrected arguments", () => {
+    const test = { name: "exec", args: { command: "pnpm -C ui exec vitest sidebar" } };
+    const failed = {
+      ...test,
+      activity: prepared("first", "Exec", { name: "exec", status: "failed" }),
+      exitCode: 1,
+    };
+    const retry = {
+      name: "exec",
+      args: { command: "pnpm --filter @app/ui run test -- sidebar.test.ts" },
+    };
+    expect(group(failed, retry)).toBe("Ran tests");
+    const filtered = { ...failed, args: { command: "pnpm --filter=@app/ui run test" } };
+    expect(group(filtered, retry)).toBe("Ran tests");
+    const glob = { ...failed, args: { command: "pnpm exec vitest run src/*.test.ts" } };
+    expect(group(glob, retry)).toBe("Ran tests");
+    const deploy = { ...failed, args: { command: 'pnpm -C "my test project" run deploy' } };
+    expect(group(deploy, retry)).toBe("pnpm failed");
+    expect(group({ ...failed, activity: { ...failed.activity, status: "blocked" } }, retry)).toBe(
+      "Test run · Has blocked activity",
+    );
+    expect(group(retry, failed)).toBe("Ran tests");
+    expect(group(failed, { name: "write" }, retry)).toBe("Updated files");
+    expect(group(failed, { name: "exec", args: { command: "pnpm lint" } })).toBe(
+      "Ran project checks",
+    );
+    const push = {
+      name: "exec",
+      args: { command: "git push" },
+      activity: prepared("push", "Exec", { name: "exec", status: "failed" }),
+    };
+    expect(group(failed, push)).toBe("git push failed");
+    expect(group(push, retry)).toBe("git push failed");
+    const unknown = prepared("unknown", "Exec", { name: "exec", status: undefined });
+    expect(group({ ...test, activity: unknown })).toBe("Test run");
+    const fetch = { name: "exec", args: { command: "git fetch" }, activity: unknown };
+    expect(group(push, fetch)).toBe("git push failed · git fetch unconfirmed");
+    expect(group(fetch, push)).toBe(group(push, fetch));
+    expect(group({ ...failed, args: { command: "pnpm test && git push" } })).toBe("Command failed");
+  });
+
+  it("names only supported command prefixes and keeps confirmed file changes visible", () => {
+    const read = { name: "read" };
+    const write = { name: "write" };
+    const test = { name: "exec", args: { command: "pnpm test release.test.ts" } };
+    expect(group(read, { name: "ls" }, { name: "grep" })).toBe("Explored files");
+    expect(group(read, { name: "exec", args: { command: "find build -type f -delete" } })).toBe(
+      "Ran find",
+    );
+    expect(group(read, write, test)).toBe("Updated files");
+    expect(
+      group(
+        { name: "exec", args: { command: "git status --short" } },
+        { name: "exec", args: { command: "git diff --stat" } },
+      ),
+    ).toBe("Checked Git changes");
+    expect(
+      group(
+        { name: "write", args: { path: "release.md" } },
+        { name: "knowledge_save_page", details: { state: "published" } },
+        { name: "sessions_send", args: { label: "Design" }, details: { status: "ok" } },
+      ),
+    ).toBe("Updated files and Knowledge");
+    expect(group({ name: "exec", args: { command: "echo pnpm test" } })).toBe("Ran echo");
+    expect(
+      group(
+        { name: "exec", args: { command: "rg --version" } },
+        { name: "exec", args: { command: "grep --version" } },
+      ),
+    ).toBe("2 commands");
+    expect(group({ name: "exec", args: { command: "custom --flag 42 && pnpm test" } })).toBe(
+      "1 command",
+    );
+  });
+
+  it("counts attempts without assuming that different calls addressed different people", () => {
+    const send = { name: "sessions_send", args: { label: "QA" } };
+    expect(
+      group(
+        { name: "sessions_send", args: { label: "Design" }, details: { status: "queued" } },
+        { ...send, details: { status: "error", targetDisposition: "not_accepted" } },
+      ),
+    ).toBe("1 failed · 1 queued");
+    expect(
+      group(
+        {
+          ...send,
+          activity: prepared("receipt", "Send", { name: "sessions_send", status: undefined }),
+          details: { status: "ok" },
+        },
+        { name: "sessions_send", args: { label: "Design" }, details: { status: "ok" } },
+      ),
+    ).toBe("Sent 2 messages");
+    expect(
+      group(
+        {
+          ...send,
+          activity: prepared("unpaired", "Send", {
+            name: "sessions_send",
+            status: undefined,
+            unpairedCall: true,
+          }),
+        },
+        { name: "sessions_send", args: { label: "Design" }, details: { status: "ok" } },
+      ),
+    ).toBe("Sent message");
+    const failure = {
+      ...send,
+      details: { status: "error", targetDisposition: "not_accepted" },
+      activity: prepared("failed", "Send", { name: "sessions_send", status: "failed" }),
+    };
+    const retry = { ...send, details: { status: "ok" } };
+    const delivered = { details: { status: "sent" } };
+    expect(
+      group(
+        { name: "conversations_send", ...delivered },
+        { name: "conversations_turn", ...delivered, isError: true },
+      ),
+    ).toBe("2 sent · Reply unavailable");
+    expect(group(failure, retry)).toBe("1 sent · 1 failed");
+    expect(
+      group(
+        { name: "read" },
+        { ...retry, args: { sessionKey: "agent:worker:main", label: "Stale" } },
+      ),
+    ).toBe("Sent message");
+    const rejected = {
+      name: "message",
+      args: { action: "send" },
+      details: { messageDelivery: { status: "failed" } },
+    };
+    expect(group(retry, rejected)).toBe("1 sent · 1 failed");
+    expect(group(rejected, retry)).toBe(group(retry, rejected));
+    expect(group(rejected, rejected)).toBe("2 messages failed");
+    expect(group(failure, retry, rejected)).toBe("1 sent · 2 failed");
+    const channel = { ...rejected, details: { messageDelivery: { status: "settled" } } };
+    const disconnected = {
+      name: "message",
+      args: { action: "send" },
+      activity: prepared("attempt", "Send", { name: "message", status: "failed" }),
+    };
+    expect(group(disconnected, channel)).toBe("1 sent · 1 unconfirmed");
+    const telegram = { ...channel, details: { ok: true, messageId: "123", chatId: "456" } };
+    expect(group(telegram, failure)).toBe("1 sent · 1 failed");
+    expect(
+      group({ ...telegram, args: { action: "edit" }, details: { ok: true, hasMessageId: true } }),
+    ).toBe("Edited message");
+    const result = { messageId: "1700000000.000100", channelId: "C123" };
+    for (const details of [
+      { ok: true, result },
+      { message: { id: "msg-1" } },
+      { messageId: "msg-1" },
+      { hasMessageId: true },
+    ]) {
+      expect(group({ ...channel, details }, failure)).toBe(group(telegram, failure));
+    }
+    expect(
+      group({ ...channel, details: { ok: true, result: { ...result, ok: false } } }, failure),
+    ).toBe("1 failed · 1 unconfirmed");
+    expect(
+      group(
+        { ...telegram, details: { ok: true, messageId: "123", payload: { changed: false } } },
+        failure,
+      ),
+    ).toBe("1 failed · 1 unconfirmed");
+    expect(group({ ...telegram, details: { ok: true, messageId: "unknown" } }, failure)).toBe(
+      "1 failed · 1 unconfirmed",
+    );
+    expect(
+      group(
+        channel,
+        retry,
+        { name: "sessions_send", args: { label: "Ops" }, details: { status: "queued" } },
+        rejected,
+      ),
+    ).toBe("2 sent · 1 failed · 1 queued");
+    expect(
+      group(
+        failure,
+        { ...retry, args: { label: "Ops" } },
+        { ...send, args: { label: "Design" }, details: { status: "queued" } },
+      ),
+    ).toBe("1 sent · 1 failed · 1 queued");
+    expect(
+      group(failure, retry, {
+        name: "exec",
+        args: { command: "pnpm test" },
+        activity: prepared("test", "Test", { name: "exec", status: "failed" }),
+      }),
+    ).toBe("1 sent · 1 failed");
+  });
+
+  it("keeps confirmed actions ahead of supporting lookups, without promoting requests", () => {
+    const script = { name: "exec", args: { code: "return null" } };
+    const request = (action: string) => ({
+      name: "openclaw",
+      args: { action },
+      details: { needsApproval: true },
+    });
+    expect(group(request("config_set"), request("create_agent"))).toBe("Requested changes");
+    expect(
+      group(
+        { name: "automations", args: { action: "add" } },
+        { name: "automations", args: { action: "list" } },
+      ),
+    ).toBe("Created automation");
+    const created = { name: "workboard_create" };
+    expect(group(script, created, { name: "workboard_read" })).toBe("Created workboard card");
+    const message = { name: "message", args: { action: "send" } };
+    const sent = {
+      ...message,
+      details: { messageDelivery: { status: "settled", partialDelivery: false } },
+    };
+    expect(group(sent, { name: "sessions_list" })).toBe("Sent message");
+    expect(group({ name: "message", details: sent.details }, { name: "sessions_list" })).toBe(
+      "Listed chats",
+    );
+    expect(
+      group({
+        ...sent,
+        activity: prepared("unverified", "Message", { name: "message", status: undefined }),
+        toolOutput: { source: "execution", modelInput: "unverified", outcome: "unknown" },
+      }),
+    ).toBe("Send message · Unconfirmed");
+    expect(group(created, sent)).toBe("Created workboard card");
+    expect(
+      group({
+        name: "message",
+        args: { action: "poll" },
+        details: { deliveryStatus: "partial_failed", sentBeforeError: true },
+        activity: prepared("poll", "Poll", { name: "message", status: "failed" }),
+      }),
+    ).toBe("Message partially delivered");
+    expect(
+      group({
+        name: "message",
+        args: { action: "upload-file" },
+        details: {
+          ok: true,
+          sentBeforeError: true,
+          messageDelivery: { status: "settled", partialDelivery: true },
+        },
+      }),
+    ).toBe("Message partially delivered");
+    expect(
+      group(
+        { name: "read" },
+        {
+          ...message,
+          details: { messageDelivery: { status: "settled", partialDelivery: true } },
+          activity: prepared("send", "send", { name: "message", status: "failed" }),
+        },
+      ),
+    ).toBe("Message partially delivered");
+    expect(group(created, { ...message, details: { status: "suppressed" } })).toBe(
+      "Created workboard card · Message not sent",
+    );
+    expect(group(script, { ...message, details: { status: "delivery_queued" } })).toBe(
+      "Message queued",
+    );
+    expect(group({ name: "get_goal" }, { name: "update_goal", args: { status: "complete" } })).toBe(
+      "Marked goal complete",
+    );
+    expect(
+      group(
+        { name: "skills_search" },
+        { name: "crabbox", args: { action: "profiles" } },
+        { name: "crabbox", args: { action: "create" }, details: { reused: true } },
+        script,
+      ),
+    ).toBe("Reused Crabbox");
+    expect(
+      group(
+        { name: "memory_get" },
+        { name: "knowledge_remember", details: { receipt: { state: "published" } } },
+      ),
+    ).toBe("Updated memory");
+    expect(group(script, { name: "memory_forget", details: { action: "candidates" } })).toBe(
+      "Searched saved memories",
+    );
+    expect(group(script, { name: "memory_forget", details: { action: "deleted" } })).toBe(
+      "Forgot memory",
+    );
+    expect(group(script, { name: "memory_store", details: { action: "already_present" } })).toBe(
+      "Memory already saved",
+    );
+    expect(group(...Array.from({ length: 25 }, () => ({ name: "sessions_list" })))).toBe(
+      "Listed chats",
+    );
+  });
+
+  const unconfirmedTarget = {
+    ok: false,
+    sentBeforeError: true,
+    result: {
+      deliveryStatus: "suppressed",
+      suppressionReason: "adapter_returned_no_identity",
+      sentBeforeError: true,
+    },
+  };
+  const deliveredTarget = { ok: true, result: { deliveryStatus: "sent" } };
+  it.each([
+    [{ status: "settled", partialDelivery: true }, "Delivery unconfirmed", [unconfirmedTarget]],
+    [
+      { status: "settled", partialDelivery: true },
+      "Broadcast partially delivered",
+      [unconfirmedTarget, deliveredTarget],
+    ],
+    [{ status: "failed" }, "Broadcast failed"],
+    [{ status: "settled", partialDelivery: true }, "Broadcast partially delivered"],
+    [{ status: "settled", partialDelivery: false }, "Broadcast message"],
   ] as const)(
-    "keeps %s (%s) meaningful alone and beside file work",
-    (name, status, alone, withRead) => {
-      const action = prepared("support", name, { name, status });
-      expect(summarizeToolGroup([action])).toBe(alone);
-      expect(summarizeToolGroup([prepared("read", "Read", { name: "read" }), action])).toBe(
-        withRead,
-      );
+    "summarizes a broadcast from its delivery receipt (%j)",
+    (messageDelivery, expected, results?: readonly unknown[]) => {
+      expect(
+        group(
+          { name: "read" },
+          {
+            name: "message",
+            args: { action: "broadcast" },
+            details: { messageDelivery, results },
+            activity: prepared("broadcast", "Message", { name: "message", status: undefined }),
+          },
+        ),
+      ).toBe(expected);
     },
   );
+
+  it("keeps a skipped fetch out of completed web searches", () => {
+    const search = prepared("search", "Search", { name: "web_search" });
+    const fetch = prepared("fetch", "Fetch", { name: "web_fetch", status: "skipped" });
+    expect(summarizeToolGroup([search, fetch])).toBe("Searched the web");
+  });
 
   it("labels background delivery failures in singular and plural", () => {
     const first = prepared("delivery:1", "Couldn’t deliver subagent result", {
@@ -211,5 +561,15 @@ describe("summarizeToolGroup", () => {
     const second = { ...first, itemId: "delivery:2" };
     expect(summarizeToolGroup([first])).toBe("Couldn’t deliver subagent result");
     expect(summarizeToolGroup([first, second])).toBe("Couldn’t deliver subagent results");
+    expect(
+      group(
+        {
+          name: "exec",
+          args: { command: "pnpm test" },
+          activity: prepared("test", "Test", { name: "exec", status: "failed" }),
+        },
+        { name: "subagent", activity: first },
+      ),
+    ).toBe("Couldn’t deliver subagent result");
   });
 });

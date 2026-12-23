@@ -1,5 +1,9 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+  isRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 
@@ -39,15 +43,37 @@ export function stripOpenClawMcpToolPrefix(toolName: string): string {
       : toolName;
 }
 
+export function resolveExecTitle(args: unknown): string | undefined {
+  const title = asOptionalObjectRecord(args)?.title;
+  if (typeof title !== "string") {
+    return undefined;
+  }
+  const text = sanitizeTerminalText(title.replace(/\s+/gu, " ")).trim();
+  return sliceUtf16Safe(text, 0, 120) || undefined;
+}
+
 export function unwrapToolCallForDisplay<Name extends string | undefined>(call: {
   name: Name;
   args?: unknown;
+  details?: unknown;
 }): { name: Name | string; args?: unknown } {
   const name = call.name === undefined ? call.name : stripOpenClawMcpToolPrefix(call.name);
+  const display = name === call.name ? call : { name, args: call.args };
+  if (!TOOL_CALL_DISPLAY_NAMES.has(name?.trim().toLowerCase() ?? "")) {
+    return display;
+  }
+  if (call.args == null) {
+    const receipt = asOptionalRecord(call.details);
+    const tool = asOptionalRecord(receipt?.tool)?.name;
+    const result = asOptionalRecord(receipt?.result);
+    return typeof tool === "string" && tool.trim() && isRecord(result?.details)
+      ? { name: stripOpenClawMcpToolPrefix(tool.trim()) }
+      : display;
+  }
   const args = asOptionalRecord(call.args);
   const id = typeof args?.id === "string" ? args.id.trim() : "";
-  if (!TOOL_CALL_DISPLAY_NAMES.has(name?.trim().toLowerCase() ?? "") || !id) {
-    return name === call.name ? call : { name, args: call.args };
+  if (!id) {
+    return display;
   }
   const innerArgs = args?.args;
   const prototype = isRecord(innerArgs) ? Object.getPrototypeOf(innerArgs) : undefined;

@@ -209,11 +209,11 @@ tool output shows its first 2,000 characters; choose **Show full output** for th
 
 ### Tool activity
 
-Tool calls are grouped into rows such as **Read files, ran commands**. Expand a row to see
-inputs, outputs, and errors.
+Expand activity for inputs, outputs, errors, and exit codes. **Ran tests** doesn’t imply success.
+After edits and retries, the summary highlights **Updated files**.
 
-A tool shows **Running**, then its outcome. **Outcome unknown** means OpenClaw could not
-confirm the result, so check before you repeat the action.
+**1 sent · 1 failed** counts attempts. Expand for recipients. Check before retrying unconfirmed
+sends. A reply timeout can follow a successful send.
 
 After a reply from an OpenAI model, the work folds into one **Worked for…** line above the
 answer. Other models keep it in place.

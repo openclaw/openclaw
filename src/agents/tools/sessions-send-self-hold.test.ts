@@ -63,6 +63,7 @@ import {
 } from "./gateway-caller-context.js";
 import * as gateway from "./in-process-gateway.js";
 import * as handoff from "./session-tool-handoff.js";
+import { sessionSendDispatchFailure } from "./sessions-send-helpers.js";
 import {
   createSelfHeldSendRetainer,
   hasRetainedSessionSendForSubagent,
@@ -602,6 +603,9 @@ it.each([
         );
       const result = await call("original");
       if (boundary === "uncertain") {
+        const { result: failed } = sessionSendDispatchFailure(caught, send.runId, send.sessionKey);
+        expect(failed.details).toMatchObject({ status: "error", sentBeforeError: true });
+        expect(failed.details).not.toHaveProperty("targetDisposition");
         expect(result.details).toMatchObject({
           status: "error",
           selfHold: { acceptance: "uncertain", why: "uncertain" },

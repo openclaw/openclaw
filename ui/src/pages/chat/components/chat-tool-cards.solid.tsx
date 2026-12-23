@@ -141,6 +141,19 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
     return resolveToolCallInput(call.name, asNullableRecord(call.args));
   });
   const outcome = () => resolveToolCardOutcome(props.card, props.options.runActive);
+  const operation = createMemo(
+    () =>
+      operationCopy.operation(
+        props.card,
+        outcome(),
+        addressedSession(
+          props.card,
+          props.options.subagents?.subagentSessions,
+          props.options.subagents?.recordedStopNames,
+        ),
+      ),
+    { lazy: true },
+  );
   const verb = () => resolveToolRowVerb(input(), outcome());
   const stat = () =>
     outcome() === "running" && (input().kind === "edit" || input().kind === "write")
@@ -163,7 +176,11 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
       }
       outcome={
         <Show when={!props.options.expanded}>
-          <ToolOutcomeSummary card={props.card} />
+          <Loading on={props.card}>
+            <Errored fallback={() => null}>
+              <ToolOutcomeSummary card={props.card} delivery={operation().delivery} />
+            </Errored>
+          </Loading>
         </Show>
       }
     >
@@ -173,17 +190,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
           <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
             {}
             <Loading on={props.card}>
-              <Errored fallback={() => null}>
-                {operationCopy.label(
-                  props.card,
-                  outcome(),
-                  addressedSession(
-                    props.card,
-                    props.options.subagents?.subagentSessions,
-                    props.options.subagents?.recordedStopNames,
-                  ),
-                )}
-              </Errored>
+              <Errored fallback={() => null}>{operation().label}</Errored>
             </Loading>
           </span>
         }
@@ -225,7 +232,7 @@ function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
                 fallback={() => (
                   <Show when={!props.options.hideSummary}>
                     <ToolCardRowPlaceholder
-                      card={card()}
+                      card={props.card}
                       options={props.options}
                       hasChildren={props.hasChildren}
                     />

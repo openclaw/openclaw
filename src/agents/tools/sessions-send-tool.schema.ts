@@ -42,6 +42,8 @@ const SessionsSendDeliverySchema = Type.Object(
   { additionalProperties: false },
 );
 
+const TargetDisposition = Type.Union([Type.Literal("queued"), Type.Literal("steered")]);
+
 export const SessionsSendOutputSchema = Type.Union([
   Type.Object(
     {
@@ -103,6 +105,9 @@ export const SessionsSendOutputSchema = Type.Union([
       ),
       sessionKey: Type.Optional(Type.String()),
       sentBeforeError: Type.Optional(Type.Literal(true)),
+      targetDisposition: Type.Optional(
+        Type.Union([TargetDisposition, Type.Literal("not_accepted")]),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -111,7 +116,7 @@ export const SessionsSendOutputSchema = Type.Union([
       runId: Type.String(),
       status: Type.Literal("accepted"),
       sessionKey: Type.String(),
-      targetDisposition: Type.Union([Type.Literal("queued"), Type.Literal("steered")]),
+      targetDisposition: TargetDisposition,
       delivery: SessionsSendDeliverySchema,
       replyWait: Type.Optional(
         Type.Object(

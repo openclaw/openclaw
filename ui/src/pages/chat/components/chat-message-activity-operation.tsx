@@ -225,7 +225,7 @@ export function LifecycleOperations(props: {
   const label = () =>
     plainLabel() ??
     (props.operations.length === 1
-      ? operationCopy.label(
+      ? operationCopy.operation(
           first().group.card,
           firstOutcome(),
           addressedSession(
@@ -233,7 +233,7 @@ export function LifecycleOperations(props: {
             first().options.subagents?.subagentSessions,
             first().options.subagents?.recordedStopNames,
           ),
-        )
+        ).label
       : [verb(), ...entries().map((entry) => entry.name)].filter(Boolean).join(" "));
   return (
     <div class="chat-tool-msg-collapse chat-tool-msg-collapse--lifecycle">

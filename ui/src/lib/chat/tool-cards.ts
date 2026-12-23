@@ -10,7 +10,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
-import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
+import {
+  isToolCallDispatcherName,
+  unwrapToolCallForDisplay,
+} from "../../../../src/agents/tool-display-call.js";
 import {
   extractCanvasFromDetails,
   extractCanvasFromText,
@@ -278,6 +281,8 @@ function resolveToolCallId(
 function resolveToolName(item: Record<string, unknown>, message: Record<string, unknown>): string {
   return (
     normalizeOptionalString(item.name) ??
+    normalizeOptionalString(item.toolName) ??
+    normalizeOptionalString(item.tool_name) ??
     normalizeOptionalString(message.toolName) ??
     normalizeOptionalString(message.tool_name) ??
     "tool"
@@ -370,9 +375,14 @@ function extractToolCards(message: unknown): ToolCard[] {
     const isError =
       readToolErrorFlag(item) ?? messageIsError ?? (catalogSource ? false : undefined);
     const recordedResult = !catalogSource && text ? safeParseJsonRecord(text.trim()) : undefined;
-    const bridgeDispatchStarted = catalogSource
-      ? undefined
-      : (asNullableRecord(details)?.bridgeDispatchStarted ?? recordedResult?.bridgeDispatchStarted);
+    const result = asNullableRecord(details);
+    const scriptResult = isToolCallDispatcherName(browserToolName)
+      ? asNullableRecord(asNullableRecord(result?.result)?.details)
+      : result;
+    const scriptInputRejected =
+      !catalogSource &&
+      (scriptResult?.failurePhase ?? recordedResult?.failurePhase) === "input" &&
+      (scriptResult?.bridgeDispatchStarted ?? recordedResult?.bridgeDispatchStarted) === false;
     const exitCode = readToolExitCode(item, details, recordedResult, standalone ? undefined : m);
     const collectionErrors = item.subagentCollectionErrors ?? m.subagentCollectionErrors;
     return {
@@ -395,7 +405,7 @@ function extractToolCards(message: unknown): ToolCard[] {
       ...(details !== undefined ? { details } : {}),
       ...(isError !== undefined ? { isError } : {}),
       ...(exitCode !== undefined ? { exitCode } : {}),
-      ...(typeof bridgeDispatchStarted === "boolean" ? { bridgeDispatchStarted } : {}),
+      ...(scriptInputRejected ? { scriptInputRejected: true as const } : {}),
       ...(catalogSource ? {} : extractToolPresentation(details, text, browserToolName)),
     };
   };
@@ -480,13 +490,10 @@ function extractToolCards(message: unknown): ToolCard[] {
   }
 
   if (isStandaloneToolMessage && cards.length === 0) {
-    const name =
-      (typeof m.toolName === "string" && m.toolName) ||
-      (typeof m.tool_name === "string" && m.tool_name) ||
-      "tool";
+    const name = resolveToolName({}, m);
     const callId = resolveToolCallId({}, m);
     cards.push({
-      id: callId ?? `${resolveToolName({}, m)}:0`,
+      id: callId ?? `${name}:0`,
       ...(callId ? { callId } : {}),
       ...(messageRunId ? { runId: messageRunId } : {}),
       name,

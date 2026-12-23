@@ -518,6 +518,7 @@ export function registerSessionsSendActiveSteeringTests({
       status: "error",
       sessionKey: ordinaryActiveKey,
       error: "synthetic consumption confirmation unavailable after acceptance",
+      sentBeforeError: true,
     });
     expect(queueMessage).toHaveBeenCalledOnce();
     expect(queueMessage.mock.calls[0]).toMatchObject([

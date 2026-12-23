@@ -20,6 +20,19 @@ function mountTool(
 
 it.each([
   [{ emoji: "👍" }, { completed: true }, "Reacted to message"],
+  [
+    { emoji: "👍" },
+    {
+      completed: true,
+      isError: true,
+      details: {
+        ok: false,
+        sentBeforeError: true,
+        messageDelivery: { status: "settled", partialDelivery: true },
+      },
+    },
+    "React to message",
+  ],
   [{ emoji: "👍", remove: true }, { live: true }, "Removing reaction"],
   [{ emoji: "👍", remove: true }, { completed: true }, "Removed reaction"],
   [{ emoji: "👍", remove: true, dryRun: true }, { completed: true }, "Preview: Remove reaction"],
