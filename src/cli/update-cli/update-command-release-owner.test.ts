@@ -63,6 +63,7 @@ const defaultFacts = vi.hoisted(() => ({
   pid: 123,
   gateway: true,
   node: false,
+  nodeCommand: true,
   unreadable: false,
   kind: "package" as "git" | "package",
   storedChannel: "stable",
@@ -87,7 +88,7 @@ vi.mock("../../daemon/service.js", async (original) => ({
       if (facts.unreadable) {
         throw new Error("service inspection unavailable");
       }
-      return facts.gateway || kind === "node"
+      return (kind === "node" ? facts.nodeCommand : facts.gateway)
         ? {
             programArguments: [
               process.execPath,
@@ -913,6 +914,7 @@ type NodeSelectionCase = {
   profile?: string;
   loop?: boolean;
   lock?: () => string;
+  service?: "same" | "linked" | "separate" | "other state" | "missing package" | "unreadable";
   kept: boolean;
   message?: RegExp;
 };
@@ -1007,6 +1009,58 @@ it.each<NodeSelectionCase>([
     message: /^Warning: .*Another node update holds/u,
   },
   {
+    name: "an update of the package the node service starts",
+    service: "same",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update of the package the node service starts through a link",
+    service: "linked",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update beside a node service with its own package",
+    service: "separate",
+    kept: true,
+    message: /its own copy of OpenClaw.*npx -y openclaw@latest node install --force/u,
+  },
+  {
+    name: "a release update beside a node service with its own package",
+    gateway: true,
+    active: "serving",
+    service: "separate",
+    kept: true,
+    message: /its own copy of OpenClaw.*npx -y openclaw@latest node install --force/u,
+  },
+  {
+    name: "a prepared release whose node service still starts the current package",
+    gateway: true,
+    active: "pending",
+    service: "same",
+    kept: true,
+    message: /started with 2026\.12\.18, run openclaw update --tag 2026\.12\.18 /u,
+  },
+  {
+    name: "an update beside a node service for another state directory",
+    service: "other state",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update beside a node service without a package",
+    service: "missing package",
+    kept: true,
+    message: /^Warning: .*node service.*could not be determined/u,
+  },
+  {
+    name: "an update beside an unreadable node service",
+    service: "unreadable",
+    kept: true,
+    message: /^Warning: .*service inspection unavailable/u,
+  },
+  {
     name: "a package manager that moved the package",
     moved: "new folder",
     kept: false,
@@ -1076,7 +1130,21 @@ it.each<NodeSelectionCase>([
   if (entry.lock) {
     await fs.writeFile(lock, entry.lock());
   }
+  facts.nodeCommand = Boolean(entry.service);
+  if (entry.service === "linked") {
+    facts.serviceRoot = `${facts.root}-link`;
+    await fs.symlink(facts.root, facts.serviceRoot, "junction");
+  } else if (entry.service === "separate" || entry.service === "missing package") {
+    facts.serviceRoot = path.join(path.dirname(resolvePrefix()), "node-service");
+    if (entry.service === "separate") {
+      await packageAt(facts.serviceRoot);
+    }
+  } else if (entry.service === "other state") {
+    facts.serviceRoot = path.join(path.dirname(resolvePrefix()), "node-service");
+    facts.serviceStateDir = path.join(path.dirname(resolvePrefix()), "other-state");
+  }
   const finish = async () => {
+    facts.unreadable = entry.service === "unreadable";
     if (entry.active === "pending") {
       await unstartedTrial({ target: path.relative(resolvePrefix(), releaseRoot) });
       return;

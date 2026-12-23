@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveNodeService } from "../daemon/node-service.js";
+import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
+import { resolveGatewayServicePackage } from "../daemon/service-layout.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { tryReadJson } from "../infra/json-files.js";
@@ -45,12 +48,28 @@ async function selectInstalled(
   const active = pending ? path.join(prefix, trial.target) : servingGitReleaseSlot(prefix);
   const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(release);
   const selected = await readManifest(path.join(globalRoot, "openclaw"));
-  const installed = (owned && (await readManifest(active))) || (root && (await readManifest(root)));
+  const installedRoot = owned && (await readManifest(active)) ? active : root;
+  const installed = installedRoot && (await readManifest(installedRoot));
   if (selected && !installed) {
     throw new Error("The updated OpenClaw package was not found.");
   }
   if (!selected || !installed || (compare(selected.version, installed.version) ?? 0) <= 0) {
     return;
+  }
+  const command = await resolveNodeService().readCommand(env, { requireEffective: true });
+  if (command && resolveStateDir(mergeGatewayServiceEnv(env, command)) === resolveStateDir(env)) {
+    const { packageRootReal } = await resolveGatewayServicePackage(command);
+    if (!packageRootReal) {
+      throw new Error("The package of the node service could not be determined.");
+    }
+    const roots = pending ? [servingGitReleaseSlot(prefix), root] : [installedRoot];
+    const real = await Promise.all(roots.map((entry) => entry && find(entry)));
+    if (!real.includes(packageRootReal)) {
+      const update = formatCliCommand("openclaw node install --force", env);
+      return defaultRuntime.error(
+        `The node service on this machine has its own copy of OpenClaw, which this update did not change. To update it, run ${update.replace("openclaw", "npx -y openclaw@latest")}.`,
+      );
+    }
   }
   let message = `The node on this machine keeps running ${selected.version}, because ${installed.version} uses a different state database version. To use one version for both, run ${formatCliCommand(`openclaw update --tag ${selected.version}`, env)}.`;
   if (selected.openclaw?.schemaVersions?.state === installed.openclaw?.schemaVersions?.state) {
