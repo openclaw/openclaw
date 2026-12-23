@@ -1,3 +1,4 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import type {
   AgentHarnessSideQuestionParamsV2,
   NativeHookRelayEvent,
@@ -7,7 +8,10 @@ import {
   registerNativeHookRelayForBundledRuntime,
   type NativeHookRelayCommandPlan,
 } from "openclaw/plugin-sdk/native-hook-relay-runtime";
-import { requireCodexThreadForkSettings } from "./client-fork-settings.js";
+import {
+  CODEX_SIDE_QUESTION_NEEDS_TURN,
+  requireCodexThreadForkSettings,
+} from "./client-fork-settings.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
@@ -16,17 +20,20 @@ import {
   getCodexInferenceThreadQualification,
 } from "./inference-routing.js";
 import {
-  assertCodexNativeHookRelayAllowed,
   buildCodexNativeHookRelayConfig,
   buildCodexNativeHookRelayDisabledConfig,
-  resolveCodexNativeHookRelayEvents,
   resolveCodexNativeHookRelayTtlMs,
 } from "./native-hook-relay.js";
 import type { CodexNativeToolNames } from "./native-model-input-tools.js";
 import type { ParentRegistrationHandle } from "./native-subagent-monitor-types.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
-import type { CodexThreadForkParams, JsonObject, JsonValue } from "./protocol.js";
+import {
+  isJsonObject,
+  type CodexThreadForkParams,
+  type JsonObject,
+  type JsonValue,
+} from "./protocol.js";
 import { isMissingCodexParentThreadError } from "./rpc-error.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import {
@@ -34,37 +41,18 @@ import {
   retainSharedCodexAppServerClientByInstanceId,
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
+import {
+  assertCodexManagedRequirementsDoNotOverrideToolPolicy,
+  attestCodexRestrictedToolSurfaceMcpServersDisabled,
+  buildCodexRestrictedToolConfigPatch,
+  readCodexInheritedMcpServerNames,
+} from "./thread-requests.js";
 import { buildCodexUserInput } from "./user-input.js";
 
 export const DENIED_DYNAMIC_TOOL_RESPONSE: JsonValue = {
   success: false,
   contentItems: [{ type: "inputText", text: "Tool calls are denied for this side question." }],
 };
-
-export async function resolveCodexSideQuestionRelayEvents(params: {
-  denyToolCalls: boolean;
-  client: CodexAppServerClient;
-  signal: AbortSignal;
-  appServer: CodexAppServerRuntimeOptions;
-  options: CodexRunAttemptOptions["nativeHookRelay"];
-  assertCurrent: () => void;
-}): Promise<readonly NativeHookRelayEvent[]> {
-  const events: readonly NativeHookRelayEvent[] = params.denyToolCalls
-    ? ["pre_tool_use"]
-    : resolveCodexNativeHookRelayEvents({
-        configuredEvents: params.options?.events,
-        appServer: params.appServer,
-      });
-  if (params.denyToolCalls) {
-    await assertCodexNativeHookRelayAllowed(
-      params.client,
-      params.signal,
-      params.appServer.requestTimeoutMs,
-    );
-    params.assertCurrent();
-  }
-  return events;
-}
 
 type SideQuestionRelayPreparation = NativeHookRelayCommandPlan & {
   prepareInvocation: () => Promise<void>;
@@ -114,7 +102,7 @@ export function registerCodexSideQuestionRelay(
     | "channelId"
   >,
 ) {
-  if (!params.options || params.options.enabled === false) {
+  if (params.denyToolCalls || !params.options || params.options.enabled === false) {
     return undefined;
   }
   const sideParams = params.sideParams;
@@ -132,7 +120,7 @@ export function registerCodexSideQuestionRelay(
     ...(sideParams.sessionKey ? { sessionKey: sideParams.sessionKey } : {}),
     ...(sideParams.cfg ? { config: sideParams.cfg } : {}),
     ...(channelId ? { channelId } : {}),
-    requirePreToolUse: params.denyToolCalls,
+    requirePreToolUse: false,
     ttlMs: resolveCodexNativeHookRelayTtlMs({
       explicitTtlMs: params.options.ttlMs,
       attemptTimeoutMs: params.completionTimeoutMs,
@@ -154,8 +142,9 @@ export async function acquireCodexSideQuestionClient(
       })
     : undefined;
   if (denyToolCalls && !parentLease) {
-    throw new Error(
+    throw new AgentHarnessPreflightError(
       "Cache-parity session fork requires the parent's live Codex client. Send a normal message first.",
+      { userMessage: CODEX_SIDE_QUESTION_NEEDS_TURN },
     );
   }
   const client = parentLease?.client ?? (await getLeasedSharedCodexAppServerClient(clientOptions));
@@ -168,16 +157,36 @@ export class CodexSideQuestionFork {
   private modelRegistration: ParentRegistrationHandle | undefined;
 
   constructor(
-    client: CodexAppServerClient,
+    private readonly client: CodexAppServerClient,
     private readonly parentThreadId: string,
   ) {
     this.settings = requireCodexThreadForkSettings(client, parentThreadId);
   }
 
-  threadParams(nativeHookRelayConfig: JsonObject | undefined): CodexThreadForkParams {
+  async threadParams(fallbackCwd: string, signal?: AbortSignal): Promise<CodexThreadForkParams> {
+    const parentConfig = this.settings.thread.config ?? undefined;
+    const parentMcpServers = parentConfig?.mcp_servers;
+    if (parentMcpServers !== undefined && !isJsonObject(parentMcpServers)) {
+      throw new Error("Codex parent thread config has invalid mcp_servers");
+    }
+    const inheritedMcpServerNames = await readCodexInheritedMcpServerNames(
+      this.client,
+      this.settings.thread.cwd ?? fallbackCwd,
+      signal,
+    );
+    await assertCodexManagedRequirementsDoNotOverrideToolPolicy(
+      this.client,
+      { restrictedToolSurface: true },
+      signal,
+    );
     const config = {
-      ...mergeCodexThreadConfigs(this.settings.thread.config ?? undefined, nativeHookRelayConfig),
-      web_search: "disabled",
+      ...mergeCodexThreadConfigs(
+        parentConfig,
+        buildCodexRestrictedToolConfigPatch([
+          ...Object.keys(parentMcpServers ?? {}),
+          ...inheritedMcpServerNames,
+        ]),
+      ),
     };
     return {
       ...this.settings.thread,
@@ -192,6 +201,7 @@ export class CodexSideQuestionFork {
       ...this.settings.turn,
       threadId,
       input: buildCodexUserInput(params.question.trim(), params.images),
+      environments: [],
       ...(this.inferenceContext
         ? {
             responsesapiClientMetadata: {
@@ -205,11 +215,18 @@ export class CodexSideQuestionFork {
   async registerChild(
     client: CodexAppServerClient,
     threadId: string,
+    threadConfig: JsonObject | undefined,
     hostCapabilities: AgentHarnessSideQuestionParamsV2["hostCapabilities"],
     runAbortController: AbortController,
     assertCurrent: () => void,
     assertCurrentBinding: () => void,
   ) {
+    await attestCodexRestrictedToolSurfaceMcpServersDisabled(
+      client,
+      threadId,
+      threadConfig,
+      runAbortController.signal,
+    );
     const inference = getCodexInferenceThread(client, this.parentThreadId);
     if (inference) {
       this.inferenceContext = await inference.context.fork({

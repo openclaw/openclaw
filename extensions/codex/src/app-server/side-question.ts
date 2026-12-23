@@ -68,6 +68,7 @@ import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
+import { resolveCodexNativeHookRelayEvents } from "./native-hook-relay.js";
 import {
   buildCodexNativeToolNames,
   resolveCodexNativeModelInputTools,
@@ -118,7 +119,6 @@ import {
   forkCodexSideThread,
   prepareCodexSideQuestionRelay,
   registerCodexSideQuestionRelay,
-  resolveCodexSideQuestionRelayEvents,
 } from "./side-question-fork.js";
 import { SIDE_DEVELOPER_INSTRUCTIONS } from "./side-question-instructions.js";
 import {
@@ -165,9 +165,6 @@ export async function runCodexAppServerSideQuestion(
     config: params.cfg,
   });
   const denyToolCalls = params.toolCalls === "deny";
-  if (denyToolCalls && (!options.nativeHookRelay || options.nativeHookRelay.enabled === false)) {
-    throw new Error("Session fork tool denial requires the Codex native hook relay to be enabled.");
-  }
   const { binding, authority, release } = await resolveCodexSessionBinding({
     bindingStore: options.bindingStore,
     identity: bindingIdentity,
@@ -342,11 +339,18 @@ export async function runCodexAppServerSideQuestion(
       surface: "/btw side-question mode",
     });
     if (nativeExecutionBlock) {
-      throw new CodexSideQuestionUnavailableError(nativeExecutionBlock);
+      throw new CodexSideQuestionUnavailableError(nativeExecutionBlock, {
+        userMessage:
+          "Codex can't answer side questions in this chat because its commands run in a sandbox or on another machine. Ask in the chat instead.",
+      });
     }
-    if (!nativeToolSurfaceEnabled) {
+    if (!nativeToolSurfaceEnabled && !denyToolCalls) {
       throw new CodexSideQuestionUnavailableError(
         "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
+        {
+          userMessage:
+            "Codex can't answer side questions with this chat's tool settings. Ask in the chat instead.",
+        },
       );
     }
     const clientOptions = {
@@ -651,14 +655,12 @@ export async function runCodexAppServerSideQuestion(
       };
 
       const serviceTier = binding.serviceTier ?? appServer.serviceTier;
-      const nativeHookRelayEvents = await resolveCodexSideQuestionRelayEvents({
-        denyToolCalls,
-        client,
-        signal: runAbortController.signal,
-        appServer,
-        options: options.nativeHookRelay,
-        assertCurrent,
-      });
+      const nativeHookRelayEvents = denyToolCalls
+        ? []
+        : resolveCodexNativeHookRelayEvents({
+            configuredEvents: options.nativeHookRelay?.events,
+            appServer,
+          });
       const nativeToolNames = buildCodexNativeToolNames(
         !denyToolCalls && options.nativeHookRelay && options.nativeHookRelay.enabled !== false
           ? resolveCodexNativeModelInputTools(
@@ -765,51 +767,54 @@ export async function runCodexAppServerSideQuestion(
                   embeddedAgentLog.warn(diagnostic.message);
                 }
               }
+              const forkParams = fork
+                ? await fork
+                    .threadParams(executionCwd, runAbortController.signal)
+                    .finally(assertCurrentBinding)
+                : undefined;
               assertCurrentBinding();
               const response = assertCodexThreadForkResponse(
                 await forkCodexSideThread(
                   forkClient,
-                  fork
-                    ? fork.threadParams(nativeHookRelayConfig)
-                    : {
-                        threadId: binding.threadId,
-                        model: modelSelection.model,
-                        ...(modelSelection.modelProvider
-                          ? { modelProvider: modelSelection.modelProvider }
-                          : {}),
-                        cwd: executionCwd,
-                        ...(sessionPermissionPolicy
-                          ? { runtimeWorkspaceRoots: [sessionPermissionPolicy.root] }
-                          : {}),
-                        approvalPolicy,
-                        approvalsReviewer: appServer.approvalsReviewer,
-                        ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
-                        ...(serviceTier ? { serviceTier } : {}),
-                        config: await buildCodexSideForkThreadConfig({
-                          webSearchThreadConfig: webSearchPlan.threadConfig,
-                          nativeToolSurfaceEnabled,
-                          parentHasDeferredTools: binding.dynamicToolsContainDeferred,
-                          appServer,
-                          directToolEndpoints: usesSupervisionConnection
-                            ? undefined
-                            : pluginConfig.appServer?.directToolEndpoints,
-                          modelProvider: modelSelection.modelProvider,
-                          preparedAuthKind: codexPreparedInferenceAuthKind(startupPreparedAuth),
-                          cwd: executionCwd,
-                          request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
-                            forkClient.request<T>(
-                              req.method,
-                              req.requestParams,
-                              currentRequestOptions(),
-                            ),
-                          nativeHookRelayConfig,
-                          pluginAppsConfigPatch,
-                        }).finally(assertCurrentBinding),
-                        developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
-                        ephemeral: true,
-                        excludeTurns: true,
-                        threadSource: "user",
-                      },
+                  forkParams ?? {
+                    threadId: binding.threadId,
+                    model: modelSelection.model,
+                    ...(modelSelection.modelProvider
+                      ? { modelProvider: modelSelection.modelProvider }
+                      : {}),
+                    cwd: executionCwd,
+                    ...(sessionPermissionPolicy
+                      ? { runtimeWorkspaceRoots: [sessionPermissionPolicy.root] }
+                      : {}),
+                    approvalPolicy,
+                    approvalsReviewer: appServer.approvalsReviewer,
+                    ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
+                    ...(serviceTier ? { serviceTier } : {}),
+                    config: await buildCodexSideForkThreadConfig({
+                      webSearchThreadConfig: webSearchPlan.threadConfig,
+                      nativeToolSurfaceEnabled,
+                      parentHasDeferredTools: binding.dynamicToolsContainDeferred,
+                      appServer,
+                      directToolEndpoints: usesSupervisionConnection
+                        ? undefined
+                        : pluginConfig.appServer?.directToolEndpoints,
+                      modelProvider: modelSelection.modelProvider,
+                      preparedAuthKind: codexPreparedInferenceAuthKind(startupPreparedAuth),
+                      cwd: executionCwd,
+                      request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
+                        forkClient.request<T>(
+                          req.method,
+                          req.requestParams,
+                          currentRequestOptions(),
+                        ),
+                      nativeHookRelayConfig,
+                      pluginAppsConfigPatch,
+                    }).finally(assertCurrentBinding),
+                    developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
+                    ephemeral: true,
+                    excludeTurns: true,
+                    threadSource: "user",
+                  },
                   currentRequestOptions(),
                 ),
               );
@@ -834,6 +839,7 @@ export async function runCodexAppServerSideQuestion(
               await fork?.registerChild(
                 forkClient,
                 childThreadId,
+                forkParams?.config ?? undefined,
                 sideRunParams.hostCapabilities,
                 runAbortController,
                 assertCurrent,
