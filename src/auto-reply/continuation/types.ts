@@ -11,7 +11,7 @@
 import type { ContinuationRecipientAuthorityBinding } from "../../config/sessions/session-recipient-authority-types.js";
 import type { InlineAttachment, InlineAttachmentMount } from "../../shared/inline-attachments.js";
 import type { ContinuationRecord } from "./custody/custody-store.types.js";
-import type { RequesterOccurrence } from "./requester-occurrence.js";
+import type { RequesterOccurrence } from "./requester-occurrence.types.js";
 import type {
   ContinuationCrossSessionTargetingPolicy,
   ContinuationDelegateFanoutMode,

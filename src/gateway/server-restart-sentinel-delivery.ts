@@ -5,7 +5,7 @@ import {
 import { requestContinuationWake } from "../auto-reply/continuation/continuation-wake.js";
 import {
   matchesRequesterOccurrence,
-  readRequesterOccurrenceEntry,
+  readRequesterOccurrenceEntryInWorker,
 } from "../auto-reply/continuation/requester-occurrence.js";
 import { reportRefusedContinuationReturn } from "../auto-reply/continuation/return-refusal.js";
 import { deliverQueuedPostCompactionDelegate } from "../auto-reply/reply/post-compaction-delegate-delivery.js";
@@ -267,15 +267,17 @@ export async function deliverQueuedSessionDeliveryCore(params: {
   const expectedRequesterOccurrence = params.entry.expectedRequesterOccurrence;
   const isInterruptedNotice =
     params.entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") === true;
+  // The worker's entry can't tell an ownerless row from one whose owner didn't decode.
+  const requesterEntry = expectedRequesterOccurrence?.ownerAbsent
+    ? await readRequesterOccurrenceEntryInWorker(
+        { agentId, sessionKey: canonicalKey, storePath },
+        () => params.queueContext.admission.assertCurrent(),
+      )
+    : entry;
+  params.queueContext.admission.assertCurrent();
   if (
     expectedRequesterOccurrence
-      ? !matchesRequesterOccurrence(
-          // The worker's entry can't tell an ownerless row from one whose owner didn't decode.
-          expectedRequesterOccurrence.ownerAbsent
-            ? readRequesterOccurrenceEntry({ agentId, sessionKey: canonicalKey, storePath })
-            : entry,
-          expectedRequesterOccurrence,
-        )
+      ? !matchesRequesterOccurrence(requesterEntry, expectedRequesterOccurrence)
       : isInterruptedNotice
   ) {
     const recordPrefix = "continuation-spawn-interrupted:record:";

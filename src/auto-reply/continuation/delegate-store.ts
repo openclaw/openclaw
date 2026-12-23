@@ -59,8 +59,8 @@ import {
   captureRequesterOccurrence,
   loadRequesterSessionEntry,
   matchesRequesterOccurrence,
-  type RequesterOccurrence,
 } from "./requester-occurrence.js";
+import type { RequesterOccurrence } from "./requester-occurrence.types.js";
 import type { ChainState, PendingContinuationDelegate } from "./types.js";
 
 export { resolveQueuedDelegateCounts };

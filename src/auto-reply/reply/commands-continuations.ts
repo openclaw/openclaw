@@ -1,7 +1,7 @@
 // Continuation (karmaterminal): /continuations lists the session's live continuation elections and
 // cancels the ones the owner names: the explicit "stop the search" that /new and /reset never
 // perform implicitly.
-import type { RequesterOccurrenceEntry } from "../continuation/requester-occurrence.js";
+import type { RequesterOccurrenceEntry } from "../continuation/requester-occurrence.types.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import { resolveCommandSourceSessionKey } from "./command-source-session-key.js";
 import type { CommandHandler } from "./commands-types.js";

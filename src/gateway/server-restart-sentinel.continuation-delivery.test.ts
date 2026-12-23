@@ -32,6 +32,24 @@ import * as restartUpdateRun from "./server-restart-update-run.js";
 
 const { mocks } = await import("./server-restart-sentinel.mocks.test-harness.js");
 
+const mainThreadOwnerRead = vi.hoisted(() => ({ refuse: false, calls: 0 }));
+
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../config/sessions/session-accessor.js")>();
+  return {
+    ...actual,
+    loadSessionEntryWithOwnerAbsence: (
+      ...args: Parameters<typeof actual.loadSessionEntryWithOwnerAbsence>
+    ) => {
+      mainThreadOwnerRead.calls += 1;
+      if (mainThreadOwnerRead.refuse) {
+        throw new Error("PostgreSQL connections must run in a worker");
+      }
+      return actual.loadSessionEntryWithOwnerAbsence(...args);
+    },
+  };
+});
+
 vi.resetModules();
 
 const { deliverQueuedSessionDelivery } = await import("./server-restart-sentinel.js");
@@ -593,6 +611,41 @@ describe("restart recovery of queued continuation deliveries", () => {
       entry,
     }).catch(() => undefined);
     expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
+  });
+
+  // A PostgreSQL Gateway refuses session store reads on its main thread.
+  it("reads the ownerless requester of an interrupted spawn notice in the session worker", async () => {
+    const { buildContinuationSpawnInterruptedNotice } =
+      await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+    const payload = buildContinuationSpawnInterruptedNotice({
+      sessionKey: "agent:main:main",
+      source: {
+        kind: "record",
+        recordId: "worker-read-record",
+        childRunIds: ["continuation:worker-read-record:1"],
+      },
+      task: "ownerless delegate task",
+      expectedRequesterOccurrence: { sessionId: "ownerless-s1", ownerAbsent: true },
+    });
+    await storeRequester({ sessionId: "ownerless-s1" });
+    mainThreadOwnerRead.calls = 0;
+    mainThreadOwnerRead.refuse = true;
+    try {
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: {
+          ...payload,
+          id: "worker-read-notice",
+          enqueuedAt: Date.now(),
+          retryCount: 0,
+        },
+      }).catch(() => undefined);
+    } finally {
+      mainThreadOwnerRead.refuse = false;
+    }
+    expect(mainThreadOwnerRead.calls).toBe(0);
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
   });
 
   it.each([

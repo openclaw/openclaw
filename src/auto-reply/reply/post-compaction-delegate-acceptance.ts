@@ -22,8 +22,8 @@ import { captureContinuationQueueContext } from "../continuation/queue-context.j
 import {
   loadRequesterSessionEntry,
   matchesRequesterOccurrence,
-  type RequesterOccurrence,
 } from "../continuation/requester-occurrence.js";
+import type { RequesterOccurrence } from "../continuation/requester-occurrence.types.js";
 import { withContinuationOwner } from "../continuation/system-event-ownership.js";
 import type { ChainState } from "../continuation/types.js";
 import type {

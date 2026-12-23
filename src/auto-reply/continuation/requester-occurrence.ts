@@ -4,21 +4,13 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntryWithOwnerAbsence } from "../../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
+import { readSessionEntryWithOwnerAbsenceInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
-
-/** A session without a lifecycleRevision is only bound while it is proven ownerless. */
-export type RequesterOccurrence = {
-  sessionId: string;
-  lifecycleRevision?: string;
-  /** The session had no owner when captured; an owner appearing later voids the binding. */
-  ownerAbsent?: true;
-};
-
-/** `ownerAbsent` comes from the stored row; without it the owner is unknown, never absent. */
-export type RequesterOccurrenceEntry = Partial<
-  Pick<SessionEntry, "sessionId" | "lifecycleRevision">
-> & { ownerAbsent?: boolean };
+import type {
+  RequesterOccurrence,
+  RequesterOccurrenceEntry,
+} from "./requester-occurrence.types.js";
 
 type OccurrenceState = {
   persistedChainState?: {
@@ -45,16 +37,40 @@ export function loadRequesterSessionEntry(
   });
 }
 
-export function readRequesterOccurrenceEntry(scope: {
-  agentId?: string;
-  sessionKey: string;
-  storePath: string;
+type RequesterEntryScope = { agentId?: string; sessionKey: string; storePath: string };
+
+export function readRequesterOccurrenceEntry(
+  scope: RequesterEntryScope,
+): RequesterOccurrenceEntry | undefined {
+  return toRequesterOccurrenceEntry(
+    loadSessionEntryWithOwnerAbsence({
+      ...scope,
+      hydrateSkillPromptRefs: false,
+      readConsistency: "latest",
+    }),
+  );
+}
+
+/** The Gateway's main thread may not open a PostgreSQL store, so delivery reads in the worker. */
+export async function readRequesterOccurrenceEntryInWorker(
+  scope: RequesterEntryScope,
+  assertCurrent: () => void,
+): Promise<RequesterOccurrenceEntry | undefined> {
+  return toRequesterOccurrenceEntry(
+    await readSessionEntryWithOwnerAbsenceInWorker(
+      { ...scope, hydrateSkillPromptRefs: false, readConsistency: "latest" },
+      assertCurrent,
+    ),
+  );
+}
+
+function toRequesterOccurrenceEntry({
+  entry,
+  ownerAbsent,
+}: {
+  entry: SessionEntry | undefined;
+  ownerAbsent: boolean;
 }): RequesterOccurrenceEntry | undefined {
-  const { entry, ownerAbsent } = loadSessionEntryWithOwnerAbsence({
-    ...scope,
-    hydrateSkillPromptRefs: false,
-    readConsistency: "latest",
-  });
   return (
     entry && {
       sessionId: entry.sessionId,
