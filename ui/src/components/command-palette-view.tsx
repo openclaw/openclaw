@@ -204,14 +204,16 @@ function PaletteSearch(props: {
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
       skillSearchFailed() ? t("palette.skillSearchFailed") : null,
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
-      current().sessionSearchError ??
-        (current().sessionSearchPartial
+      current().sessionSearchError === "related" ? t("palette.relatedFailed") : null,
+      current().sessionSearchError === "words"
+        ? t("palette.searchFailed")
+        : current().sessionSearchPartial
           ? t("palette.searchPartial")
           : current().sessionSearchTruncation === "more"
             ? t("palette.searchMore")
             : current().sessionSearchTruncation === "none-recent"
               ? t("palette.searchNoneRecent")
-              : null),
+              : null,
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&

@@ -572,6 +572,7 @@ describe("CommandPalette search", () => {
         : { ...exact, count: 0, sessions: [] };
     await searchPalette(palette, "missing model");
     expect(palette.textContent).toContain("Related chats are unavailable right now.");
+    expect(palette.textContent).toContain("No matching messages in recent history.");
     await searchPalette(palette, "leaky fixture");
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();

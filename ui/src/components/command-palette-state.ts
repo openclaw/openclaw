@@ -154,7 +154,7 @@ export class CommandPaletteState {
   private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
   private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
   private sessionSearchRead: { promise: Promise<void> } | undefined;
-  private sessionSearchError: "palette.searchFailed" | "palette.relatedFailed" | null = null;
+  private sessionSearchError: "words" | "related" | null = null;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
   private sessionSearchTruncation: "more" | "none-recent" | null = null;
@@ -774,7 +774,7 @@ export class CommandPaletteState {
       }
     } catch (error) {
       if (isCurrent()) {
-        this.sessionSearchError = findingRelated ? "palette.relatedFailed" : "palette.searchFailed";
+        this.sessionSearchError = findingRelated ? "related" : "words";
         searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
       }
     } finally {
@@ -913,7 +913,7 @@ export class CommandPaletteState {
       catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
       skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
       pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
-      sessionSearchError: this.sessionSearchError && t(this.sessionSearchError),
+      sessionSearchError: this.sessionSearchError,
       sessionSearchPartial: this.sessionSearchPartial,
       sessionSearchIndexing: this.sessionSearchIndexing,
       sessionSearchTruncation: this.sessionSearchTruncation,
