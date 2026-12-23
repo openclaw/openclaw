@@ -450,6 +450,7 @@ export async function ensureGatewayServiceForOnboarding(params: {
           : t("wizard.finalize.gatewayServiceInstalled"),
       );
     }
+    await flushInstallWarnings();
     if (installError) {
       await prompter.note(
         t("wizard.finalize.gatewayServiceInstallFailedWithError", { error: installError }),

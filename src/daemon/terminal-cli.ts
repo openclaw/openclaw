@@ -142,7 +142,12 @@ export async function installGatewayTerminalCli(params: {
       ...command.programArguments.slice(0, index),
       usesReleaseLauncher ? releaseLauncher : entrypoint,
     ];
-    const contextual = prefix.map(quoteCliArg).join(" ") + " --profile " + profile;
+    const contextual =
+      (windows
+        ? "& " + prefix.map(quotePowerShellArg).join(" ")
+        : prefix.map(quoteCliArg).join(" ")) +
+      " --profile " +
+      profile;
     if (
       path.resolve(resolveStateDir(env)) !== state ||
       path.resolve(resolveConfigPath(env)) !== path.join(state, "openclaw.json")
@@ -154,8 +159,10 @@ export async function installGatewayTerminalCli(params: {
       return;
     }
     const executableName = windows ? "openclaw.cmd" : "openclaw";
-    const launcher = path.join(state, "bin", executableName);
-    const terminal = path.join(home, ".openclaw/bin", executableName);
+    const terminalDirectory = windows ? "terminal-cli" : "bin";
+    const launcher = path.join(state, terminalDirectory, executableName);
+    const terminal = path.join(home, ".openclaw", terminalDirectory, executableName);
+    const launcherCommand = windows ? "& " + quotePowerShellArg(launcher) : launcher;
     const existing = await lstatIfExists(launcher);
     const previous = existing?.isFile() ? await snapshot(launcher) : undefined;
     const previousText = previous
@@ -228,7 +235,7 @@ export async function installGatewayTerminalCli(params: {
         "Terminal default unchanged" +
           (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
           "; this Gateway: " +
-          launcher,
+          launcherCommand,
       );
       return;
     }
@@ -240,7 +247,7 @@ export async function installGatewayTerminalCli(params: {
         });
         if (terminalExists) {
           if (!terminalExists.isFile() || !(await snapshot(terminal))?.buffer.equals(forwarding)) {
-            warn("Terminal default unchanged; this Gateway: " + launcher);
+            warn("Terminal default unchanged; this Gateway: " + launcherCommand);
             return;
           }
         } else {
@@ -248,7 +255,7 @@ export async function installGatewayTerminalCli(params: {
         }
       } else if (terminalExists) {
         if (!terminalExists.isSymbolicLink() || (await fs.readlink(terminal)) !== launcher) {
-          warn("Terminal default unchanged; this Gateway: " + launcher);
+          warn("Terminal default unchanged; this Gateway: " + launcherCommand);
           return;
         }
       } else {
@@ -265,7 +272,17 @@ export async function installGatewayTerminalCli(params: {
         await fs.symlink(launcher, terminal);
       }
     }
-    await installTerminalPath({ home, bin: path.dirname(terminal), env, warn });
+    try {
+      await installTerminalPath({ home, bin: path.dirname(terminal), env, warn });
+    } catch (error) {
+      if (!windows) {
+        throw error;
+      }
+      warn(
+        "OpenClaw is installed, but PATH setup could not finish. Run it from PowerShell with:\n" +
+          `& ${quotePowerShellArg(terminal)}`,
+      );
+    }
   } catch (error) {
     warn("Gateway installed, but terminal CLI setup failed: " + String(error));
   }

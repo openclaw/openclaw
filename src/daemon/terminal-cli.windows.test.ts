@@ -22,6 +22,7 @@ it.skipIf(process.platform !== "win32").each([
   ["String", "suffix"],
   ["ExpandString", "gateway-default"],
   ["ExpandString", "gateway-profile"],
+  ["ExpandString", "gateway-refused"],
 ] as const)("preserves %s user registry data during %s terminal setup", async (kind, mode) => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-terminal-registry-"));
@@ -36,7 +37,10 @@ it.skipIf(process.platform !== "win32").each([
   try {
     const gateway = mode.startsWith("gateway-");
     const profile = mode === "gateway-profile" ? "work" : "default";
-    const launcher = path.join(root, ".openclaw/bin/openclaw.cmd");
+    const desktopLauncher = path.join(root, ".openclaw/bin/openclaw.cmd");
+    const launcher = gateway
+      ? path.join(root, ".openclaw/terminal-cli/openclaw.cmd")
+      : desktopLauncher;
     const bin = path.dirname(launcher);
     await fs.mkdir(bin, { recursive: true });
     const marker = {
@@ -44,6 +48,10 @@ it.skipIf(process.platform !== "win32").each([
       runtime: { bun: process.execPath },
       entry: process.argv[1],
     };
+    const desktopContent =
+      "@echo off\r\n@rem # OpenClaw-Tauri runtime v1 " +
+      JSON.stringify(marker) +
+      "\r\n@echo desktop\r\n";
     const packageRoot = path.join(root, "package with % and !");
     const entrypoint = path.join(packageRoot, "openclaw.mjs");
     const upgradedEntrypoint = path.join(packageRoot, "dist/index.js");
@@ -59,12 +67,7 @@ it.skipIf(process.platform !== "win32").each([
         "console.log(JSON.stringify({profile: process.env.OPENCLAW_PROFILE, args: process.argv.slice(2), upgraded: true}));",
       );
     } else {
-      await fs.writeFile(
-        launcher,
-        "@echo off\r\n@rem # OpenClaw-Tauri runtime v1 " +
-          JSON.stringify(marker) +
-          "\r\n@echo desktop\r\n",
-      );
+      await fs.writeFile(launcher, desktopContent);
     }
     const operator = path.join(root, "operator bin");
     await fs.mkdir(operator);
@@ -102,7 +105,7 @@ it.skipIf(process.platform !== "win32").each([
       let sandboxed = script
         .slice(0, notification)
         .replace("CreateSubKey('Environment')", "CreateSubKey('" + key + "')");
-      if (mode === "refused") {
+      if (mode === "refused" || mode === "gateway-refused") {
         throw new Error("fixture registry write refused");
       }
       if (mode === "concurrent") {
@@ -138,6 +141,7 @@ it.skipIf(process.platform !== "win32").each([
       await fs.writeFile(path.join(runner, "openclaw.cmd"), "@echo runner\r\n");
       env.pAtH = runner;
     }
+    const warnings: string[] = [];
     if (mode === "refused" || mode === "concurrent" || mode === "suffix") {
       await expect(installDesktopTerminalPath(launcher, env)).rejects.toThrow(
         mode === "suffix"
@@ -151,7 +155,7 @@ it.skipIf(process.platform !== "win32").each([
         mode === "gateway-profile" ? [profile, "default", profile] : [profile, profile];
       for (const [attempt, selectedProfile] of profiles.entries()) {
         if (gateway) {
-          const warnings: string[] = [];
+          warnings.length = 0;
           const selectedBefore =
             selectedProfile !== profile ? await fs.readFile(launcher) : undefined;
           await installGatewayTerminalCli({
@@ -167,7 +171,7 @@ it.skipIf(process.platform !== "win32").each([
           });
           if (selectedBefore) {
             expect(await fs.readFile(launcher)).toEqual(selectedBefore);
-          } else {
+          } else if (mode !== "gateway-refused") {
             expect(warnings).toEqual([]);
           }
         } else {
@@ -187,7 +191,7 @@ it.skipIf(process.platform !== "win32").each([
       value:
         mode === "concurrent"
           ? "operator-changed"
-          : mode === "append" || gateway
+          : mode === "append" || (gateway && mode !== "gateway-refused")
             ? before + ";" + bin
             : before,
       kind,
@@ -208,11 +212,20 @@ it.skipIf(process.platform !== "win32").each([
     if (gateway) {
       delete commandEnv.OPENCLAW_PROFILE;
     }
-    const output = actual.execFileSync(
-      process.env.ComSpec ?? "cmd.exe",
-      ["/d", "/c", gateway ? 'openclaw qr "argument with spaces"' : "openclaw qr"],
-      { encoding: "utf8", env: commandEnv, windowsVerbatimArguments: true },
-    );
+    let output: string;
+    if (mode === "gateway-refused") {
+      const recoveryCommand = warnings.at(-1)?.split("\n").at(-1);
+      if (!recoveryCommand) {
+        throw new Error("PATH setup failure did not provide a recovery command.");
+      }
+      output = run(`${recoveryCommand} qr 'argument with spaces'`, commandEnv);
+    } else {
+      output = actual.execFileSync(
+        process.env.ComSpec ?? "cmd.exe",
+        ["/d", "/c", gateway ? 'openclaw qr "argument with spaces"' : "openclaw qr"],
+        { encoding: "utf8", env: commandEnv, windowsVerbatimArguments: true },
+      );
+    }
     if (gateway) {
       expect(JSON.parse(output)).toEqual({
         profile,
@@ -221,6 +234,17 @@ it.skipIf(process.platform !== "win32").each([
       });
     } else {
       expect(output.trim()).toBe(mode === "selected" ? "operator" : "desktop");
+    }
+    if (mode === "gateway-default") {
+      await expect(fs.stat(desktopLauncher)).rejects.toMatchObject({ code: "ENOENT" });
+      const gatewayBytes = await fs.readFile(launcher);
+      await fs.mkdir(path.dirname(desktopLauncher), { recursive: true });
+      await fs.writeFile(desktopLauncher, desktopContent);
+      expect(await installDesktopTerminalPath(desktopLauncher, { ...env, pAtH: bin })).toContain(
+        "Terminal default unchanged",
+      );
+      expect(await fs.readFile(desktopLauncher, "utf8")).toBe(desktopContent);
+      expect(await fs.readFile(launcher)).toEqual(gatewayBytes);
     }
   } finally {
     run("[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($env:FIXTURE_KEY,$false)", {
