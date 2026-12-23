@@ -13,12 +13,6 @@ import type { WizardPrompter, WizardSelectParams } from "./prompts.js";
 const mocks = vi.hoisted(() => ({
   randomToken: vi.fn(),
   getTailnetHostname: vi.fn(),
-  isContainerEnvironment: vi.fn(() => false),
-}));
-
-vi.mock("../infra/container-environment.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/container-environment.js")>()),
-  isContainerEnvironment: mocks.isContainerEnvironment,
 }));
 
 vi.mock("../commands/onboard-helpers.js", async (importActual) => {
@@ -41,10 +35,7 @@ import {
 } from "./setup.shared.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(async () => {
-  mocks.isContainerEnvironment.mockReset();
-  await closeOpenClawStateDatabaseAsync();
-});
+afterEach(() => closeOpenClawStateDatabaseAsync());
 
 describe("configureGatewayForSetup", () => {
   function createPrompter(params: { selectQueue: string[]; textQueue: Array<string | undefined> }) {
@@ -140,65 +131,43 @@ describe("configureGatewayForSetup", () => {
   });
 
   it.each([
+    { displayBind: "lan" as const, allowedOrigins: undefined, label: "LAN (0.0.0.0)" },
+    { displayBind: "lan" as const, allowedOrigins: [], label: "LAN (0.0.0.0)" },
     {
-      container: true,
-      runtimeBind: undefined,
-      allowedOrigins: undefined,
-      label: "Loopback (127.0.0.1)",
-    },
-    { container: true, runtimeBind: "lan", allowedOrigins: undefined, label: "LAN (0.0.0.0)" },
-    { container: true, runtimeBind: "lan", allowedOrigins: [], label: "LAN (0.0.0.0)" },
-    {
-      container: true,
-      runtimeBind: "lan",
+      displayBind: "lan" as const,
       allowedOrigins: ["https://explicit.example.test"],
       label: "LAN (0.0.0.0)",
     },
     {
-      container: true,
-      runtimeBind: "loopback",
+      displayBind: "loopback" as const,
       storedBind: "lan" as const,
       allowedOrigins: ["https://explicit.example.test"],
       label: "Loopback (127.0.0.1)",
     },
-    {
-      container: false,
-      runtimeBind: "lan",
-      allowedOrigins: undefined,
-      label: "Loopback (127.0.0.1)",
-    },
+    { displayBind: undefined, allowedOrigins: undefined, label: "Loopback (127.0.0.1)" },
   ])(
-    "summarizes the runtime bind without changing config: %j",
-    async ({ container, runtimeBind, storedBind, allowedOrigins, label }) => {
-      mocks.isContainerEnvironment.mockReturnValue(container);
-      await withEnvAsync(
-        {
-          OPENCLAW_GATEWAY_BIND: "lan",
-          OPENCLAW_DOCKER_SETUP_GATEWAY_BIND: runtimeBind,
+    "displays the launcher bind without changing settings: %j",
+    async ({ displayBind, storedBind, allowedOrigins, label }) => {
+      const bind = storedBind ?? ("loopback" as const);
+      const baseConfig = {
+        gateway: {
+          bind,
+          ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
         },
-        async () => {
-          const bind = storedBind ?? ("loopback" as const);
-          const baseConfig = {
-            gateway: {
-              bind,
-              ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
-            },
-          };
-          const defaults = resolveQuickstartGatewayDefaults(baseConfig);
-          expect(formatQuickstartGatewaySummary(defaults, false)).toContain(
-            `Gateway bind: ${label}`,
-          );
-          const result = await configure({
-            flow: "quickstart",
-            baseConfig,
-            nextConfig: baseConfig,
-            quickstartGateway: defaults,
-          });
-          expect(result.settings.bind).toBe(bind);
-          expect(result.nextConfig.gateway?.bind).toBe(bind);
-          expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
-        },
+      };
+      const defaults = resolveQuickstartGatewayDefaults(baseConfig);
+      expect(formatQuickstartGatewaySummary(defaults, false, displayBind)).toContain(
+        `Gateway bind: ${label}`,
       );
+      const result = await configure({
+        flow: "quickstart",
+        baseConfig,
+        nextConfig: baseConfig,
+        quickstartGateway: defaults,
+      });
+      expect(result.settings.bind).toBe(bind);
+      expect(result.nextConfig.gateway?.bind).toBe(bind);
+      expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
     },
   );
 

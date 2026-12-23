@@ -11,7 +11,6 @@ import type { ConfigWriteAfterWrite } from "../config/runtime-snapshot.js";
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { GatewayAuthMode } from "../config/types.gateway.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
-import { isContainerEnvironment } from "../infra/container-environment.js";
 import { isPlainObject } from "../infra/plain-object.js";
 import {
   transformConfigWithPendingPluginInstalls,
@@ -56,30 +55,20 @@ export function hasQuickstartGatewayOverrides(
 export function formatQuickstartGatewaySummary(
   defaults: QuickstartGatewayDefaults,
   keepExisting: boolean,
+  displayBind: QuickstartGatewayDefaults["bind"] = defaults.bind,
 ): string {
-  const runtimeBind = isContainerEnvironment()
-    ? process.env.OPENCLAW_DOCKER_SETUP_GATEWAY_BIND
-    : undefined;
-  const bindMode =
-    runtimeBind === "auto" ||
-    runtimeBind === "custom" ||
-    runtimeBind === "lan" ||
-    runtimeBind === "loopback" ||
-    runtimeBind === "tailnet"
-      ? runtimeBind
-      : defaults.bind;
   const bind = {
     auto: t("wizard.gateway.bindAuto"),
     custom: t("wizard.gateway.bindCustom"),
     lan: t("wizard.gateway.bindLan"),
     loopback: t("wizard.gateway.bindLoopback"),
     tailnet: t("wizard.gateway.bindTailnet"),
-  }[bindMode];
+  }[displayBind];
   return [
     ...(keepExisting ? [t("wizard.setup.quickstartKeepSettings")] : []),
     t("wizard.setup.quickstartGatewayPort", { port: defaults.port }),
     t("wizard.setup.quickstartGatewayBind", { bind }),
-    ...(bindMode === "custom" && defaults.customBindHost
+    ...(displayBind === "custom" && defaults.customBindHost
       ? [
           t("wizard.setup.quickstartGatewayCustomIp", {
             host: terminalText`${defaults.customBindHost}`,

@@ -119,6 +119,10 @@ export function registerOnboardGatewayOptions(command: Command): Command {
   return command
     .option("--gateway-port <port>", "Gateway port")
     .option("--gateway-bind <mode>", "Gateway bind: loopback|tailnet|lan|auto|custom")
+    .option(
+      "--gateway-bind-display <mode>",
+      "Override only the QuickStart bind display, not saved settings",
+    )
     .option("--gateway-auth <mode>", "Gateway auth: token|password")
     .option("--gateway-token <token>", "Gateway token (token auth)")
     .option(
@@ -209,6 +213,7 @@ export async function runOnboardCommand(
       opts.customTextInput === true ? false : opts.customImageInput === true ? true : undefined,
     gatewayPort: parseGatewayPortOption(opts.gatewayPort, "--gateway-port"),
     gatewayBind: opts.gatewayBind as OnboardOptions["gatewayBind"],
+    gatewayBindDisplay: opts.gatewayBindDisplay as OnboardOptions["gatewayBindDisplay"],
     gatewayAuth: opts.gatewayAuth as OnboardOptions["gatewayAuth"],
     gatewayToken: readStringValue(opts.gatewayToken),
     gatewayTokenRefEnv: readStringValue(opts.gatewayTokenRefEnv),

@@ -24,6 +24,11 @@ export function validateOnboardingChoiceOptions(
   const reject = (message: string) => rejectOnboardingOption(opts, runtime, message);
   const choiceValidations: Array<readonly [string, string | undefined, readonly string[]]> = [
     ["--gateway-bind", opts.gatewayBind, ["loopback", "tailnet", "lan", "auto", "custom"]],
+    [
+      "--gateway-bind-display",
+      opts.gatewayBindDisplay,
+      ["loopback", "tailnet", "lan", "auto", "custom"],
+    ],
     ["--gateway-auth", opts.gatewayAuth, ["token", "password"]],
     ["--tailscale", opts.tailscale, ["off", "serve", "funnel"]],
     [
