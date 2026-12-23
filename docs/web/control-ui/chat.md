@@ -427,7 +427,7 @@ The sidebar lists active sessions by agent and group. Drag a session onto **Pinn
 ### Search
 
 - **⌘K** (Mac) or **Ctrl+K** opens the command palette, which searches sessions across configured agents.
-- The **Sessions** page (`/sessions`) quick filter searches titles and other details. **Search transcripts** searches message content.
+- In **Sessions** (`/sessions`), use **Filters → Device** to search one device. Quick search matches titles and metadata; **Search transcripts** matches messages.
 
 ### Rewind, fork, and versions
 
