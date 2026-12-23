@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
   createEmbeddedRunHandle as createHandle,
   registerTestEmbeddedRun,
   testing as embeddedTesting,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type {
   ReplyBackendMessageInjectionV2 as Injection,
   ReplyToolAuthorityOverlay as Overlay,
@@ -195,7 +195,7 @@ it.each([
   "orders $first then $second preparation through invocation, before delivery ($transition)",
   async ({ first, second, transition }) => {
     vi.useFakeTimers();
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const delivered = createDeferredCore();
     const calls: string[] = [];
@@ -265,7 +265,7 @@ it.each([
     };
     try {
       const firstResult = send(first, "first");
-      await awaitGateBeforeSettlement(entered.promise, firstResult, "first projection not entered");
+      await entered.waitBefore(firstResult, "first projection not entered");
       void send(second, "second");
       await vi.advanceTimersByTimeAsync(0);
       expect([calls, recorded]).toEqual([[], []]);
@@ -369,13 +369,9 @@ it.each([
     const operation = createOperation({ sessionId: talkSessionId, sessionKey: talkSessionKey });
     await operation.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
     const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
-    const entered = createDeferredCore();
-    const resume = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const enqueue = vi.fn();
-    const waitForCaller = async () => {
-      entered.resolve();
-      await resume.promise;
-    };
+    const waitForCaller = enteredGate.wait;
     const handle = makeBackend(
       talkSessionId,
       fingerprint,
@@ -412,15 +408,11 @@ it.each([
       getToolAuthorityOverlay: () => overlay,
     });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        outcome,
-        "Talk did not reach backend preparation",
-      );
+      await enteredGate.waitForEntry(outcome, "Talk did not reach backend preparation");
       if (revoked) {
         overlay = { ...overlay, disableTools: true };
       }
-      resume.resolve();
+      enteredGate.release();
       await expect(outcome).resolves.toMatchObject({
         queued: !revoked || acceptBeforeRevocation,
         ...(acceptBeforeRevocation ? { ok: false, reason: "delivery_unconfirmed" } : {}),
@@ -431,7 +423,7 @@ it.each([
         expect(enqueue).toHaveBeenCalledExactlyOnceWith(run.prompt);
       }
     } finally {
-      resume.resolve();
+      enteredGate.release();
       await outcome;
       operation.complete();
     }

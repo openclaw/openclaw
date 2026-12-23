@@ -24,58 +24,38 @@ and config; Fireworks-specific values are below.
 | Default model   | `fireworks/accounts/fireworks/routers/glm-5p3-fast` |
 | Default alias   | `GLM 5.3 Fast`                                      |
 
-Onboarding stores the key against the `fireworks` provider and sets the
+Onboarding sets the
 [Fire Pass](https://docs.fireworks.ai/firepass) GLM 5.3 Fast router as the
 default model.
 
 ## Built-in catalog
 
-Setup saves connection settings and aliases without copying catalog rows into
-your config. Explicit `models.mode: "replace"` keeps catalog seeding enabled;
-custom model rows stay intact.
-
 | Model ref                                           | Name         | Input | Context | Max output | Thinking     |
 | --------------------------------------------------- | ------------ | ----- | ------- | ---------- | ------------ |
 | `fireworks/accounts/fireworks/routers/glm-5p3-fast` | GLM 5.3 Fast | text  | 256,000 | 256,000    | On (default) |
 
-OpenClaw keeps conservative 256,000-token context and output caps for GLM 5.3
-Fast. Fireworks documents a larger
-[native context window](https://fireworks.ai/models/fireworks/glm-5p3). The
-catalog uses the [Fast pricing](https://docs.fireworks.ai/serverless/pricing),
-not the standard rate.
+OpenClaw limits context and output to 256,000 tokens; Fireworks documents a larger
+[native context window](https://fireworks.ai/models/fireworks/glm-5p3). Costs use the
+[Fast pricing](https://docs.fireworks.ai/serverless/pricing), not the standard rate.
 
 ## Custom model ids
 
-OpenClaw accepts any Fireworks model or router id at runtime. Prefix the exact
-Fireworks id with `fireworks/`; OpenClaw strips the prefix and sends the rest
-as the `model` field:
+Any Fireworks model or router id works. Prefix the exact id with `fireworks/`:
 
 - Router model: `fireworks/accounts/fireworks/routers/glm-5p3-fast`
 - Direct model: `fireworks/accounts/fireworks/models/<model-name>`
 
-Dynamic ids use the Fire Pass template. GLM ids are text-only; other dynamic
-ids advertise text and image input. For a model with different capabilities,
-add a custom model entry with its supported input types.
+GLM ids are text-only; other custom ids accept text and images. For a model with
+different capabilities, add a custom model entry with its supported input types.
 
 ## Kimi thinking is forced off
 
-Fireworks serves Kimi without a separate reasoning channel, so chain-of-thought
-can leak into the visible reply. For every Kimi model id, OpenClaw sends
-`thinking: { type: "disabled" }`, strips `reasoning`, `reasoning_effort`, and
-`reasoningEffort`, and offers only the `off` thinking level. For Kimi reasoning,
-route the model through [Moonshot](/providers/moonshot) instead.
+On Fireworks, Kimi's reasoning can leak into the visible reply, so OpenClaw offers only
+the `off` thinking level for Kimi. For Kimi reasoning, use
+[Moonshot](/providers/moonshot) instead.
 
 ## Prompt caching
 
 Fireworks enables [prefix caching](https://docs.fireworks.ai/guides/prompt-caching)
-automatically. On the native endpoint, OpenClaw sends the prompt-cache key or
-session id as `prompt_cache_key` so repeated turns can reach the same replica.
-`cacheRetention: "none"` suppresses this affinity hint but does not disable
-Fireworks' cache.
-
-Cache usage comes from the response body's
-`prompt_tokens_details.cached_tokens`. For dedicated deployments that report
-caching only in headers, OpenClaw uses `fireworks-cached-prompt-tokens` when
-`fireworks-prompt-tokens` matches the body usage. Body counters take
-precedence, including an explicit zero. Custom proxy endpoints keep their
-configured cache behavior.
+automatically, and OpenClaw sends a hint to improve reuse.
+`cacheRetention: "none"` stops the hint but not the cache.

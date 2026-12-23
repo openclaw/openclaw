@@ -153,7 +153,7 @@ The table lists default placement. On eligible hybrid first attempts, the [hoste
 
 Control UI unit rows (`checks-ui`) stay on the existing Blacksmith 8-class for canonical hybrid/RunsOn first attempts, with the existing 20-minute timeout. Optional hosted admission does not move these shards. Explicit hosted routes, including retries and the `github` override, retain their 35-minute timeout. Coverage, workers, and per-test deadlines are unchanged.
 
-Baseline ratchets and Node shards start independently after preflight. The final gate requires the selected checks to pass. The baseline ratchet job uses `blacksmith-2vcpu-ubuntu-2404` on same-repository hybrid first attempts, automatic main runs, and admitted qualification dispatches. `check-plan` uses the 16-class for shared compiler snapshot memory on upstream first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. The GitHub override, retries, ordinary manual and frozen targets, RunsOn planners, and other repository contexts retain hosted planning. Fork core type stripes remain hosted with their logical GitHub profile, five-stripe coverage, and restore-only cache authority; same-repository hybrid health admission retains its existing placement rules. Compiler and lint rows still wait for their complete plan; eligible guards and dependency rows start after preflight. See [admission measurements and cost](routing-costs.md#ratchet-admission-and-node-tests).
+Baseline ratchets and Node shards start independently after preflight. The final gate requires the selected checks to pass. The baseline ratchet job uses the 16-GB `blacksmith-4vcpu-ubuntu-2404` tier on same-repository hybrid first attempts, automatic main runs, and admitted qualification dispatches. The ratchet job exhausted the 8-GB tier; Boat retains `boat-large`, and hosted routing is unchanged. `check-plan` uses the 16-class for shared compiler snapshot memory on upstream first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. The GitHub override, retries, ordinary manual and frozen targets, RunsOn planners, and other repository contexts retain hosted planning. Fork core type stripes remain hosted with their logical GitHub profile, five-stripe coverage, and restore-only cache authority; same-repository hybrid health admission retains its existing placement rules. Compiler and lint rows still wait for their complete plan; eligible guards and dependency rows start after preflight. See [admission measurements and cost](routing-costs.md#ratchet-admission-and-node-tests).
 
 Current upstream core lint stripes use the 16-class on automatic first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. Five hosted fork rows own their core and extension lint chunks; the remaining extension chunk stays in the hosted `check-lint` row. Standalone `check-lint-extensions-*` rows are hybrid-only and retain their existing route. PR caches stay restore-only. Retries, ordinary dispatches, frozen targets, other repositories, and `OPENCLAW_CI_RUNNER_BACKEND=github` keep hosted core lint; existing RunsOn and qualification routes are unchanged.
 
@@ -174,7 +174,7 @@ Except for the temporary CodeQL exception below, macOS jobs use GitHub-hosted `x
 
 iOS screenshot capture, Store Release, and its screenshot-only operation use `xcode-27-xlarge` on the same macOS 27 image as the reusable qualification job. On the 3-CPU, 7 GB `xcode-27` runner, the iPad Pro 13-inch simulator exhausted memory: `simctl` and XCTest launches stalled for 60 to 100 seconds, failing iPad captures at launch or readiness. Screenshot capture uses stock simulators without SimSlim. It creates a fresh simulator for each device type, then shuts down and deletes it before starting the next; the screenshot-only job accepts a selected branch without release credentials. The qualification job uses the same larger runner for its Simulator and isolated Gateway. Stock qualification keeps the simulator unmodified. Its Debug build targets the host simulator architecture with compiler indexing disabled. After the native build, each arm starts one isolated Gateway and prepares its setup handler through `device.pair.setupStatus` before booting a fresh simulator. The status call prunes expired completion records without issuing a credential; the setup code consumed by the app is issued after boot. The same Gateway serves the live pairing, chat, and relaunch case, then stops before the independent transcript-reader case on the same simulator. Both cases must pass within their individual deadlines.
 
-The optional qualification comparison records each measurement's scheduled, start, and completion offsets, including failed calls, plus both test boundaries. These offsets use the test window's monotonic clock. Each trial retains up to 4,096 call records and reports any dropped records separately; dropped diagnostics do not change the original sampling or qualification rules. SimSlim preparation records elapsed wall seconds and exit codes for cold boot, configuration, readiness, and verification. These Bash timings separate the preparation commands but are not monotonic timestamps. Neither timing surface proves a cause or a memory saving on its own.
+The optional qualification comparison records each measurement's scheduled, start, and completion offsets, including failed calls, plus both test boundaries. These offsets use the test window's monotonic clock. Each trial retains up to 4,096 call records and reports any dropped records separately; dropped diagnostics do not change the original sampling or qualification rules. SimSlim preparation records elapsed wall seconds and exit codes for configuration, which includes the only simulator boot, readiness, and verification. These Bash timings separate the preparation commands but are not monotonic timestamps. Neither timing surface proves a cause or a memory saving on its own.
 
 Before checkout, the screenshot capture and release jobs disable host Spotlight indexing on their disposable runners, matching release qualification. This reduces contention while retaining the existing simulator headroom checks. The optional `startup_probe` diagnostic keeps indexing enabled for its Spotlight positive controls. Local screenshot commands leave host indexing unchanged.
 
@@ -535,8 +535,9 @@ selectors do not change that policy. Live transport placement remains separate.
 
 Ordinary iOS smoke CI builds the app and embedded Watch targets for the runner's
 architecture, using the same iPhone simulator for compilation and voice-cleanup
-tests. It omits compiler indexes, which CI does not consume, and finishes
-simulator preparation before XCTest launch. Smoke retains complete test results
+tests. It omits compiler indexes, which CI does not consume. The simulator boots
+after compilation finishes, because running both together can stall the hosted
+macOS runner. Smoke retains complete test results
 and logs but disables verbose system-diagnostic collection: Xcode 27 can spend
 600 seconds collecting it after passing tests. Full manual validation retains
 universal simulator compilation, verbose diagnostics, the Release device build,
@@ -697,8 +698,9 @@ route. Rerunning all jobs creates a new GitHub-hosted plan.
 
 Android Critical Security uses `boat-xlarge` for scheduled runs on canonical
 `openclaw/openclaw` main when `OPENCLAW_CI_RUNNER_BACKEND=boat`, including retries.
-Manual dispatches, other refs, and other backend modes retain
-`blacksmith-8vcpu-ubuntu-2404`. The CodeQL configuration, security permissions,
+Manual dispatches use GitHub-hosted `ubuntu-24.04`, including retries and branch
+runs. Other scheduled refs and backend modes retain `blacksmith-8vcpu-ubuntu-2404`.
+The CodeQL configuration, security permissions,
 build commands, and 45-minute deadline stay unchanged.
 
 ### RunsOn qualification

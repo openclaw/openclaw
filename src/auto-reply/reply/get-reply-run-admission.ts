@@ -58,6 +58,7 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { formatThreadHistoryNote, formatThreadStarterNote } from "./inbound-meta.js";
 import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
@@ -202,9 +203,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
   );
   const threadContextNote = threadHistoryBody
-    ? `[Thread history - for context]\n${threadHistoryBody}`
+    ? formatThreadHistoryNote(threadHistoryBody)
     : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
-      ? `[Thread starter - for context]\n${threadStarterBody}`
+      ? formatThreadStarterNote(threadStarterBody)
       : undefined;
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
@@ -529,7 +530,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   };
   const { activeSessionId, activeOperation, isActive, nativeAttachment } = resolveQueueBusyState();
   const hasQueuedFollowups =
-    sourceInput?.claim?.operation === providedReplyOperation && providedReplyOperation
+    sourceInput?.claim && sourceInput.claim.operation === providedReplyOperation
       ? false
       : sourceInput
         ? sourceInput.mailbox.entries.some(

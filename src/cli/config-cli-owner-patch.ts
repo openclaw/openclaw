@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveIdentityPathViaExistingAncestorSync as identity } from "../infra/path-existence.js";
 import { isPlainObject } from "../infra/plain-object.js";
+import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import { shortenHomePath } from "../utils.js";
 import { getAtPath } from "./config-cli-path.js";
 import type { OwnerRequest } from "./local-state-owner.js";
@@ -128,6 +129,33 @@ export async function prepareConfigOwnerChange(
   };
 }
 
+function formatArrayReplacePath(base: unknown, path: readonly string[]): string | undefined {
+  let current: unknown = base;
+  let formatted: string | undefined;
+  let propertyPath: string | undefined;
+  for (const segment of path) {
+    if (Array.isArray(current)) {
+      const index = parseConfigPathArrayIndex(segment);
+      if (index === undefined || index >= current.length) {
+        return undefined;
+      }
+      current = current[index];
+      formatted = `${formatted ?? ""}[]`;
+      continue;
+    }
+    if (!isPlainObject(current) || !Object.hasOwn(current, segment)) {
+      return undefined;
+    }
+    current = current[segment];
+    formatted = formatConfigPatchPath(formatted, segment);
+    propertyPath = formatted;
+  }
+  if (!Array.isArray(current) || !propertyPath) {
+    return undefined;
+  }
+  return propertyPath.endsWith("[]") ? `${propertyPath}[]` : propertyPath;
+}
+
 function buildConfigOwnerPatch(
   change: { previous: OpenClawConfig; next: OpenClawConfig },
   owner: { hash?: unknown; config?: unknown },
@@ -138,11 +166,17 @@ function buildConfigOwnerPatch(
     change.next,
     owner.config,
   );
+  const seenReplacePaths = new Set(replacePaths);
   for (const path of replaceObjectPaths) {
-    if (
-      [change.previous, owner.config].some((base) => Array.isArray(getAtPath(base, path).value))
-    ) {
-      replacePaths.push(path.join("."));
+    if (!isPlainObject(getAtPath(change.next, path).value)) {
+      continue;
+    }
+    for (const base of [change.previous, owner.config]) {
+      const replacePath = formatArrayReplacePath(base, path);
+      if (replacePath && !seenReplacePaths.has(replacePath)) {
+        seenReplacePaths.add(replacePath);
+        replacePaths.push(replacePath);
+      }
     }
   }
   if (

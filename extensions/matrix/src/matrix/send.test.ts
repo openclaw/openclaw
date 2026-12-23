@@ -70,7 +70,8 @@ vi.mock("openclaw/plugin-sdk/reply-chunking", () => ({
   resolveTextChunkLimit: resolveTextChunkLimitMock,
 }));
 
-vi.mock("openclaw/plugin-sdk/outbound-media", () => ({
+vi.mock("openclaw/plugin-sdk/outbound-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/outbound-media")>()),
   loadOutboundMediaFromUrl: loadOutboundMediaFromUrlMock,
 }));
 

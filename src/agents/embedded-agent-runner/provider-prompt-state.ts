@@ -25,6 +25,7 @@ import type {
 } from "../../sessions/session-fork-context.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import type { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -66,6 +67,7 @@ export type ProviderPromptState = {
   persistentReasoning?: PersistentResponsesTurn;
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
+  policyDenial?: AgentHarnessModelRequestPolicyError;
 };
 
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
@@ -364,8 +366,8 @@ export function markLastProviderPromptContextRejected(
   return attempted;
 }
 
-export function wrapStreamFnWithProviderPromptState(params: {
-  streamFn: StreamFn;
+export function wrapStreamFnWithProviderPromptState<T>(params: {
+  streamFn: (...args: Parameters<StreamFn>) => T | Promise<T>;
   persistent?: boolean;
   readBranch?: () => readonly SessionEntry[];
   state: ProviderPromptState;
@@ -378,7 +380,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
-}): StreamFn {
+}): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = params.persistent && checkpointSummaryRequest.getStore();
     const state: ProviderPromptState = summary ? {} : params.state;

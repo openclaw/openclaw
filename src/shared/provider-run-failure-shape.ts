@@ -1,9 +1,12 @@
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
-const OVERRIDE_CODES = [
-  API_KEY_EXPIRED_ERROR_CODE,
+export const OVERRIDE_CODES = [
   "api_key_rejected",
+  API_KEY_EXPIRED_ERROR_CODE,
   "free_tier_client_restricted",
+  "gateway_credential_missing",
+  "gateway_provider_not_in_session",
   "item_conflict",
+  "persistent_chain_lost",
 ] as const;
 
 export const REQUEST_REASONS = [

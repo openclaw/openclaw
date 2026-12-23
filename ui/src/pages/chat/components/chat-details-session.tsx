@@ -24,7 +24,7 @@ import { ChatDetailsDesktopLoading } from "./chat-details-loading.tsx";
 import type { DesktopDetailsObservers } from "./chat-details-observers.tsx";
 import "../../../styles/chat/details-desktop.css";
 import { currentDetailsSharing, desktopDetailsPeopleState } from "./chat-details-people-data.ts";
-import { ChatDetailsPeopleSummary } from "./chat-details-people.tsx";
+import { ChatDetailsPeopleSummary, ParticipantMessagePreview } from "./chat-details-people.tsx";
 import { ChatDetailsProcesses } from "./chat-details-processes.tsx";
 import { ChatDetailsProgress } from "./chat-details-progress.tsx";
 import type {
@@ -238,6 +238,67 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
             participants().length;
           const partialPeople = () => (session()?.participantCount ?? 0) > participants().length;
           const desktopPeople = createMemo(() => projectSessionPeople(session(), sharing()));
+          const countRequest = createMemo(
+            () => {
+              const snapshot = gateway?.read().snapshot;
+              const row = session();
+              if (
+                !desktopPresentation() ||
+                !active() ||
+                snapshot?.phase !== "connected" ||
+                !snapshot.client ||
+                !snapshot.selfUser?.identity ||
+                !row?.sessionId ||
+                partialPeople() ||
+                desktopPeople().filter((person) => person.identity.type === "profile").length < 2
+              ) {
+                return undefined;
+              }
+              return {
+                client: snapshot.client,
+                key: row.key,
+                agentId: props.props?.currentAgentId,
+                sessionId: row.sessionId,
+                run: row.lastRunId,
+                total: row.participantCount,
+                updated: row.updatedAt,
+              };
+            },
+            {
+              equals: (a, b) =>
+                a?.client === b?.client &&
+                a?.key === b?.key &&
+                a?.agentId === b?.agentId &&
+                a?.sessionId === b?.sessionId &&
+                a?.run === b?.run &&
+                a?.total === b?.total &&
+                a?.updated === b?.updated,
+            },
+          );
+          const messageCounts = createMemo(async () => {
+            const request = countRequest();
+            if (!request || !context) {
+              return undefined;
+            }
+            const { key, agentId, client, sessionId } = request;
+            const result = await context.sessions
+              .describe({ key, agentId }, { client, refresh: true })
+              .catch(() => undefined);
+            return result?.session?.sessionId === sessionId && result.participantMessageCounts
+              ? new Map(Object.entries(result.participantMessageCounts))
+              : undefined;
+          });
+          const senders = createMemo(() => {
+            const counts = messageCounts();
+            if (!counts) {
+              return undefined;
+            }
+            const rows = desktopPeople().flatMap((person) => {
+              const messages = person.identity.type === "profile" && counts.get(person.identity.id);
+              return messages ? [{ person, messages }] : [];
+            });
+            return rows.length >= 2 ? rows.toSorted((a, b) => b.messages - a.messages) : undefined;
+          });
           const toolGrants = createMemo(() => projectChatSessionToolGrants(sharing()));
           const outputs = createMemo<ChatDetailsOutputs | null>(() => {
             const snapshot = props.props?.outputs;
@@ -453,6 +514,11 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                                 partial={partialPeople()}
                                 expanded={sectionExpanded("people")}
                               />
+                              <ChatLazyBoundary>
+                                <Show when={senders()}>
+                                  {(rows) => <ParticipantMessagePreview rows={rows()} />}
+                                </Show>
+                              </ChatLazyBoundary>
                             </Show>
                           }
                         >

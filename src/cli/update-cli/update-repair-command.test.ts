@@ -385,7 +385,7 @@ describe("update repair ledger recovery", () => {
           origin: { driver: { ...driver, pid: process.ppid, startIdentity: String(start) } },
         });
       }
-      vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", run.runId);
+      vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", owner === "self" ? ` ${run.runId} ` : run.runId);
 
       await updateRepairCommand({});
 
@@ -659,15 +659,15 @@ describe("update repair ledger recovery", () => {
     expect(readRuns()).toEqual(recorded);
   });
 
-  it.each(["matching", "other"] as const)(
-    "leaves a %s pending --no-restart activation to Gateway start after 30 minutes",
+  it.each(["matching", "other", "padded"] as const)(
+    "checks the %s trial ID before repairing a stale --no-restart activation",
     async (trialOwner) => {
       const run = seedRun({ phase: "activating", ageMs: ABANDONED_UPDATE_RUN_MS * 2 });
       const releases = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install", "releases");
       fs.mkdirSync(releases, { recursive: true });
       writeFixtureJsonSync(path.join(releases, ".trial"), {
         v: 2,
-        runId: trialOwner === "matching" ? run.runId : "other-run",
+        runId: { matching: run.runId, other: "other-run", padded: ` ${run.runId} ` }[trialOwner],
         phase: "pending",
         attempts: 0,
       });

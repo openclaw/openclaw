@@ -11,6 +11,7 @@ import {
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
@@ -49,6 +50,7 @@ import {
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isEmbeddedCyberFailoverTargetUsable,
   isReplaySafeEmbeddedOpenAiCyberRefusal,
+  isReplaySafeEmbeddedProviderRefusal,
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
@@ -305,6 +307,15 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : prepare());
     preparedHarnessRuntimes.add(key);
   };
+  const hasDeliveredOutput = () => {
+    const evidence = readChannelDeliveryEvidence?.();
+    return (
+      evidence !== undefined &&
+      (evidence.hasDirectlySentBlockReply ||
+        evidence.hasBlockReplyPipelineOutput ||
+        evidence.hasRetryBlockedDelivery)
+    );
+  };
   const canFallback = committedSideEffect
     ? () => !committedSideEffect()
     : readChannelDeliveryEvidence
@@ -323,12 +334,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           if (runContext?.transcriptContinuation) {
             return true;
           }
-          const evidence = readChannelDeliveryEvidence();
-          return (
-            !evidence.hasDirectlySentBlockReply &&
-            !evidence.hasBlockReplyPipelineOutput &&
-            !evidence.hasRetryBlockedDelivery
-          );
+          return !hasDeliveredOutput();
         }
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
@@ -461,7 +467,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 };
               },
             }),
-        ...(canFallback ? { canFallbackAfterError: canFallback } : {}),
+        canFallbackAfterError: ({ error }) => {
+          if (
+            error instanceof LiveSessionModelSwitchError &&
+            ((selection.sessionEntry?.spawnDepth ?? 0) > 0 ||
+              isSubagentSessionKey(params.identity.sessionKey))
+          ) {
+            return false;
+          }
+          return canFallback?.({ error }) ?? true;
+        },
         run: async (provider, model, options) => {
           assistantErrorTranscript.clear();
           if (!options) {
@@ -639,6 +654,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
             completedCandidates.push(result.meta.agentMeta);
+            if (
+              runContext?.transcriptContinuation &&
+              result.meta.providerRefusalHandoff &&
+              isReplaySafeEmbeddedProviderRefusal(result) &&
+              !hasDeliveredOutput()
+            ) {
+              runContext.transcriptContinuation = undefined;
+            }
             const classification = classifyResult(result);
             if (classification) {
               candidateErrorTranscripts.set(result, assistantErrorTranscript.snapshot());

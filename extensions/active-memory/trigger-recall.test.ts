@@ -511,6 +511,7 @@ describe("active-memory legacy trigger recall", () => {
       sources: ["memory"],
       signal: undefined,
       lexicalOnly: true,
+      purpose: "trigger-recall",
       activeProjectKeys: ["alpha"],
     });
     expect(hoisted.listTriggerCandidates).toHaveBeenCalledWith({ activeProjectKeys: ["alpha"] });

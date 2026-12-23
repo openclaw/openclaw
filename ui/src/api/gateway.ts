@@ -72,10 +72,21 @@ const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
 const STALE_OPENING_MS = 8_000;
 
+function watchTime() {
+  return { wall: Date.now(), monotonic: Math.floor(performance.now()) };
+}
+
+type WatchTime = ReturnType<typeof watchTime>;
+
+function elapsedMs(start: WatchTime, now = watchTime()) {
+  return Math.max(now.wall - start.wall, now.monotonic - start.monotonic);
+}
+
 type SilenceProbe = {
-  confirmAtMs: number | null;
-  deadlineMs: number;
-  sent: Map<string, number>;
+  started: WatchTime;
+  confirmAfterMs: number | null;
+  expiresAfterMs: number;
+  sent: Map<string, WatchTime>;
   abort: AbortController;
 };
 
@@ -89,9 +100,9 @@ export class GatewayBrowserClient {
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
-  #lastInboundActivityAtMs = 0;
-  #silentSendAtMs: number | null = null;
-  readonly #awaitingReply = new Map<string, number>();
+  #lastInboundActivityAt = watchTime();
+  #silentSendAt: WatchTime | null = null;
+  readonly #awaitingReply = new Map<string, WatchTime>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
@@ -108,7 +119,7 @@ export class GatewayBrowserClient {
   #pendingPairing: { requestId: string; deviceId: string } | null = null;
   #pairingFailure: GatewayRequestError | null = null;
   #catalogRetryAbort?: AbortController;
-  #openingStartedAtMs = 0;
+  #openingStartedAt = watchTime();
   #startupRetryPending = false;
 
   #opts: GatewayBrowserClientOptions;
@@ -127,7 +138,7 @@ export class GatewayBrowserClient {
     }
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
-        this.#openingStartedAtMs = Date.now();
+        this.#openingStartedAt = watchTime();
         this.#startupRetryPending = false;
         this.#opts.onConnecting?.();
         this.#pairingFailure = null;
@@ -269,8 +280,8 @@ export class GatewayBrowserClient {
       },
       onGap: (info) => this.#opts.onGap?.(info),
       onActivity: (responseId) => {
-        this.#lastInboundActivityAtMs = Date.now();
-        this.#silentSendAtMs = null;
+        this.#lastInboundActivityAt = watchTime();
+        this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
           const oldest = this.#awaitingReply.keys().next().value;
@@ -298,13 +309,18 @@ export class GatewayBrowserClient {
     if (client.#remoteIngress) {
       return undefined;
     }
+    const href = globalThis.location?.href;
     const pending = Promise.withResolvers<void>();
     client.#pendingOwner = pending;
     client.start();
     return {
       client,
       adopt(options: GatewayBrowserClientOptions): GatewayBrowserClient | null {
-        if (client.#pendingOwner !== pending || options.url !== url) {
+        if (
+          client.#pendingOwner !== pending ||
+          options.url !== url ||
+          globalThis.location?.href !== href
+        ) {
           client.stop();
           return null;
         }
@@ -382,7 +398,7 @@ export class GatewayBrowserClient {
     return (
       !this.#client.connected ||
       (this.#maxInboundSilenceMs !== null &&
-        Date.now() - this.#lastInboundActivityAtMs >= this.#maxInboundSilenceMs)
+        elapsedMs(this.#lastInboundActivityAt) >= this.#maxInboundSilenceMs)
     );
   }
 
@@ -391,7 +407,7 @@ export class GatewayBrowserClient {
       return false;
     }
     return this.#client.opening
-      ? Date.now() - this.#openingStartedAtMs >= STALE_OPENING_MS
+      ? elapsedMs(this.#openingStartedAt) >= STALE_OPENING_MS
       : !this.#client.connected;
   }
 
@@ -407,6 +423,10 @@ export class GatewayBrowserClient {
 
   get offlineRecoveryRetired(): boolean {
     return this.#offlineStorageRetired;
+  }
+
+  inheritFeatureCatalog(previous: GatewayBrowserClient) {
+    this.#helloFeatureCatalog = previous.#helloFeatureCatalog;
   }
 
   get offlineRecoveryScope(): string | undefined {
@@ -514,7 +534,7 @@ export class GatewayBrowserClient {
 
   #initializeInboundActivity(tickIntervalMs: number | undefined): void {
     this.#maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
-    this.#lastInboundActivityAtMs = Date.now();
+    this.#lastInboundActivityAt = watchTime();
     this.#inboundSilenceTimer = setInterval(
       () => this.checkInboundSilence(),
       INBOUND_SILENCE_CHECK_INTERVAL_MS,
@@ -523,17 +543,19 @@ export class GatewayBrowserClient {
 
   #armFirstReplyTimer(): void {
     clearTimeout(this.#firstReplyTimer);
-    const deadline = this.#awaitingReply.values().next().value;
-    if (deadline !== undefined) {
-      this.#firstReplyTimer = setTimeout(() => {
-        this.#firstReplyTimer = undefined;
-        this.checkInboundSilence();
-      }, deadline - Date.now());
+    const sent = this.#awaitingReply.values().next().value;
+    if (sent !== undefined) {
+      this.#firstReplyTimer = setTimeout(
+        () => {
+          this.#firstReplyTimer = undefined;
+          this.checkInboundSilence();
+        },
+        FIRST_REPLY_TIMEOUT_MS - elapsedMs(sent),
+      );
     }
   }
 
   checkInboundSilence(wake?: boolean): void {
-    const lastActivityAtMs = this.#lastInboundActivityAtMs;
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
     }
@@ -541,9 +563,9 @@ export class GatewayBrowserClient {
       this.#clearInboundSilenceProbe();
       return;
     }
-    const now = Date.now();
+    const now = watchTime();
     if (this.#pendingPairing) {
-      if (now - lastActivityAtMs >= this.#maxInboundSilenceMs) {
+      if (elapsedMs(this.#lastInboundActivityAt, now) >= this.#maxInboundSilenceMs) {
         this.forceReconnect("pairing heartbeat timeout");
       }
       return;
@@ -553,7 +575,7 @@ export class GatewayBrowserClient {
       return;
     }
     let probe = this.#inboundSilenceProbe;
-    if (probe && now >= probe.deadlineMs) {
+    if (probe && elapsedMs(probe.started, now) >= probe.expiresAfterMs) {
       if (!wake) {
         this.forceReconnect("inbound silence probe timeout");
         return;
@@ -562,16 +584,16 @@ export class GatewayBrowserClient {
       probe = null;
     }
     if (probe) {
-      if (probe.confirmAtMs === null || now < probe.confirmAtMs) {
+      if (probe.confirmAfterMs === null || elapsedMs(probe.started, now) < probe.confirmAfterMs) {
         return;
       }
-      probe.confirmAtMs = null;
+      probe.confirmAfterMs = null;
     } else {
       if (
         !wake &&
-        now - lastActivityAtMs < this.#maxInboundSilenceMs &&
-        (this.#silentSendAtMs === null ||
-          now - this.#silentSendAtMs < UNANSWERED_REQUEST_SILENCE_MS)
+        elapsedMs(this.#lastInboundActivityAt, now) < this.#maxInboundSilenceMs &&
+        (this.#silentSendAt === null ||
+          elapsedMs(this.#silentSendAt, now) < UNANSWERED_REQUEST_SILENCE_MS)
       ) {
         return;
       }
@@ -579,10 +601,11 @@ export class GatewayBrowserClient {
         INBOUND_SILENCE_PROBE_TIMEOUT_MS,
         Math.min(this.#maxInboundSilenceMs, 3 * this.#lastProbeRoundTripMs),
       );
-      const confirmAtMs = now + Math.ceil(timeoutMs / 2);
+      const confirmAfterMs = Math.ceil(timeoutMs / 2);
       probe = {
-        confirmAtMs,
-        deadlineMs: confirmAtMs + timeoutMs,
+        started: now,
+        confirmAfterMs,
+        expiresAfterMs: confirmAfterMs + timeoutMs,
         sent: new Map(),
         abort: new AbortController(),
       };
@@ -593,7 +616,7 @@ export class GatewayBrowserClient {
         "health",
         { probe: false },
         {
-          timeoutMs: probe.deadlineMs - now,
+          timeoutMs: probe.expiresAfterMs - elapsedMs(probe.started, now),
           signal: probe.abort.signal,
           onSent: (id) => probe.sent.set(id, now),
         },
@@ -616,9 +639,9 @@ export class GatewayBrowserClient {
       probe.abort.abort();
       return;
     }
-    const now = this.#lastInboundActivityAtMs;
-    if (now <= probe.deadlineMs) {
-      this.#lastProbeRoundTripMs = Math.max(0, now - sent);
+    const now = this.#lastInboundActivityAt;
+    if (elapsedMs(probe.started, now) <= probe.expiresAfterMs) {
+      this.#lastProbeRoundTripMs = elapsedMs(sent, now);
     }
     queueMicrotask(() => probe.abort.abort());
   }
@@ -635,7 +658,7 @@ export class GatewayBrowserClient {
     clearInterval(this.#inboundSilenceTimer);
     this.#inboundSilenceTimer = undefined;
     this.#clearInboundSilenceProbe();
-    this.#silentSendAtMs = null;
+    this.#silentSendAt = null;
     clearTimeout(this.#firstReplyTimer);
     this.#awaitingReply.clear();
     this.#lastProbeRoundTripMs = 0;
@@ -778,10 +801,10 @@ export class GatewayBrowserClient {
           : options?.timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
-        const now = Date.now();
-        this.#silentSendAtMs ??= now;
+        const now = watchTime();
+        this.#silentSendAt ??= now;
         if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
-          this.#awaitingReply.set(requestId, now + FIRST_REPLY_TIMEOUT_MS);
+          this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();
           }

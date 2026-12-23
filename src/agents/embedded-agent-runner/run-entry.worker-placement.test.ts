@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -8,6 +8,7 @@ import {
   normalizeOptionalAgentRuntimeId,
   OPENCLAW_AGENT_RUNTIME_ID,
 } from "../agent-runtime-id.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
@@ -58,7 +59,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
   it.each(["cancellation", "lifecycle rotation"] as const)(
     "rejects %s while preparing the placement runtime",
     async (change) => {
-      const started = createDeferred();
+      const started = createTestCheckpoint();
       const runtime = createDeferred<string | undefined>();
       installPlacement(async () => {
         started.resolve();
@@ -77,11 +78,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       });
       const settled = entry.catch((error: unknown) => error);
       try {
-        await awaitGateBeforeSettlement(
-          started.promise,
-          entry,
-          "entry bypassed placement selection",
-        );
+        await started.waitBefore(entry, "entry bypassed placement selection");
         if (change === "cancellation") {
           abort.abort(new Error("runtime preparation cancelled"));
         } else {
