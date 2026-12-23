@@ -14,9 +14,10 @@ Zalo ClawBot is a personal Zalo assistant bot that only talks to you. OpenClaw c
 
 ## Compatibility
 
-| Plugin Version | OpenClaw Version | npm dist-tag | Status        |
-| -------------- | ---------------- | ------------ | ------------- |
-| 0.1.4          | >=2026.4.10      | `latest`     | Active / Beta |
+| Plugin Version | OpenClaw Version       | npm dist-tag | Status                                        |
+| -------------- | ---------------------- | ------------ | --------------------------------------------- |
+| 0.2.0          | >=2026.4.10            | `latest`     | Active / Beta                                 |
+| 0.1.4          | 2026.4.10 to 2026.11.x | -            | Superseded: does not load on 2026.12 or later |
 
 ## Prerequisites
 
@@ -39,10 +40,10 @@ To add the channel to an already-onboarded gateway:
 ### 1. Install the plugin
 
 ```bash
-openclaw plugins install "@zalo-platforms/openclaw-zaloclawbot@0.1.4"
+openclaw plugins install openclaw-zaloclawbot
 ```
 
-Use this exact version so OpenClaw can check the package against the catalog's integrity hash.
+The plugin id installs the version pinned in OpenClaw's catalog, checked against the catalog's integrity hash.
 
 <a id="2-enable-the-plugin-in-config" />
 
@@ -82,6 +83,7 @@ Unlike the [Zalo channel](/channels/zalo), you do not need your own bot or devel
 - The QR code opens a Zalo Mini App that creates a private bot for your Zalo user ID.
 - The bot only talks to you. Zalo drops messages from other users.
 - The plugin uses the official Zalo Bot Platform APIs with long-polling, so no public URL is needed.
+- You can send the bot text, photos, voice messages, files, links and stickers. The agent can reply with text, photos, files and voice messages.
 
 <a id="under-the-hood" />
 
@@ -90,7 +92,8 @@ Bot credentials are stored under the OpenClaw state directory. Protect and back 
 ## Troubleshooting
 
 - **QR login timeout:** the QR code expires after 5 minutes. Rerun the login command to get a new one.
-- **Gateway fails to load the plugin:** check that OpenClaw is `2026.4.10` or later.
+- **Gateway fails to load the plugin:** check that OpenClaw is `2026.4.10` or later, and on OpenClaw 2026.12 or later that the plugin is `0.2.0` or later.
+- **Spoken replies arrive as audio files instead of voice messages:** install `ffmpeg` with your system package manager and restart the Gateway. The plugin uses it to convert replies to the format Zalo voice messages need.
 
 ## Related
 
