@@ -40,7 +40,7 @@ type ComposerDictationOwnerOptions = ComposerDictationDelivery & {
   prepareSession?: () => Promise<string | undefined>;
   draftKey?: string;
   connected: boolean;
-  readDictationReady?: () => boolean | Promise<boolean | undefined>;
+  readDictationReady?: () => boolean | Promise<boolean | "deferred" | undefined>;
   recovery?: ComposerDictationRecoveryTarget;
   canRestore?: () => boolean;
   onRecovered?: () => void;
@@ -373,7 +373,7 @@ export class ComposerDictationOwner extends EventTarget {
       if (!canCapture()) {
         return;
       }
-      if (!ready) {
+      if (ready !== true) {
         showDictationUnavailable(ready, this.options.onOpenDictationSettings);
         await this.stop({ commit: false });
         return;

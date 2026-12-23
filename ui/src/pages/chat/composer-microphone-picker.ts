@@ -5,6 +5,7 @@ import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import {
   discoverRealtimeTalkInputs,
@@ -33,7 +34,7 @@ function voiceApiKeyProviders({ realtime, transcription }: TalkCatalogResult, sp
   };
 }
 
-type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
+type ComposerTalkCapabilityStatus = "deferred" | "checking" | "ready" | "unavailable" | "unknown";
 
 type SplitTalkMissing = "transcription" | "speech" | "both";
 
@@ -72,6 +73,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogRead?: Promise<TalkCatalogResult>;
 
   readonly readDictationReady = async () => {
+    if (this.dictationStatus === "deferred") {
+      return "deferred" as const;
+    }
     if (this.dictationStatus === "unavailable" || this.dictationStatus === "unknown") {
       void this.loadCatalog();
     }
@@ -97,6 +101,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
 
   syncCatalog(client: GatewayBrowserClient | null, connected: boolean, sessionKey?: string): void {
     const canRead = hasOperatorReadAccess(client?.auth ?? null);
+    const externalCatalog = parseCatalogSessionKey(sessionKey) !== null;
     const canDictate =
       Boolean(sessionKey) &&
       roleScopesAllow({
@@ -104,7 +109,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
         requestedScopes: ["operator.sessions.write"],
         allowedScopes: client?.auth?.scopes ?? [],
       });
-    const catalogConnected = connected && (canRead || canDictate);
+    const catalogConnected = connected && !externalCatalog && (canRead || canDictate);
     if (
       client === this.catalogClient &&
       catalogConnected === this.catalogConnected &&
@@ -121,11 +126,14 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.catalogSessionKey = sessionKey;
     this.catalogRequest++;
     this.catalogRead = undefined;
-    this.realtimeStatus = canRead ? "unknown" : "unavailable";
-    this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
+    this.realtimeStatus = externalCatalog ? "deferred" : canRead ? "unknown" : "unavailable";
+    this.dictationStatus = canDictate && !externalCatalog ? "unknown" : this.realtimeStatus;
     this.apiKeyProviders = {};
     this.splitTalkMissing = undefined;
     if (!client || !catalogConnected) {
+      if (externalCatalog) {
+        this.dispatchEvent(new Event("change"));
+      }
       return;
     }
     this.stopFocus = listen(window, "focus", this.refreshOnFocus);
