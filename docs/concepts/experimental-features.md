@@ -180,8 +180,8 @@ With [v2 selected](/gateway/config-gateway#openclaw-id-protocol), the same peopl
 If you cannot use a personal sign-in, forward the Gateway port over SSH. This counts as a local connection.
 
 1. On your computer, run `ssh -N -L 18789:127.0.0.1:18789 user@gateway-host`. Use your Gateway's port on both sides, because the link in the next step includes it.
-2. On the Gateway host, run `openclaw dashboard --no-open`.
-3. Open the link it prints in your computer's browser, then turn on remote access.
+2. On the Gateway host, run `openclaw dashboard --json --browser-only`.
+3. Within ten minutes, open its `browserUrl` in your computer's browser, then turn on remote access. Treat the link like a password.
 
 ### Sign in with OpenClaw ID
 
