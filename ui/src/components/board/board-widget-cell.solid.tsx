@@ -612,13 +612,13 @@ function BoardWidgetCellContent(
               <span class="board-widget__title" title={label()}>
                 {label()}
               </span>
-              <span class="board-widget__kind">
-                {props.widget!.contentKind === "mcp-app"
-                  ? t("board.widget.kindMcp")
-                  : props.widget!.contentKind === "plugin"
-                    ? contribution()?.label || t("board.widget.kindPlugin")
-                    : t("board.widget.kindHtml")}
-              </span>
+              <Show when={props.widget!.contentKind !== "plugin" || contribution()}>
+                <span class="board-widget__kind">
+                  {props.widget!.contentKind === "mcp-app"
+                    ? t("board.widget.kindMcp")
+                    : contribution()?.label || t("board.widget.kindHtml")}
+                </span>
+              </Show>
               <BoardGrantedCapabilities widget={props.widget!} />
               <Show when={canMutate() && (!fixedReport() || reportEntered())}>
                 <BoardWidgetMenu

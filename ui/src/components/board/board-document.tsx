@@ -3,14 +3,12 @@ import { createMemo, onSettled, Show } from "solid-js";
 import { BOARD_WIDGET_PUT_CANVAS_DOC } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
-import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import {
   hasOperatorApprovalsAccess,
   hasOperatorReadAccess,
   hasOperatorSelfReadAccess,
   hasOperatorWriteAccess,
 } from "../../app/operator-access.ts";
-import { pluginPageName } from "../../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
   type BoardProvider,
@@ -501,15 +499,6 @@ function BoardDocumentContent(
               session={board().session}
               snapshot={board().snapshot}
               activeTabId={board().activeTabId}
-              pageWidgetName={
-                isNativeMobileHost()
-                  ? pluginPageName(
-                      board().snapshot.widgets.filter(
-                        (widget) => widget.tabId === board().activeTabId,
-                      ),
-                    )
-                  : ""
-              }
               widgetFrameUrl={board().widgetFrameUrl}
               callbacks={board().callbacks}
               canMutate={!props.passive && board().provider.canMutate}

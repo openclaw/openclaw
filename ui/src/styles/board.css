@@ -266,6 +266,7 @@ openclaw-board-widget-cell {
   color: var(--text);
   font-size: 12.5px;
   font-weight: 590;
+  margin-right: auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -279,7 +280,6 @@ openclaw-board-widget-cell {
   font-size: 8px;
   letter-spacing: 0.08em;
   line-height: 15px;
-  margin-left: auto;
   padding: 0 5px;
 }
 
@@ -630,6 +630,12 @@ openclaw-board-widget-cell {
   .board-widget__body {
     border-radius: var(--radius-md);
   }
+}
+
+.board-document__content
+  .board-view--plugin-page
+  :is(.board-widget__drag-handle, .board-widget__resize-handle) {
+  display: none;
 }
 
 .board-widget--page-chrome {
