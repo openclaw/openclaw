@@ -667,7 +667,15 @@ export function reconcileRuntimeAuthority(params: {
   }
   if (
     (params.previousJob &&
-      resolveCronExecutionChanges(params.previousJob, params.job).executionChanged) ||
+      (resolveCronExecutionChanges(params.previousJob, params.job).executionChanged ||
+        !isDeepStrictEqual(
+          params.previousJob.operatorSource
+            ? undefined
+            : resolveCronAuthenticatedChannelRequester(params.previousJob),
+          params.job.operatorSource
+            ? undefined
+            : resolveCronAuthenticatedChannelRequester(params.job),
+        ))) ||
     (params.explicitlyMutatesToolsAllow &&
       (!params.previousJob ||
         !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow)))

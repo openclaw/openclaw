@@ -1418,6 +1418,36 @@ async function withSharedOwner(
   );
 }
 
+it.each<CronJobCreate["payload"]>([
+  { kind: "script", script: "return {}", toolsAllow: [] },
+  { kind: "systemEvent", text: "scheduled event" },
+])("keeps explicit none delivery on passive main-session $kind edits", async (payload) => {
+  await withSharedOwner(async ({ cron, rpc, tokenAdmin, source, readJobs }) => {
+    const { id } = await cron.add(
+      { ...jobInput, enabled: true, sessionTarget: "main", payload, delivery: { mode: "none" } },
+      ownedBy("gateway-owner", source),
+    );
+    const before = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "stored job",
+    );
+    expect(before.delivery).toEqual({ mode: "none" });
+    for (const patch of [
+      { enabled: false },
+      { schedule: { kind: "every", everyMs: 7_200_000 } },
+    ] satisfies CronJobPatch[]) {
+      await rpc(tokenAdmin, { id, patch });
+      const saved = expectDefined(
+        (await readJobs()).jobs.find((job) => job.id === id),
+        "updated job",
+      );
+      expect(saved).toMatchObject(patch);
+      expect(saved.delivery).toEqual(before.delivery);
+      expect(saved.operatorSource?.source).toEqual(before.operatorSource?.source);
+    }
+  });
+});
+
 it("keeps persisted app authority when another administrator pauses a job", async () => {
   await withSharedOwner(async ({ cron, rpc, tokenAdmin, source, readJobs }) => {
     const runtimeAuthority = {

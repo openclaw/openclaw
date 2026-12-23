@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
@@ -340,20 +339,7 @@ export function applyJobPatch(
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
-  const keepEventDelivery =
-    job.sessionTarget === "main" &&
-    job.payload.kind === "systemEvent" &&
-    job.delivery?.mode === "none" &&
-    !job.streamSandbox &&
-    !patch.delivery &&
-    Object.entries(patch).every(
-      ([key, value]) =>
-        key === "displayName" ||
-        key === "description" ||
-        key === "ownerProfileId" ||
-        key === "enabled" ||
-        isDeepStrictEqual(value, Reflect.get(job, key)),
-    );
+  const keepNoneDelivery = job.delivery?.mode === "none" && !patch.delivery;
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
@@ -490,7 +476,7 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
-    if (!keepEventDelivery) {
+    if (!keepNoneDelivery) {
       const failureDestination = job.delivery?.failureDestination;
       job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
     }

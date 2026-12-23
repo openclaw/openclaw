@@ -274,6 +274,46 @@ it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
 });
 
 it.each(["update", "declaration"] as const)(
+  "retires saved app authority when an identical tool list changes requester through %s",
+  async (mutation) => {
+    const input = requesterDeclaration();
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "codex",
+      namespace: "codex.apps",
+      payload: { account: "requester-a", apps: [{ id: "calendar" }] },
+    };
+    const created = await cron.add(input, {
+      ...fullAuthority,
+      captureRuntimeAuthority: () => runtimeAuthority,
+    });
+    const save = (senderId: string, captureRuntimeAuthority?: () => typeof runtimeAuthority) => {
+      const options = {
+        toolsAllowProvenance: nativeRequester({ senderId }),
+        ...(captureRuntimeAuthority ? { captureRuntimeAuthority } : {}),
+      };
+      return mutation === "update"
+        ? cron.update(created.id, { payload: input.payload }, options)
+        : cron.add(input, options);
+    };
+    await save("requester-a");
+    expect((await readJob())?.runtimeAuthority).toEqual(runtimeAuthority);
+    await save("requester-b");
+    const rebound = (await readJob())!;
+    expect(rebound.toolsAllowProvenance?.channelRequester?.senderId).toBe("requester-b");
+    expect(rebound.runtimeAuthority).toBeUndefined();
+    expect(rebound.runtimeAuthorityRecoveryRequired).toBe(true);
+    const replacement = {
+      ...runtimeAuthority,
+      payload: { ...runtimeAuthority.payload, account: "requester-b" },
+    };
+    await save("requester-b", () => replacement);
+    expect((await readJob())?.runtimeAuthority).toEqual(replacement);
+    expect((await readJob())?.runtimeAuthorityRecoveryRequired).toBeUndefined();
+  },
+);
+
+it.each(["update", "declaration"] as const)(
   "requires fresh app authority after a native request changes execution through %s",
   async (mutation) => {
     const input = requesterDeclaration();
