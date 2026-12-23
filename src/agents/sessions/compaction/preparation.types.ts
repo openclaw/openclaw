@@ -2,6 +2,7 @@ import type { CompactionSettings } from "../../../../packages/agent-core/src/har
 
 export type CompactionRequestBudget = Readonly<{
   contextWindow: number;
+  replyTokens?: number;
   reserveTokens: number;
   fixedTokens: number;
   pendingTokens: number;
@@ -9,6 +10,11 @@ export type CompactionRequestBudget = Readonly<{
   pendingUserTokens?: number;
   pendingUserIdempotencyKey?: string;
 }>;
+
+export type CompactionTransportBudget = Pick<
+  CompactionRequestBudget,
+  "contextWindow" | "replyTokens"
+>;
 
 export type CompactionRequestConstraints = Readonly<{
   requestBudget?: CompactionRequestBudget;

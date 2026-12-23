@@ -9,23 +9,24 @@ import {
   type FixedRequestTokenPressure,
 } from "../context-token-pressure.js";
 import { CHECKPOINT_BUDGET_TOKENS } from "./checkpoint.js";
-import type { CompactionRequestBudget } from "./preparation.types.js";
+import type { CompactionRequestBudget, CompactionTransportBudget } from "./preparation.types.js";
 
 const CHECKPOINT_MAX_CHARS = CHECKPOINT_BUDGET_TOKENS * 1.5 * 4;
 
-export function createCompactionRequestBudget(params: {
-  contextWindow: number;
-  reserveTokens: number;
-  systemPrompt?: string;
-  tools?: readonly { name: string; description: string; parameters: unknown }[];
-  fixedTokenPressure?: FixedRequestTokenPressure;
-  pendingPrompt?: string;
-  pendingImageCount?: number;
-  pendingUserIdempotencyKey?: string;
-  pendingContextMessages?: AgentMessage[];
-  pendingQueuedContextMessages?: AgentMessage[];
-  pendingAdditivePrompt?: string;
-}): CompactionRequestBudget {
+export function createCompactionRequestBudget(
+  params: CompactionTransportBudget & {
+    reserveTokens: number;
+    systemPrompt?: string;
+    tools?: readonly { name: string; description: string; parameters: unknown }[];
+    fixedTokenPressure?: FixedRequestTokenPressure;
+    pendingPrompt?: string;
+    pendingImageCount?: number;
+    pendingUserIdempotencyKey?: string;
+    pendingContextMessages?: AgentMessage[];
+    pendingQueuedContextMessages?: AgentMessage[];
+    pendingAdditivePrompt?: string;
+  },
+): CompactionRequestBudget {
   const estimateTokens = createFreshLlmBoundaryTokenEstimator(params);
   const fixedTokens = estimateTokens({
     messages: [],
@@ -50,6 +51,7 @@ export function createCompactionRequestBudget(params: {
     : 0;
   return {
     contextWindow: params.contextWindow,
+    ...(params.replyTokens === undefined ? {} : { replyTokens: params.replyTokens }),
     reserveTokens: params.reserveTokens,
     fixedTokens,
     pendingUserIdempotencyKey: params.pendingUserIdempotencyKey,
@@ -70,6 +72,12 @@ export function estimateCompactedRequestTokens(
   );
 }
 
+function compactionInputLimit(budget: CompactionRequestBudget) {
+  return budget.replyTokens === undefined
+    ? compactionEstimateLimit(budget.contextWindow)
+    : budget.contextWindow - budget.replyTokens;
+}
+
 export function assertCompactionRequestCanFitFromTokens(
   historyTokens: number | (() => number),
   budget: CompactionRequestBudget | undefined,
@@ -78,15 +86,22 @@ export function assertCompactionRequestCanFitFromTokens(
   if (!budget) {
     return;
   }
-  const hardLimit = compactionEstimateLimit(budget.contextWindow);
+  const hardLimit = compactionInputLimit(budget);
+  if (hardLimit <= 0 && budget.replyTokens !== undefined) {
+    throw new CompactionError(
+      "summarization_failed",
+      "No complete recent message fits beside the reserved reply. Reduce the reply limit or select a larger context window.",
+    );
+  }
   if (hasCompactableHistory && budget.fixedTokens <= hardLimit) {
     return;
   }
   const retainedTokens = typeof historyTokens === "function" ? historyTokens() : historyTokens;
   if (budget.fixedTokens + budget.pendingTokens + retainedTokens > hardLimit) {
+    const reply = budget.replyTokens ? `, reserved reply: ${budget.replyTokens}` : "";
     throw new Error(
       `The estimated foreground request budget still exceeds the ${budget.contextWindow}-token model window ` +
-        `(fixed instructions and tools: ${budget.fixedTokens}; pending input: ${budget.pendingTokens}; retained history: ${retainedTokens}). ` +
+        `(fixed instructions and tools: ${budget.fixedTokens}, pending input: ${budget.pendingTokens}, retained history: ${retainedTokens}${reply}). ` +
         "No further history compaction can make this request fit. Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
     );
   }
@@ -97,8 +112,11 @@ export function resolveCompactionRetentionBudgetFromTokens(
   historyTokens: number | (() => number),
 ) {
   const requiredTokens = budget.fixedTokens + budget.pendingTokens;
-  const preferredTokens = budget.contextWindow - budget.reserveTokens - requiredTokens;
-  const hardTokens = compactionEstimateLimit(budget.contextWindow) - requiredTokens;
+  const hardTokens = compactionInputLimit(budget) - requiredTokens;
+  const preferredTokens = Math.min(
+    budget.contextWindow - budget.reserveTokens - requiredTokens,
+    hardTokens,
+  );
   const shrinkingLimit = () =>
     Math.min(
       hardTokens,

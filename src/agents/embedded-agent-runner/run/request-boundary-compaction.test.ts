@@ -5,7 +5,6 @@ import {
   resolveWrappedOutputReservation,
 } from "@openclaw/ai/transports";
 import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
-import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,10 +63,7 @@ import type { AgentSession } from "../../sessions/agent-session.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
 import { prepareAgentCompactionWork } from "../../sessions/compaction/preparation.js";
-import {
-  SAFETY_MARGIN,
-  createFreshLlmBoundaryTokenEstimator,
-} from "../../sessions/context-token-pressure.js";
+import { createFreshLlmBoundaryTokenEstimator } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -1466,11 +1462,18 @@ describe("warm text compaction at the request boundary", () => {
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
         .mockResolvedValue(undefined);
-      const overhead = createFreshLlmBoundaryTokenEstimator({})({ messages: [], prompt: "" });
-      const instruction = Math.ceil(
-        estimateStringTokenPressure(CHECKPOINT_INSTRUCTION_MARKER) * SAFETY_MARGIN,
-      );
-      await f.prepareRequest(26_000 - overhead - instruction - 512 + excess, { maxTokens: 512 });
+      // The measured anchor excludes the request boundary. Price it once with the appended message.
+      const framed = createFreshLlmBoundaryTokenEstimator({})({
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: CHECKPOINT_INSTRUCTION_MARKER }],
+            timestamp: 1,
+          },
+        ],
+        prompt: "",
+      });
+      await f.prepareRequest(26_000 - framed - 512 + excess, { maxTokens: 512 });
       const warm = expectDefined(compact.mock.calls[0]?.[0], "warm summary");
       replies = ["summary"];
       const attempt = warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
@@ -1577,6 +1580,61 @@ describe("warm text compaction at the request boundary", () => {
     expect(f.session.getLastAssistantText()).toBe("done");
     expect(f.session.sessionId).toBe(sessionId);
     expect(f.onCompacted).toHaveBeenCalledOnce();
+  });
+
+  it("sizes a rebuilt summary independently of the reply on a small connection", async () => {
+    const f = await fixture({
+      model: { ...model, maxTokens: 8_000 },
+      contextTokenBudget: 32_000,
+      resolveOutputTokens: () => ({ contextWindow: 4_096, maxTokens: 512 }),
+    });
+    await f.sessionManager.appendMessageAsync({
+      role: "user",
+      content: "last request",
+      timestamp: 3,
+    });
+    replies = ["summary"];
+    await expect(f.prepareRequest(25_700, { maxTokens: 512 })).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(requests[0]?.max_tokens).toBe(819);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("leaves room for a larger transport reply beside the retained tail", async () => {
+    const active = { ...model, maxTokens: 6_000 };
+    const history = SessionManager.inMemory();
+    for (let i = 0; i < 8; i++) {
+      await history.appendMessageAsync({
+        role: "user",
+        content: `turn ${i}`,
+        timestamp: i * 2 + 1,
+      });
+      await history.appendMessageAsync(
+        createAssistant(active, "old detail. ".repeat(200), "stop", (i + 1) * 1000),
+      );
+    }
+    await history.appendMessageAsync({ role: "user", content: "last request", timestamp: 17 });
+    const f = await fixture({
+      model: active,
+      history,
+      contextTokenBudget: 32_000,
+      settingsManager: SettingsManager.inMemory({
+        compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 12_000 },
+        retry: { enabled: false },
+      }),
+      resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 6_000 }),
+    });
+    replies = ["summary"];
+    await expect(f.prepareRequest(25_700, { maxTokens: 6_000 })).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    const { systemPrompt, tools, messages } = f.session.agent.state;
+    expect(JSON.stringify(messages)).toContain("last request");
+    const estimate = createFreshLlmBoundaryTokenEstimator({ systemPrompt, tools });
+    expect(estimate({ messages, prompt: "" }) + 6_000).toBeLessThanOrEqual(8_000);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
   it("keeps the branch intact without a request when the reply fills the transport window", async () => {

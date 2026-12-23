@@ -2,7 +2,6 @@ import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
-import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
@@ -34,10 +33,12 @@ import {
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
+import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
 import {
   SAFETY_MARGIN,
   createFreshLlmBoundaryTokenEstimator,
   estimateJsonPayloadTokenPressure,
+  estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import {
@@ -285,7 +286,7 @@ export function createRequestBoundaryCompaction(params: {
     };
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
-      source: { precomputed?: PromptCacheIdleCompaction; transportContextWindow?: number },
+      source: { precomputed?: PromptCacheIdleCompaction; transport?: CompactionTransportBudget },
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
       let compactionError: Error | undefined;
@@ -549,9 +550,15 @@ export function createRequestBoundaryCompaction(params: {
       historyGuard.shouldCompact || overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
+            const instruction = {
+              role: "user",
+              content: [{ type: "text", text: instructions }],
+              timestamp: Date.now(),
+              cacheCheckpoint: false,
+            } satisfies Context["messages"][number];
             if (
               outgoing.estimatedPromptTokens +
-                Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
+                estimateVariableRequestTokens([instruction], "") +
                 summaryOutputTokens >
               window
             ) {
@@ -562,15 +569,7 @@ export function createRequestBoundaryCompaction(params: {
                 model,
                 {
                   ...context,
-                  messages: [
-                    ...context.messages,
-                    {
-                      role: "user",
-                      content: [{ type: "text", text: instructions }],
-                      timestamp: Date.now(),
-                      cacheCheckpoint: false,
-                    },
-                  ],
+                  messages: [...context.messages, instruction],
                 },
                 {
                   ...summaryOptions,
@@ -586,7 +585,12 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
-      { transportContextWindow: contextWindow },
+      {
+        transport:
+          contextWindow === undefined
+            ? undefined
+            : { contextWindow, replyTokens: transportOutputTokens },
+      },
     );
     failed = true;
     log.warn(

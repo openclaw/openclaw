@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   assertCompactionRequestCanFitFromTokens,
@@ -25,6 +26,50 @@ it("reads history pressure only at the public budget's original estimation point
   assertCompactionRequestCanFitFromTokens(95, budget, false);
   expect(() => assertCompactionRequestCanFitFromTokens(96, budget, false)).toThrow(
     "retained history: 96",
+  );
+});
+
+it("never spends a verified reply allowance to keep one more message", () => {
+  const budget = {
+    contextWindow: 8_000,
+    reserveTokens: 2_000,
+    fixedTokens: 20,
+    pendingTokens: 5,
+    replyTokens: 4_000,
+  };
+  const retention = resolveCompactionRetentionBudgetFromTokens(budget, 12_000);
+  expect(retention.replacementLimit(500)).toBe(4_000);
+  expect(retention.replacementLimit(4_000)).toBe(4_000);
+  expect(() => retention.replacementLimit(4_001)).toThrow("No complete recent message fits");
+  assertCompactionRequestCanFitFromTokens(3_975, budget, false);
+  expect(() => assertCompactionRequestCanFitFromTokens(3_976, budget, false)).toThrow(
+    "retained history: 3976",
+  );
+});
+
+it("fits every retained history and reserved reply at the same boundary", () => {
+  const tokens = fc.integer({ min: 1, max: 32_768 });
+  fc.assert(
+    fc.property(
+      tokens,
+      tokens,
+      tokens,
+      tokens,
+      tokens,
+      (fixedTokens, pendingTokens, replyTokens, reserveTokens, history) => {
+        const contextWindow = fixedTokens + pendingTokens + replyTokens + history;
+        const budget = { contextWindow, fixedTokens, pendingTokens, replyTokens, reserveTokens };
+        const retention = resolveCompactionRetentionBudgetFromTokens(budget, history + 1);
+        expect(retention.maxTokens).toBe(history);
+        expect(
+          retention.replacementLimit(fixedTokens + pendingTokens) + replyTokens,
+        ).toBeLessThanOrEqual(contextWindow);
+        assertCompactionRequestCanFitFromTokens(history, budget, false);
+        expect(() => assertCompactionRequestCanFitFromTokens(history + 1, budget, false)).toThrow(
+          "reserved reply",
+        );
+      },
+    ),
   );
 });
 

@@ -56,6 +56,7 @@ import { measureStoredEntryBytes, prepareAgentCompactionWork } from "./compactio
 import type {
   CompactionRequestBudget,
   CompactionRequestConstraints,
+  CompactionTransportBudget,
 } from "./compaction/preparation.types.js";
 import {
   createCompactionRequestBudget,
@@ -520,18 +521,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             (fixedTokens +
               estimateCompactionHistoryTokens(sessionMessages.slice(0, lastUsageIndex + 1)))
           : 1;
+      const reserveTokens =
+        options.mode === "auto" && requestBudget
+          ? requestBudget.reserveTokens
+          : options.settings.reserveTokens;
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
-        maxTokens: compactionSummaryMaxTokens(model, options.settings.reserveTokens),
+        maxTokens: compactionSummaryMaxTokens(model, reserveTokens),
       };
       if (model.reasoning && compactionThinkingLevel) {
         coldOptions.reasoning = resolveAgentReasoningOption(model, compactionThinkingLevel);
       }
       const reservedTokens = Math.max(
-        options.mode === "auto" && requestBudget
-          ? requestBudget.reserveTokens
-          : options.settings.reserveTokens,
+        reserveTokens,
         resolveCompletionTokenReservation(
           model,
           coldOptions.maxTokens ?? model.maxTokens,
@@ -781,7 +784,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary: WarmCheckpointSummary | undefined,
     options: {
       timeoutMs: number;
-      transportContextWindow?: number;
+      transport?: CompactionTransportBudget;
       reason?: "history_guard";
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
@@ -816,7 +819,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               },
             }
           : {}),
-        requestBudget: this.modelWindowRequestBudget(options.transportContextWindow),
+        requestBudget: this.modelWindowRequestBudget(options.transport),
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
@@ -869,12 +872,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   }
 
   private modelWindowRequestBudget(
-    transportContextWindow?: number,
+    transport?: CompactionTransportBudget,
   ): CompactionRequestBudget | undefined {
     const modelWindow = this.model && checkpointContextWindow(this.model);
     const contextWindow = Math.min(
       modelWindow ?? Number.POSITIVE_INFINITY,
-      transportContextWindow ?? Number.POSITIVE_INFINITY,
+      transport?.contextWindow ?? Number.POSITIVE_INFINITY,
     );
     if (!Number.isFinite(contextWindow)) {
       return undefined;
@@ -882,8 +885,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const reserveTokens = this.settingsManager.getCompactionReserveTokens();
     return createCompactionRequestBudget({
       contextWindow,
+      replyTokens: transport?.replyTokens,
       reserveTokens:
-        transportContextWindow === undefined
+        transport === undefined
           ? reserveTokens
           : resolveEffectiveCompactionReserveTokens({
               contextTokenBudget: contextWindow,
