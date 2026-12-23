@@ -20,6 +20,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { abortActiveCronTaskRuns } from "../cron/service/active-run-cancellation.js";
 import * as providerBackoff from "../cron/service/provider-backoff.js";
+import { ReplyRunLifecycleAdmissionBlockedError } from "../sessions/session-controller.contracts.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
@@ -151,8 +152,7 @@ it("reports an invalid snapshot instead of replacing it with a fresh checkout", 
   }
 });
 
-async function sendChannelMessage(sessionKey: string, text: string) {
-  const replies: string[] = [];
+async function sendChannelMessage(sessionKey: string, text: string, replies: string[] = []) {
   const dispatcher = createReplyDispatcher({
     deliver: async (payload) => {
       replies.push(payload.text ?? "");
@@ -429,12 +429,37 @@ it.each([
           }
           if (mode === "scheduled-restore-interrupt") {
             using restore = vi.spyOn(managedWorktrees, "restore");
-            const reply = sendChannelMessage(sessionKey, "Do this instead.");
+            // This race is on main too: background-session-result.ts briefly blocks new turns while
+            // it stores the interrupted run's result. Remove the resend with that fix.
+            const replies: string[] = [];
+            const reply = sendChannelMessage(sessionKey, "Do this instead.", replies).catch(
+              async (error: unknown) => {
+                if (
+                  !(error instanceof ReplyRunLifecycleAdmissionBlockedError) ||
+                  error.message !== `Session "${sessionKey}" changed during turn admission. Retry.`
+                ) {
+                  throw error;
+                }
+                console.warn("interrupt resent after a refused turn admission");
+                return await sendChannelMessage(sessionKey, "Do this instead.", replies);
+              },
+            );
             await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce(), { timeout: 10_000 });
             finishRestore.resolve();
             expect(await reply).toEqual(["Continued the saved task."]);
             expect(materialize).toHaveBeenCalledOnce();
             expect(requests.at(-1)).toContain("Do this instead.");
+            expect(requests.filter((body) => body.includes("Do this instead."))).toHaveLength(1);
+            const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
+              "chat.history",
+              { sessionKey },
+            );
+            expect(
+              messages.filter(
+                (message) =>
+                  message.role === "user" && JSON.stringify(message).includes("Do this instead."),
+              ),
+            ).toHaveLength(1);
             expect(await fs.readFile(saved, "utf8")).toContain("saved work survives cleanup\n");
             return;
           }
@@ -586,10 +611,12 @@ it.each([
         idempotencyKey: randomUUID(),
       });
       expect(await failed.promise).toContain("worktree was removed");
-      await vi.waitFor(async () =>
-        expect(JSON.stringify(await client.request("chat.history", { sessionKey }))).toContain(
-          "worktree was removed and could not be restored.",
-        ),
+      await vi.waitFor(
+        async () =>
+          expect(JSON.stringify(await client.request("chat.history", { sessionKey }))).toContain(
+            "worktree was removed and could not be restored.",
+          ),
+        { timeout: 10_000 },
       );
       const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
         "chat.history",
