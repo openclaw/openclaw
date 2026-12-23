@@ -116,14 +116,28 @@ describe("sendMessageSignal receipts", () => {
       cap,
       expect.objectContaining({ localRoots: ["/tmp"] }),
     );
-    expectSend({ attachments: ["/tmp/image.png"] }, { maxAttachmentBytes: cap, timeoutMs: 78_000 });
+    expectSend(
+      { attachments: ["/tmp/image.png"], groupId: "group-1" },
+      { maxAttachmentBytes: cap, timeoutMs: 78_000 },
+    );
     expect(result).toMatchObject(receiptAt(1234567891));
     expect(result.receipt).toMatchObject({
       platformMessageIds: ["1234567891"],
       parts: [{ kind: "media", platformMessageId: "1234567891" }],
-      raw: [{ chatId: "group-1", meta: { targetType: "group" } }],
+      raw: [{ chatId: "group:group-1", meta: { targetType: "group" } }],
     });
     expect(result.receipt.sentAt).toBeGreaterThan(0);
+  });
+
+  it("keeps the qualified group target in a text receipt", async () => {
+    signalRpcRequestMock.mockResolvedValueOnce({ timestamp: 1234567893 });
+    const result = await sendMessageSignal("group:GroupAbC123", "hello", {
+      cfg: SIGNAL_TEST_CFG,
+    });
+    expectSend({ groupId: "GroupAbC123" });
+    expect(result.receipt.raw).toMatchObject([
+      { chatId: "group:GroupAbC123", meta: { targetType: "group" } },
+    ]);
   });
 
   it("does not invent platform ids when signal-cli omits a timestamp", async () => {
