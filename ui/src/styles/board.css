@@ -632,9 +632,8 @@ openclaw-board-widget-cell {
   }
 }
 
-.board-document__content
-  .board-view--plugin-page
-  :is(.board-widget__drag-handle, .board-widget__resize-handle) {
+.board-document__content .board-view--plugin-page .board-widget__drag-handle,
+.board-document__content .board-view--plugin-page .board-widget__resize-handle {
   display: none;
 }
 
