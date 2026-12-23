@@ -13,6 +13,7 @@ import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { ChannelOnboardingPostWriteHook } from "../channels/plugins/setup-wizard-types.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import * as localStateOwner from "../cli/local-state-owner.js";
 import { defaultRuntime } from "../runtime.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
@@ -302,6 +303,24 @@ describe("agents add command", () => {
     });
     expectUnused(runtime.error, runtime.exit, writeConfig);
   }
+
+  it("passes a relative workspace unchanged to the Gateway request and offline creation", async () => {
+    const owner = vi.spyOn(localStateOwner, "runWithLocalStateOwner");
+    try {
+      await add({ name: "work", workspace: "relative-workspace", nonInteractive: true });
+      expect(owner).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "agents.create",
+          params: expect.objectContaining({ workspace: "relative-workspace" }),
+        }),
+      );
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ workspace: "relative-workspace" }),
+      );
+    } finally {
+      owner.mockRestore();
+    }
+  });
 
   it("preserves the recovery owner's refusal for an existing held agent", async () => {
     const message =
@@ -611,18 +630,25 @@ describe("agents add command", () => {
             }
           : {
               status: "error",
-              reason: "write-failed",
+              reason: "invalid-workspace",
               agentId: "work",
-              message: "controlled create failure",
+              message: "Invalid --workspace: file\nname",
             },
       );
-      await add();
+      const creation = add({ json: true });
       if (created) {
+        await creation;
         expect(hook).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cfg: config }));
         expect(createAgent.mock.invocationCallOrder[0]!).toBeLessThan(
           hook.mock.invocationCallOrder[0]!,
         );
       } else {
+        await expect(creation).rejects.toMatchObject({
+          name: "ExpectedCliError",
+          humanOutput: "Invalid --workspace: file\\nname",
+          machineOutput: "Invalid --workspace: file\nname",
+        });
+        expectUnused(writeConfig);
         expect(hook).not.toHaveBeenCalled();
       }
     },
