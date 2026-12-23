@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
-import { installDesktopTerminalPath } from "./terminal-cli.js";
+import { installDesktopTerminalPath, installGatewayTerminalCli } from "./terminal-cli.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -20,6 +20,8 @@ it.skipIf(process.platform !== "win32").each([
   ["String", "refused"],
   ["String", "concurrent"],
   ["String", "suffix"],
+  ["ExpandString", "gateway-default"],
+  ["ExpandString", "gateway-profile"],
 ] as const)("preserves %s user registry data during %s terminal setup", async (kind, mode) => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-terminal-registry-"));
@@ -32,6 +34,8 @@ it.skipIf(process.platform !== "win32").each([
       { encoding: "utf8", env: { ...process.env, ...env }, windowsHide: true },
     );
   try {
+    const gateway = mode.startsWith("gateway-");
+    const profile = mode === "gateway-profile" ? "work" : "default";
     const launcher = path.join(root, ".openclaw/bin/openclaw.cmd");
     const bin = path.dirname(launcher);
     await fs.mkdir(bin, { recursive: true });
@@ -40,12 +44,23 @@ it.skipIf(process.platform !== "win32").each([
       runtime: { bun: process.execPath },
       entry: process.argv[1],
     };
-    await fs.writeFile(
-      launcher,
-      "@echo off\r\n@rem # OpenClaw-Tauri runtime v1 " +
-        JSON.stringify(marker) +
-        "\r\n@echo desktop\r\n",
-    );
+    const packageRoot = path.join(root, "package with % and !");
+    const entrypoint = path.join(packageRoot, "openclaw.mjs");
+    if (gateway) {
+      await fs.mkdir(packageRoot);
+      await fs.writeFile(path.join(packageRoot, "package.json"), '{"name":"openclaw"}');
+      await fs.writeFile(
+        entrypoint,
+        "console.log(JSON.stringify({profile: process.env.OPENCLAW_PROFILE, args: process.argv.slice(2)}));",
+      );
+    } else {
+      await fs.writeFile(
+        launcher,
+        "@echo off\r\n@rem # OpenClaw-Tauri runtime v1 " +
+          JSON.stringify(marker) +
+          "\r\n@echo desktop\r\n",
+      );
+    }
     const operator = path.join(root, "operator bin");
     await fs.mkdir(operator);
     if (mode === "selected") {
@@ -99,6 +114,15 @@ it.skipIf(process.platform !== "win32").each([
     }
     env.pAtH = mode === "selected" ? operator : "C:\\missing-terminal-fixture";
     env.PatHeXt = mode === "suffix" ? ".EXE;.BAT" : ".EXE;.CMD;.BAT";
+    if (gateway) {
+      env.OPENCLAW_PROFILE = profile;
+      delete env.OPENCLAW_STATE_DIR;
+      delete env.OPENCLAW_CONFIG_PATH;
+      const runner = path.join(root, ".npm/_npx/hash/node_modules/.bin");
+      await fs.mkdir(runner, { recursive: true });
+      await fs.writeFile(path.join(runner, "openclaw.cmd"), "@echo runner\r\n");
+      env.pAtH = runner;
+    }
     if (mode === "refused" || mode === "concurrent" || mode === "suffix") {
       await expect(installDesktopTerminalPath(launcher, env)).rejects.toThrow(
         mode === "suffix"
@@ -109,9 +133,19 @@ it.skipIf(process.platform !== "win32").each([
       );
     } else {
       for (let attempt = 0; attempt < 2; attempt++) {
-        expect(await installDesktopTerminalPath(launcher, env)).toContain(
-          mode === "selected" ? "Terminal default unchanged" : "CLI available",
-        );
+        if (gateway) {
+          const warnings: string[] = [];
+          await installGatewayTerminalCli({
+            env,
+            command: { programArguments: [process.execPath, entrypoint, "gateway"] },
+            warn: (warning) => warnings.push(warning),
+          });
+          expect(warnings).toEqual([]);
+        } else {
+          expect(await installDesktopTerminalPath(launcher, env)).toContain(
+            mode === "selected" ? "Terminal default unchanged" : "CLI available",
+          );
+        }
       }
     }
     const snapshot = JSON.parse(
@@ -124,7 +158,7 @@ it.skipIf(process.platform !== "win32").each([
       value:
         mode === "concurrent"
           ? "operator-changed"
-          : mode === "append"
+          : mode === "append" || gateway
             ? before + ";" + bin
             : before,
       kind,
@@ -142,12 +176,19 @@ it.skipIf(process.platform !== "win32").each([
       }
     }
     commandEnv.PATH = snapshot.value;
+    if (gateway) {
+      delete commandEnv.OPENCLAW_PROFILE;
+    }
     const output = actual.execFileSync(
       process.env.ComSpec ?? "cmd.exe",
-      ["/d", "/c", "openclaw qr"],
+      ["/d", "/c", gateway ? 'openclaw qr "argument with spaces"' : "openclaw qr"],
       { encoding: "utf8", env: commandEnv },
     );
-    expect(output.trim()).toBe(mode === "selected" ? "operator" : "desktop");
+    if (gateway) {
+      expect(JSON.parse(output)).toEqual({ profile, args: ["qr", "argument with spaces"] });
+    } else {
+      expect(output.trim()).toBe(mode === "selected" ? "operator" : "desktop");
+    }
   } finally {
     run("[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($env:FIXTURE_KEY,$false)", {
       FIXTURE_KEY: key,

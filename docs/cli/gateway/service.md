@@ -41,8 +41,8 @@ Install notes:
 - From `npx`, `pnpm dlx`, or another temporary copy, the service uses a permanent
   copy in the state directory (`~/.openclaw/npm` by default). `openclaw update`
   updates it.
-- On macOS and Linux, the first install can also make `openclaw` available in new
-  shells. An existing `openclaw` command is not changed. If your PATH cannot be
+- On macOS, Linux, and Windows, the first install can also make `openclaw` available
+  in new shells. An existing `openclaw` command is not changed. If your PATH cannot be
   updated, the command prints the manual step.
 - On Linux, units are written to `$XDG_CONFIG_HOME/systemd/user`, or
   `~/.config/systemd/user`. If you set `XDG_CONFIG_HOME`, use the same value in your

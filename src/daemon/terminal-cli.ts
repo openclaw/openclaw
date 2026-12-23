@@ -19,12 +19,21 @@ import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { appendShellProfilePath, resolveShellConfigRoot } from "../infra/shell-profile.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
+import {
+  decodeWindowsLauncherScript,
+  encodeWindowsLauncherScript,
+} from "../infra/windows-launcher-encoding.js";
+import { quoteCmdScriptArg } from "./cmd-argv.js";
+import { renderCmdSetAssignment } from "./cmd-set.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
 import type { GatewayServiceInstallArgs } from "./service-types.js";
 
-const signature = "#!/bin/sh\n# OpenClaw managed terminal CLI\n";
+const signature =
+  process.platform === "win32"
+    ? "@echo off\r\n@rem OpenClaw managed terminal CLI\r\n"
+    : "#!/bin/sh\n# OpenClaw managed terminal CLI\n";
 type Snapshot = Awaited<ReturnType<typeof readRegularFile>> | undefined;
 
 async function snapshot(file: string): Promise<Snapshot> {
@@ -32,7 +41,7 @@ async function snapshot(file: string): Promise<Snapshot> {
     return undefined;
   }
   const value = await readRegularFile({ filePath: file, maxBytes: 1024 * 1024 });
-  if (value.stat.uid !== process.getuid?.()) {
+  if (process.platform !== "win32" && value.stat.uid !== process.getuid?.()) {
     throw new Error("file is not user-owned");
   }
   return value;
@@ -42,7 +51,7 @@ async function publish(
   file: string,
   root: string,
   previous: Snapshot,
-  content: string,
+  content: string | Buffer,
   mode: number,
 ) {
   const physicalRoot = resolvePathViaExistingAncestorSync(root);
@@ -94,9 +103,7 @@ export async function installGatewayTerminalCli(params: {
   command: Pick<GatewayServiceInstallArgs, "programArguments" | "workingDirectory" | "environment">;
   warn: (message: string) => void;
 }): Promise<void> {
-  if (process.platform === "win32") {
-    return;
-  }
+  const windows = process.platform === "win32";
   const { env, command, warn } = params;
   try {
     const index = resolveServiceEntrypointIndex(command.programArguments);
@@ -146,16 +153,22 @@ export async function installGatewayTerminalCli(params: {
       );
       return;
     }
-    const launcher = path.join(state, "bin/openclaw");
-    const terminal = path.join(home, ".openclaw/bin/openclaw");
+    const name = windows ? "openclaw.cmd" : "openclaw";
+    const launcher = path.join(state, "bin", name);
+    const terminal = path.join(home, ".openclaw/bin", name);
     const existing = await lstatIfExists(launcher);
     const previous = existing?.isFile() ? await snapshot(launcher) : undefined;
-    if (existing && !previous?.buffer.toString("utf8").startsWith(signature)) {
+    const previousText = previous
+      ? windows
+        ? decodeWindowsLauncherScript(previous)
+        : previous.buffer.toString("utf8")
+      : undefined;
+    if (existing && !previousText?.startsWith(signature)) {
       warn("Keeping existing terminal CLI at " + launcher + "; this Gateway: " + contextual);
       return;
     }
     const searchPath: string[] = [];
-    for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    for (const dir of (resolveEnvironmentValue(env, "PATH") ?? "").split(path.delimiter)) {
       if (dir && isDisposableInstallPath(await fs.realpath(dir).catch(() => path.resolve(dir)))) {
         continue;
       }
@@ -193,9 +206,22 @@ export async function installGatewayTerminalCli(params: {
     }
     const sqlite = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
     const sqliteLine = sqlite ? `export OPENCLAW_SQLITE_LIBRARY=${quoteCliArg(sqlite)}\n` : "";
-    const shim = `${signature}export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"\n${sqliteLine}exec ${prefix.map(quoteCliArg).join(" ")} "$@"\n`;
-    if (previous?.buffer.toString("utf8") !== shim || (previous.stat.mode & 0o777) !== 0o755) {
-      await publish(launcher, home, previous, shim, 0o755);
+    const context = { delayedExpansion: false };
+    const shim = windows
+      ? signature +
+        [
+          "setlocal DisableDelayedExpansion",
+          `if not defined OPENCLAW_PROFILE ${renderCmdSetAssignment("OPENCLAW_PROFILE", profile, context)}`,
+          ...(sqlite ? [renderCmdSetAssignment("OPENCLAW_SQLITE_LIBRARY", sqlite, context)] : []),
+          `${prefix.map((arg) => quoteCmdScriptArg(arg, context)).join(" ")} %*`,
+          "",
+        ].join("\r\n")
+      : `${signature}export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"\n${sqliteLine}exec ${prefix.map(quoteCliArg).join(" ")} "$@"\n`;
+    const content = windows
+      ? encodeWindowsLauncherScript({ format: "cmd", content: shim })
+      : Buffer.from(shim);
+    if (!previous?.buffer.equals(content) || (!windows && (previous.stat.mode & 0o777) !== 0o755)) {
+      await publish(launcher, home, previous, content, 0o755);
     }
     if (selectedOther || otherConfigured) {
       warn(
@@ -207,7 +233,20 @@ export async function installGatewayTerminalCli(params: {
       return;
     }
     if (launcher !== terminal) {
-      if (terminalExists) {
+      if (windows) {
+        const forwarding = encodeWindowsLauncherScript({
+          format: "cmd",
+          content: `${signature}setlocal DisableDelayedExpansion\r\n${quoteCmdScriptArg(launcher, context)} %*\r\n`,
+        });
+        if (terminalExists) {
+          if (!terminalExists.isFile() || !(await snapshot(terminal))?.buffer.equals(forwarding)) {
+            warn("Terminal default unchanged; this Gateway: " + launcher);
+            return;
+          }
+        } else {
+          await publish(terminal, home, undefined, forwarding, 0o755);
+        }
+      } else if (terminalExists) {
         if (!terminalExists.isSymbolicLink() || (await fs.readlink(terminal)) !== launcher) {
           warn("Terminal default unchanged; this Gateway: " + launcher);
           return;
@@ -226,7 +265,7 @@ export async function installGatewayTerminalCli(params: {
         await fs.symlink(launcher, terminal);
       }
     }
-    await installShellPath({ home, bin: path.dirname(terminal), env, warn });
+    await installTerminalPath({ home, bin: path.dirname(terminal), env, warn });
   } catch (error) {
     warn("Gateway installed, but terminal CLI setup failed: " + String(error));
   }
@@ -290,13 +329,27 @@ export async function installDesktopTerminalPath(
       }
     }
   }
-  const bin = path.dirname(launcher);
+  const warnings: string[] = [];
+  await installTerminalPath({
+    home,
+    bin: path.dirname(launcher),
+    env,
+    warn: (warning) => warnings.push(warning),
+  });
+  if (warnings.length > 0) {
+    throw new Error("CLI installed, but terminal PATH setup is incomplete: " + warnings.join("\n"));
+  }
+  return "CLI available in new terminals. Existing CLI configuration and connection are unchanged.";
+}
+
+async function installTerminalPath(params: Parameters<typeof installShellPath>[0]) {
+  const { home, bin, env, warn } = params;
   if (bin.includes(path.delimiter)) {
     throw new Error(
       "Terminal CLI directory contains the PATH separator; keep the existing PATH unchanged.",
     );
   }
-  if (windows) {
+  if (process.platform === "win32") {
     const extensions = (resolveEnvironmentValue(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD")
       .toUpperCase()
       .split(";");
@@ -336,15 +389,8 @@ export async function installDesktopTerminalPath(
       },
     );
   } else {
-    const warnings: string[] = [];
-    await installShellPath({ home, bin, env, warn: (warning) => warnings.push(warning) });
-    if (warnings.length > 0) {
-      throw new Error(
-        "CLI installed, but terminal PATH setup is incomplete: " + warnings.join("\n"),
-      );
-    }
+    await installShellPath({ home, bin, env, warn });
   }
-  return "CLI available in new terminals. Existing CLI configuration and connection are unchanged.";
 }
 
 async function installShellPath(params: {
