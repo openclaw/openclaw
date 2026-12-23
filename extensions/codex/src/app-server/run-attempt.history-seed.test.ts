@@ -701,7 +701,7 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
   }
   expect(delivered).toContain("Tool calls and results from 1 completed tool exchange");
   expect(delivered).not.toContain("LARGE_RESULT");
-  expect(delivered).not.toContain("LOOKUP_ARGUMENT");
+  expect(delivered).not.toContain("tool call: read");
   // Coverage advances only because the turn was delivered; the saved transcript keeps the payload.
   const after = await readCodexAppServerBinding(params.sessionFile);
   expect(after?.historyCoveredThrough).not.toEqual(before?.historyCoveredThrough);
