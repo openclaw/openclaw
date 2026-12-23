@@ -197,8 +197,10 @@ data. Use a private output directory. Listings include session and run IDs.
     grow past the configured limits, so watch free disk space.
 
     Do this before the Gateway starts handling traffic if you have older runs to keep.
-    Otherwise, cleanup can delete runs older than 14 days. Pause bulk session deletion
-    until your exports are verified.
+    Otherwise, cleanup can delete runs older than the configured
+    `session.maintenance.trajectoryMaxAge` cutoff (14 days by default), and lowering
+    that value can remove stored runs on the next eligible append. Pause bulk session
+    deletion until your exports are verified.
 
   </Step>
   <Step title="Wait for the backfill">
