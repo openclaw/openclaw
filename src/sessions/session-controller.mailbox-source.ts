@@ -72,7 +72,10 @@ export function settleSessionControllerSourceInjectionOrder(
 
 const publishedTurns = new WeakSet<SessionControllerInput>();
 
-export function publishSessionControllerTurn(input: SessionControllerInput): void {
+export function publishSessionControllerTurn(
+  input: SessionControllerInput,
+  reason: "mailbox" | "agent.input.queued" = "mailbox",
+): void {
   if (
     input.sourceAdapter?.projectSessionActive === false ||
     publishedTurns.has(input) ||
@@ -82,15 +85,16 @@ export function publishSessionControllerTurn(input: SessionControllerInput): voi
     return;
   }
   publishedTurns.add(input);
-  const publish = () =>
+  const publish = (reasonToPublish: string) =>
     emitSessionLifecycleEvent({
       sessionKey: input.mailbox.key,
       agentId: input.target?.agentId,
-      reason: "mailbox",
+      reason: reasonToPublish,
       scope: "runtime",
     });
-  void input.settlement.promise.then(publish, publish);
-  publish();
+  const settled = () => publish("mailbox");
+  void input.settlement.promise.then(settled, settled);
+  publish(reason);
 }
 
 export function notifySessionControllerInputSteering(input: SessionControllerInput): void {

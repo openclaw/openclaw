@@ -43,7 +43,10 @@ Skipped tools show as **Skipped** in the Control UI, with the result
 update arrives, such as a subagent report, so it does not always mean that a
 person sent a message.
 
-In the built-in runtime, each steered message gets its own answer, in order.
+In the built-in runtime, steered messages waiting at the same step can share a
+reply. Others may queue separately. Use `/followup <message>` to request a
+separate turn.
+
 Steering does not stop a running tool. Use `/stop` or `/queue interrupt` for that.
 
 ### When a run cannot be steered
@@ -71,8 +74,9 @@ The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`
 
 Waiting messages are labeled **Queued** and appear above the composer, including
 after a reconnect. **Queue** waits until the turn ends. **Steer** gives one message
-priority. If the current reply cannot take it, it starts the next turn under its
-sender's permissions. **Stop** ends the current turn.
+priority and shows **Steering…** until the message enters the conversation. If the
+current reply cannot take it, it starts the next turn under its sender's
+permissions. **Stop** ends the current turn.
 
 A message that appears in the chat, or a send that was acknowledged, has not
 necessarily been read by the model yet.
