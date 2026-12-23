@@ -360,7 +360,8 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
                     <Menu
                       id={`message-actions-${createUniqueId()}`}
                       label={i18n.t("pluginUi.messageActions")}
-                      triggerClass="chat-footer-btn chat-plugin-action"
+                      triggerClass="chat-footer-btn"
+                      triggerAttributes={{ style: { height: "24px", "vertical-align": "top" } }}
                       trigger={<Icon name="moreHorizontal" />}
                       placement="bottom-start"
                       lazy="while-open"
@@ -383,7 +384,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
                 >
                   <openclaw-tooltip prop:content={actionLabel(actions()[0]!)} prop:describe={false}>
                     <button
-                      class="chat-footer-btn chat-plugin-action"
+                      class="chat-footer-btn"
                       type="button"
                       aria-label={actionLabel(actions()[0]!)}
                       disabled={actions()[0]!.state?.disabled ?? false}
