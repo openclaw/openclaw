@@ -428,9 +428,10 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
     expect(negativeFixture).toMatchObject({
       sourceSha256: firstFixture.targetSha256,
       sourceVersion: negativeFixture.targetVersion,
-      removedCompatibilityChunks: artifact.source.version === "2026.9.5"
-        ? []
-        : [`dist/${artifact.source.expectedMissingChunk}`],
+      removedCompatibilityChunks:
+        artifact.source.version === "2026.9.5"
+          ? []
+          : [`dist/${artifact.source.expectedMissingChunk}`],
     });
     const roles = ["candidate", "negative", "future", "original"];
     const inputs = fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8");

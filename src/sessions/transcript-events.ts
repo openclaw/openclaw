@@ -29,11 +29,7 @@ export type InternalSessionTranscriptUpdate = {
 
 export type SessionTranscriptUpdate = Omit<
   InternalSessionTranscriptUpdate,
-  | "sessionFile"
-  | "lifecycleRevision"
-  | "target"
-  | "assistantItemIds"
-  | "modelPromptProjectionOnly"
+  "sessionFile" | "lifecycleRevision" | "target" | "assistantItemIds" | "modelPromptProjectionOnly"
 > & {
   target: Omit<SessionTranscriptUpdateTarget, "storePath">;
 };

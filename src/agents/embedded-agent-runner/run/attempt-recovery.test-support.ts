@@ -302,7 +302,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
-    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
+    providerRetryMaxRetries:
+      scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
@@ -343,7 +344,9 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     getSessionId: () => "session:transport-drop",
   });
   if (attempt.providerRetryMaxRetries !== undefined) {
-    failoverRetryController.observeAttempt({ providerRetryMaxRetries: attempt.providerRetryMaxRetries });
+    failoverRetryController.observeAttempt({
+      providerRetryMaxRetries: attempt.providerRetryMaxRetries,
+    });
   }
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
