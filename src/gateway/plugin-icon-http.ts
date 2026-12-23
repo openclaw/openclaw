@@ -294,6 +294,10 @@ async function loadPluginIcon(
     } else {
       try {
         if (source.legacyRelease) {
+          const file = source.file && (await loadPackageIcon(source.file));
+          if (file) {
+            return file;
+          }
           const artwork: { packageIcon?: string; publisherIcon?: string } = {};
           const release = await recoverInstalledClawHubRelease(source.legacyRelease, artwork);
           if (release?.iconUrl) {
@@ -301,10 +305,6 @@ async function loadPluginIcon(
             if (icon) {
               return icon;
             }
-          }
-          const file = source.file && (await loadPackageIcon(source.file));
-          if (file) {
-            return file;
           }
           for (const iconUrl of [artwork.packageIcon, artwork.publisherIcon]) {
             if (iconUrl) {

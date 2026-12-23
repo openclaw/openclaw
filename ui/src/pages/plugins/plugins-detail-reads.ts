@@ -53,6 +53,7 @@ export function createPluginDetailReads(options: {
   routeData: () => PluginsRouteData | undefined;
   uninstalling: () => boolean;
   selectInstalled: (pluginId: string | null) => void;
+  refreshInstalledIcon: (pluginId: string) => void;
   findCatalogEntry: (id: string) => PluginDiscoveryEntry | undefined;
 }) {
   const inspectionReceipt = createReadReceipt();
@@ -192,6 +193,9 @@ export function createPluginDetailReads(options: {
           release = recovered;
           const recoveredCatalog = catalogForInstall(catalogDetail ?? initialCatalog);
           publish({ inspection: prepared, release, catalog: recoveredCatalog });
+          if (plugin.hasIcon && isCurrent()) {
+            options.refreshInstalledIcon(plugin.id);
+          }
           if (!localCatalog && release.plugin.version !== requestedVersion && !recoveredCatalog) {
             catalogDetail = await loadCatalog(release.plugin.version);
           }

@@ -740,6 +740,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       const localId = "local_Y2FsZW5kYXItcGx1cw";
       const plugin = {
         ...installed,
+        hasIcon: true,
         recommendedPrompts: undefined,
         version: versionless ? undefined : "1.2.3",
         ...(versionless ? { clawhubFamily: "bundle-plugin" as const } : {}),
@@ -818,6 +819,18 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
               : remote,
         },
       });
+      const iconPath = `/__openclaw__/plugin-icon/${plugin.id}`;
+      const isIcon = (response: { url: () => string }) =>
+        new URL(response.url()).pathname === iconPath;
+      await page.route(`**${iconPath}*`, async (route) => {
+        await route.fulfill({
+          contentType: "image/png",
+          body: Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zb0YAAAAASUVORK5CYII=",
+            "base64",
+          ),
+        });
+      });
       try {
         await page.goto(new URL("/new", server.baseUrl).href);
         await waitForControlUiRoute(page, { routeId: "new-session" });
@@ -826,10 +839,13 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           ...(!mirror && plugin.version ? { version: plugin.version } : {}),
         };
         await gateway.deferNext("plugins.catalog.get", params);
+        const localIcon = page.waitForResponse(isIcon);
         await navigate(page, "/settings/plugins/calendar-plus");
         await gateway.waitForRequest("plugins.catalog.get", { match: params });
         await page.getByText("Local install details", { exact: true }).waitFor();
         expect(await recommendation(page).count()).toBe(0);
+        expect((await localIcon).ok()).toBe(true);
+        const refreshedIcon = page.waitForResponse(isIcon);
         await gateway.setMethodResponse("plugins.inspect", recovered);
         if (mirror || versionless) {
           await gateway.resolveDeferred("plugins.catalog.get");
@@ -840,6 +856,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           });
         }
         await page.getByText("Verified installed release details", { exact: true }).waitFor();
+        expect((await refreshedIcon).ok()).toBe(true);
         await page.getByText(version, { exact: true }).first().waitFor();
         const displayed = recommendation(page);
         await displayed.first().waitFor();

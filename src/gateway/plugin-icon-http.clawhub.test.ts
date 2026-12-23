@@ -198,9 +198,17 @@ describe("ClawHub branding through the public icon route", () => {
         pinned: true,
       };
       const releaseUrl = `${source.baseUrl}/api/v1/skill-icons/${"b".repeat(64)}`;
-      mocks.resolveIconSource.mockResolvedValue([
-        { ...source, legacyRelease, file: expected === "publisher" ? undefined : localSource },
-      ]);
+      mocks.resolveIconSource.mockResolvedValue(
+        expected === "release"
+          ? [releaseIcon("prepared-install", releaseUrl)]
+          : [
+              {
+                ...source,
+                legacyRelease,
+                file: expected === "publisher" ? undefined : localSource,
+              },
+            ],
+      );
       mocks.fetchMetadata.mockResolvedValue(
         Response.json({
           package: {
@@ -218,7 +226,11 @@ describe("ClawHub branding through the public icon route", () => {
         }),
       );
       expect((await request()).status).toBe(200);
-      expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
+      if (expected === "publisher") {
+        expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
+      } else {
+        expect(mocks.fetchMetadata).not.toHaveBeenCalled();
+      }
       expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
         expected === "local" ? [] : [expected === "release" ? releaseUrl : publisherUrl],
       );
@@ -390,4 +402,24 @@ it("uses only publisher fallback after the saved URL and installed file both fai
     saved,
     publisherUrl,
   ]);
+});
+
+it("serves installed artwork before legacy discovery and switches to prepared release art", async () => {
+  const legacyRelease = {
+    baseUrl: source.baseUrl,
+    packageName,
+    version: "1.0.0",
+    integrity: "a".repeat(64),
+    pinned: true,
+  };
+  mocks.resolveIconSource.mockResolvedValue([{ ...source, legacyRelease, file: localSource }]);
+  mocks.fetchMetadata.mockRejectedValue(new Error("offline"));
+  expect((await request()).status).toBe(200);
+  expect(mocks.fetchMetadata).not.toHaveBeenCalled();
+  const url = "https://cdn.example.test/verified.png";
+  mocks.resolveIconSource.mockResolvedValue([
+    { kind: "clawhub-release", installRecordHash: "recovered", iconUrl: url, file: localSource },
+  ]);
+  expect((await request()).status).toBe(200);
+  expect(mocks.readRemoteMediaBuffer).toHaveBeenCalledWith(expect.objectContaining({ url }));
 });

@@ -77,6 +77,10 @@ export function createPluginsPage(options: {
     routeData: () => routeData,
     uninstalling: uninstallingSelection,
     selectInstalled: (pluginId) => mcpLogin.select(pluginId),
+    refreshInstalledIcon: (pluginId) => {
+      icons.installed.invalidate(pluginId);
+      icons.installed.load(pluginId);
+    },
     findCatalogEntry: (id) => discovery.findEntry(id),
   });
   const { showDetails, showCatalogDetail } = details;
