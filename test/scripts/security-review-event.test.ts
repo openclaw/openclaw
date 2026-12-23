@@ -760,15 +760,14 @@ describe("scheduled reconciliation", () => {
   it("reconciles completed runs while another run in the range is being rerun", () => {
     const count = 150;
     const rerunIndex = 40;
-    const makeRun = (index: number) =>
-      completed({
-        id: index + 1,
-        run_number: index + 1,
-        ...(index === rerunIndex
-          ? { head_sha: otherHead, run_attempt: 2, status: "in_progress", conclusion: null }
-          : {}),
-      });
-    // A rerun leaves the status index late: totals still count it, rows do not.
+    const makeRun = (index: number) => ({
+      ...completedRun,
+      id: index + 1,
+      run_number: index + 1,
+      ...(index === rerunIndex
+        ? { head_sha: otherHead, run_attempt: 2, status: "in_progress", conclusion: null }
+        : {}),
+    });
     const filteredPath = ciRunsPath.replace("&created=", "&status=completed&created=");
     const filteredPages = Object.fromEntries(
       ["2026-01-01T23%3A55", "2026-01-02T00%3A00"].flatMap((end) =>
