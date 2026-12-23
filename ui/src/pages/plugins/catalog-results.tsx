@@ -323,7 +323,7 @@ function CatalogCard(props: {
 
 function renderError(
   error: string,
-  onRetry: () => void,
+  onRetry: (() => void) | undefined,
   warning = false,
   retryLabel = t("pluginsPage.tryAgain"),
 ): JSX.Element {
@@ -331,9 +331,11 @@ function renderError(
     <InlineAlert
       tone={warning ? "warning" : "danger"}
       action={
-        <button type="button" class="btn btn--sm" onClick={() => onRetry()}>
-          {retryLabel}
-        </button>
+        onRetry ? (
+          <button type="button" class="btn btn--sm" onClick={() => onRetry()}>
+            {retryLabel}
+          </button>
+        ) : undefined
       }
     >
       {formatUiExternalText(error)}
@@ -779,7 +781,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         props.result?.capabilityFilterIncomplete === "unavailable"
           ? renderError(
               t("pluginsPage.capabilityVerificationUnavailable"),
-              props.onRetry,
+              props.result.manualContinuation ? undefined : props.onRetry,
               true,
               t("pluginsPage.retryCapabilityCheck"),
             )

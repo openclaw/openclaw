@@ -186,6 +186,7 @@ function parseCatalogPackage(
   value: unknown,
   context: string,
   baseUrl?: string,
+  includeCapabilities = false,
 ): ClawHubPluginCatalogEntry {
   if (!isRecord(value)) {
     throw new Error(`Malformed ClawHub ${context}: expected package to be an object.`);
@@ -221,9 +222,9 @@ function parseCatalogPackage(
     family,
     isOfficial: readOptionalBoolean(value, "isOfficial", context) === true,
     categories: readClawHubStringArrayField(value, "categories", context) ?? [],
-    ...(value.capabilities != null
+    ...(includeCapabilities && value.capabilities != null
       ? { capabilities: readClawHubStringArrayField(value, "capabilities", context) }
-      : value.contracts != null
+      : includeCapabilities && value.contracts != null
         ? {
             capabilities: declaredPluginCapabilities(
               parseClawHubPluginCapabilities({ contracts: value.contracts }).contracts,
@@ -676,7 +677,12 @@ async function fetchClawHubPluginCatalogPage(
         if (!isRecord(result)) {
           throw new Error(`Malformed ClawHub plugin search result ${index}: expected an object.`);
         }
-        return parseCatalogPackage(result.package, `plugin search result ${index}`, baseUrl);
+        return parseCatalogPackage(
+          result.package,
+          `plugin search result ${index}`,
+          baseUrl,
+          Boolean(params.capabilities),
+        );
       }),
     };
   }
@@ -710,7 +716,12 @@ async function fetchClawHubPluginCatalogPage(
   const nextCursor = readClawHubStringField(value, "nextCursor", "plugin catalog response");
   return {
     items: value.items.map((item, index) =>
-      parseCatalogPackage(item, `plugin catalog item ${index}`, baseUrl),
+      parseCatalogPackage(
+        item,
+        `plugin catalog item ${index}`,
+        baseUrl,
+        Boolean(params.capabilities),
+      ),
     ),
     ...(nextCursor ? { nextCursor } : {}),
     ...(value.categories !== undefined ? { categories: parsePluginCategories(value) } : {}),

@@ -42,7 +42,12 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
             items: [local],
             manualContinuation: true,
             nextCursor: "later",
-            ...(scenario === "rate-limited" ? { remoteError: "Rate limited (resets in 9s)" } : {}),
+            ...(scenario === "rate-limited"
+              ? {
+                  remoteError: "Rate limited (resets in 9s)",
+                  capabilityFilterIncomplete: "unavailable",
+                }
+              : {}),
           }
         : { items: [], capabilityFilterIncomplete: scenario };
       const { page, gateway } = await setupPluginPage({
@@ -66,6 +71,10 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         await page.getByRole("link", { name: "Local Page Reader", exact: true }).waitFor();
         if (scenario === "rate-limited") {
           await page.getByText(/resets in 9s/).waitFor();
+          await page.getByText(/Results may be incomplete/).waitFor();
+          expect(await page.getByRole("button", { name: "Retry capability check" }).count()).toBe(
+            0,
+          );
         }
         await resume.waitFor();
       } else {
@@ -85,7 +94,22 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         await page.getByRole("button", { name: "Retry capability check", exact: true }).click();
       }
       await page.getByRole("link", { name: "Published Reader", exact: true }).waitFor();
-      expect(await page.getByText(/Results may be incomplete/).count()).toBe(0);
+      if (scenario === "rate-limited") {
+        await page.getByRole("button", { name: "Retry capability check" }).waitFor();
+        const requests = await gateway.getRequests("plugins.catalog.browse");
+        const filters = {
+          intent: "all",
+          category: "web",
+          capabilities: "web-fetch",
+          pageSize: 100,
+        };
+        expect(requests.map((request) => request.params)).toEqual([
+          filters,
+          { ...filters, cursor: "later" },
+        ]);
+      } else {
+        expect(await page.getByText(/Results may be incomplete/).count()).toBe(0);
+      }
     },
   );
 

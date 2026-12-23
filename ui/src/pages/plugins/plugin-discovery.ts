@@ -242,7 +242,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       signal: AbortSignal;
     },
   ): Promise<CatalogPageLoad & { requestedCursor?: string }> {
-    if (state.hasCurrentResult && params.cursor === state.result?.nextCursor) {
+    if (state.hasCurrentResult) {
       const deadline = retryNotBefore;
       for (let ms = deadline - performance.now(); ms > 0; ms = deadline - performance.now()) {
         await sleepWithAbort(Math.ceil(ms), params.signal);

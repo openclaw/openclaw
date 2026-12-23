@@ -179,6 +179,25 @@ it("reads ranked plugins and categories from the overview", async () => {
   ]);
 });
 
+it.each(["overview", "browse", "search"])(
+  "ignores extra capability metadata in unfiltered %s",
+  async (surface) => {
+    const rows = [
+      { ...remotePlugin, capabilities: { webFetch: true } },
+      { ...remotePlugin, name: "legacy", contracts: "old format" },
+    ];
+    mockResponse({ categories: [], items: rows, results: rows.map((pkg) => ({ package: pkg })) });
+    const page =
+      surface === "overview"
+        ? await fetchClawHubPluginOverview(registry)
+        : await fetchClawHubPluginCatalog({
+            ...registry,
+            query: surface === "search" ? "reader" : undefined,
+          });
+    expect(page.items.map((item) => item.packageName)).toEqual(["memory-plus", "legacy"]);
+  },
+);
+
 it("browses the combined plugin endpoint with an opaque cursor", async () => {
   const { result, url } = await catalog(
     {
