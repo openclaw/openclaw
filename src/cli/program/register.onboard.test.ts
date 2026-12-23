@@ -391,15 +391,20 @@ describe("setup routing", () => {
     expectWizard({ json: true });
   });
 
-  it("registers the hidden retired-name alias through lazy registration", async () => {
+  it.each([
+    "crestodian --message status",
+    "setup --message status",
+    "setup --message status --gateway-bind-display lan",
+  ])("routes one-shot request: %s", async (args) => {
     const program = new Command().name("openclaw");
     registerCoreCliCommands(program, createProgramContext(), ["node", "openclaw", "--help"]);
     expect(program.helpInformation()).not.toContain("crestodian");
-    await program.parseAsync(["crestodian", "--message", "status"], { from: "user" });
+    await program.parseAsync(args.split(" "), { from: "user" });
     expect(systemAgent).toHaveBeenCalledWith(
       { message: "status", yes: false, json: false },
       runtime,
     );
+    expect(wizard).not.toHaveBeenCalled();
   });
 
   it.each([
