@@ -14,7 +14,7 @@ import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cg
 import type { OomSpawnOptions } from "./linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
 import { runWithSpawnBrokerAdmission } from "./spawn-broker/admission.js";
-import { getSpawnBroker } from "./spawn-broker/context.js";
+import { getSpawnBroker, runWithSpawnBroker } from "./spawn-broker/context.js";
 import { brokerSpawnOptions, supportsSpawnBrokerCommandTransport } from "./spawn-broker/pipe.js";
 import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
@@ -149,7 +149,14 @@ export function spawnRetainedProcess(
   args: string[],
   options: OomSpawnOptions,
 ): ChildProcess {
-  return runWithSpawnBrokerAdmission("mcp", () => spawnProcess(command, args, options));
+  const mode = getSpawnBroker()?.retainedSpawnMode;
+  if (mode === "native") {
+    return runWithSpawnBroker(undefined, () => spawnProcess(command, args, options));
+  }
+  if (mode === "refuse" && !brokerSpawnOptions(options)) {
+    throw new Error("Spawn broker is unavailable");
+  }
+  return runWithSpawnBrokerAdmission("retained", () => spawnProcess(command, args, options));
 }
 
 export function spawnPlacedAgentShell(

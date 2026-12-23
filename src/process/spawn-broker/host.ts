@@ -160,6 +160,15 @@ class BrokerHost implements SpawnBrokerHost {
   get pid(): number | undefined {
     return this.process?.pid;
   }
+  get retainedSpawnMode() {
+    if (this.closing) {
+      return "refuse";
+    }
+    if (this.available) {
+      return "broker";
+    }
+    return childCapacityError(this.childAdmissions.values(), "mcp") ? "refuse" : "native";
+  }
   get hasOpenNativeResourceClaims(): boolean {
     return this.resourceClaims?.hasOpenClaims ?? false;
   }
@@ -254,10 +263,12 @@ class BrokerHost implements SpawnBrokerHost {
     if (this.resourceAuthority?.attachmentsOnly) {
       throw new SpawnBrokerError("Attachment-only broker cannot run commands");
     }
-    message.admission = getSpawnBrokerAdmission();
+    const admission = getSpawnBrokerAdmission();
+    message.admission = admission === "retained" ? "mcp" : admission;
     const capacityError = childCapacityError(this.childAdmissions.values(), message.admission);
     const request = createBrokerCommandRequest(message, initiateSpawn, this.transmit.bind(this));
     const { child, result, output } = request;
+    child.exitOnBrokerLoss = admission === "retained";
     const fail = (error: Error) => {
       request.resultSettled = true;
       result?.reject(error);
@@ -321,13 +332,19 @@ class BrokerHost implements SpawnBrokerHost {
     }
   }
 
-  private retainCleanup(cleanup: ReturnType<typeof terminateLostBrokerChild>, id?: number): void {
+  private retainCleanup(
+    cleanup: ReturnType<typeof terminateLostBrokerChild>,
+    child?: Request["child"],
+  ): void {
+    if (child?.exitOnBrokerLoss && child.pid !== undefined) {
+      child.lossCleanup = cleanup.settled;
+    }
     this.cleanups.add(cleanup);
     void cleanup.settled.then(
       () => {
         this.cleanups.delete(cleanup);
-        if (id !== undefined) {
-          this.childAdmissions.delete(id);
+        if (child) {
+          this.childAdmissions.delete(child.requestId);
         }
       },
       (failure: unknown) => {
@@ -441,10 +458,10 @@ class BrokerHost implements SpawnBrokerHost {
                   await cleanup.settled;
                 }),
               },
-              id,
+              request.child,
             );
           } else {
-            this.retainCleanup(terminateLostBrokerChild(pid, request.detached), id);
+            this.retainCleanup(terminateLostBrokerChild(pid, request.detached), request.child);
           }
         } else if (request.child.notStarted || request.nativeClosed) {
           this.childAdmissions.delete(id);
@@ -643,7 +660,10 @@ class BrokerHost implements SpawnBrokerHost {
         request.child.ownedPid = message.pid;
         if (request.childClosed) {
           request.recovering = true;
-          this.retainCleanup(terminateLostBrokerChild(message.pid, request.detached), message.id);
+          this.retainCleanup(
+            terminateLostBrokerChild(message.pid, request.detached),
+            request.child,
+          );
           this.retire(message.id, request);
         }
       } else {

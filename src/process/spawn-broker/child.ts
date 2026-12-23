@@ -54,7 +54,7 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
   private eventsReleased = false;
   private pendingEventOverflow = false;
   private readonly pendingEvents: Array<() => void> = [];
-  private exited = false;
+  private exited: boolean | "cleanup" = false;
   private closed = false;
   private nativeClose: boolean | undefined;
   private nativeCloseWait: ReturnType<typeof createDeferredCore<boolean>> | undefined;
@@ -86,6 +86,8 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
   }
 
   ownedPid?: number;
+  exitOnBrokerLoss = false;
+  lossCleanup?: Promise<void>;
 
   ready(): Promise<void> {
     return this.opened.promise;
@@ -276,7 +278,7 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
 
   private failNow(error: Error): void {
     this.settleNativeClose(false);
-    if (this.closed) {
+    if (this.closed || this.exited === "cleanup") {
       return;
     }
     this.opened.reject(error);
@@ -293,13 +295,20 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
     for (const pipe of this.pipes) {
       pipe.destroy(error);
     }
+    if (this.spawnReceived && !this.exited && this.lossCleanup) {
+      this.exited = "cleanup";
+      const exit = () =>
+        this.emitMessage({ type: "exit", id: this.requestId, code: 1, signal: null });
+      void this.lossCleanup.then(exit, exit);
+      return;
+    }
     this.exited = true;
     this.finishClose();
   }
 
   private finishClose(): void {
     if (
-      !this.exited ||
+      this.exited !== true ||
       this.channel ||
       this.pipes.size > 0 ||
       this.closed ||

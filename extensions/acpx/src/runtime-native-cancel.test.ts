@@ -55,7 +55,6 @@ it.each(["exit", "rejection"] as const)(
 it.each([
   "pre-aborted",
   "cold start",
-  "wrapped on Darwin",
   "brokered on Darwin",
   "unavailable inspection",
   "settled during inspection",
@@ -75,7 +74,7 @@ it.each([
             return [
               {
                 pid: worker.pid,
-                ppid: phase === "brokered on Darwin" ? process.pid + 1 : process.pid,
+                ppid: process.pid + 1,
                 command: "node codex-acp-wrapper.mjs",
               },
               { pid: 102, ppid: worker.pid, command: "adapter" },
@@ -155,7 +154,7 @@ it.each([
     const expected =
       phase === "settled during inspection"
         ? []
-        : phase === "wrapped on Darwin" || phase === "brokered on Darwin"
+        : phase === "brokered on Darwin"
           ? [103, 102, worker.pid]
           : [worker.pid];
     const signal = phase === "unavailable inspection" ? "SIGTERM" : "SIGKILL";

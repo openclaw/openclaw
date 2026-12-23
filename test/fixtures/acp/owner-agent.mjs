@@ -237,13 +237,27 @@ agent()
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
-    if (state.history.at(-1) === "terminal-parent") {
+    const holdTerminal = state.history.at(-1) === "terminal-wait";
+    if (holdTerminal || state.history.at(-1) === "terminal-parent") {
       const { terminalId } = await client.request(methods.client.terminal.create, {
         sessionId,
         command: process.execPath,
-        args: ["-p", "process.ppid"],
+        args: holdTerminal ? ["-e", "setTimeout(() => {}, 30000)"] : ["-p", "process.ppid"],
       });
-      await client.request(methods.client.terminal.waitForExit, { sessionId, terminalId });
+      const waiting = client.request(methods.client.terminal.waitForExit, {
+        sessionId,
+        terminalId,
+      });
+      if (holdTerminal) {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "waiting" },
+          },
+        });
+      }
+      await waiting;
       const { output } = await client.request(methods.client.terminal.output, {
         sessionId,
         terminalId,

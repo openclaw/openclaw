@@ -14,6 +14,49 @@ import { runWithSpawnBroker } from "../src/process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../src/process/spawn-broker/host.js";
 
 it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
+  "releases the agent and shuts down when the broker dies during an ACP terminal wait",
+  async () => {
+    const broker = createSpawnBrokerHost();
+    const onExit = vi.fn();
+    try {
+      await broker.ready();
+      await withProcessRuntime(
+        "acpx-broker-loss",
+        ({ runtime, store }) =>
+          runWithSpawnBroker(broker, async () => {
+            const handle = await runtime.ensureSession({
+              ...fixtureSession("loss"),
+              agentId: "main",
+            });
+            const turn = runtime.startTurn({
+              handle,
+              mode: "prompt",
+              text: "terminal-wait",
+              requestId: "loss",
+            });
+            for await (const event of turn.events) {
+              if (event.type === "text_delta" && event.text === "waiting") {
+                const agent = await store.load(handle.acpxRecordId!);
+                assert.ok(agent?.pid && broker.pid);
+                process.kill(broker.pid, "SIGKILL");
+                await turn.result;
+                await runtime.shutdown();
+                expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ pid: agent.pid }));
+                return;
+              }
+            }
+            assert.fail("Agent never reached terminal/wait_for_exit");
+          }),
+        { permissionMode: "approve-all", processLifecycle: { onExit } },
+      );
+    } finally {
+      await broker.close();
+    }
+  },
+  20_000,
+);
+
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
   "starts, probes, reaps and reconnects an ACP agent and terminal without a caller fork",
   async () => {
     const broker = createSpawnBrokerHost();

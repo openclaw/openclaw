@@ -1,10 +1,11 @@
 import { ChildProcess, type MessageOptions, type SendHandle } from "node:child_process";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { spawnCommand, withCommandProcessScope } from "../exec-spawn.js";
 import { spawnRetainedProcess } from "../spawn-utils.js";
 import { runWithSpawnBrokerAdmission } from "./admission.js";
+import { BrokerChild } from "./child.js";
 import { runWithSpawnBroker } from "./context.js";
 import { serializeExecaError, type BrokerExecaResult } from "./execa-protocol.js";
 import { createSpawnBrokerHost, type SpawnBrokerHost } from "./host.js";
@@ -60,6 +61,8 @@ const hosts: SpawnBrokerHost[] = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  native.spawn.mockReset();
+  native.lostChildCleanup.mockReset();
   vi.spyOn(process, "kill").mockImplementation(native.unexpectedEffect);
 });
 
@@ -250,52 +253,17 @@ describe("broker host scope settlement", () => {
 
   it("reserves command capacity while MCP children retain cleanup custody", async () => {
     const fixture = brokerFixture();
-    const children: ReturnType<SpawnBrokerHost["spawn"]>[] = [];
-    const start = async (mcp: boolean) => {
-      const spawn = () => fixture.host.spawn("synthetic-command", [], { stdio: "ignore" });
-      const child = mcp ? runWithSpawnBrokerAdmission("mcp", spawn) : spawn();
-      fixture.receive({ type: "owned", id: child.requestId, pid: 44000 + children.length });
-      fixture.receive({
-        type: "spawned",
-        id: child.requestId,
-        pid: 44000 + children.length,
-        spawnfile: "synthetic-command",
-        spawnargs: ["synthetic-command"],
-        connected: false,
-        stdioLength: 3,
-      });
-      await child.ready();
-      children.push(child);
+    const spawn = () => fixture.host.spawn("synthetic-command", [], { stdio: "ignore" });
+    const mcp = () => runWithSpawnBrokerAdmission("mcp", spawn);
+    const retained = () => {
+      const child = runWithSpawnBroker(fixture.host, () =>
+        spawnRetainedProcess("synthetic-agent", [], { stdio: "ignore" }),
+      );
+      assert.instanceOf(child, BrokerChild);
+      return child;
     };
-    for (let index = 0; index < 448; index++) {
-      await start(true);
-    }
-    const refusedMcp = runWithSpawnBrokerAdmission("mcp", () =>
-      fixture.host.spawn("synthetic-command", [], { stdio: "ignore" }),
-    );
-    await expect(refusedMcp.ready()).rejects.toThrow(/capacity/);
-    expect(refusedMcp.notStarted).toBe(true);
-    for (let index = 0; index < 64; index++) {
-      await start(false);
-    }
-    const refusedCommand = fixture.host.spawn("synthetic-command", [], { stdio: "ignore" });
-    await expect(refusedCommand.ready()).rejects.toThrow(/capacity/);
-    expect(refusedCommand.notStarted).toBe(true);
-    const released = children[0]!;
-    fixture.receive({ type: "exit", id: released.requestId, code: 0, signal: null });
-    fixture.receive({ type: "closed", id: released.requestId });
-    await released.waitForClose();
-    await start(true);
-    fixture.worker.emit("disconnect");
-    await fixture.host.close();
-    expect(native.lostChildCleanup).toHaveBeenCalledTimes(512);
-  });
-
-  it("counts retained runtime launches against the MCP budget, not command headroom", async () => {
-    const fixture = brokerFixture();
-    const spawns = vi.spyOn(fixture.host, "spawn");
-    let pid = 45000;
-    const admit = async (child: ReturnType<SpawnBrokerHost["spawn"]>) => {
+    let pid = 44000;
+    const admit = async (child: BrokerChild) => {
       pid++;
       fixture.receive({ type: "owned", id: child.requestId, pid });
       fixture.receive({
@@ -309,31 +277,69 @@ describe("broker host scope settlement", () => {
       });
       await child.ready();
     };
-    const retained = () => {
-      runWithSpawnBroker(fixture.host, () =>
-        spawnRetainedProcess("synthetic-agent", [], { stdio: "ignore" }),
-      );
-      return spawns.mock.results.at(-1)!.value as ReturnType<SpawnBrokerHost["spawn"]>;
-    };
-    for (let index = 0; index < 384; index++) {
-      await admit(
-        runWithSpawnBrokerAdmission("mcp", () =>
-          fixture.host.spawn("synthetic-command", [], { stdio: "ignore" }),
-        ),
-      );
+    const released = mcp();
+    await admit(released);
+    for (let index = 1; index < 384; index++) {
+      await admit(mcp());
     }
-    for (let index = 0; index < 64; index++) {
+    const agent = retained();
+    await admit(agent);
+    for (let index = 1; index < 64; index++) {
       await admit(retained());
     }
-    const refused = retained();
-    await expect(refused.ready()).rejects.toThrow(/retained child capacity/);
-    expect(refused.notStarted).toBe(true);
-    for (let index = 0; index < 64; index++) {
-      await admit(fixture.host.spawn("synthetic-command", [], { stdio: "ignore" }));
+    for (const refused of [mcp(), retained()]) {
+      await expect(refused.ready()).rejects.toThrow(/retained child capacity/);
+      expect(refused.notStarted).toBe(true);
     }
+    expect(native.spawn).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < 64; index++) {
+      await admit(spawn());
+    }
+    const refusedCommand = spawn();
+    await expect(refusedCommand.ready()).rejects.toThrow(/capacity/);
+    expect(refusedCommand.notStarted).toBe(true);
+    fixture.receive({ type: "exit", id: released.requestId, code: 0, signal: null });
+    fixture.receive({ type: "closed", id: released.requestId });
+    await released.waitForClose();
+    await admit(mcp());
+    const cleanup = createDeferredCore();
+    native.lostChildCleanup.mockImplementation((target?: number) => ({
+      force: vi.fn(),
+      settled: target === agent.pid ? cleanup.promise : Promise.resolve(),
+    }));
+    const events: string[] = [];
+    agent.on("exit", () => events.push("exit"));
+    agent.on("close", () => events.push("close"));
     fixture.worker.emit("disconnect");
+    await agent.waitForNativeClose();
+    const beforeCleanup = [...events];
+    cleanup.resolve();
+    await agent.waitForClose();
+    expect(beforeCleanup).toEqual([]);
+    expect(events).toEqual(["exit", "close"]);
     await fixture.host.close();
     expect(native.lostChildCleanup).toHaveBeenCalledTimes(512);
+  });
+
+  it("starts retained children natively during a broker outage but not during shutdown", async () => {
+    const { host, worker } = brokerFixture();
+    const launch = () =>
+      runWithSpawnBroker(host, () =>
+        spawnRetainedProcess("synthetic-agent", [], { stdio: "ignore" }),
+      );
+    worker.disconnect();
+    native.spawn.mockReturnValueOnce(new ChildProcess());
+    expect(launch()).toBeInstanceOf(ChildProcess);
+    const closing = host.close();
+    const refused = launch();
+    const events: string[] = [];
+    refused.on("error", () => events.push("error"));
+    refused.on("exit", () => events.push("exit"));
+    const closed = createDeferredCore();
+    refused.once("close", () => closed.resolve());
+    await closed.promise;
+    expect(events).toEqual(["error"]);
+    await closing;
   });
 
   it("retires undelivered guarded preparations and refuses a late orphan", async () => {

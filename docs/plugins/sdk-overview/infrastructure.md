@@ -193,10 +193,9 @@ comparable.
 
 Bundled plugins whose embedded runtime already owns child cleanup can use
 `spawnRetainedProcess(command, args, options)` from `openclaw/plugin-sdk/process-runtime`.
-It starts long-lived children through the Gateway spawn broker when available for the requested
-stdio and counts them against the retained-child budget shared with MCP servers, so ordinary
-commands keep their reserved headroom. A refusal fails the launch; it never forks from the
-Gateway. Attach error handlers immediately; read the PID and pipes at `spawn`.
+Brokered children share MCP capacity, preserving command slots. Unsupported stdio or an
+unavailable broker before launch uses native spawning. Capacity refusals, shutdown and
+sent requests never trigger fallback. Handle errors immediately; read PID and pipes at `spawn`.
 
 Bundled and official plugins with a bidirectional CLI protocol can use
 `createOwnedStdioProcess(options)` and `closeOwnedStdioProcess(child, options?)`

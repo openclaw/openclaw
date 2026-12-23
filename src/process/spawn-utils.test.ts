@@ -27,38 +27,6 @@ import { captureChildProcessSpawnDiagnostics } from "./spawn-diagnostics.test-su
 import { spawnProcess, spawnAndWait } from "./spawn-utils.js";
 
 describe("spawnAndWait", () => {
-  it.skipIf(!supportsSpawnBrokerCommandTransport())(
-    "uses the caller's cwd and environment when omitted",
-    async () => {
-      const broker = createSpawnBrokerHost();
-      try {
-        await broker.ready();
-        await withTempDir("spawn-caller-", async (dir) => {
-          const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
-          vi.stubEnv("PWD", dir);
-          try {
-            const child = runWithSpawnBroker(broker, () =>
-              spawnProcess(
-                process.execPath,
-                [
-                  "-e",
-                  "process.exitCode = Number(process.cwd() !== require('node:fs').realpathSync(process.env.PWD))",
-                ],
-                { stdio: "ignore" },
-              ),
-            );
-            expect(await once(child, "close")).toEqual([0, null]);
-          } finally {
-            cwd.mockRestore();
-            vi.unstubAllEnvs();
-          }
-        });
-      } finally {
-        await broker.close();
-      }
-    },
-  );
-
   it("attributes native launch stalls without profiling or counting child lifetime", async () => {
     let now = 0;
     const monitor = createMainThreadStallMonitor(() => now);

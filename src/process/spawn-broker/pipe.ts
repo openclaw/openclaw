@@ -21,7 +21,7 @@ export function brokerSpawnOptions(options: OomSpawnOptions): BrokerSpawnOptions
     throw new Error("Unsupported spawn broker cancellation options");
   }
   return {
-    cwd: options.cwd instanceof URL ? fileURLToPath(options.cwd) : (options.cwd ?? process.cwd()),
+    cwd: options.cwd instanceof URL ? fileURLToPath(options.cwd) : options.cwd,
     env: options.env ? { ...options.env } : { ...process.env },
     argv0: options.argv0,
     sandboxTransport: options.sandboxTransport,

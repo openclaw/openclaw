@@ -31,6 +31,7 @@ export interface AttachmentBrokerHost {
 
 export interface SpawnBrokerHost
   extends AttachmentBrokerHost, ReturnType<typeof createBrokerCommands> {
+  readonly retainedSpawnMode: "broker" | "native" | "refuse";
   readFile(filePath: string, signal?: AbortSignal): Promise<Buffer>;
   readonly readFilePage: BrokerFileReads["readPage"];
 }
