@@ -574,7 +574,6 @@
   "ui/src/components/session-progress-hovercard-target.ts",
   "ui/src/components/session-row-badge-presentation.ts",
   "ui/src/components/session-row-subtitle.ts",
-  "ui/src/components/session-run-visibility-controller.ts",
   "ui/src/components/settings-sidebar-lazy.tsx",
   "ui/src/components/sidebar-attention-dismissals.ts",
   "ui/src/components/sidebar-attention-entries.ts",

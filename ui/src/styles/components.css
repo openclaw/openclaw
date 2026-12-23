@@ -3326,10 +3326,6 @@ openclaw-tooltip:last-child > .refresh-button,
   animation: none;
 }
 
-.session-run-indicator--offscreen {
-  animation: none;
-}
-
 @media (forced-colors: active) {
   .session-run-spinner,
   .session-glyph__ring,
