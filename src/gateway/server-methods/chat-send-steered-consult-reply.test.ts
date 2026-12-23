@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import {
   TALK_CONSULT_ALREADY_DELIVERED_MESSAGE,
   TALK_CONSULT_VOICE_REPLY_FIELD,
@@ -37,6 +42,7 @@ let activeRun = "active-run-0";
 const CONSULT_PROVENANCE = { kind: "internal_system", sourceTool: "openclaw_agent_consult" };
 
 let abortMarkers: Set<string>;
+const broadcastToConnIds = vi.fn();
 
 function steer(
   clientRunId: string,
@@ -56,6 +62,7 @@ function steer(
     context: {
       chatRunState: { hasAbortMarker: (runId: string) => abortMarkers.has(runId) },
       dedupe: new Map(),
+      broadcastToConnIds,
     } as unknown as GatewayRequestContext,
     session: { agentId: "main", clientRunId, sessionKey: "agent:main:main" },
     jobSession: captureAgentJobSession(undefined),
@@ -191,6 +198,54 @@ describe("steered realtime Talk consult reply", () => {
     expect(finalsFor("consult-aborted")).toHaveLength(0);
   });
 
+  it.each([
+    [
+      "a composed notice used as summary",
+      { summaryAsTitle: true, errorNotice: "Provider is busy. Try again." },
+      undefined,
+      "Provider is busy. Try again.",
+    ],
+    [
+      "hidden provider details",
+      { errorNotice: "Provider is busy. Try again." },
+      { messages: { providerErrorDetails: { direct: false } } },
+      "Provider is busy. Try again.",
+    ],
+  ] as const)(
+    "never exposes the private provider error for %s",
+    async (_name, notice, config, expected) => {
+      if (config) {
+        setRuntimeConfigSnapshot(config as never);
+      }
+      try {
+        steer("consult-private-error");
+        emit("lifecycle", {
+          phase: "error",
+          error: "PRIVATE_DIAGNOSTIC req-1234 at /home/agent/secret",
+          ...notice,
+        });
+        await vi.waitFor(() => expect(broadcastChatError).toHaveBeenCalled());
+        const [errorBroadcast] = vi.mocked(broadcastChatError).mock.calls[0]!;
+        expect(errorBroadcast.errorMessage).toBe(expected);
+        const dedupe = vi
+          .mocked(setGatewayDedupeEntry)
+          .mock.calls.map(([params]) => params.entry)
+          .at(-1);
+        expect(JSON.stringify(dedupe)).not.toContain("PRIVATE_DIAGNOSTIC");
+        expect(dedupe).toMatchObject({ payload: { status: "error", summary: expected } });
+        errorBroadcast.context.broadcast("chat", { runId: "consult-private-error" });
+        expect(broadcastToConnIds).toHaveBeenCalledWith(
+          "chat",
+          { runId: "consult-private-error" },
+          new Set(["talk-conn"]),
+          undefined,
+        );
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
   it("gives text from one boundary to the newest consult only", async () => {
     steer("consult-old");
     steer("consult-new");
@@ -248,7 +303,10 @@ describe("steered realtime Talk consult reply", () => {
         role: "assistant",
         content: [{ type: "text", text: "Interim  answer.\n\nFinal answer." }],
       }),
-    ).toMatchObject({ connId: "talk-conn", message: { text: "Final answer." } });
+    ).toMatchObject({
+      connId: "talk-conn",
+      message: { content: [{ type: "text", text: "Final answer." }] },
+    });
 
     steer("consult-last-owned");
     emit("assistant", { itemId: "m2", text: "Final answer.", delta: "Final answer." });
@@ -269,12 +327,13 @@ describe("voice final of a Talk consult whose steered replies were spoken", () =
     rememberSteeredConsultSpokenText("voice-run-2", "talk-conn", "Photos");
     expect(takeSteeredConsultVoiceFinal("voice-run-2", { text: "Photos added." })).toBeUndefined();
     rememberSteeredConsultSpokenText("voice-run-3", "talk-conn", "Photos added.");
-    expect(takeSteeredConsultVoiceFinal("voice-run-3", { text: " Photos\nadded. " })).toEqual({
+    const original = [{ type: "text", text: " Photos\nadded. " }];
+    expect(takeSteeredConsultVoiceFinal("voice-run-3", { content: original })).toEqual({
       connId: "talk-conn",
+      projected: true,
       message: {
-        text: TALK_CONSULT_ALREADY_DELIVERED_MESSAGE,
         content: [{ type: "text", text: TALK_CONSULT_ALREADY_DELIVERED_MESSAGE }],
-        [TALK_CONSULT_VOICE_REPLY_FIELD]: true,
+        [ASSISTANT_DISPLAY_CONTENT_FIELD]: original,
       },
     });
     expect(takeSteeredConsultVoiceFinal("voice-run-3", { text: "Photos added." })).toBeUndefined();

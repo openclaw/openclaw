@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
+import { broadcastChatTerminal } from "./server-methods/chat-broadcast.js";
 import { rememberSteeredConsultSpokenText } from "./server-methods/chat-steered-consult-voice-final.js";
 
 type Harness = ReturnType<typeof createAgentEventTestHarness>;
@@ -102,4 +105,95 @@ describe("lifecycle final of a voice consult with a spoken steered reply", () =>
       "Final report.",
     ]);
   });
+
+  it("keeps the full display while speaking only the rest on the lifecycle path", async () => {
+    const gateway = createAgentEventTestHarness();
+    gateway.register("voice-run-4", "main", "voice-run-4");
+    rememberSteeredConsultSpokenText("voice-run-4", "talk-conn", "Steered reply.");
+    gateway.chatRunState.getOrCreate("voice-run-4").canvasBlocks = [CANVAS];
+    await gateway.emit(
+      "voice-run-4",
+      "assistant",
+      { itemId: "m1", text: "Steered reply.", delta: "Steered reply." },
+      { seq: 1 },
+    );
+    await gateway.emit("voice-run-4", "tool", { phase: "start", name: "read" }, { seq: 2 });
+    await gateway.emit(
+      "voice-run-4",
+      "assistant",
+      { itemId: "m2", text: CODE_ANSWER, delta: CODE_ANSWER },
+      { seq: 3 },
+    );
+    await gateway.end("voice-run-4", 4);
+    const full = finalMessages(gateway.broadcast.mock.calls)[0]!;
+    const voice = finalMessages(gateway.broadcastToConnIds.mock.calls, "talk-conn")[0]!;
+    expectVoiceAndDisplay(full, voice);
+  });
+
+  it("keeps the full display while speaking only the rest on the chat-send path", () => {
+    const broadcast = vi.fn();
+    const broadcastToConnIds = vi.fn();
+    rememberSteeredConsultSpokenText("voice-run-5", "talk-conn", "Steered reply.");
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: `Steered reply.\n\n${CODE_ANSWER}` }, CANVAS],
+      text: `Steered reply.\n\n${CODE_ANSWER}`,
+      timestamp: 1,
+      stopReason: "stop",
+    };
+    broadcastChatTerminal({
+      context: {
+        broadcast,
+        broadcastToConnIds,
+        nodeSendToSession: vi.fn(),
+        agentRunSeq: new Map(),
+      },
+      runId: "voice-run-5",
+      sessionKey: "agent:main:main",
+      terminalEntry: undefined,
+      state: "final",
+      message,
+    });
+    const full = finalMessages(broadcast.mock.calls)[0]!;
+    const voice = finalMessages(broadcastToConnIds.mock.calls, "talk-conn")[0]!;
+    expect(broadcast.mock.calls[0]?.[2]).toMatchObject({ excludeConnIds: new Set(["talk-conn"]) });
+    expectVoiceAndDisplay(full, voice);
+  });
 });
+
+const CODE_ANSWER = "Here is the fix:\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```";
+const CANVAS: ChatCanvasBlock = {
+  type: "canvas",
+  preview: {
+    kind: "canvas",
+    surface: "assistant_message",
+    render: "url",
+    url: "/__openclaw__/canvas/documents/voice/index.html",
+    viewId: "voice",
+    sandbox: "scripts",
+  },
+  rawText: null,
+};
+
+function finalMessages(calls: unknown[][], connId?: string) {
+  return calls
+    .filter(
+      ([event, payload, target]) =>
+        event === "chat" &&
+        (payload as { state?: string }).state === "final" &&
+        (connId === undefined || (target instanceof Set && target.has(connId))),
+    )
+    .map(([, payload]) => (payload as { message: Record<string, unknown> }).message);
+}
+
+function expectVoiceAndDisplay(full: Record<string, unknown>, voice: Record<string, unknown>) {
+  const fullText = JSON.stringify(full.content);
+  expect(fullText).toContain("Steered reply.");
+  expect(fullText).toContain("const a = 1;\\n\\nconst b = 2;");
+  expect(full.content).toEqual(
+    expect.arrayContaining([expect.objectContaining({ type: "canvas" })]),
+  );
+  expect(voice[ASSISTANT_DISPLAY_CONTENT_FIELD]).toEqual(full.content);
+  expect(voice.content).toEqual([{ type: "text", text: CODE_ANSWER }]);
+  expect(voice).not.toHaveProperty("text");
+}

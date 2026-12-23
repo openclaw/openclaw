@@ -2,7 +2,10 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/src/schema/error-codes.js";
-import { TALK_CONSULT_VOICE_REPLY_FIELD } from "../../../../src/shared/talk-consult-voice-reply.js";
+import {
+  TALK_CONSULT_ALREADY_DELIVERED_MESSAGE,
+  TALK_CONSULT_VOICE_REPLY_FIELD,
+} from "../../../../src/shared/talk-consult-voice-reply.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -746,6 +749,27 @@ describe("handleChatGatewayEvent", () => {
       expect(restored.currentSessionId).toBe("original-session");
     },
   );
+
+  it.each([
+    ["a shortened voice text", "Final answer."],
+    ["the already-delivered notice", TALK_CONSULT_ALREADY_DELIVERED_MESSAGE],
+  ])("shows the full final when the Talk connection receives %s", (_name, voiceText) => {
+    const full = [{ type: "text", text: "Spoken reply.\n\n```\nline 1\n\nline 2\n```" }];
+    const state = createState({ chatRunId: "voice-run", chatStream: "Spoken reply." });
+    receive(state, "final", {
+      runId: "voice-run",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: voiceText }],
+        openclawDisplayContent: full,
+      },
+    });
+    const assistants = state.chatMessages.filter(
+      (message) => (message as { role?: unknown }).role === "assistant",
+    );
+    expect(assistants).toHaveLength(1);
+    expect(extractText(assistants[0])).toBe("Spoken reply.\n\n```\nline 1\n\nline 2\n```");
+  });
 
   it("never shows a steered Talk consult's voice reply as a chat bubble", () => {
     const visible = replyText("Visible");
