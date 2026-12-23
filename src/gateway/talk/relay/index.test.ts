@@ -1751,6 +1751,86 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it("keeps completed CLI reply boundaries across cumulative snapshots", async () => {
+    vi.useFakeTimers();
+    const sendUserMessage = vi.fn();
+    const fixture = await createRunRelay(
+      { sendUserMessage },
+      { register: false, forceAgentConsult: true },
+    );
+    const request = fixture.captured.request;
+    request?.onTranscript?.("user", "Start the original task", true);
+    await vi.advanceTimersByTimeAsync(250);
+    const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
+    await registerRun(fixture.session, callId, "run-1", "agent:main:main");
+    request?.onTranscript?.("user", "What is the number?", true);
+    emitAgentEvent({
+      runId: "run-1",
+      stream: "assistant",
+      data: { itemId: "cli-source", text: "forty-two", delta: "forty-two" },
+    });
+    emitAgentEvent({
+      runId: "run-1",
+      stream: "assistant",
+      data: { completedText: "forty-two", assistantMessageIndex: 0 },
+    });
+    request?.onResponseDone?.({ status: "completed" });
+    emitAgentEvent({
+      runId: "run-1",
+      stream: "assistant",
+      data: {
+        itemId: "cli-source",
+        text: "forty-two\nNow checking the original task",
+        delta: "forty-two\nNow checking the original task",
+      },
+    });
+    emitAgentEvent({
+      runId: "run-1",
+      stream: "item",
+      data: { kind: "tool", phase: "start", itemId: "next-tool" },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
+      expect.stringContaining("forty-two"),
+      expect.not.stringContaining("forty-two"),
+    ]);
+    expect(sendUserMessage).toHaveBeenLastCalledWith(
+      expect.stringContaining("Now checking the original task"),
+    );
+    const final = submitResult(fixture.session, callId, { result: "Original task complete" });
+    request?.onResponseDone?.({ status: "completed" });
+    await final;
+    expect(sendUserMessage).toHaveBeenCalledTimes(3);
+    expect(sendUserMessage).toHaveBeenLastCalledWith(
+      expect.stringContaining("Original task complete"),
+    );
+  });
+
+  it("retains forced speech during provider reconnect without reserving an unsent response", async () => {
+    const fixture = await createForcedConsultFixture([]);
+    const delivered = vi.fn();
+    fixture.bridge.isConnected.mockReturnValue(false);
+    fixture.sendUserMessage.mockImplementation((text: string) => {
+      if (fixture.bridge.isConnected()) {
+        delivered(text);
+      }
+    });
+    const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
+    expect(delivered).not.toHaveBeenCalled();
+    fixture.bridge.isConnected.mockReturnValue(true);
+    fixture.bridgeRequest?.onReady?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("forty-two"));
+    const final = fixture.submit({ result: "Original task complete" });
+    fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
+    await middle;
+    await final;
+    expect(delivered.mock.calls.map(([text]) => text)).toEqual([
+      expect.stringContaining("forty-two"),
+      expect.stringContaining("Original task complete"),
+    ]);
+  });
+
   it("uses native continuations for intermediate replies when the final uses native delivery", async () => {
     const accepted = createDeferred();
     const fixture = await createForcedConsultFixture(["native-call"], {
