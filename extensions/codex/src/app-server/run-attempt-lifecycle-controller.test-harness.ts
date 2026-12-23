@@ -23,6 +23,7 @@ export function createTerminalReleaseHarness(options?: {
   projector?: Awaited<ReturnType<typeof createProjector>>;
   telemetry?: ReturnType<typeof buildEmptyToolTelemetry>;
   yieldDetected?: boolean;
+  resumed?: boolean;
 }) {
   const order: string[] = [];
   const notificationHandlers = new Set<(notification: unknown) => void>();
@@ -105,7 +106,13 @@ export function createTerminalReleaseHarness(options?: {
         },
       },
     },
-    state: { client, thread: { threadId: "thread-1" } },
+    state: {
+      client,
+      thread: {
+        threadId: scope.threadId,
+        lifecycle: { action: options?.resumed ? "resumed" : "started" },
+      },
+    },
     projectorRef: {
       current: options?.projector ?? {
         handleNotification: vi.fn(async () => {}),

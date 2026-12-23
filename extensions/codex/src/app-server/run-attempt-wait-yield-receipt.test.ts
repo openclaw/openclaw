@@ -499,3 +499,104 @@ it.each([true, false])(
     expect(f.receipts.received("first")).toBe(false);
   },
 );
+
+it.each([
+  "sibling yield",
+  "yield first",
+  "ordinary",
+  "declined",
+  "later yield",
+  "compaction",
+  "interrupt",
+  "successor",
+] as const)("qualifies the current resumed wait without raw response events: %s", async (mode) => {
+  await using h = createTerminalReleaseHarness({ resumed: true, yieldDetected: true });
+  const f = receiptFixture(h);
+  const item = (type: string, id: string, extra = {}) =>
+    h.notify({
+      method: "item/started",
+      params: { ...scope, item: { type, id, ...extra } },
+    });
+  const usage = (tokens: number, turnId = scope.turnId) =>
+    h.notify({
+      method: "thread/tokenUsage/updated",
+      params: {
+        ...scope,
+        turnId,
+        tokenUsage: {
+          last: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+          total: { inputTokens: tokens * 5, outputTokens: tokens, totalTokens: tokens * 6 },
+        },
+      },
+    });
+  const wait = (id: string) => {
+    const notification = {
+      method: "item/completed",
+      params: {
+        ...scope,
+        item: {
+          type: "collabAgentToolCall",
+          id,
+          tool: "wait",
+          status: "completed",
+          senderThreadId: scope.threadId,
+          receiverThreadIds: ["worker"],
+          agentsStates: { worker: { status: "completed", message: "reading" } },
+        },
+      },
+    };
+    f.observeParsed(readCodexNativeSubagentNotification(notification).receipts, id);
+  };
+  const yieldItem = () => item("dynamicToolCall", "call-yield", { tool: "sessions_yield" });
+  await usage(2);
+  if (mode === "yield first") {
+    await yieldItem();
+  }
+  wait("w");
+  expect(f.receipts.received("first")).toBe(false);
+  await usage(2);
+  await usage(9, "other-turn");
+  await item("dynamicToolCall", "sibling", { tool: "read" });
+  expect(f.consume).not.toHaveBeenCalled();
+  if (mode === "successor") {
+    f.receipts.dropInterrupted("first");
+    f.receipts.record("second", ["worker"], "reading");
+  }
+  if (mode === "interrupt") {
+    h.runAbortController.abort(new Error("interrupted"));
+  }
+  if (mode === "compaction") {
+    await item("contextCompaction", "rewrite");
+  }
+  if (mode === "sibling yield" || mode === "yield first" || mode === "declined") {
+    if (mode !== "yield first") {
+      await yieldItem();
+    }
+    const result = terminalYieldResult(true);
+    h.controller.recordDynamicToolResult(
+      mode === "declined"
+        ? {
+            ...result,
+            response: { ...result.response, terminate: false },
+          }
+        : result,
+    );
+  }
+  await usage(4);
+  expect(f.consume).not.toHaveBeenCalled();
+  if (mode === "later yield") {
+    await yieldItem();
+    h.controller.recordDynamicToolResult(terminalYieldResult(true));
+  } else {
+    await item("agentMessage", "next");
+  }
+  expect(f.consume.mock.calls).toEqual(
+    ["ordinary", "declined", "later yield"].includes(mode) ? [["first"]] : [],
+  );
+  if (mode === "successor") {
+    wait("current-wait");
+    await usage(6);
+    await item("agentMessage", "current-reply");
+    expect(f.consume.mock.calls).toEqual([["second"]]);
+  }
+});

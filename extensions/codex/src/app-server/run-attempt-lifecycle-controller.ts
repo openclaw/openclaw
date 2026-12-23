@@ -59,7 +59,16 @@ export function createCodexAttemptLifecycleController(
   } = connection;
   const { state, activeTurnItemIds, pendingOpenClawDynamicToolCompletionIds } = turnRuntime;
   type TerminalToolRelease = NonNullable<typeof state.pendingTerminalDynamicToolRelease>;
-  type ModelResponse = {
+  type ReceiptRefreshers = { refreshers?: Map<CodexNativeSubagentDeliveryReceipts, () => void> };
+  const bindWaitGroup =
+    (owner: ReceiptRefreshers, group: NativeWaitGroup) =>
+    (tracker: CodexNativeSubagentDeliveryReceipts, refresh: () => void) => {
+      if (group.open || group.waits.some((w) => w.state === "pending")) {
+        (owner.refreshers ??= new Map()).set(tracker, refresh);
+      }
+      return group;
+    };
+  type ModelResponse = ReceiptRefreshers & {
     threadId?: string;
     turnId?: string;
     closed: boolean;
@@ -68,7 +77,6 @@ export function createCodexAttemptLifecycleController(
       { direct: boolean; result?: TerminalToolRelease; wait?: NativeWaitDecision; yieldCall?: true }
     >;
     group: NativeWaitGroup;
-    refreshers?: Map<CodexNativeSubagentDeliveryReceipts, () => void>;
     rewritten?: boolean;
   };
   let modelResponse: ModelResponse | undefined;
@@ -76,6 +84,23 @@ export function createCodexAttemptLifecycleController(
     string,
     { threadId?: string; turnId?: string; decision: NativeWaitDecision }
   >();
+  let resumedWait:
+    | (ReceiptRefreshers & { decision: NativeWaitDecision; drained: boolean })
+    | undefined;
+  const resumed = resources.state.thread.lifecycle?.action === "resumed";
+  let lastOutputTokens = 0;
+  const settleResumedWait = (observed: boolean) => {
+    if (!resumedWait) {
+      return;
+    }
+    const { decision, refreshers } = resumedWait;
+    resumedWait = undefined;
+    decision.state = observed ? "observed" : "owed";
+    for (const refresh of refreshers?.values() ?? []) {
+      refresh();
+    }
+    refreshers?.clear();
+  };
   const hasYield = (response: ModelResponse) =>
     [...response.calls.values()].some((call) => call.yieldCall);
   const refreshReceipts = (response: ModelResponse) => {
@@ -96,20 +121,20 @@ export function createCodexAttemptLifecycleController(
     if (previous?.threadId === threadId && previous.turnId === turnId) {
       return () => ({ open: false, waits: [previous.decision] });
     }
+    if (!response && !lastClosedResponseId && waitCallId && resumed) {
+      const pending = (resumedWait ??= {
+        decision: { state: "pending" },
+        drained: false,
+      });
+      pending.drained = false;
+      return bindWaitGroup(pending, { open: false, waits: [pending.decision] });
+    }
     if (!response || response.threadId !== threadId || response.turnId !== turnId) {
       return undefined;
     }
     const wait = waitCallId ? response.calls.get(waitCallId)?.wait : undefined;
     const group = waitCallId ? (wait ? { open: false, waits: [wait] } : undefined) : response.group;
-    if (!group) {
-      return undefined;
-    }
-    return (tracker, refresh) => {
-      if (group.open || group.waits.some((w) => w.state === "pending")) {
-        (response.refreshers ??= new Map()).set(tracker, refresh);
-      }
-      return group;
-    };
+    return group && bindWaitGroup(response, group);
   };
   const finishWaits = (
     response: ModelResponse,
@@ -306,6 +331,7 @@ export function createCodexAttemptLifecycleController(
       prompt.context.attemptTools.toolState.yieldDetected
     ) {
       acceptedYield = value;
+      settleResumedWait(false);
     }
     const modelCall = modelResponse?.calls.get(value.call.callId);
     if (modelCall) {
@@ -354,6 +380,44 @@ export function createCodexAttemptLifecycleController(
       typeof notificationParams.threadId === "string" ? notificationParams.threadId : undefined;
     const turnId =
       typeof notificationParams.turnId === "string" ? notificationParams.turnId : undefined;
+    if (
+      !modelResponse &&
+      threadId === resources.state.thread.threadId &&
+      turnId === turnRuntime.turnIdRef.current &&
+      resumed
+    ) {
+      if (notification.method === "thread/tokenUsage/updated") {
+        const usage = notificationParams.tokenUsage;
+        const total =
+          isJsonObject(usage) && isJsonObject(usage.total) ? usage.total.outputTokens : undefined;
+        if (typeof total === "number" && total > lastOutputTokens) {
+          lastOutputTokens = total;
+          if (resumedWait) {
+            resumedWait.drained = true;
+          }
+        }
+      } else if (
+        resumedWait &&
+        (notification.method === "item/started" || notification.method === "item/completed")
+      ) {
+        const item = readCodexNotificationItem(notificationParams);
+        if (item?.type === "contextCompaction") {
+          settleResumedWait(false);
+        } else if (
+          item &&
+          notification.method === "item/started" &&
+          resumedWait.drained &&
+          (item.type === "agentMessage" ||
+            item.type === "reasoning" ||
+            item.type === "dynamicToolCall" ||
+            (item.type === "collabAgentToolCall" && item.senderThreadId === threadId))
+        ) {
+          settleResumedWait(
+            !acceptedYield && !state.completed && !runAbortController.signal.aborted,
+          );
+        }
+      }
+    }
     if (
       modelResponse &&
       threadId === modelResponse.threadId &&
@@ -609,6 +673,7 @@ export function createCodexAttemptLifecycleController(
         }
         modelResponse.refreshers = undefined;
       }
+      settleResumedWait(false);
       pairedWaits.clear();
     },
     recordModelResponseNotification,
