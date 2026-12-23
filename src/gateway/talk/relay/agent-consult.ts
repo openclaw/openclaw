@@ -85,7 +85,6 @@ export function createRelayAgentRunRegistration(
     runId: string;
     callId?: string;
     transcriptSessionId?: string;
-    appendContinuation?: (text: string) => boolean;
     assertCurrent?: () => void;
     registerVoice?: (
       assertCurrent: () => void,
@@ -151,13 +150,11 @@ export function createRelayAgentRunRegistration(
         !hasRelayAgentRunRegistrations(session, run)
       ) {
         session.activeAgentRuns.delete(params.runId);
-        session.runSpeech?.releaseRun(run);
         run.releaseVoice?.();
       }
     };
     const registration: RelayAgentRunRegistration = {
       run,
-      ...(params.appendContinuation ? { appendContinuation: params.appendContinuation } : {}),
       onSessionIdChanged(sessionId) {
         if (
           !chat ||

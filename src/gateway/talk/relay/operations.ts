@@ -43,7 +43,6 @@ import {
   suppressedToolResultOptions,
   trackToolResultCompletion,
 } from "./provider-results.js";
-import { getRelayRunSpeech } from "./run-speech.js";
 import {
   MAX_AUDIO_BASE64_BYTES,
   broadcastRelaySessionClosed,
@@ -118,7 +117,6 @@ export function closeRelaySession(
     completion: completion.promise,
   };
   session.closing = closing;
-  session.runSpeech?.close();
   const close = async (admissionFailure?: { error: unknown }) => {
     let preparation: Promise<unknown> | undefined;
     try {
@@ -302,10 +300,7 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   connId: string;
   markName: string;
 }): void {
-  const session = getRelaySession(params.relaySessionId, params.connId);
-  if (!session.runSpeech?.acknowledge(params.markName)) {
-    session.bridge.acknowledgeMark(params.markName);
-  }
+  getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
 }
 
 export function submitTalkRealtimeRelayToolResult(params: {
@@ -321,7 +316,6 @@ export function submitTalkRealtimeRelayToolResult(params: {
   }
   if (
     session.outputOwnership.phase === "cancelling" &&
-    !session.runSpeech?.active &&
     !session.toolCalls.hasCancelled(params.callId)
   ) {
     return;
@@ -448,10 +442,6 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   if (!mappedRelayCallId) {
     return undefined;
   }
-  if (session.runSpeech?.preserveProviderCancellation(providerCallId)) {
-    session.toolCalls.markProviderCompleted([providerCallId]);
-    return undefined;
-  }
   const forcedConsult = session.harness.forcedConsults
     .handles()
     .find((handle) =>
@@ -576,9 +566,6 @@ export function prepareTalkRealtimeRelayAgentControl(
       throw new Error("Realtime relay session closed while steering the agent run");
     }
     const turnId = ensureRelayTurn(session);
-    if (result.mode === "cancel" && result.ok) {
-      session.runSpeech?.cancel();
-    }
     const providerSubmission = submitRelayAgentControlProviderResults(session, result, turnId);
     if (providerSubmission?.completion) {
       await providerSubmission.completion;
@@ -647,33 +634,6 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     });
     return { status: "applied" as const, turnId };
   }
-  if (reason === "barge-in") {
-    session.outputOwnership.phase = "cancelling";
-    session.outputOwnership.turnId = turnId;
-    const drained = (session.outputOwnership.drain = createDeferredCore());
-    getRelayRunSpeech(session).interrupt();
-    broadcastToOwner(
-      session,
-      { type: "clear", reason: "barge-in" },
-      {
-        type: "output.audio.done",
-        turnId,
-        final: true,
-        payload: { reason },
-      },
-    );
-    scheduleRelayCancellationDeadline(session, {
-      turnId,
-      reason,
-      terminalEpoch: session.toolResultEpoch,
-    });
-    try {
-      session.bridge.handleBargeIn({ audioPlaybackActive: true });
-    } catch {
-      session.failSession("Realtime provider cancellation failed. Reconnecting.");
-    }
-    return drained.promise.then(() => ({ status: "applied" as const, turnId }));
-  }
   const forcedConsults = session.harness.forcedConsults.handles().map((handle) => ({
     handle,
     nativeCallIds: session.harness.forcedConsults.nativeCallIds(handle),
@@ -693,7 +653,6 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     }
   }
   const terminalEpoch = ++session.toolResultEpoch;
-  session.runSpeech?.cancel();
   session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");

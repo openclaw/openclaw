@@ -29,7 +29,6 @@ import type { GatewayRequestContext } from "../../server-methods/shared-types.js
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
-import type { RelayRunSpeech } from "./run-speech.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
 export const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -106,7 +105,6 @@ export class TalkRealtimeRelayOutputOwnership {
   mode: "turn-bound" | "exact-response" = "turn-bound";
   phase: "unowned" | "owned" | "cancelling" | "discarding" = "unowned";
   outputGeneration = 0;
-  onSettled?: (cancelled: boolean) => void;
   turnId?: string;
   responseId?: string;
   drain?: { promise: Promise<void>; resolve: () => void };
@@ -193,7 +191,6 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     this.drain?.resolve();
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
-    this.onSettled?.(cancelled);
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -273,7 +270,6 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
-  appendContinuation?: (text: string) => boolean;
 };
 
 export type RelaySession = {
@@ -290,7 +286,6 @@ export type RelaySession = {
   harness: RealtimeVoiceSessionHarness;
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   outputOwnership: TalkRealtimeRelayOutputOwnership;
-  runSpeech?: RelayRunSpeech;
   sessionTarget: PreparedTalkSessionTarget;
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
@@ -468,7 +463,6 @@ export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
         continue;
       }
       session.activeAgentRuns.delete(runId);
-      session.runSpeech?.releaseRun(run);
       run.releaseVoice?.();
     } else {
       active += 1;
@@ -520,7 +514,6 @@ export function resetTalkRealtimeRelayContinuity(
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
-  session.runSpeech?.cancel();
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),

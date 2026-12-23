@@ -106,11 +106,7 @@ export function createTalkClientAgentConsultRunner(params: {
   initialItems: Array<{ role: "user" | "assistant"; text: string }>;
   runIdPrefix?: string;
   surface?: string;
-  registerRun?: (params: {
-    runId: string;
-    assertCurrent: () => void;
-    requesterFinal?: TalkRequesterFinalBinding;
-  }) => Promise<{
+  registerRun?: (params: { runId: string; assertCurrent: () => void }) => Promise<{
     release: () => void;
     isCurrent: (phase?: "active" | "completion") => boolean;
     onSessionIdChanged?: (sessionId: string) => void;
@@ -377,7 +373,6 @@ export function createTalkClientAgentConsultRunner(params: {
                 registeredRun = await params.registerRun({
                   runId,
                   assertCurrent: assertConsultCurrent,
-                  ...(owner?.requesterFinal ? { requesterFinal: owner.requesterFinal } : {}),
                 });
                 releaseVoice = registeredRun.release;
                 advanceRelaySession = registeredRun.onSessionIdChanged;

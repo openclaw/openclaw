@@ -4,24 +4,9 @@ import * as runs from "../../agents/admitted-run-context.js";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { emitAgentEventIfCurrent } from "../../infra/agent-events.js";
 import * as terminal from "../../infra/agent-run-terminal-writes.js";
-import type { RealtimeVoiceBridgeCreateRequest } from "../../talk/provider-contexts.js";
-import {
-  REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-  type RealtimeVoiceAgentConsultRunner,
-} from "../../talk/provider-types.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createGatewayRequestContext } from "../server-request-context.js";
-import { makeContextParams } from "../server-request-context.test-support.js";
-import { sharingPolicyClient } from "../session-sharing.test-utils.js";
-import type { TalkAgentConsultRequest } from "./client-agent-consult.types.js";
 import { createConsultRunner } from "./client-gateway-control.agent-consult-fixture.test-support.js";
-import { resolveTalkAgentConsultAuthority } from "./client-tool-authority.js";
-import { createIdleRelayProvider, makeRelayTransport } from "./relay/index.test-support.js";
-import { closeRelaySession } from "./relay/operations.js";
-import { createTalkRealtimeRelaySession } from "./relay/session-create.js";
-import { relaySessions } from "./relay/state.js";
 import { prepareTalkSessionTarget } from "./session-target.js";
 
 const core = vi.hoisted(() => vi.fn<typeof runEmbeddedAgent>());
@@ -45,108 +30,6 @@ beforeAll(async () => {
 });
 afterEach(() => core.mockReset());
 afterAll(async () => state?.cleanup());
-
-it("streams a spoken standalone update without consuming its final completion", async () => {
-  const started = createDeferred();
-  const publish = createDeferred();
-  const published = createDeferred();
-  const finish = createDeferred();
-  core.mockImplementation(async (params) => {
-    await runs.resolvePreparedRunAdmission({ ...params, runtimeKind: "embedded" });
-    await params.userTurnTranscriptRecorder?.persistApproved();
-    started.resolve();
-    await publish.promise;
-    assert(
-      emitAgentEventIfCurrent({
-        runId: params.runId,
-        stream: "assistant",
-        data: { itemId: "update", text: "Progress after speech", delta: "Progress after speech" },
-      }),
-    );
-    assert(
-      emitAgentEventIfCurrent({
-        runId: params.runId,
-        stream: "item",
-        data: { kind: "tool", phase: "start", itemId: "next-tool", name: "read" },
-      }),
-    );
-    published.resolve();
-    await finish.promise;
-    return {
-      payloads: [{ text: "Original final" }],
-      meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "Original final" } },
-    };
-  });
-  type NativeRunner = RealtimeVoiceAgentConsultRunner & {
-    adoptCompletionClaims?: () => void;
-    claimAppend?: () => boolean;
-    claimFailureAppend?: () => boolean;
-  };
-  const captured: { callbacks?: RealtimeVoiceBridgeCreateRequest; runner?: NativeRunner } = {};
-  const provider = createIdleRelayProvider((request) => {
-    captured.callbacks = request;
-    captured.runner = request.runAgentConsult;
-    captured.runner?.adoptCompletionClaims?.();
-    return makeRelayTransport({
-      connect: vi.fn(async () => {
-        request.onReady?.();
-      }),
-    });
-  });
-  const client = {
-    ...sharingPolicyClient({ scopes: ["operator.read"] }),
-    connId: "conn-standalone",
-  };
-  const context = createGatewayRequestContext(makeContextParams());
-  context.getRuntimeConfig = () => config;
-  const session = createTalkRealtimeRelaySession({
-    cfg: config,
-    context,
-    connId: client.connId,
-    provider,
-    providerConfig: {},
-    instructions: "brief",
-    tools: [],
-    controlSource: "delegation",
-    consultAuthority: resolveTalkAgentConsultAuthority(client),
-    capabilities: {
-      transports: ["gateway-relay"],
-      inputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
-      outputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
-      handlesAgentConsult: true,
-      supportsToolCalls: false,
-      supportsBargeIn: false,
-    },
-    sessionTarget: await prepareTalkSessionTarget(config, "agent:main:talk-standalone"),
-  });
-  const { runner, callbacks } = captured;
-  const relay = relaySessions.get(session.relaySessionId);
-  assert(relay);
-  let result: ReturnType<RealtimeVoiceAgentConsultRunner> | undefined;
-  try {
-    assert(runner?.adoptCompletionClaims && runner.claimAppend);
-    const append = vi.fn(() => true);
-    const request: TalkAgentConsultRequest = { prompt: "first task", requesterFinal: { append } };
-    result = runner(request);
-    await awaitGateBeforeSettlement(started.promise, result, "Standalone consult must start");
-    expect(callbacks?.handleDelegationInput?.("What is the next update?", () => {})).toBe(
-      "consult",
-    );
-    publish.resolve();
-    await awaitGateBeforeSettlement(published.promise, result, "Standalone progress must publish");
-    expect(append).toHaveBeenCalledExactlyOnceWith("Progress after speech", true);
-    finish.resolve();
-    await expect(result).resolves.toEqual({ text: "Original final" });
-    expect(runner.claimAppend()).toBe(true);
-    expect(runner.claimAppend()).toBe(false);
-  } finally {
-    publish.resolve();
-    finish.resolve();
-    await result?.catch(() => {});
-    runner?.claimFailureAppend?.();
-    await closeRelaySession(relay, "completed", { disposition: "abort" });
-  }
-});
 
 it("refreshes browser Talk activity through accepted user-turn storage", async () => {
   const sessionTarget = await prepareTalkSessionTarget(config, "agent:main:talk-idle");

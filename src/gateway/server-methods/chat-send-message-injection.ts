@@ -73,14 +73,14 @@ import type { PreparedChatSendSession } from "./chat-send-session.js";
 import type { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import type { GatewayRequestContext } from "./types.js";
 
-const injectedRelayConsultLoader = createLazyImportLoader(
-  () => import("../talk/relay/injected-consult.js"),
+const steeredRelayConsultLoader = createLazyImportLoader(
+  () => import("../talk/relay/steered-replies.js"),
 );
 
 export async function settleSteeredTalkConsult(runId: string, targetRunId: string): Promise<void> {
   if (resolveClientVoiceRunBinding(runId) || resolveClientVoiceRunBinding(targetRunId)) {
-    const { settleInjectedRelayConsult } = await injectedRelayConsultLoader.load();
-    await settleInjectedRelayConsult(runId, targetRunId);
+    const { settleSteeredRelayConsult } = await steeredRelayConsultLoader.load();
+    await settleSteeredRelayConsult(runId, targetRunId);
   }
 }
 

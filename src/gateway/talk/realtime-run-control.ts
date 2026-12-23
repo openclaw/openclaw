@@ -57,7 +57,6 @@ export function createTalkRealtimeRunControlOwner(params: {
   controlSource?: "none" | "delegation" | "transcript";
   supportsToolCalls?: boolean;
   hasActiveRun: () => boolean;
-  onSpokenInput?: (mode: RealtimeVoiceAgentControlResult["mode"]) => void;
   prepare: (args: unknown) => () => Promise<RealtimeVoiceAgentControlResult>;
   speak: (message: string) => void;
   warn: (message: string) => void;
@@ -114,7 +113,6 @@ export function createTalkRealtimeRunControlOwner(params: {
     ready?: () => Promise<void>,
   ): "control" | "consult" => {
     const intent = resolveRealtimeVoiceAgentControlIntent({ text });
-    params.onSpokenInput?.(intent.mode);
     const intrinsic = intent.mode === "status" || intent.mode === "cancel";
     const allowIdle = params.controlSource === "delegation" || params.supportsToolCalls === false;
     if (!intent.shouldAutoControl || (!params.hasActiveRun() && !(allowIdle && intrinsic))) {
