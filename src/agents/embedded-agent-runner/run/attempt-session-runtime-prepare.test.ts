@@ -469,7 +469,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     const fixture = createHistoryFixture();
     const attempt = fixture.input.attempt;
     attempt.modelId = "anthropic/team-sonnet";
-    const turn = async (wireModelId: string, current: string) => {
+    const turn = async (wireModelId: string | undefined, current: string) => {
       attempt.model = {
         ...attempt.model,
         id: attempt.modelId,
@@ -482,7 +482,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       return [runtime.state.systemPromptSeries, prompt.systemPrompt];
     };
-    await turn("target-a", "Target A instructions.");
+    await turn(undefined, "Instructions saved before wire identity.");
+    expect(await turn("target-a", "Target A instructions.")).toEqual([
+      "restarted:route:wireModel",
+      "Target A instructions.",
+    ]);
     expect(await turn("target-a", "Changed A instructions.")).toEqual([
       "pinned",
       "Target A instructions.",

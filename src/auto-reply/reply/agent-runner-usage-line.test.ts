@@ -104,11 +104,11 @@ it("shows a lower bound when one call in a completed turn has an unpriced search
       usage,
       diagnosticUsage,
       config: {},
-      agentMetas: calls.map((usage) => ({
+      agentMetas: calls.map((call) => ({
         sessionId: "test",
         provider: "clawrouter",
         model: "anthropic/team-sonnet",
-        usage,
+        usage: call,
       })),
     });
     const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
