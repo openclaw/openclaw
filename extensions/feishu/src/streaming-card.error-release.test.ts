@@ -1,4 +1,5 @@
 import { text as readBody } from "node:stream/consumers";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,6 +7,7 @@ const loopback = vi.hoisted(() => ({
   baseUrl: "",
   releases: [] as Array<{ bodyIsNull: boolean; bodyUsed: boolean }>,
   failedStage: "",
+  tokenTimeouts: [] as Array<number | undefined>,
   events: [] as string[],
 }));
 
@@ -15,6 +17,9 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
     ...actual,
     fetchWithSsrFGuard: async (...args: Parameters<typeof actual.fetchWithSsrFGuard>) => {
       const [params] = args;
+      if (params.auditContext === "feishu.streaming-card.token") {
+        loopback.tokenTimeouts.push(params.timeoutMs);
+      }
       const url = new URL(params.url);
       loopback.events.push(`request:${params.auditContext}`);
       const redirected = new URL(`${url.pathname}${url.search}`, loopback.baseUrl).toString();
@@ -69,6 +74,7 @@ beforeEach(() => {
   loopback.releases = [];
   loopback.failedStage = "";
   loopback.events = [];
+  loopback.tokenTimeouts = [];
 });
 
 describe("feishu streaming card error-path body release", () => {
@@ -199,4 +205,130 @@ it("discards an accepted streaming card after the SDK delete's cached tenant bea
       expect(exchanges).toBe(3);
     },
   );
+});
+
+it.each(["overlap", "late"])(
+  "shares a CardKit refresh after timeout-only SDK client replacement (%s rejection)",
+  async (timing) => {
+    const bothRejected = createDeferred();
+    const replayAccepted = createDeferred();
+    const attempts = new Map<string, string[]>();
+    const accepted: string[] = [];
+    let stale = 0;
+    let creates = 0;
+    let refreshing = false;
+    let refreshes = 0;
+    const sdkBearers: Array<string | undefined> = [];
+
+    await withServer(
+      (req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        if (req.url?.endsWith("/tenant_access_token/internal")) {
+          res.end(JSON.stringify({ code: 0, tenant_access_token: "sdk-only", expire: 7200 }));
+        } else {
+          sdkBearers.push(req.headers.authorization);
+          res.end(JSON.stringify({ code: 0, data: { message_id: "om_started" } }));
+        }
+      },
+      async (domain) => {
+        await withServer(
+          (req, res) => {
+            void (async () => {
+              const body = await readBody(req);
+              const path = req.url ?? "";
+              res.setHeader("content-type", "application/json");
+              if (path.endsWith("/tenant_access_token/internal")) {
+                const token = refreshing ? `card-fresh-${++refreshes}` : "card-current";
+                res.end(JSON.stringify({ code: 0, tenant_access_token: token, expire: 7200 }));
+              } else if (path.endsWith("/cards")) {
+                res.end(JSON.stringify({ code: 0, data: { card_id: `card_${++creates}` } }));
+              } else {
+                const previous = attempts.get(path) ?? [];
+                attempts.set(path, [...previous, body]);
+                if (req.headers.authorization === "Bearer card-current") {
+                  if (++stale === 2) {
+                    bothRejected.resolve();
+                  }
+                  await bothRejected.promise;
+                  if (timing === "late" && path.includes("/card_1/")) {
+                    await replayAccepted.promise;
+                  }
+                  res.end(JSON.stringify({ code: 99991663, msg: "rejected" }));
+                } else {
+                  accepted.push(req.headers.authorization ?? "");
+                  replayAccepted.resolve();
+                  res.end(JSON.stringify({ code: 0 }));
+                }
+              }
+            })().catch(() => res.destroy());
+          },
+          async (cardDomain) => {
+            loopback.baseUrl = cardDomain;
+            const creds = { accountId: "churn", appId: "cli_churn", appSecret: "fixture", domain };
+            const original = { ...creds, httpTimeoutMs: 10_000 };
+            const replacement = { ...creds, httpTimeoutMs: 30_000 };
+            const client = createFeishuClient(original);
+            const first = new FeishuStreamingSession(client, original);
+            await first.start("oc_fixture");
+            const next = createFeishuClient(replacement);
+            expect(next).not.toBe(client);
+            const second = new FeishuStreamingSession(next, replacement);
+            await second.start("oc_fixture");
+            refreshing = true;
+            await Promise.all([first.update("first update"), second.update("second update")]);
+          },
+        );
+      },
+    );
+
+    expect(stale).toBe(2);
+    expect(accepted).toHaveLength(2);
+    expect(refreshes).toBe(1);
+    expect(accepted).toEqual(["Bearer card-fresh-1", "Bearer card-fresh-1"]);
+    expect(sdkBearers).toEqual(["Bearer sdk-only", "Bearer sdk-only"]);
+    expect(attempts.size).toBe(2);
+    for (const bodies of attempts.values()) {
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toBe(bodies[0]);
+    }
+    if (timing === "late") {
+      expect(loopback.tokenTimeouts).toEqual([10_000, 30_000]);
+    }
+  },
+);
+
+it.each([
+  { accountId: "other" },
+  { appSecret: "rotated-fixture" },
+  { domain: "https://other.example.test" },
+])("isolates CardKit token ownership when credentials or account change: %j", async (change) => {
+  const creates: Array<string | undefined> = [];
+  let exchanges = 0;
+  await withServer(
+    (req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.url?.includes("/auth/")) {
+        res.end(
+          JSON.stringify({ code: 0, tenant_access_token: `scope-${++exchanges}`, expire: 7200 }),
+        );
+      } else {
+        creates.push(req.headers.authorization);
+        res.end(JSON.stringify({ code: 1234, msg: "fixture stopped before SDK send" }));
+      }
+    },
+    async (domain) => {
+      loopback.baseUrl = domain;
+      const creds = { accountId: "isolated", appId: "cli_isolated", appSecret: "fixture", domain };
+      const first = new FeishuStreamingSession(createFeishuClient(creds), creds);
+      const next = { ...creds, ...change };
+      const other = new FeishuStreamingSession(createFeishuClient(next), next);
+      for (const session of [first, other, first]) {
+        await expect(session.start("oc_fixture")).rejects.toThrow(
+          "fixture stopped before SDK send",
+        );
+      }
+    },
+  );
+  expect(creates).toEqual(["Bearer scope-1", "Bearer scope-2", "Bearer scope-1"]);
+  expect(exchanges).toBe(2);
 });

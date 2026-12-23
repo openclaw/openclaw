@@ -16,9 +16,14 @@ export function captureTenantReplayAuthority() {
 
 type TenantGrant = { token: string };
 type GetTenantToken = (rejected?: TenantGrant) => Promise<TenantGrant>;
-const managedClients = new WeakMap<Lark.Client, GetTenantToken>();
+const managedClients = new WeakMap<Lark.Client, { owner: object; getToken: GetTenantToken }>();
+
+export function getFeishuCredentialOwner(client: Lark.Client): object {
+  return managedClients.get(client)?.owner ?? client;
+}
 
 export function createSdkTokenCache(appId: string) {
+  const owner = {};
   const delegate = new Lark.DefaultCache();
   const namespace = { namespace: appId };
   let current: TenantGrant | undefined;
@@ -42,7 +47,7 @@ export function createSdkTokenCache(appId: string) {
         }
         return current?.token === token ? current : { token };
       };
-      managedClients.set(client, (rejected) => {
+      const getToken: GetTenantToken = (rejected) => {
         if (refresh) {
           return refresh;
         }
@@ -57,7 +62,8 @@ export function createSdkTokenCache(appId: string) {
             refresh = undefined;
           });
         return refresh;
-      });
+      };
+      managedClients.set(client, { owner, getToken });
     },
   };
 }
@@ -68,7 +74,7 @@ export function createManagedMessageAttempt<T>(
   client: Lark.Client,
   send: (...opts: [] | [SdkOptions]) => Promise<T>,
 ) {
-  const getToken = managedClients.get(client);
+  const getToken = managedClients.get(client)?.getToken;
   if (!getToken) {
     return () => send();
   }

@@ -16,6 +16,7 @@ import type { CardHeaderConfig } from "./send.js";
 import {
   captureTenantReplayAuthority,
   createManagedMessageAttempt,
+  getFeishuCredentialOwner,
   INVALID_TENANT_TOKEN,
 } from "./tenant-token.js";
 import type { FeishuDomain } from "./types.js";
@@ -51,10 +52,10 @@ const STREAMING_SIGNIFICANT_DELTA_CHARS = 18;
 const FEISHU_STREAMING_TOKEN_DEFAULT_LIFETIME_SECONDS = 7200;
 const STREAMING_CLOSED_ERROR = /\(code=(200850|300309)\)$/;
 
-function createCardTokens(creds: Credentials) {
+function createCardTokens() {
   let cached: TenantToken | undefined;
   let pending: Promise<TenantToken> | undefined;
-  return (rejected?: TenantToken) => {
+  return (creds: Credentials, rejected?: TenantToken) => {
     if (rejected && cached === rejected) {
       cached = undefined;
     }
@@ -69,23 +70,23 @@ function createCardTokens(creds: Credentials) {
   };
 }
 
-const clientTokens = new WeakMap<
-  Client,
+const cardTokens = new WeakMap<
+  object,
   { creds: Credentials; get: ReturnType<typeof createCardTokens> }
 >();
 function getCardTokens(client: Client, creds: Credentials) {
-  const existing = clientTokens.get(client);
+  const owner = getFeishuCredentialOwner(client);
+  const existing = cardTokens.get(owner);
   if (
     existing &&
     existing.creds.appId === creds.appId &&
     existing.creds.appSecret === creds.appSecret &&
-    existing.creds.domain === creds.domain &&
-    existing.creds.httpTimeoutMs === creds.httpTimeoutMs
+    existing.creds.domain === creds.domain
   ) {
     return existing.get;
   }
-  const get = createCardTokens(creds);
-  clientTokens.set(client, { creds, get });
+  const get = createCardTokens();
+  cardTokens.set(owner, { creds, get });
   return get;
 }
 
@@ -182,7 +183,7 @@ function shouldPushStreamingUpdate(previousText: string, nextText: string): bool
 export class FeishuStreamingSession {
   private client: Client;
   private creds: Credentials;
-  private readonly getToken: ReturnType<typeof createCardTokens>;
+  private readonly getToken: (rejected?: TenantToken) => Promise<TenantToken>;
   private state: CardState | null = null;
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
@@ -195,7 +196,7 @@ export class FeishuStreamingSession {
   constructor(client: Client, creds: Credentials, log?: (msg: string) => void) {
     this.client = client;
     this.creds = creds;
-    this.getToken = getCardTokens(client, creds);
+    this.getToken = getCardTokens(client, creds).bind(null, creds);
     this.log = log;
   }
 

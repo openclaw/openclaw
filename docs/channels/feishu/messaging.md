@@ -44,6 +44,8 @@ defaults to 50. A lookup that needs more than 100 pages fails.
 - ✅ Stickers previously received by the same bot (requires `actions.sticker`)
 - ⚠️ Rich text (post-style formatting; doesn't support full Feishu/Lark authoring capabilities)
 
+If Feishu rejects an unexpired bot token (`99991663`) during a message send or streaming card operation, OpenClaw refreshes the token and retries once without a restart.
+
 Ogg/Opus audio is sent as a native voice bubble. Other audio formats are converted
 only when the reply requests voice delivery (message tool `asVoice`, or a TTS voice
 note); otherwise they are sent as files. Conversion needs `ffmpeg`. If it is missing
