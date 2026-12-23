@@ -2247,6 +2247,54 @@ class ChatControllerOutboxTest {
     }
 
   @Test
+  fun queuedSendSurvivesLeavingItsChatUntilTheGatewaySettlesIt() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.echoDeliveredSendsInHistory = false
+      gateway.inFlightRunId = "earlier-run"
+      chat.load("agent:main:main")
+      runCurrent()
+
+      assertTrue(chat.sendMessageAwaitAcceptance("queued then hidden", "off", emptyList()))
+      runCurrent()
+      val queuedId = gateway.sentIdempotencyKeys.single()
+      gateway.offPageRunId = queuedId
+
+      chat.switchSession("agent:other:main")
+      gateway.receiptQueries.clear()
+      advanceTimeBy(240_002)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      assertTrue(gateway.receiptQueries.any { it["sessionKey"] == JsonPrimitive("agent:main:main") })
+
+      chat.switchSession("agent:main:main")
+      runCurrent()
+      assertEquals(1, chat.pendingRunCount.value)
+      assertTrue(chat.messages.value.any { message -> message.content.any { it.text == "queued then hidden" } })
+      assertTrue(chat.sendMessageAwaitAcceptance("next message", "off", emptyList()))
+      runCurrent()
+      assertEquals(listOf("queued then hidden", "next message"), gateway.sentMessages)
+
+      chat.switchSession("agent:other:main")
+      gateway.inFlightRunId = null
+      gateway.offPageRunId = null
+      gateway.consumedRunId = queuedId
+      advanceTimeBy(120_001)
+      runCurrent()
+      val dropped = outbox.rows().values.single()
+      assertEquals("next message", dropped.text)
+      assertEquals(ChatOutboxStatus.Failed, dropped.status)
+
+      chat.switchSession("agent:main:main")
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(0, chat.pendingRunCount.value)
+      assertNull(chat.errorText.value)
+      assertEquals(2, gateway.sentMessages.size)
+    }
+
+  @Test
   fun restartReplayKeepsCapturedDefaultAgentForUnscopedSession() =
     outboxTest {
       var defaultAgentId = "main"
