@@ -110,6 +110,24 @@ function bindWorkspace(access: Partial<AgentWorkspaceAccess> = {}) {
 }
 
 describe("host-owned workspace access", () => {
+  it.each(["old-first", "new-first"])(
+    "starts bridge-only aliases with the effective mapping: %s",
+    (order) => {
+      const id = randomUUID();
+      const first = path.join(root, "first");
+      const second = path.join(root, "second");
+      const current = { version: 1 as const, id, hostRoot: path.join(root, "new") };
+      declareAgentWorkspaceAccess(first, { ...current, hostRoot: path.join(root, "old") });
+      declareAgentWorkspaceAccess(second, current);
+      for (const alias of order === "old-first" ? [first, second] : [second, first]) {
+        onTestFinished(registerAgentWorkspaceAccess(alias, provider()));
+        expect(getAgentWorkspaceAccess(alias)?.memoryResource).toEqual(current);
+        expect(getAgentWorkspaceMemoryResource(first)).toEqual(current);
+        expect(getAgentWorkspaceMemoryResource(second)).toEqual(current);
+      }
+    },
+  );
+
   it("lets the provider supply the identity after a descriptorless declaration", () => {
     declareAgentWorkspaceAccess(root);
     const resource = { version: 1 as const, id: randomUUID(), hostRoot: null };

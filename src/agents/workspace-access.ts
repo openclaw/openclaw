@@ -567,10 +567,10 @@ export function registerAgentWorkspaceAccess(
   const declared = bindings.get(key);
   const memoryResource = resolveMemoryResource(
     key,
-    access.memoryResource ??
-      (declared?.declaration ? declared.memoryResource : getAgentWorkspaceMemoryResource(key)),
+    access.memoryResource ?? getAgentWorkspaceMemoryResource(key),
   );
   if (
+    access.memoryResource &&
     declared?.declaration &&
     (declared.memoryResource.id !== memoryResource.id ||
       (declared.memoryResource.hostRoot !== undefined &&
