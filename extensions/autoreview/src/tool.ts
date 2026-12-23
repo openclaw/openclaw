@@ -385,7 +385,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                         model: { primary: scope.model, fallbacks: [] },
                         tools: {
                           ...clearToolAllowances(callerTools?.byProvider),
-                          ...(callerTools?.toolSearch ? { toolSearch: false } : {}),
+                          toolSearch: false,
                         },
                       },
                     },
