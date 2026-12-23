@@ -72,7 +72,10 @@ it("streams a spoken standalone update without consuming its final completion", 
     );
     published.resolve();
     await finish.promise;
-    return { payloads: [{ text: "Original final" }], meta: { durationMs: 0 } };
+    return {
+      payloads: [{ text: "Original final" }],
+      meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "Original final" } },
+    };
   });
   type NativeRunner = RealtimeVoiceAgentConsultRunner & {
     adoptCompletionClaims?: () => void;
