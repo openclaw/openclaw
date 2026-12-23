@@ -544,52 +544,13 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
     }
   }
-  const toolCards: TranslationMap = {};
-  const toolContent = registerChatToolContentEnglish.catalog.chat.toolCards;
-  const { canvas, showRawDetails, hideRawDetails, widgetActions, ...widgetExports } =
-    registerChatToolWidgetsEnglish.catalog.chat.toolCards;
-  for (const [key, value] of Object.entries(registerChatToolLabelsEnglish.catalog.chat.toolCards)) {
-    toolCards[key] = value;
-    if (key === "patch") {
-      Object.assign(toolCards, { tool: en.chat.toolCards.tool, canvas });
-    }
-    if (key === "activity") {
-      Object.assign(toolCards, { showRawDetails, hideRawDetails });
-    }
-    const contentKeys: Array<keyof typeof toolContent> =
-      key === "toolOutput"
-        ? [
-            "providerResponse",
-            "executionOutput",
-            "showFullOutput",
-            "fullOutputUnavailable",
-            "copyOutput",
-            "downloadOutput",
-            "outputLoadFailed",
-            "outputDownloadFailed",
-            "toolError",
-            "previewMore",
-            "previewCaptured",
-            "previewTruncated",
-          ]
-        : key === "activity"
-          ? ["viewMode", "diff", "raw"]
-          : key === "openFile"
-            ? ["openDetails", "openDetailsTooltip"]
-            : key === "exitCode"
-              ? ["noOutputFailed", "contextAdded", "contextAddedShared"]
-              : [];
-    for (const contentKey of contentKeys) {
-      toolCards[contentKey] = toolContent[contentKey];
-    }
-    if (key === "openFile") {
-      toolCards.widgetActions = widgetActions;
-    }
-    if (key === "downloadFile") {
-      Object.assign(toolCards, widgetExports);
-    }
-  }
-  Object.assign(toolCards, registerChatToolOperationsEnglish.catalog.chat.toolCards);
+  const toolCards: TranslationMap = {
+    tool: en.chat.toolCards.tool,
+    ...registerChatToolLabelsEnglish.catalog.chat.toolCards,
+    ...registerChatToolContentEnglish.catalog.chat.toolCards,
+    ...registerChatToolWidgetsEnglish.catalog.chat.toolCards,
+    ...registerChatToolOperationsEnglish.catalog.chat.toolCards,
+  };
   const boardWidget: TranslationMap = {};
   for (const [key, value] of Object.entries(registerBoardDocumentEnglish.catalog.board.widget)) {
     boardWidget[key] = value;
