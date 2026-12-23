@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   attachChatRealtimePageActions,
@@ -149,17 +150,15 @@ function fixture() {
     },
     changeVoice: () => {
       for (const listener of listeners) {
-        listener({
-          type: "event",
-          event: "talk.voice.change",
-          payload: {
+        listener(
+          gatewayEventFrame("talk.voice.change", {
             sessionKey: "main",
             voiceSessionId: "voice-1",
             voice: "alloy",
             changeId: "change-1",
             phase: "requested",
-          },
-        });
+          }),
+        );
       }
     },
   };

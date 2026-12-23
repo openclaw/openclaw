@@ -35,7 +35,6 @@ it.each([
       await setTimezone("UTC");
       startCronClone(state, job);
       await setTimezone(zone);
-      // Typing the source's *new-zone* minute is an edit, not an untouched field.
       state.cronForm.scheduleAt = local;
       await addCronJob(state);
       const create = request.mock.calls.find(([method]) => method === "cron.add")?.[1];

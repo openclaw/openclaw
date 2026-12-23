@@ -78,7 +78,6 @@ it("invokes the real source list and read through the receiver's default policy"
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
-    // The actual plugin loader owns a native module graph, as in production.
     const native = tryNativeRequireModule(path.resolve("src/config/io.ts"), {
       aliasMap: preparePluginLoaderAliases({
         modulePath: path.resolve("extensions/session-share/index.ts"),
@@ -138,8 +137,6 @@ it("invokes the real source list and read through the receiver's default policy"
         requestParams: {
           nodeId,
           command,
-          // The Session Share receiver allows up to 30 s per invoke; the first source read
-          // starts a cold session-history worker and can exceed the 5 s default here.
           timeoutMs: 30_000,
           params: command === legacy[1] ? { threadId: "agent:main:shared" } : {},
         },

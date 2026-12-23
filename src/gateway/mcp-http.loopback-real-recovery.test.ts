@@ -107,8 +107,6 @@ it("recovers a real MCP request after the listener closes unexpectedly", async (
   oldServer.close();
   await closed;
   expect(getActiveMcpLoopbackRuntime()).toBeUndefined();
-  // Check the captured old row directly; a replacement port's token mismatch
-  // cannot establish that closing the old listener actually revoked its grant.
   expect(capturedAuthority.isCurrent()).toBe(false);
   expect(
     resolveMcpLoopbackClientGrant({
@@ -239,7 +237,6 @@ it("finishes admitted warm-turn writes while preserving the successor's bearer",
       },
       onToolCallResult: () => {},
     });
-    // Both writes wait inside admitted invocations; later calls still need a live bearer.
     holders.push(
       withFileMutationQueueKeyResolution(
         resolveFileMutationQueueKey(retiredTarget),
@@ -274,7 +271,6 @@ it("finishes admitted warm-turn writes while preserving the successor's bearer",
     expect(
       await Promise.race([successorPrepared.promise.then(() => true), successor.then(() => false)]),
     ).toBe(true);
-    // This is the predecessor's first cleanup, while the same bearer serves C.
     await first.cleanup();
     releaseSuccessor.resolve();
     expect(await successor).toMatchObject({ result: { isError: false } });

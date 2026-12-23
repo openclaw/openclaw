@@ -1,5 +1,4 @@
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
-// Canonicalizes the portable policy snapshot carried with delayed exec approvals.
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 
 type PolicySnapshot = SchemaContract<
@@ -19,7 +18,6 @@ function compareUtf8(left: string, right: string): number {
     let rightPoint = right.codePointAt(rightIndex)!;
     leftIndex += leftPoint > 0xffff ? 2 : 1;
     rightIndex += rightPoint > 0xffff ? 2 : 1;
-    // UTF-8 preserves scalar order; Buffer encodes lone surrogates as U+FFFD.
     if (leftPoint >= 0xd800 && leftPoint <= 0xdfff) {
       leftPoint = 0xfffd;
     }
@@ -43,7 +41,6 @@ function compareOptionalUtf8(left: string | undefined, right: string | undefined
   return compareUtf8(left, right);
 }
 
-/** Cross-runtime order: tuple fields, absent before present, UTF-8 byte lexicographic. */
 function compareExecApprovalPolicyRules(
   left: ExecApprovalPolicyRule,
   right: ExecApprovalPolicyRule,
@@ -56,7 +53,6 @@ function compareExecApprovalPolicyRules(
 }
 
 export function buildExecApprovalPolicyRuleKey(rule: ExecApprovalPolicyRule): string {
-  // A JSON tuple preserves exact regex bytes without delimiter collisions.
   return JSON.stringify([rule.pattern, rule.argPattern ?? null, rule.source ?? null]);
 }
 
@@ -81,12 +77,14 @@ export function normalizeExecApprovalPolicySnapshot(
   const ask = candidate.ask;
   const askFallback = candidate.askFallback;
   const autoAllowSkills = candidate.autoAllowSkills;
+  const allowAlways = candidate.allowAlways;
   const allowlistRules = candidate.allowlistRules;
   if (
     (security !== "deny" && security !== "allowlist" && security !== "full") ||
     (ask !== "off" && ask !== "on-miss" && ask !== "always") ||
     (askFallback !== "deny" && askFallback !== "allowlist" && askFallback !== "full") ||
     typeof autoAllowSkills !== "boolean" ||
+    (allowAlways !== undefined && typeof allowAlways !== "boolean") ||
     !Array.isArray(allowlistRules)
   ) {
     return null;
@@ -115,6 +113,7 @@ export function normalizeExecApprovalPolicySnapshot(
     ask,
     askFallback,
     autoAllowSkills,
+    ...(allowAlways !== undefined ? { allowAlways } : {}),
     allowlistRules: canonicalizeExecApprovalPolicyRules(normalizedRules),
   };
 }

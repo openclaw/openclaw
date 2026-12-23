@@ -14,7 +14,6 @@ import { patchChatSessionSettings } from "./chat-settings-patches.ts";
 
 registerNativeRuntimeRecoveryEnglish();
 
-/** Model selection and first-turn admission share one explicit permission transition. */
 export async function confirmNativeRuntimePermissionRecovery(
   host: Parameters<typeof patchChatSessionSettings>[0],
   sessionKey: string,

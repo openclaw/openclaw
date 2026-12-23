@@ -55,8 +55,6 @@ Use for background feature builds, PR reviews, large refactors, and issue-to-PR 
 
 ## Mandatory Git preparation
 
-Before launching Codex, Claude Code, or OpenCode for work that modifies a Git-backed project:
-
 1. Establish the intended target repository, then select its canonical remote. Prefer `upstream` when it exists and matches that target; otherwise verify `origin`. Resolve the selected remote's default branch dynamically. Determine the target base from an explicit task branch or authoritative existing-PR metadata; for other shared branches, prove the configured/tracked base or ask. Use the canonical default only for new work with no other specified base. Stop if the repository, remote, or target base cannot be proven.
 2. Classify the source ref as trusted or untrusted before any checkout or worktree creation. For contributor-controlled refs, use the repository's approved untrusted-PR sandbox/review workflow, which must own ref materialization inside the sandbox, or stop. The remaining steps and launch forms are for trusted refs only.
 3. For trusted new work, run `git fetch --prune <canonical>` immediately before creating a new isolated worktree and branch from `<canonical>/<targetBaseBranch>`.
@@ -84,7 +82,7 @@ Before editing, verify the current directory is the isolated worktree and its in
 Immediately before the final push or PR for newly authored work, run `git fetch --prune <canonicalRemote>` and `git merge-base --is-ancestor <canonicalRemote>/<targetBaseBranch> HEAD`. If the ancestry check fails, update the new branch onto the latest target base, rerun the relevant proof, and only then push without force. For existing PR/shared-branch work, report a failed ancestry check and follow the repository workflow without rewriting the branch.
 ```
 
-For trusted refs, the launcher must create and verify the worktree before starting the editing worker; do not delegate worktree creation to that worker. The approved untrusted-PR workflow must instead own checkout and worktree materialization inside its sandbox. Never start a worker in `~/Projects/openclaw`. Read-only tasks and non-project scratch work do not require the Git preparation block.
+The launcher prepares and verifies trusted worktrees before spawning. Never delegate this to the editing worker. Skip the block for read-only tasks and non-project scratch work.
 
 ## Notification block
 
@@ -186,18 +184,11 @@ printf 'prompt file: %s\n' "$PROMPT"
 bash pty:true background:true workdir:$SCRATCH command:"env -u CODEX_API_KEY -u CODEX_ACCESS_TOKEN -u OPENAI_API_KEY CODEX_HOME=\"$HOME/.codex-coding-agent\" codex exec - < \"$PROMPT\""
 ```
 
-## Process actions
+## Monitoring and updates
 
-- `list`: running/recent sessions.
-- `poll`: status.
-- `log`: output.
-- `submit`: send input + Enter.
-- `write`: raw stdin.
-- `paste`: paste text.
-- `kill`: terminate.
+Report the task, location and `sessionId` at launch. Use `process` to list sessions
+(`list`), check status (`poll`), read output (`log`), send input (`submit` adds Enter,
+`write` sends raw stdin, `paste` pastes text), or terminate (`kill`).
 
-## Status to user
-
-- Say what started, where, and `sessionId`.
-- Update only on milestone, worker question, error, user action needed, or finish.
-- If killed, say why.
+Update on milestones, questions, errors, required user action or completion.
+Explain any termination.

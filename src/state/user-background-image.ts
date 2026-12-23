@@ -9,7 +9,6 @@ import { createImageProcessorWithPixelLimits } from "../media/image-processor.js
 export class UserBackgroundInputError extends Error {}
 
 function isAnimatedPng(bytes: Buffer): boolean {
-  // APNG animation control precedes frame data; walk bounded chunk lengths, not arbitrary text.
   for (let offset = 8; offset + 12 <= bytes.length;) {
     const length = bytes.readUInt32BE(offset);
     if (length > bytes.length - offset - 12) {
@@ -23,7 +22,6 @@ function isAnimatedPng(bytes: Buffer): boolean {
   return false;
 }
 
-/** Never retain the original: decode a bounded static raster and strip source metadata. */
 export async function normalizeUserBackgroundImage(imageBase64: string, signal?: AbortSignal) {
   if (
     !imageBase64 ||
@@ -63,7 +61,6 @@ export async function normalizeUserBackgroundImage(imageBase64: string, signal?:
     maxBytes: USER_BACKGROUND_MAX_OUTPUT_BYTES,
     search: { maxSide: [2560, 1920, 1280], quality: [85, 70] },
   });
-  // The byte budget is a search target, not a guarantee.
   if (image.data.byteLength > USER_BACKGROUND_MAX_OUTPUT_BYTES) {
     throw new UserBackgroundInputError("Image could not fit the 2 MiB background limit");
   }

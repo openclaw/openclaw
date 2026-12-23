@@ -200,7 +200,6 @@ describe("handleModelsCommand", () => {
     const available = await buildPreparedModelsProviderData(config, "main");
     expect(available.providers).toEqual(["anthropic"]);
 
-    // Canonical provider discovery failed auth; the independent CLI account remains usable.
     providerOutcomes = [{ provider: "anthropic", status: "auth-rejected" }];
     const unavailable = await buildPreparedModelsProviderData(config, "main");
     expect(unavailable.providers).toEqual(["anthropic", "claude-cli"]);

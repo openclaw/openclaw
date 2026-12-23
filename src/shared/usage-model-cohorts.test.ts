@@ -154,7 +154,6 @@ it("preserves tied order and first-selected metadata when cohorts interleave", (
   rows[1]!.model = "A";
   rows[2]!.model = "B";
   rows[3]!.model = "A";
-  // The A cohort starts first, but its "later" tool follows the B cohort's "first".
   rows[1]!.usage!.toolUsage = { totalCalls: 0, uniqueTools: 0, tools: [] };
   rows[1]!.creatorKey = "unrelated";
   rows[2]!.createdActor = { type: "human", id: "first" };

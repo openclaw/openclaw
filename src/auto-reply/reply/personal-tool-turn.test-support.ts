@@ -216,7 +216,6 @@ export async function withPersonalToolTurn<T>(
   let registeredHandle: EmbeddedAgentQueueHandle | undefined;
   const completionRequested = createDeferred();
   let testOutcome: Promise<T> | undefined;
-  // Post-turn assertions retain the fixture registration after native execution and custody end.
   const producer = Promise.resolve().then(async () => {
     try {
       const admittedRunContext =

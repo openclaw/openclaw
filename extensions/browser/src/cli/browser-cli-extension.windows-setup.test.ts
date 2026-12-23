@@ -23,8 +23,6 @@ vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async (importOriginal) =>
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-config-snapshot")>()),
   captureRuntimeConfigAsyncReader: () => async () => boundary.config(),
 }));
-// Keep the actual CLI, controller, installer, adapter and metadata validator.
-// Only inject isolated filesystem/Windows OS facts and the C# process boundary.
 vi.mock("../browser/extension-install.js", async (original) => {
   const real = await original<typeof import("../browser/extension-install.js")>();
   const fixture = await import("../browser/extension-install-fixture.test-support.js");

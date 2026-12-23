@@ -7,8 +7,16 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as facadeRuntime from "../plugin-sdk/facade-runtime.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  publishPendingAgentDatabaseReadAdmission,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
+import * as statePath from "../state/openclaw-state-db.paths.js";
+import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+import { rolePolicyConfig, sharingPolicyClient } from "./session-sharing.test-utils.js";
 
 const { resolveSessionKeyFromResolveParams: resolveWithClient } =
   await import("./sessions-resolve.js");
@@ -67,6 +75,64 @@ describe("resolveSessionKeyFromResolveParams", () => {
         projection.dispose();
       }
       clearRuntimeConfigSnapshot();
+    });
+  });
+
+  it("checks database read admission once per candidate agent and checks again on the next resolve", async () => {
+    await withStateDirEnv("resolve-admission-", async () => {
+      const cfg: OpenClawConfig = {
+        ...rolePolicyConfig(),
+        agents: { entries: { main: {}, work: {} } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const keys = ["main", "work", "main", "work"].map(
+        (agentId, index) => `agent:${agentId}:thread:12345678-0000-4000-8000-00000000000${index}`,
+      );
+      const client = sharingPolicyClient({ user: "viewer", scopes: ["operator.read"] });
+      client.preparedSessionProfile = {
+        profileId: "viewer",
+        aliases: new Set(["viewer"]),
+        role: "view",
+        githubLogin: null,
+      };
+      const projection = createSessionRowProjectionFixture({
+        cfg,
+        store: Object.fromEntries(keys.map((key) => [key, session(key, { visibility: "shared" })])),
+      });
+      projections.push(projection);
+      const refusals = ["main", "work"].map((agentId) =>
+        createAgentDatabaseInspectionRefusal({
+          agentId,
+          paths: [],
+          pending: true,
+          reason: "pending",
+        }),
+      );
+      recordAgentDatabaseAdmissions(refusals);
+      using publications = new DisposableStack();
+      const checks = refusals.map((refusal) => {
+        const assertCurrent = vi.fn();
+        const stop = publishPendingAgentDatabaseReadAdmission(refusal, {
+          paths: [],
+          assertCurrent,
+        });
+        publications.defer(stop);
+        assertCurrent.mockClear();
+        return { assertCurrent, stop };
+      });
+      const resolveCandidates = () => {
+        const result = resolveWithClient({ client, p: { shortId: "12345678" }, projection });
+        return "candidates" in result ? result.candidates.map(({ key }) => key).toSorted() : result;
+      };
+      using statePaths = vi.spyOn(statePath, "resolveOpenClawStateSqlitePath");
+      expect(resolveCandidates()).toEqual(keys.toSorted());
+      expect(checks.map(({ assertCurrent }) => assertCurrent.mock.calls.length)).toEqual([1, 1]);
+      expect(statePaths).toHaveBeenCalledTimes(1);
+
+      checks[1]!.stop();
+      expect(resolveCandidates()).toEqual([keys[0], keys[2]]);
+      expect(checks[0]!.assertCurrent).toHaveBeenCalledTimes(2);
+      expect(statePaths).toHaveBeenCalledTimes(2);
     });
   });
 

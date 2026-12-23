@@ -8,7 +8,6 @@ type NodeAvailabilityWait = (
   options: Parameters<typeof waitForNodeWorkerSupervisor>[2],
 ) => Promise<void>;
 
-/** Bind pre-handoff admission to this Gateway's node registry and lifetime. */
 export function createWorkerRuntimeRefreshWaiter(params: {
   environments: WorkerEnvironmentService;
   isStopping: () => boolean;

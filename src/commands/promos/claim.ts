@@ -29,7 +29,6 @@ type PromosClaimOptions = {
   setDefault?: boolean;
 };
 
-// Remote offers cannot register models outside the provider being authenticated.
 function resolvePromotionModelTarget(promotion: ClawHubPromotion, modelRef: string) {
   const provider = promotion.provider ?? "";
   const prefix = `${provider}/`;
@@ -55,7 +54,6 @@ async function fetchLivePromotion(slug: string): Promise<ClawHubPromotion> {
   }
 }
 
-// A stale server-provided `active` flag cannot extend the offer window.
 function requireLiveWindow(promotion: ClawHubPromotion) {
   const now = Date.now();
   if (now > promotion.endsAt) {
@@ -151,7 +149,6 @@ async function readValidConfigWriteSnapshot() {
   return prepared;
 }
 
-// Catalog-only choices still need installation, even when credentials are available.
 async function ensureProviderAuth(params: {
   promotion: ClawHubPromotion;
   provider: string;
@@ -165,7 +162,6 @@ async function ensureProviderAuth(params: {
   const catalogEntry = authChoice?.entry;
   const runtimeConfig = snapshot.runtimeConfig ?? snapshot.config;
   const apiKey = opts.apiKey?.trim();
-  // Any working auth suffices, unless the user supplied a key or installation is still needed.
   const reuseAllowed = !apiKey && (authChoice?.installed ?? true);
   if (reuseAllowed && (await hasAvailableAuthForProvider({ provider, cfg: runtimeConfig }))) {
     runtime.log(`Using your existing ${provider} credentials.`);
@@ -192,7 +188,6 @@ async function ensureProviderAuth(params: {
     setDefaultModel: false,
     opts: apiKey && catalogEntry.optionKey ? { [catalogEntry.optionKey]: apiKey } : undefined,
   });
-  // A returned config does not prove authentication completed or the plugin can load.
   if (
     !applied ||
     applied.retrySelection ||
@@ -221,7 +216,6 @@ export async function promosClaimCommand(
       `Promotion "${slug}" does not declare a provider; it cannot be claimed from the CLI.`,
     );
   }
-  // Validate the declarative payload against the local catalog before any action.
   for (const model of promotion.models) {
     resolvePromotionModelTarget(promotion, model.modelRef);
   }
@@ -265,7 +259,6 @@ export async function promosClaimCommand(
   const invalidAliases: string[] = [];
   const updated = await updateConfig(async (cfg, context) => {
     let base = cfg;
-    // Credential reuse skips auth-flow enablement; plugin policy must still admit the models.
     if (authChoice) {
       const enabled = await enablePluginWithCapabilityConsent(base, authChoice.entry.pluginId, {
         onCapabilityConsent: process.stdin.isTTY
@@ -285,8 +278,6 @@ export async function promosClaimCommand(
     for (const model of promotion.models) {
       const target = resolvePromotionModelTarget(promotion, model.modelRef);
       const key = upsertCanonicalModelConfigEntry(models, target);
-      // Aliases are remote text persisted into config and rendered by other
-      // CLI surfaces; hold them to the same contract as `models aliases add`.
       let alias: string | undefined;
       try {
         alias = model.alias ? normalizeAlias(model.alias) : undefined;
@@ -325,7 +316,6 @@ export async function promosClaimCommand(
   });
 
   if (makeDefault && suggested) {
-    // Keep default-change runtime repair aligned with `models set`.
     const warnings = await repairModelSelectionRuntimePlugins({
       cfg: updated,
       model: suggested.modelRef,

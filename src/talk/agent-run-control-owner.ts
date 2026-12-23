@@ -8,7 +8,6 @@ import {
   resolveReplyRunForCurrentSessionId,
 } from "../sessions/session-controller.state.js";
 
-/** A session-wide request selects one existing owner; later work cannot inherit it. */
 export function captureRealtimeVoiceRunOwner(sessionId: string, sessionKey: string) {
   const handle = getActiveNativeAttempt(sessionId);
   const registration = handle ? getEmbeddedRunAttachment(handle) : undefined;
@@ -55,7 +54,6 @@ export function captureRealtimeVoiceRunOwner(sessionId: string, sessionKey: stri
   return {
     operation,
     isCurrent,
-    // Released external V2 sinks retain synchronous policy checks at their final effect.
     matchesCaller: (overlay: ReplyToolAuthorityOverlay) => {
       if (!isCurrent()) {
         return false;

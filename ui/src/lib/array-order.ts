@@ -1,6 +1,5 @@
-export type ArrayDropPosition = "before" | "after";
+type ArrayDropPosition = "before" | "after";
 
-/** Move one entry into the target slot, or explicitly before/after the target. */
 export function moveArrayEntry<T>(
   order: readonly T[],
   source: T,

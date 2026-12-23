@@ -4,6 +4,7 @@ import type { WorkerExecutionMode } from "../../plugins/types.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import type { createWorkerProviderLifecycle } from "./provider-lifecycle.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import { requireWorkerProfile } from "./service-validation.js";
 import { prepareWorkerProjectSnapshot } from "./workspace-git-base.js";
@@ -41,6 +42,7 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
     const provider = options.resolveProvider(
       normalizeCapabilityProviderId(providerId) ?? providerId,
     );
+    assertWorkerProviderEnabled(provider);
     const profile = options.getConfig().cloudWorkers!.profiles![profileId]!;
     if (!provider?.supportsProjectPreparation?.(requireWorkerProfile(profile.settings ?? {}))) {
       throw serviceError("invalid_profile", "Worker profile does not support project preparation");
@@ -69,14 +71,10 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
       );
     }
     authorize?.();
-    // Placement consumption requires a concrete mode on the durable record.
-    const executionMode = provider.supportedExecutionModes?.includes("worker-turn")
-      ? "worker-turn"
-      : "remote-exec";
     const intent = await providerLifecycle.prepareIntent(profileId, {
       projectPath: project.root,
       projectCommit: project.baseCommit,
-      executionMode,
+      executionMode: "remote-exec",
       setupAuthorized: true,
       signal,
     });
@@ -85,7 +83,7 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
     providerLifecycle.assertPreparedIntentCurrent(profileId, intent);
     const preparation =
       intent.profileSnapshot.runtimePreparation ?? intent.profileSnapshot.project?.preparation;
-    requireProviderExecutionMode(intent.providerId, executionMode);
+    requireProviderExecutionMode(intent.providerId, "remote-exec");
     const timeout = providerLifecycle
       .providerFor(intent.providerId)
       .resolvePreparedIdleTimeoutMs?.(requireWorkerProfile(intent.profileSnapshot.settings));

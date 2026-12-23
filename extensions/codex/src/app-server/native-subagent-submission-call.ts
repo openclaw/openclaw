@@ -260,8 +260,6 @@ export function createNativeSubagentSubmissionCalls(
     if (!input) {
       return;
     }
-    // An ambiguous accepted receiver keeps the pending dispatch fence until its
-    // exact execution is known; cleanup itself never needs to select a receiver.
     const receiver = accepted ? dependencies.currentModelExecution(input.threadId) : undefined;
     call.modelInput = undefined;
     try {
@@ -274,8 +272,6 @@ export function createNativeSubagentSubmissionCalls(
         try {
           assertNativeModelInputCompatible(input.source.owner, receiver);
         } catch {
-          // V1's opaque receipt is not a new turn ID when it steers. Do not
-          // reassign that execution; its mixed input cannot dispatch again.
           receiver.modelExecutionCancelled = true;
         }
       }
@@ -329,8 +325,6 @@ export function createNativeSubagentSubmissionCalls(
       const ended = readString(turn, "id") === nativeTurnId ? readNativeTurnEnd(turn) : undefined;
       const nativeState = ended ?? child.nativeTurnState;
       if (nativeTurnId === submissionId) {
-        // After resume, the first observed turn can be the submission itself.
-        // Once it ends, there is no predecessor left to wait for.
         return (
           nativeState !== "completed" && nativeState !== "failed" && nativeState !== "interrupted"
         );
@@ -489,8 +483,6 @@ function captureSubmissionPredecessor(params: {
     return undefined;
   }
   if (!known.assignment.nativeTurnId) {
-    // A fresh observed child can supply its own delayed anchor; a restored
-    // anchorless row cannot select a predecessor from later history.
     return child &&
       child.runId === known.assignment.runId &&
       !child.terminal &&

@@ -86,7 +86,6 @@ async function fixture(command: CommandFixture) {
   git("-C", worktree, "add", "tracked-result.txt");
   git("-C", worktree, "commit", "-qm", "test: reviewed task head");
   const head = git("-C", worktree, "rev-parse", "HEAD");
-  // Model the motivating external squash merge, with no native merge receipt.
   git("merge", "--squash", "fix/task");
   git("commit", "-qm", "test: external squash merge");
   const landed = git("rev-parse", "HEAD");
@@ -287,7 +286,6 @@ throw Error("Unexpected GitHub call: " + args.join(" "));
     worktree,
     artifacts,
     template,
-    socket,
     head,
     state,
     save,

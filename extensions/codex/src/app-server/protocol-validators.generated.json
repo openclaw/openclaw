@@ -357,6 +357,7 @@
                 "apiKeySpendLimitExceeded",
                 "projectSpendLimitExceeded",
                 "organizationSpendLimitExceeded",
+                "gatewaySpendLimitExceeded",
                 "rateLimitExceeded",
                 "flexUnavailable",
                 "serverOverloaded",
@@ -813,9 +814,9 @@
           ]
         },
         "ImageGenerationInputImage": {
-          "description": "A local image file successfully read for this exact image-generation request.",
+          "description": "An image file read for this request, with the path as it appears on the source computer.",
           "properties": {
-            "path": { "$ref": "#/definitions/AbsolutePathBuf" },
+            "path": { "$ref": "#/definitions/LegacyAppPathString" },
             "sha256": {
               "description": "Lowercase SHA-256 of the file bytes read before image normalization.",
               "type": "string"
@@ -1189,6 +1190,9 @@
             "self_serve_business_usage_based",
             "business",
             "ent26",
+            "hc_consumption",
+            "law",
+            "finserv",
             "enterprise_cbp_automation",
             "enterprise_cbp_usage_based",
             "enterprise",
@@ -2265,7 +2269,7 @@
                   "type": "object"
                 },
                 "inputImages": {
-                  "description": "Observed local inputs for a completed generation, absent on older items.",
+                  "description": "Observed file inputs for a completed generation, absent on older items.",
                   "items": { "$ref": "#/definitions/ImageGenerationInputImage" },
                   "type": "array"
                 },
@@ -2445,6 +2449,18 @@
         "TrustedContacts": { "enum": ["check", "skip"], "type": "string" },
         "Turn": {
           "properties": {
+            "clientTurnId": {
+              "anyOf": [
+                {
+                  "description": "Opaque identifier supplied by the caller when starting this turn, if any.",
+                  "type": "string"
+                },
+                {
+                  "description": "Opaque identifier supplied by the caller when starting this turn, if any.",
+                  "type": "null"
+                }
+              ]
+            },
             "completedAt": {
               "anyOf": [
                 {
@@ -2894,6 +2910,20 @@
             }
           ]
         },
+        "itemsRevision": {
+          "anyOf": [
+            {
+              "default": null,
+              "description": "Opaque revision of the thread's persisted items.\n\nSee `thread/turns/list` for when you can reuse item pages across resume.",
+              "type": "string"
+            },
+            {
+              "default": null,
+              "description": "Opaque revision of the thread's persisted items.\n\nSee `thread/turns/list` for when you can reuse item pages across resume.",
+              "type": "null"
+            }
+          ]
+        },
         "model": { "type": "string" },
         "modelProvider": { "type": "string" },
         "multiAgentMode": {
@@ -2989,6 +3019,10 @@
             "$ref": "./CodexAppServerProtocolDefinitions.json#/definitions/LegacyAppPathString"
           },
           "type": "array"
+        },
+        "isolatedDynamicTools": {
+          "description": "True only when the host applied the requested dynamic-only startup policy.",
+          "type": "boolean"
         },
         "model": { "type": "string" },
         "modelProvider": { "type": "string" },

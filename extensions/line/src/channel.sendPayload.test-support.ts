@@ -20,7 +20,6 @@ export function lineResult(messageId: string, chatId = "c1") {
       results: [
         { channel: "line", messageId, chatId, conversationId: chatId, meta: { messageCount: 1 } },
       ],
-      threadId: chatId,
       kind: "text",
     }),
   };

@@ -73,12 +73,10 @@ type WalkFrame = {
 };
 
 const MAX_WRAPPER_PAYLOAD_DEPTH = 2;
-// Wrapper payload reparses share this budget, so one explanation has one fixed work bound.
 const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 
 export class CommandExplanationWorkLimitError extends Error {}
 
-// Span bases map nested wrapper payload offsets back to source command offsets.
 type SpanBase = {
   mapOffset?: (offset: number) => { index: number; position: SourceSpan["startPosition"] };
 };
@@ -241,32 +239,43 @@ function appendTestCommandArguments(
   }
 }
 
+const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
+const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
+
+function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+  // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
+  if (node.type === "string") {
+    return false;
+  }
+  if (node.childCount === 0 || node.type === "heredoc_body") {
+    return false;
+  }
+  const separator = node.type === "command" ? COMMAND_TOKEN_SEPARATOR : TOKEN_SEPARATOR;
+  let gapStart = node.type === "program" ? 0 : node.startIndex;
+  for (const child of node.children) {
+    if (!separator.test(source.slice(gapStart, child.startIndex))) {
+      return true;
+    }
+    gapStart = child.endIndex;
+  }
+  return !separator.test(
+    source.slice(gapStart, node.type === "program" ? source.length : node.endIndex),
+  );
+}
+
 function isCommandLikeNode(node: TreeSitterNode): boolean {
   return (
     node.type === "command" || node.type === "declaration_command" || node.type === "test_command"
   );
 }
 
-// A standalone assignment adds no command step, but bash evaluates `$((name))`, `${name:expr}`,
-// `${arr[expr]}`, `${!name}`, `${name@P}` and `name[expr]=` recursively, and an array subscript
-// reached that way runs command substitutions. Command preludes and declaration arguments are
-// already covered by the prelude and dynamic-argument checks.
-function isDynamicStandaloneAssignment(node: TreeSitterNode): boolean {
+function isStandaloneAssignment(node: TreeSitterNode): boolean {
   if (node.type !== "variable_assignment") {
     return false;
   }
   const parentType = node.parent?.type;
-  if (parentType === "command" || parentType === "declaration_command") {
-    return false;
-  }
-  // The parser flattens keyed compound entries, whose semantics depend on prior array state.
-  const value = node.childForFieldName("value");
-  return (
-    node.childForFieldName("name")?.type === "subscript" ||
-    (value?.type === "array" &&
-      value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))) ||
-    node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0
-  );
+  // Shell variable attributes can trigger arithmetic evaluation even for quoted literals.
+  return parentType !== "command" && parentType !== "declaration_command";
 }
 
 function recordShape(node: TreeSitterNode, output: MutableExplanation): void {
@@ -297,6 +306,7 @@ const STATEMENT_SHAPES = new Map<string, CommandShape>([
   ["pipeline", "pipeline"],
   ["if_statement", "if"],
   ["for_statement", "for"],
+  ["c_style_for_statement", "for"],
   ["while_statement", "while"],
   ["case_statement", "case"],
   ["subshell", "subshell"],
@@ -348,7 +358,6 @@ function payloadBaseFromArgument(argument: CommandArgument, payload: string): Sp
   if (payloadOffset < 0) {
     return null;
   }
-  // Trees remain alive for the synchronous walk; only wrapper payloads need offset maps.
   const sourceOffsets = decodedSourceOffsetsForNode(argument.node, argument.value);
   const rawPayloadOffset = sourceOffsets[payloadOffset];
   if (rawPayloadOffset === undefined) {
@@ -488,6 +497,7 @@ function recordCommandRisks(
 }
 
 function visitNode(
+  source: string,
   node: TreeSitterNode,
   output: MutableExplanation,
   context: CommandContext,
@@ -501,6 +511,9 @@ function visitNode(
     output.risks.push({ kind: "line-continuation", span });
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
+  }
+  if (hasAmbiguousTokenSeparator(node, source)) {
+    output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
   if (node.type === "function_definition") {
@@ -525,7 +538,7 @@ function visitNode(
     output.risks.push({ kind: "redirect", span });
   } else if (node.type === "ERROR") {
     output.risks.push({ kind: "syntax-error", span });
-  } else if (isDynamicStandaloneAssignment(node)) {
+  } else if (isStandaloneAssignment(node)) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
 
@@ -636,12 +649,11 @@ function walk(
   }
   output.remainingNodes -= root.descendantCount;
 
-  // Shell syntax is model-controlled, so keep depth-first traversal off the call stack.
   const initialRiskCount = output.risks.length;
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context, state } = frame;
-    const childContext = visitNode(node, output, context, state);
+    const childContext = visitNode(source, node, output, context, state);
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
@@ -664,7 +676,6 @@ export async function explainShellCommand(
   { allowLiteralControlArguments = true } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
-  // Finish and delete each tree without yielding: overlapping walks grow the WASM high-water mark.
   const parse = await getBashParserForCommandExplanation();
   const tree = parse(source);
   try {

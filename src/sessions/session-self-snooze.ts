@@ -2,13 +2,19 @@ import { resolveGlobalSet } from "../shared/global-singleton.js";
 import { chatRef } from "./chat-ref.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 
-export function isOriginalVisibleUserInput(message: PersistedUserTurnMessage) {
+export function isVisibleUserInput(message: PersistedUserTurnMessage) {
   return (
     message.display !== false &&
     message.excludeFromContext !== true &&
-    (!message.provenance || message.provenance.kind === "external_user") &&
     message["__openclaw"]?.lateMedia !== true &&
     message["__openclaw"]?.beforeAgentRunBlocked === undefined
+  );
+}
+
+export function isOriginalVisibleUserInput(message: PersistedUserTurnMessage) {
+  return (
+    isVisibleUserInput(message) &&
+    (!message.provenance || message.provenance.kind === "external_user")
   );
 }
 
@@ -28,8 +34,6 @@ export function cancelSelfSnoozeForUserInput(
 type Target = Parameters<typeof chatRef>[0];
 type Intent = Target & { physicalStorePath?: string };
 
-// Only live requests occupy a slot. A restart drops the intent, as for self-archive.
-// After it commits, the ordinary durable sidebar snooze owns visibility and expiry.
 const pending = resolveGlobalSet<Intent>(
   Symbol.for("openclaw.pendingSelfSnoozes"),
   "close-and-restart",
@@ -57,8 +61,6 @@ export function captureSelfSnooze(target: Target) {
       if (!pending.has(intent)) {
         throw new Error("Session snooze superseded before admission");
       }
-      // The Set is in request order. An admitted replacement supersedes only older
-      // requests; a rejected replacement leaves them alone.
       for (const earlier of pending) {
         if (earlier === intent) {
           break;
@@ -78,8 +80,6 @@ export function captureSelfSnooze(target: Target) {
   };
 }
 
-/** Accepting input invalidates its intent before yielding the writer lane. While the
- * tool resolves its physical store, an ambiguous same-chat input wins conservatively. */
 export function cancelSelfSnooze(target: Target) {
   for (const intent of pending) {
     if (matches(intent, target)) {

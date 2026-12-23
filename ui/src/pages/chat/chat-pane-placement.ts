@@ -96,8 +96,6 @@ function resolvePlacementComposerState(params: {
           : {}),
       };
     default:
-      // Local, active, and reclaimed placements can all accept a turn. Reclaimed
-      // placements intentionally redispatch when the next turn is admitted.
       return { kind: "ready" };
   }
 }
@@ -117,7 +115,6 @@ export function resolvePlacementComposer(params: {
   onRetryMove: () => void;
 }) {
   const controls = resolveChatPanePlacement(params);
-  // Sync status does not reopen admission closed by Stop, Restart, or a local/durable Move.
   const canSendDuringWorkspaceSync =
     params.workspaceResultReconciling &&
     params.row?.placement?.state === "active" &&
@@ -231,9 +228,6 @@ export function resolveChatPaneWorkerPresentation(
   startup: Pick<ApplicationPlacementStartupStatus, "phase" | "targetKind"> | null | undefined,
 ) {
   const placement = session.placement;
-  // Active ownership wins even when cloud placements omit runner. Failed startup
-  // intent is retained for retry, not evidence of a later placement's target;
-  // only a live initial handoff can identify a not-yet-active worker.
   let targetKind = startup?.phase !== "failed" ? startup?.targetKind : undefined;
   if (placement?.state === "active") {
     targetKind = placement.runner?.kind === "device" ? "device" : "profile";

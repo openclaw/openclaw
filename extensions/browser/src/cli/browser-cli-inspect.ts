@@ -71,8 +71,6 @@ function readPendingDialogs(browserState: unknown): PendingDialogSummary[] {
 }
 
 function describeDialogBlockedSnapshot(result: SnapshotResult, profile?: string): string {
-  // Keep the selected profile in the suggested command: without it the dialog hook goes to
-  // the default profile, where this target may not exist, and the dialog stays pending.
   const profileFlag = profile ? ` --browser-profile=${profile}` : "";
   const lines = [`Snapshot not captured: a pending dialog blocks tab ${result.targetId}.`];
   for (const dialog of readPendingDialogs(result.browserState)) {
@@ -153,7 +151,7 @@ export function registerBrowserInspectCommands(
     .description("Capture a snapshot (default: ai; aria is the accessibility tree)")
     .option("--format <aria|ai>", "Snapshot format (default: ai)", "ai")
     .option("--target-id <id>", BROWSER_TAB_REFERENCE_HELP)
-    .option("--limit <n>", "Max nodes (default: 500/800)")
+    .option("--limit <n>", "Max nodes to return (aria default: 500)")
     .option("--mode <efficient>", "Snapshot preset (efficient)")
     .option("--efficient", "Use the efficient snapshot preset", false)
     .option("--interactive", "Role snapshot: interactive elements only", false)
@@ -208,11 +206,6 @@ export function registerBrowserInspectCommands(
         });
         const imagePath = result.format === "ai" ? result.imagePath : undefined;
 
-        // A pending dialog answers with an empty payload and blockedByDialog, so the caller
-        // can dismiss the dialog and retry. Outside --json that flag is the only thing that
-        // separates "no capture happened" from a genuinely blank page, so do not print the
-        // empty payload as a result or write it over an existing --out file. --json without
-        // --out keeps returning the full response, dialog details included.
         if (result.blockedByDialog && (opts.out || !parent?.json)) {
           throw new Error(describeDialogBlockedSnapshot(result, normalizeOptionalString(profile)));
         }

@@ -72,7 +72,6 @@ function seedCacheRows(db: CacheDatabase, unrelated = false) {
   for (const scope of [
     "session-cost-usage-rollup-v1",
     "session-cost-usage-rollup-v2",
-    // 2026.10.10 wrote NUL-keyed projection partitions under the retired v1 scope.
     "session-cost-usage-projection-v1",
   ]) {
     insert.run(scope, "retired", "{}", null);
@@ -303,7 +302,6 @@ describe("legacy runtime file pending check", () => {
     execArgv: [],
   })}\n`;
 
-  /** A plain connection that holds a store's WAL sidecars, as a serving Gateway does. */
   const holdStore = (pathname: string) => {
     const holder = new DatabaseSync(pathname);
     holder.prepare("SELECT count(*) FROM sqlite_schema").get();
@@ -367,26 +365,21 @@ describe("legacy runtime file pending check", () => {
     expect(listSqliteSidecars(root)).toEqual([]);
     const before = snapshotStoreFiles(root);
 
-    // A read-only open would create the sidecars, so the check cannot decide.
     await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("undecidable");
     expect(changedStoreFiles(before, snapshotStoreFiles(root))).toEqual([]);
 
-    // Registry discovery reads the state database; only the agent database is in question.
     const agentSidecars = () =>
       listSqliteSidecars(root).filter((file) => file.startsWith("agents/"));
     await maybeRepairLegacyRuntimeFiles(true, env);
     await closeOpenClawAgentDatabasesAsync();
-    // The cleanup used its write connection, which removed the sidecars on close.
     expect(agentSidecars()).toEqual([]);
     {
-      // Writable, so its close removes the sidecars this inspection creates.
       using database = new DatabaseSync(agent.path);
       expect(cacheRows(database)).toEqual([
         { scope: "other", key: "keep", value_json: "{}", blob: null },
         ...retainedRows,
       ]);
     }
-    // A clean database: the cleanup leaves no sidecars behind either.
     expect(agentSidecars()).toEqual([]);
     await maybeRepairLegacyRuntimeFiles(true, env);
     await closeOpenClawAgentDatabasesAsync();
@@ -401,7 +394,6 @@ describe("legacy runtime file pending check", () => {
     const holder = new DatabaseSync(databasePath);
     holder.exec("BEGIN IMMEDIATE");
     try {
-      // A write attempt would wait out the SQLite busy timeout and then report the database.
       await maybeRepairLegacyRuntimeFiles(true, env);
       expect(note).not.toHaveBeenCalledWith(expect.anything(), "Doctor warnings");
     } finally {
