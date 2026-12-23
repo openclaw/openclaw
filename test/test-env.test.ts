@@ -548,6 +548,7 @@ describe("installTestEnv", () => {
         OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
         OPENCLAW_SERVICE_MARKER: "openclaw",
         OPENCLAW_SERVICE_KIND: "gateway",
+        OPENCLAW_PROFILE: "work",
         OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
         INVOCATION_ID: "test-invocation",
         SYSTEMD_EXEC_PID: "1234",
