@@ -285,9 +285,12 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
 /** Closure-bound request authority; in-process only and never part of durable placement intent. */
 export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
+export type WorkerPlacementReclaimSource = WorkerPlacementCancellationTarget &
+  Pick<WorkerSessionPlacementRecord, "executionMode">;
+
 /** Exact source eligibility may follow only transitions published by captured predecessors. */
 export type WorkerPlacementReclaimSourceCheck = ((
-  predecessor?: WorkerPlacementCancellationTarget,
+  predecessor?: WorkerPlacementReclaimSource,
 ) => void) & {
   /** Host-only eligibility, without placement reads; ends when drain commits. */
   assertCurrent?: WorkerPlacementAuthorization;

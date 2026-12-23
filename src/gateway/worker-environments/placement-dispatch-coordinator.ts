@@ -8,19 +8,19 @@ import {
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import type { WorkerPlacementDispatchService } from "./placement-dispatch.js";
 import type { WorkerPlacementRecoveryAdmission } from "./placement-recovery-contract.js";
-import {
-  matchesWorkerPlacementTarget,
-  type WorkerPlacementCancellationTarget,
-} from "./placement-target.js";
-import type { WorkerPlacementDispatchAdmission } from "./service-contract.js";
+import { matchesWorkerPlacementTarget } from "./placement-target.js";
+import type {
+  WorkerPlacementDispatchAdmission,
+  WorkerPlacementReclaimSource,
+} from "./service-contract.js";
 import { ensureWorkerSessionPlacement } from "./session-placement-lifecycle.js";
 
 function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   run: (report: (placement: WorkerDispatchPlacement) => void) => Promise<T>,
   onTransition?: (placement: WorkerDispatchPlacement) => void,
 ) {
-  let current: WorkerPlacementCancellationTarget | undefined;
-  let completed: WorkerPlacementCancellationTarget | undefined;
+  let current: WorkerPlacementReclaimSource | undefined;
+  let completed: WorkerPlacementReclaimSource | undefined;
   const record = (placement: WorkerDispatchPlacement) => {
     // Retain the producer's authority by value before an observer can mutate its snapshot.
     current = {
@@ -28,6 +28,7 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
       generation: placement.generation,
       environmentId: placement.environmentId,
       activeOwnerEpoch: placement.activeOwnerEpoch,
+      executionMode: placement.executionMode,
     };
   };
   return {
@@ -394,7 +395,7 @@ export function coordinateWorkerPlacementDispatch(
       // Generation increases within the lifecycle revalidated by the reclaim owner.
       // Dispatch, Move and predecessor Stop publish through the same transition owner.
       const latestPlacement = (read: "currentPlacement" | "completedPlacement") =>
-        operations.reduce<WorkerPlacementCancellationTarget | undefined>((latest, pending) => {
+        operations.reduce<WorkerPlacementReclaimSource | undefined>((latest, pending) => {
           const current = pending[read]();
           return current && (!latest || current.generation > latest.generation) ? current : latest;
         }, undefined);

@@ -121,3 +121,28 @@ it("retains admitted sweep effects before same-session cleanup while other sessi
     REQUEST.sessionId,
   ]);
 });
+
+it.each(["worker-turn", "remote-exec"] as const)(
+  "retains the %s dispatch mode in both reclaim snapshots",
+  async (executionMode) => {
+    const active = { ...ACTIVE_PLACEMENT, executionMode, generation: 3 };
+    const gate = createOperationGate(active);
+    const coordinated = createCoordinatedService({
+      dispatch: async (_request, report) => {
+        report?.({ ...active, generation: 2 });
+        return await gate.run();
+      },
+      reclaim: async (_request, _authorize, _beforeDrain, _serialize, pending) => {
+        const current = pending?.currentPlacement();
+        gate.release();
+        await pending?.settled;
+        expect(current).toMatchObject({ executionMode, generation: 2 });
+        expect(pending?.completedPlacement()).toMatchObject({ executionMode, generation: 3 });
+        return { ...LOCAL_PLACEMENT, executionMode };
+      },
+    });
+    const dispatch = coordinated.dispatch({ ...REQUEST, executionMode });
+    await gate.entered;
+    await Promise.all([dispatch, coordinated.reclaim(REQUEST)]);
+  },
+);
