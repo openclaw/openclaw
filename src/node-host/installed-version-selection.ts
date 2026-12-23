@@ -75,9 +75,8 @@ async function selectInstalled(
           throw new Error("The package of the node service could not be determined.");
         }
         if (packageRootReal !== (installedRoot && (await find(installedRoot)))) {
-          const update = formatCliCommand("openclaw node install --force", env);
           return defaultRuntime.error(
-            `The node service on this machine has its own copy of OpenClaw, which this update did not change. To update it, run ${update.replace("openclaw", "npx -y openclaw@latest")}.`,
+            `The node service on this machine has its own copy of OpenClaw, which this update did not change. It keeps running ${selected.version} until a newer version is installed.`,
           );
         }
       }
