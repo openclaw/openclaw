@@ -8,7 +8,11 @@ import {
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { canonicalWorkspaceKey, resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import {
+  canonicalWorkspaceKey,
+  remappedHistoryKey,
+  resourceWorkspaceKey,
+} from "./memory-artifact-identity.js";
 import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
 
 type HistoricalProvenance = {
@@ -250,6 +254,14 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         await addLegacySource(key, undefined, physicalRoot, true);
       }
     }
+    for (const { key, namespace } of sources.slice()) {
+      if (
+        namespace === `workspace-resource-${key}` &&
+        identities.get(key)?.previousHostRoots.length
+      ) {
+        sources.push({ namespace: "workspace-remap-history", key });
+      }
+    }
     const candidates: Array<{
       key: string;
       createdAt: number;
@@ -274,7 +286,10 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           record?.version !== 1 ||
           record.workspaceKey !== source.key ||
           !storedPath ||
-          entry.key !== `${source.key}:${sha256Hex(storedPath)}`
+          (source.namespace === "workspace-remap-history"
+            ? typeof record.reservationId !== "string" ||
+              entry.key !== remappedHistoryKey(source.key, storedPath, record.reservationId)
+            : entry.key !== `${source.key}:${sha256Hex(storedPath)}`)
         ) {
           continue;
         }
@@ -300,7 +315,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
             continue;
           }
           candidates.push({
-            key: entry.key,
+            key: `${source.key}:${sha256Hex(storedPath)}`,
             createdAt:
               typeof record.historyCreatedAt === "number" &&
               Number.isSafeInteger(record.historyCreatedAt)
@@ -331,7 +346,10 @@ export async function hasHistoricalMemoryQuarantine(env?: NodeJS.ProcessEnv): Pr
       (await historyStore(namespace, env).entries()).some(({ value }) =>
         observations(value).some(({ selected }) => selected.originClass === "untrusted"),
       );
-    if (await containsQuarantine("workspace-files")) {
+    if (
+      (await containsQuarantine("workspace-files")) ||
+      (await containsQuarantine("workspace-remap-history"))
+    ) {
       return true;
     }
     for (const { key, value } of await historyStore("workspace-legacy-snapshots", env).entries()) {

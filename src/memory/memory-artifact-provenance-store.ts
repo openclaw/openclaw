@@ -4,7 +4,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
-import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import { remappedHistoryKey, resourceWorkspaceKey } from "./memory-artifact-identity.js";
 import {
   isCuratedMemoryArtifactPath,
   normalizeMemoryArtifactRelativePath,
@@ -146,6 +146,12 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
 ) {
   const store = openMemoryArtifactProvenanceStore(resourceId);
   const workspaceKey = resourceWorkspaceKey("", resourceId);
+  const history = createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: "workspace-remap-history",
+    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+    overflowPolicy: "reject-new",
+  });
   // Imported aliases have no physical path of their own. Pin their original projection
   // before the identity CAS; retries must not move an already pinned alias.
   if (previousHostRoot) {
@@ -223,6 +229,14 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
             }
           : {}),
       };
+      // An absent destination can retire the live row before publish, including on failure.
+      // Keep old writes outside the authority and lifetime of the new mapping.
+      if (previousHostRoot && entry.key === `${workspaceKey}:${sha256Hex(current.relativePath)}`) {
+        await history.registerIfAbsent(
+          remappedHistoryKey(workspaceKey, current.relativePath, current.reservationId),
+          value,
+        );
+      }
       const result = await store.compareAndApply(entry.key, observation.comparison, {
         operation: "update",
         action: "set",

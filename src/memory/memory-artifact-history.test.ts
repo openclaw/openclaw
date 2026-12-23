@@ -586,6 +586,69 @@ it.each(["replace", "retire"] as const)(
     }),
 );
 
+it.each(["success", "failure"])(
+  "retains an agent write after the first remapped mirror copy: %s",
+  (outcome) =>
+    withStateDirEnv("memory-remap-copy-", async ({ stateDir }) => {
+      const workspaceDir = path.join(stateDir, "workspace");
+      const oldRoot = path.join(workspaceDir, "memory", "old");
+      const id = randomUUID();
+      const resourceKey = resourceWorkspaceKey("", id);
+      const relativePath = "USER.md";
+      const old = { ...row(resourceKey, relativePath, "old-session"), originClass: "agent" };
+      await store("workspace-resource-identities").register(resourceKey, {
+        version: 1,
+        id,
+        hostRoot: oldRoot,
+      });
+      const live = store(`workspace-resource-${resourceKey}`);
+      const entryKey = key(resourceKey, relativePath);
+      await live.register(entryKey, old);
+      declareAgentWorkspaceAccess(path.join(stateDir, "logical"), {
+        version: 1,
+        id,
+        hostRoot: workspaceDir,
+      });
+      await admitAgentWorkspaceMemoryResource(id);
+      const history = () => listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null });
+      const expected = [
+        {
+          relativePath: "memory/old/USER.md",
+          provenance: { ...observation("old-session"), originClass: "agent" },
+        },
+      ];
+      expect(await history()).toEqual(expected);
+      const content = Buffer.from("replacement");
+      let destination: Uint8Array | undefined;
+      const copy = withAgentWorkspaceMemoryCopy({
+        version: 1,
+        copies: [
+          {
+            sourceWorkspaceDir: path.join(stateDir, "source"),
+            sourceRelativePath: relativePath,
+            content,
+            destination: { version: 1, id, relativePath },
+            readDestination: async () => destination,
+          },
+        ],
+        publish: async () => {
+          if (outcome === "failure") {
+            throw new Error("mirror upload failed");
+          }
+          destination = content;
+        },
+      });
+      if (outcome === "failure") {
+        await expect(copy).rejects.toThrow("mirror upload failed");
+      } else {
+        await copy;
+        expect(destination).toEqual(content);
+      }
+      expect(await live.lookup(entryKey)).toBeUndefined();
+      expect(await history()).toEqual(expected);
+    }),
+);
+
 it("refuses undeclared and duplicate physical destinations before publication", async () =>
   withStateDirEnv("memory-copy-admission-", async ({ tempRoot }) => {
     const id = randomUUID();

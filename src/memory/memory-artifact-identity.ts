@@ -23,3 +23,12 @@ export function resourceWorkspaceKey(workspaceDir: string, resourceId: string | 
   }
   return canonicalWorkspaceKey(canonical);
 }
+
+// The same logical path can be remapped repeatedly. Retries of one reservation must be idempotent.
+export function remappedHistoryKey(
+  workspaceKey: string,
+  relativePath: string,
+  reservationId: string,
+): string {
+  return `${workspaceKey}:${sha256Hex(JSON.stringify([relativePath, reservationId]))}`;
+}
