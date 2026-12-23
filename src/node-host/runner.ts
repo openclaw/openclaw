@@ -482,7 +482,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         return;
       }
       const payload = coerceNodeInvokePayload(evt.payload);
-      if (payload?.command === NODE_UPDATE_COMMAND) {
+      if (
+        payload?.command === NODE_UPDATE_COMMAND &&
+        preparedRuntime.manifest.commands.includes(NODE_UPDATE_COMMAND)
+      ) {
         void requestUpdate(payload);
         return;
       }
