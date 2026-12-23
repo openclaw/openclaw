@@ -180,7 +180,7 @@ export function trackWorkerRequest(
         };
       }
       if (reservation) {
-        observation.startedAt = startedAt;
+        observation.startedAt = performance.now();
         observation.threadId = workerThreadId;
         reservation.active = observation;
         reservation.operations.add(
