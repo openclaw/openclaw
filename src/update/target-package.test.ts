@@ -134,3 +134,16 @@ it("stages a local npm-packed archive without packing it again", async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it("keeps the database limits of the exact extended-stable release", async () => {
+  const schemaVersions = { state: 40, agent: 42 };
+  for (const target of ["extended-stable", "2026.11.34"]) {
+    http.intercept({
+      url: `https://registry.npmjs.org/openclaw/${target}`,
+      reply: { json: { version: "2026.11.34", openclaw: { schemaVersions } } },
+    });
+  }
+  await expect(
+    resolveTarget({ kind: "package", channel: "extended-stable" }),
+  ).resolves.toMatchObject({ version: "2026.11.34", schemaVersions });
+});

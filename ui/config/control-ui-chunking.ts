@@ -441,6 +441,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/cron/view.tsx":
     case "src/cron/run-link.ts":
       return "cron-page";
+    case "packages/plugin-package-contract/src/capabilities.ts":
     case "packages/gateway-protocol/src/clawhub-trust-error-details.ts":
     case "packages/gateway-protocol/src/capability-consent-error-details.ts":
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":
