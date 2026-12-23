@@ -317,13 +317,6 @@ export function createAnthropicHostedWebSearchWrapper(
   };
 }
 
-type ResponsesHostedSearchOptions = NonNullable<Parameters<StreamFn>[2]> &
-  Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">;
-type PrepareAdmittedSearchOptions = (
-  model: Model,
-  options?: ResponsesHostedSearchOptions,
-) => ResponsesHostedSearchOptions | undefined;
-
 function projectOpenAIHostedSearchTool(payload: Record<string, unknown>): void {
   const existingTools = Array.isArray(payload.tools) ? payload.tools : [];
   const filteredTools = existingTools.filter((tool) => {
@@ -339,25 +332,14 @@ function projectOpenAIHostedSearchTool(payload: Record<string, unknown>): void {
   }
 }
 
-export function createOpenAIHostedWebSearchWrapper(
-  baseStreamFn: StreamFn | undefined,
-  shouldPatch: HostedSearchPredicate,
-): StreamFn {
-  return createAdmittedOpenAIHostedSearchStream(baseStreamFn, shouldPatch);
-}
-
-export function createBudgetedOpenAIHostedWebSearchWrapper(
-  baseStreamFn: StreamFn | undefined,
-  admit: (model: Model) => boolean,
-  prepareAdmittedOptions?: PrepareAdmittedSearchOptions,
-) {
-  const stream = createAdmittedOpenAIHostedSearchStream(
-    baseStreamFn,
-    ({ model }) => admit(model),
-    prepareAdmittedOptions,
-  );
-  const reserve: NonNullable<TransportStream["resolveOutputTokens"]> = (model, _options, limit) => {
-    if (!supportsModelTools(model) || !admit(model)) {
+export function createOpenAIHostedWebSearchAdmission(admit: (model: Model) => boolean) {
+  const allows = (model: Model) => supportsModelTools(model) && admit(model);
+  const resolveRequestOutputTokens: NonNullable<TransportStream["resolveOutputTokens"]> = (
+    model,
+    _options,
+    limit,
+  ) => {
+    if (!allows(model)) {
       return limit;
     }
     const budget = limit && typeof limit === "object" ? limit : { maxTokens: limit };
@@ -370,13 +352,12 @@ export function createBudgetedOpenAIHostedWebSearchWrapper(
       additionalInput: priorInput !== undefined && !fields ? [priorInput, input] : input,
     };
   };
-  return Object.assign(stream, { resolveRequestOutputTokens: reserve });
+  return { allows, resolveRequestOutputTokens };
 }
 
-function createAdmittedOpenAIHostedSearchStream(
+export function createOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
   shouldPatch: HostedSearchPredicate,
-  prepareAdmittedOptions?: PrepareAdmittedSearchOptions,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (
@@ -385,12 +366,11 @@ function createAdmittedOpenAIHostedSearchStream(
     options?: Parameters<StreamFn>[2] &
       Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
   ) => {
-    if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
+    if (!shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
-    const requestOptions = prepareAdmittedOptions?.(model, options) ?? options;
-    return streamWithPayloadPatch(underlying, model, context, requestOptions, (payload) => {
-      requestOptions?.openclawCodeModeAllowedHostedToolTypes?.add("web_search");
+    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
+      options?.openclawCodeModeAllowedHostedToolTypes?.add("web_search");
       projectOpenAIHostedSearchTool(payload);
       const reasoning = asOptionalObjectRecord(payload.reasoning);
       if (reasoning?.effort === "minimal") {

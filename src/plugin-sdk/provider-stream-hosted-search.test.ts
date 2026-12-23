@@ -131,6 +131,12 @@ it("preserves native OpenAI hosted-search payload bytes and async replacement-ho
   const nativeWire =
     '{"model":"fixture","tools":[{"type":"function","name":"read"},{"type":"web_search"}],"reasoning":{"effort":"low"},"stream":true}';
   expect(wire).toBe(nativeWire);
+  await wrapped(
+    { ...model, compat: { ...model.compat, supportsTools: false } },
+    { messages: [] },
+    options,
+  );
+  expect(wire).toBe(nativeWire);
   expect(allowed).toEqual(new Set(["web_search"]));
   await wrapped(
     model,

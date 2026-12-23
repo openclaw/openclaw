@@ -8,7 +8,10 @@ import {
   type ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
-import { createBudgetedOpenAIHostedWebSearchWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
+import {
+  createOpenAIHostedWebSearchAdmission,
+  createOpenAIHostedWebSearchWrapper,
+} from "openclaw/plugin-sdk/provider-stream-shared";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { apiKeyAuthMethod, entraIdAuthMethod } from "./auth.js";
 import {
@@ -51,8 +54,7 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
       ...ctx,
       streamFn: streamFnWithResponsesReplayIds,
     }) ?? streamFnWithResponsesReplayIds;
-  return createBudgetedOpenAIHostedWebSearchWrapper(
-    stream,
+  const { allows, resolveRequestOutputTokens } = createOpenAIHostedWebSearchAdmission(
     (model) =>
       ctx.nativeWebSearchAllowedByToolPolicy === true &&
       resolveNativeWebSearch({
@@ -63,6 +65,10 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
         baseUrl: model.baseUrl,
         modelParams: model.params,
       }),
+  );
+  return Object.assign(
+    createOpenAIHostedWebSearchWrapper(stream, ({ model }) => allows(model)),
+    { resolveRequestOutputTokens },
   );
 };
 
