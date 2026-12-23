@@ -2220,6 +2220,31 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(result.assistantTexts).toEqual(["Set for 8:00 AM."]);
     expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("NOT_FOUND");
   }, 10_000);
+  it("holds an Antigravity quota notice only while an Error ID line can follow", async () => {
+    const onPartialReply = vi.fn();
+    const onCommentaryText = vi.fn();
+    const notice = "⚠ Individual quota reached. Resets in 40s.";
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent(chunk(notice));
+        await params.onOutputEvent(chunk("\nErr"));
+        expect(onPartialReply).not.toHaveBeenCalled();
+        await params.onOutputEvent(chunk("or text explained: checking the reset window."));
+        await params.onOutputEvent(tool);
+        await params.onOutputEvent(chunk("Done."));
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const input = makeInput({ onPartialReply, onCommentaryText });
+    const result = await runAttempt(input, runtime, ["fixture"], "antigravity");
+    expect(result).toMatchObject({ terminal: { kind: "ok" }, assistantTexts: ["Done."] });
+    expect(onCommentaryText).toHaveBeenCalledExactlyOnceWith({
+      itemId: expect.stringContaining(":acp:commentary:1"),
+      text: `${notice}\nError text explained: checking the reset window.`,
+    });
+  });
   it("does not flush a buffered prefix after Stop", async () => {
     const controller = new AbortController();
     const lateText: string[] = [];
