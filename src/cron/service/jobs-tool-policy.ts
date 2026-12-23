@@ -7,8 +7,12 @@ import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { resolveScheduledRequester } from "../execution-context.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
-import { retainCronOperatorSource } from "../operator-source-retention.js";
+import {
+  cronOperatorSourcesHaveSameRequester,
+  retainCronOperatorSource,
+} from "../operator-source-retention.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
 import {
@@ -667,15 +671,7 @@ export function reconcileRuntimeAuthority(params: {
   }
   if (
     (params.previousJob &&
-      (resolveCronExecutionChanges(params.previousJob, params.job).executionChanged ||
-        !isDeepStrictEqual(
-          params.previousJob.operatorSource
-            ? undefined
-            : resolveCronAuthenticatedChannelRequester(params.previousJob),
-          params.job.operatorSource
-            ? undefined
-            : resolveCronAuthenticatedChannelRequester(params.job),
-        ))) ||
+      resolveCronExecutionChanges(params.previousJob, params.job).executionChanged) ||
     (params.explicitlyMutatesToolsAllow &&
       (!params.previousJob ||
         !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow)))
@@ -684,6 +680,39 @@ export function reconcileRuntimeAuthority(params: {
       params.job.runtimeAuthorityRecoveryRequired = true;
       delete params.job.runtimeAuthority;
     }
+  }
+}
+
+function cronRuntimeRequestersEqual(previous: CronStoredJob, next: CronStoredJob): boolean {
+  const a = resolveScheduledRequester(previous);
+  const b = resolveScheduledRequester(next);
+  if (a.kind === "operator-source" && b.kind === "operator-source") {
+    return cronOperatorSourcesHaveSameRequester(a.source, b.source);
+  }
+  const profile = a.kind === "profile" ? a : b.kind === "profile" ? b : undefined;
+  const operator = a.kind === "operator-source" ? a : b.kind === "operator-source" ? b : undefined;
+  if (profile && operator) {
+    return (
+      profile.profileId !== GATEWAY_OWNER_PROFILE_ID &&
+      profile.profileId === operator.source.snapshot.profileId
+    );
+  }
+  return isDeepStrictEqual(a, b);
+}
+
+export function reconcileCronRuntimeRequesterAuthority(params: {
+  job: CronStoredJob;
+  previousJob?: CronStoredJob;
+  captured: boolean;
+}): void {
+  if (
+    !params.captured &&
+    params.job.runtimeAuthority &&
+    params.previousJob &&
+    !cronRuntimeRequestersEqual(params.previousJob, params.job)
+  ) {
+    params.job.runtimeAuthorityRecoveryRequired = true;
+    delete params.job.runtimeAuthority;
   }
 }
 

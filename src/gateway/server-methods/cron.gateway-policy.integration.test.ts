@@ -1418,6 +1418,55 @@ async function withSharedOwner(
   );
 }
 
+it("retires channel app access after a Gateway redeclaration attaches its final requester", async () => {
+  await withSharedOwner(async ({ cron, call, tokenAdmin, readJobs }) => {
+    const owner = {
+      agentId: "main",
+      sessionKey: "agent:main:discord:group:ops",
+      accountId: "work",
+    };
+    const input: CronJobCreate = {
+      ...jobInput,
+      declarationKey: "channel-app-grant",
+      owner,
+      payload: { kind: "agentTurn", message: "report", toolsAllow: ["message"] },
+    };
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "codex",
+      namespace: "codex.apps",
+      payload: { account: "channel-requester", apps: [{ id: "calendar" }] },
+    };
+    const { id } = await cron.add(input, {
+      scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+        ownerSessionKey: owner.sessionKey,
+        ownerAccountId: owner.accountId,
+      }),
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: {
+          version: 1,
+          channel: "discord",
+          accountId: owner.accountId,
+          senderId: "requester-a",
+        },
+      },
+      captureRuntimeAuthority: () => runtimeAuthority,
+    });
+    expect(cron.getJob(id)?.operatorSource).toBeUndefined();
+    const response = await call(tokenAdmin, "cron.add", input);
+    expect(response[0]).toBe(true);
+    const saved = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "redeclared job",
+    );
+    expect(saved.operatorSource?.source).toMatchObject({ kind: "gateway" });
+    expect(saved.runtimeAuthority).toBeUndefined();
+    expect(saved.runtimeAuthorityRecoveryRequired).toBe(true);
+  });
+});
+
 it.each<CronJobCreate["payload"]>([
   { kind: "script", script: "return {}", toolsAllow: [] },
   { kind: "systemEvent", text: "scheduled event" },

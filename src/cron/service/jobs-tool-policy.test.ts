@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { createTestCronOperatorSource } from "../execution-context.test-support.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
@@ -9,6 +10,7 @@ import {
   cronJobMessageActionAuthorityInputsEqual,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
+  reconcileCronRuntimeRequesterAuthority,
   reconcileToolsAllowAuthority,
   resolveCronOperatorExecutionRevision,
 } from "./jobs-tool-policy.js";
@@ -19,6 +21,43 @@ function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
     payload: { kind: "script", script: "return {}", toolsAllow: toolsAllow?.slice() },
   };
 }
+
+it.each([
+  ["profile-a", "profile-a", true],
+  ["profile-a", "profile-b", false],
+  ["gateway-owner", "gateway-owner", false],
+] as const)(
+  "reconciles legacy app access when profile %s gains source %s",
+  (previousProfile, nextProfile, preserves) => {
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "fixture-runtime",
+      namespace: "fixture-apps",
+      payload: { account: "original" },
+    };
+    const previous: CronStoredJob = {
+      ...toolJob(["message"]),
+      ownerProfileId: previousProfile,
+      runtimeAuthority,
+    };
+    const next: CronStoredJob = {
+      ...previous,
+      operatorSource: {
+        executionRevision: "fixture-revision",
+        source: {
+          version: 1,
+          kind: "gateway",
+          agentId: "main",
+          sourceRunId: "capture",
+          snapshot: operatorRecoverySnapshotFixture(nextProfile, "capture"),
+        },
+      },
+    };
+    reconcileCronRuntimeRequesterAuthority({ job: next, previousJob: previous, captured: false });
+    expect(next.runtimeAuthority).toEqual(preserves ? runtimeAuthority : undefined);
+    expect(next.runtimeAuthorityRecoveryRequired).toBe(preserves ? undefined : true);
+  },
+);
 
 it.each(["operator", "owned", "external-content", "unknown", "external"])(
   "preserves only existing operator admission during reconciliation: %s",

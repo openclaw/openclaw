@@ -15,7 +15,7 @@ import {
 } from "../shared/operator-scope-compat.js";
 import type { CronStoredJob } from "./types.js";
 
-function sameRequester(
+export function cronOperatorSourcesHaveSameRequester(
   previous: RestartRecoveryOperatorSource,
   fresh: RestartRecoveryOperatorSource | undefined,
 ) {
@@ -110,7 +110,8 @@ export function retainCronOperatorSource(params: {
     }
     return { operatorSource: fresh, retention: "fresh" };
   }
-  const compatibleRequester = !participantControl && sameRequester(previous.source, fresh);
+  const compatibleRequester =
+    !participantControl && cronOperatorSourcesHaveSameRequester(previous.source, fresh);
   const sameDevice = isSameOpenClawIdTunnelPrincipal(
     previous.source.snapshot.openclawIdPrincipal,
     fresh?.snapshot.openclawIdPrincipal,

@@ -28,6 +28,7 @@ import {
   isCronReceivingOwnerSource,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
+  reconcileCronRuntimeRequesterAuthority,
   resolveCronOperatorExecutionRevision,
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
@@ -645,6 +646,11 @@ export function planCronJobMutation(
         "Re-enable this stream from an authenticated turn before editing its source.",
       );
     }
+    reconcileCronRuntimeRequesterAuthority({
+      job: nextJob,
+      previousJob,
+      captured: options.captured,
+    });
     if (
       nextJob.state.review?.offer &&
       nextJob.state.review.configRevision !== resolveCronJobConfigRevision(nextJob)
