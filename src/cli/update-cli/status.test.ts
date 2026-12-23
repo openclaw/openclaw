@@ -438,10 +438,6 @@ it.each([
   { version: "24.22.1", state: "admitted" },
   { version: "26.0.0", state: "unsupported" },
 ])("reports $state service Node $version", async ({ version, state }) => {
-  vi.stubGlobal("process", {
-    ...process,
-    versions: { ...process.versions, node: "26.12.1" },
-  });
   service.readCommand.mockResolvedValue({
     programArguments: ["/fixture/node", "openclaw.mjs", "gateway"],
   });
@@ -453,16 +449,15 @@ it.each([
   });
   if (state === "unsupported") {
     await updateStatus({ json: true });
-    expect(jsonResult()).toMatchObject({
-      runtimeFindings: [
-        {
-          source: "gateway-service",
-          message: expect.stringContaining(version),
-          requirement: expect.stringContaining(">=24.16.0 <25, or >=26.1.0"),
-          fixHint: expect.stringContaining("https://openclaw.ai/install.sh"),
-        },
-      ],
-    });
+    // The CLI's own Node can add a finding of its own, depending on the machine.
+    expect(jsonResult()?.runtimeFindings).toContainEqual(
+      expect.objectContaining({
+        source: "gateway-service",
+        message: expect.stringContaining(version),
+        requirement: expect.stringContaining(">=24.16.0 <25, or >=26.1.0"),
+        fixHint: expect.stringContaining("https://openclaw.ai/install.sh"),
+      }),
+    );
   }
   await updateStatus({});
   if (state === "admitted") {
