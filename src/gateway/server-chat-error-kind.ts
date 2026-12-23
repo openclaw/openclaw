@@ -49,9 +49,11 @@ export function projectPublicLifecycleChatError(
         ? rawMessage
         : publicNotice
           ? stripProviderErrorDetails(rawMessage)
-          : typeof data.errorNotice === "string"
-            ? stripProviderErrorDetails(data.errorNotice)
-            : renderProviderErrorWithoutDetails(rawMessage, errorDetail)))
+          : audience === "speech"
+            ? renderProviderErrorWithoutDetails(stripProviderErrorDetails(rawMessage), errorDetail)
+            : typeof data.errorNotice === "string"
+              ? stripProviderErrorDetails(data.errorNotice)
+              : renderProviderErrorWithoutDetails(rawMessage, errorDetail)))
     : undefined;
   return { errorMessage, errorDetail, showProviderDetails };
 }
