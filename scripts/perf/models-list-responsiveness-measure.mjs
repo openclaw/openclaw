@@ -14,10 +14,10 @@
 //
 // Acceptance rule: for the warm list, the candidate median of the worst /healthz and of the worst
 // health RPC latency is at most 80% of baseline, at least 50 ms lower, and lower in 5 of 6 pairs.
-// Both builds return the same list, no probe fails, and list duration, CPU and RSS stay
-// less than 20% worse. With --replace, each reply is the complete old or new list or a retryable
-// error, no old list follows a new one, and every round has a refresh that was sent before the
-// Gateway announced the switch and answered after it.
+// Both builds return the same list, no probe fails, and list duration, total main-thread time in
+// the fixed 3 s window and RSS stay less than 20% worse. With --replace, each reply is the complete
+// old or new list or a retryable error, no old list follows a new one, and every round has a refresh
+// that was sent before the Gateway announced the switch and answered after it.
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -266,7 +266,6 @@ function measure(checkout, settings) {
           healthzMs: worst("healthz", slot),
           healthRpcMs: worst("health", slot),
           listMs: slot.ended - slot.started,
-          mainThreadCpuMs: slot.cpuMs - idle.cpuMs,
           busyBeforeReplyMs: slot.busyBeforeReplyMs,
           busyIn3sMs: slot.cpuMs,
         })),
@@ -486,9 +485,8 @@ async function runLatency() {
       ["healthzMs", kind === "warm" && "target"],
       ["healthRpcMs", kind === "warm" && "target"],
       ["listMs", "cost"],
-      ["mainThreadCpuMs", "cost"],
       ["busyBeforeReplyMs"],
-      ["busyIn3sMs"],
+      ["busyIn3sMs", "cost"],
     ]) {
       row(`${kind} ${metric}`, role, ({ lists }) =>
         lists.filter((entry) => entry.kind === kind).map((entry) => entry[metric]),
