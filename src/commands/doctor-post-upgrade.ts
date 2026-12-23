@@ -10,12 +10,13 @@ import { isOptionalPluginManifestFile } from "../plugins/installed-plugin-index-
 import { readPersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
 import { createInstalledPluginOwnershipResolver } from "../plugins/installed-plugin-package-ownership.js";
 import { resolvePackageExtensionEntries, type PackageManifest } from "../plugins/manifest.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import { validatePackageExtensionEntriesForInstall } from "../plugins/package-entry-resolution.js";
 import {
   detectPluginVersionDrift,
   resolvePluginVersionDriftRegistryLag,
   resolvePluginVersionDriftTargets,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateTarget,
 } from "../plugins/plugin-version-drift.js";
 import { VERSION } from "../version.js";
 
@@ -91,11 +92,11 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
   );
   for (const entry of drift.drifts) {
     const registryLag = resolvePluginVersionDriftRegistryLag(entry);
-    const updateCommand = resolvePluginVersionDriftUpdateCommand(entry);
+    const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
     const repair = registryLag
       ? `The registry already serves ${registryLag.registryVersion}; no release reaches ${registryLag.expectedVersion} yet, so no update applies.`
-      : updateCommand
-        ? `Stop the Gateway, run \`${updateCommand}\`, then start the Gateway.`
+      : updateTarget
+        ? formatOfflinePluginUpdateHint([updateTarget])
         : "No confirmed repair target is available; check registry availability and rerun this command.";
     findings.push({
       level: "warn",

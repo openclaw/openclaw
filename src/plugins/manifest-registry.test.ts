@@ -260,6 +260,70 @@ function compatibilityCandidate({
 }
 
 describe("loadPluginManifestRegistry", () => {
+  it("preserves website, privacy policy, and terms links from a native plugin manifest", () => {
+    const links = {
+      homepage: "https://example.test",
+      privacyPolicyUrl: "https://example.test/legal/privacy",
+      termsOfServiceUrl: "https://example.test/legal/terms#service",
+    };
+    const dir = makePluginDir("service", { ...links, termsOfServiceURL: "https://other.test" });
+    const registry = loadSingleCandidateRegistry("service", dir, "global");
+    expect(registry.plugins).toMatchObject([{ id: "service", ...links }]);
+    expect(registry.diagnostics).toEqual([]);
+  });
+
+  it.each([
+    "http://example.test",
+    "/relative",
+    42,
+    "javascript:void(0)",
+    "https:relative",
+    "https://",
+  ])(
+    "drops an invalid website (%j) without discarding the plugin or its valid links",
+    (homepage) => {
+      const privacyPolicyUrl = "https://example.test/privacy";
+      const dir = makePluginDir("service", { homepage, privacyPolicyUrl });
+      const { plugins, diagnostics } = loadSingleCandidateRegistry("service", dir, "global");
+      expect(plugins.map((p) => [p.id, p.homepage, p.privacyPolicyUrl])).toEqual([
+        ["service", undefined, privacyPolicyUrl],
+      ]);
+      expect(diagnostics).toMatchObject([
+        {
+          level: "warn",
+          message: expect.stringContaining("ignoring invalid plugin manifest homepage"),
+        },
+      ]);
+    },
+  );
+
+  it("accepts manifests without any service links", () => {
+    const dir = makePluginDir("service");
+    const { plugins, diagnostics } = loadSingleCandidateRegistry("service", dir, "global");
+    expect(plugins.map((p) => [p.id, p.homepage, p.privacyPolicyUrl, p.termsOfServiceUrl])).toEqual(
+      [["service", undefined, undefined, undefined]],
+    );
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("accepts URL aliases and prefers the first valid spelling of each link", () => {
+    const privacy = "https://example.test/privacy";
+    const terms = "https://example.test/terms";
+    const dir = makePluginDir("service", {
+      privacyPolicyUrl: "/privacy",
+      privacyPolicyURL: privacy,
+      termsOfServiceURL: terms,
+    });
+    const { plugins, diagnostics } = loadSingleCandidateRegistry("service", dir, "global");
+    expect(plugins).toMatchObject([{ privacyPolicyUrl: privacy, termsOfServiceUrl: terms }]);
+    expect(diagnostics).toMatchObject([
+      {
+        level: "warn",
+        message: expect.stringContaining("ignoring invalid plugin manifest privacyPolicyUrl"),
+      },
+    ]);
+  });
+
   it("keeps manifest and artwork facts stable until a fresh operation reads changes", () => {
     const stateDir = fs.realpathSync(makeTempDir());
     const pluginDir = path.join(stateDir, "extensions", "cached-manifest");

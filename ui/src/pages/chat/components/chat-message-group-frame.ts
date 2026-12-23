@@ -51,7 +51,10 @@ export function userMessageDelivery(
     (pendingSend?.awaitingInjection && (sending || pendingSend.state === "waiting-reconnect")) ||
     (sending && activeRunId && steerTargetRunId(message) === activeRunId),
   );
-  return { pendingSteer, pendingSend, pendingDelivery };
+  const steering = pendingSteer
+    ? !pendingSteer.queued && !pendingSteer.steerOutcome
+    : pendingDelivery && sending;
+  return { pendingSteer, pendingSend, pendingDelivery, steering };
 }
 
 export function prepareGroupMessage(
@@ -173,6 +176,7 @@ export function prepareMessageGroupFrame(
   const footerActionDetails = preparedMessages.at(-1)?.actions ?? null;
   const footerActionMessageKey = actionOwners.at(-1)?.key;
   const pendingSteer = preparedMessages.at(-1)?.pendingSteer;
+  const steering = preparedMessages.at(-1)?.steering;
   const hasUserFooterActions =
     normalizedRole === "user" &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
@@ -186,7 +190,11 @@ export function prepareMessageGroupFrame(
   const waitingForPlacement =
     opts.queuedMessageAction?.id === pendingSend?.id &&
     opts.queuedMessageAction?.waitingForPlacement;
-  const sendStatus = pendingSend?.state === "sending" && !waitingForPlacement ? null : pendingSend;
+  const sendStatus =
+    (pendingSend?.state === "sending" || pendingSend?.state === "waiting-model") &&
+    !waitingForPlacement
+      ? null
+      : pendingSend;
 
   const inlineUserAvatar =
     normalizedRole === "user" &&
@@ -235,6 +243,7 @@ export function prepareMessageGroupFrame(
       opts.frameFooter !== false,
     hasUserFooterActions,
     pendingSteer,
+    steering,
     sendStatus,
     inlineUserAvatar,
     hasAvatar,

@@ -1,23 +1,19 @@
-import { GOOGLE_VIDEO_SLOT_OMISSION } from "openclaw/plugin-sdk/provider-transport-runtime";
+import {
+  assertGoogleRequestSize,
+  fitGoogleAudioHistory,
+  GOOGLE_REQUEST_BYTES_EXCLUSIVE,
+  GOOGLE_VIDEO_SLOT_OMISSION,
+  replaceGooglePartWithText,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
+import type { GoogleGenerateContentRequest } from "./transport-stream-types.js";
 
-const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
-
-export function assertGoogleRequestSize(bytes: number): void {
-  if (bytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
-    throw new Error(
-      `Google request body must be smaller than ${GOOGLE_REQUEST_BYTES_EXCLUSIVE} bytes`,
-    );
-  }
-}
-
-export function replaceGooglePartWithText(part: Record<string, unknown>, text: string): void {
-  Object.keys(part).forEach((key) => Reflect.deleteProperty(part, key));
-  part.text = text;
-}
+export { assertGoogleRequestSize, replaceGooglePartWithText };
 
 export function serializeGoogleRequest(
-  request: object,
+  request: GoogleGenerateContentRequest,
   videoSlots: Record<string, unknown>[],
+  historicalAudio?: WeakSet<object>,
+  originalContents?: GoogleGenerateContentRequest["contents"],
 ): string {
   let body = JSON.stringify(request);
   for (const slot of videoSlots.toReversed()) {
@@ -27,6 +23,9 @@ export function serializeGoogleRequest(
     replaceGooglePartWithText(slot, GOOGLE_VIDEO_SLOT_OMISSION);
     body = JSON.stringify(request);
   }
-  assertGoogleRequestSize(Buffer.byteLength(body, "utf8"));
-  return body;
+  const bytes = Buffer.byteLength(body);
+  if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+    return body;
+  }
+  return fitGoogleAudioHistory(request, bytes, historicalAudio, originalContents);
 }

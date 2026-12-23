@@ -15,7 +15,10 @@ import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   FailoverError,
 } from "../../agents/failover/error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
@@ -3336,6 +3339,54 @@ describe("runReplyAgent typing", () => {
     },
   );
 
+  it.each([true, false])(
+    "reconciles WebChat fallback with the transcript (recorded=%s)",
+    async (recorded) => {
+      const fallback = {
+        provider: "fixture",
+        model: "backup",
+        attempts: [
+          { provider: "fixture", model: "primary", error: "quota", reason: "rate_limit" as const },
+        ],
+      };
+      const transcript =
+        await import("../../agents/embedded-agent-runner/model-fallback-transcript.js");
+      const persist = vi
+        .spyOn(transcript, "persistModelFallbackTranscriptNotice")
+        .mockResolvedValue(recorded);
+      const fallbackSpy = vi
+        .spyOn(modelFallbackModule, "runWithModelFallback")
+        .mockImplementationOnce(makeCompletedFallbackRunner(fallback));
+      try {
+        const onBlockReply = vi.fn();
+        state.runEmbeddedAgentMock.mockResolvedValueOnce({
+          payloads: [{ text: "The report is ready." }],
+          meta: { agentMeta: { provider: fallback.provider, model: fallback.model } },
+        });
+        const { run } = createMinimalRun({
+          blockStreamingEnabled: true,
+          sessionCtx: { Provider: "webchat" },
+          runOverrides: { provider: "fixture", model: "primary" },
+          opts: { onBlockReply, providerNoticeDeliveryChannel: "webchat" },
+        });
+        const result = await run();
+        const replies = Array.isArray(result) ? result : result ? [result] : [];
+        expect(persist).toHaveBeenCalledOnce();
+        expect(onBlockReply).not.toHaveBeenCalled();
+        expect(replies).toMatchObject([
+          { isFallbackNotice: true, text: expect.stringContaining("Model Fallback:") },
+          { text: "The report is ready." },
+        ]);
+        expect(getReplyPayloadMetadata(replies[0] ?? {})?.modelFallbackNotice).toBe(
+          recorded ? true : undefined,
+        );
+      } finally {
+        persist.mockRestore();
+        fallbackSpy.mockRestore();
+      }
+    },
+  );
+
   it("sends one fallback notice per backup without blocking the next attempt", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onBlockReply = vi.fn();
@@ -3590,7 +3641,7 @@ describe("runReplyAgent typing", () => {
         case "genericExternal": {
           const classification = classifyEmbeddedAgentRunResultForModelFallback({
             ...candidate,
-            result: { payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
+            result: { payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
           });
           if (!classification || "error" in classification || !classification.reason) {
             throw new Error("Expected the external failure payload to produce fallback facts");

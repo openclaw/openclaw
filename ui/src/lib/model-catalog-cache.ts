@@ -11,7 +11,7 @@ import {
 
 export type ModelCatalogReadScope = Pick<
   ModelsListParams,
-  "agentId" | "sessionKey" | "authProfileId"
+  "agentId" | "sessionKey" | "authProfileId" | "recordingTarget"
 >;
 type ModelCatalogInvalidationScope = ModelCatalogReadScope & {
   sessionsOnly?: boolean;
@@ -170,7 +170,11 @@ export function modelCatalogParams(options: ModelsListParams): ModelsListParams 
 
 export function modelCatalogKey(params: ModelsListParams): string {
   const { refresh: _refresh, ...projection } = params;
-  return JSON.stringify(projection, Object.keys(projection).toSorted());
+  const keys = Object.keys(projection);
+  if (projection.recordingTarget) {
+    keys.push(...Object.keys(projection.recordingTarget));
+  }
+  return JSON.stringify(projection, keys.toSorted());
 }
 
 export function publishModelCatalogResult(

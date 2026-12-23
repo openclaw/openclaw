@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
   installSessionPlacementAdmissionProvider,
   withSessionPlacementTurnAdmission,
@@ -60,7 +61,15 @@ describe("reconciliation continuation authority", () => {
         owner: placementTurnOwner(active),
       });
       await placements.markWorkspaceResultPending(prior);
-      const waiting = vi.spyOn(placements, "waitForTurnClaimRelease");
+      const waitEntered = createDeferred();
+      const waitForRelease = placements.waitForTurnClaimRelease;
+      const waiting = vi
+        .spyOn(placements, "waitForTurnClaimRelease")
+        .mockImplementation((...args) => {
+          const released = waitForRelease(...args);
+          waitEntered.resolve();
+          return released;
+        });
       const bytes = Buffer.from("authorized attachment original");
       const saved = await saveMediaBuffer(bytes, "text/plain", "inbound", bytes.length, "note.txt");
       const abort = new AbortController();
@@ -122,7 +131,12 @@ describe("reconciliation continuation authority", () => {
       );
       void run.catch(() => undefined);
       try {
-        await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+        await awaitGateBeforeSettlement(
+          waitEntered.promise,
+          run,
+          "turn finished without waiting for the prior result",
+        );
+        expect(waiting).toHaveBeenCalledOnce();
         expect(runWorkspaceCommand).not.toHaveBeenCalled();
         revokeAfter("wait");
         await placements.updateWorkspaceBaseManifest({ claim: prior, manifestRef: MANIFEST_REF });

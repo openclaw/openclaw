@@ -157,6 +157,7 @@
             };
             if (custom) {
               palette.id = "openclaw-boot-theme";
+              palette.dataset.base = bootBase;
               palette.themeKey = settingsKey;
               palette.settings = s;
               palette.src = bootBase + "/theme-boot.js";
@@ -174,6 +175,17 @@
       })();
     </script>
     <style>
+      #openclaw-style-error {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 2147483647;
+        padding: 12px;
+        text-align: center;
+        background: #1f2937;
+        color: #fff;
+        font: 14px system-ui;
+      }
+
       html,
       body {
         min-height: 100%;
@@ -190,6 +202,8 @@
       }
 
       html[data-theme^="custom"] {
+        --chat-composer-surface: var(--popover);
+        --sidebar-rail-surface: var(--bg);
         background: var(--bg);
       }
 

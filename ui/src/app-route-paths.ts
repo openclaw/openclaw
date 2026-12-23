@@ -505,6 +505,10 @@ function isSkillSettingsPagePath(pathname: string, basePath = ""): boolean {
   );
 }
 
+export function navigationUsesSessionRoster(routeId: RouteId | null | undefined): boolean {
+  return routeId !== "systems";
+}
+
 export function isSessionRouteId(routeId: string | null | undefined): routeId is BoardFace {
   return routeId === "chat" || routeId === "dashboard";
 }

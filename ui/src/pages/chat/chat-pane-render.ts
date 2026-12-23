@@ -13,7 +13,11 @@ import { personActivityRouting } from "../../components/person-activity-link.ts"
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
-import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  canCallGatewayMethod,
+  canPresentGatewayMethod,
+  isGatewayMethodAdvertised,
+} from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -30,10 +34,10 @@ import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
-import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
-import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
+import { synchronizeChatPanePublication, syncPublicationTasks } from "./chat-pane-publication.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
 import {
   createChatPaneQueuedEditProps,
@@ -253,19 +257,27 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         }
       );
     };
-    synchronizeChatPanePublication({
-      holder: this.publication,
+    const publicationPresentation = {
       publications: this.context.sessions.githubPublication,
       gatewaySnapshot,
-      readRow: readPublicationRow,
       isScopeCurrent: publicationScope
         ? () => this.isConnectionScopeCurrent(publicationScope)
         : undefined,
       isPresented: () => this.presented && !this.sessionDetailsDeferred,
       participationBlocked: sessionParticipationBlocked,
-      runActive: hasAbortableSessionRun(state),
+    };
+    const publicationRunActive = hasAbortableSessionRun(state);
+    const runEnded = this.publicationRunActive && !publicationRunActive;
+    this.publicationRunActive = publicationRunActive;
+    synchronizeChatPanePublication({
+      ...publicationPresentation,
+      holder: this.publication,
+      readRow: readPublicationRow,
+      runActive: publicationRunActive,
       workspaceConflict: Boolean(workspaceConflict),
     });
+    const readTaskRows = () => this.swarm.hydrator?.rows ?? [];
+    syncPublicationTasks(this.publicationTasks, readTaskRows, publicationPresentation, runEnded);
     const sessionDisabledBanner = this.sessionDisabledBanner({
       catalogDisabledReason: catalogReason?.text ?? null,
       onModelSetup: modelSetupRequired ? onModelSetup : undefined,
@@ -395,7 +407,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
-      restoring: Boolean(cachedSession),
+      // Cached rows awaiting their first history commit are a restored frame: paint them now.
+      // A new session's own first turn is not restored; it keeps its arrival motion.
+      restoring:
+        Boolean(cachedSession) ||
+        (!catalogKey &&
+          !state.chatSubmissions?.readInitial(
+            state.sessionKey,
+            state.client,
+            state.currentSessionId,
+          ) &&
+          state.chatMessages.length > 0 &&
+          !chatHistoryRequests(state).acceptedHistory),
       onTranscriptAnnouncementRef: this.registerTranscriptAnnouncement,
       onComposerShellRef: this.registerComposerShell,
       onComposerFloatRef: this.registerComposerFloat,
@@ -586,7 +609,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         hello: state.hello,
       },
       contextGateway: this.context.gateway,
-      onOpenContext: this.openContextPanel,
+      onOpenContext: canPresentGatewayMethod(gatewaySnapshot, "sessions.usage", "operator.read", {
+        requireAdvertisement: false,
+      })
+        ? this.openContextPanel
+        : undefined,
       providerUsage: {
         basePath: state.basePath,
         modelAuthStatusResult: state.modelAuthStatusResult,
@@ -605,13 +632,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissPullRequest: this.dismissSessionPullRequest,
       onDismissPullRequestsBranch: this.dismissSessionPullRequestsBranch,
 
-      githubPublication: this.publication.binding?.view(
+      githubPublication: this.publication.read(
         worktreePrs?.status === "ready" &&
           Boolean(worktreePrs.repository) &&
           worktreePrs.branchRead !== false &&
           !worktreePrs.branch &&
           worktreePrs.pullRequests.length === 0,
       ),
+      githubPublicationTasks: this.publicationTasks.read(),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),
       onOpenSessionLink: (target) => navigateMarkdownSession(this.context, target),
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),

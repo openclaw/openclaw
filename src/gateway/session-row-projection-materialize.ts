@@ -41,11 +41,12 @@ import {
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
-import { deriveSessionTitle, type SessionChildLink } from "./session-utils-core.js";
+import { deriveSessionTitle } from "./session-utils-core.js";
 import {
   resolveGatewaySessionDisplayName,
   resolveGatewaySessionKind,
 } from "./session-utils-display.js";
+import type { ProjectedSessionRowChildLinks } from "./session-utils-projection.js";
 import { readSessionRowInputs } from "./session-utils-row.js";
 import { parseGroupKey } from "./session-utils-store.js";
 
@@ -89,7 +90,7 @@ export function createSessionRowModelFactsReader(params: {
   ) => {
     const id = records.identity(target);
     const row = params.rows.get(id);
-    if (!row?.entry || row.generation !== target.generation) {
+    if (!row?.entry || !records.isCurrentGeneration(target, row)) {
       throw new Error("Session changed while preparing search facts; retry the request");
     }
     if (records.ready(row) && !params.dirty.has(id)) {
@@ -179,7 +180,7 @@ export function createSessionRowModelFactsReader(params: {
   };
   return {
     modelFacts: read,
-    modelSearchMayMatch(search: string) {
+    modelSearchMayMatch(search: string, mode?: "prepared-only") {
       const state = params.state();
       const scope = getPluginRuntimeGatewayRequestScope();
       const registry = getPluginRuntimeGenerationRegistry() ?? getPluginRegistryForContext();
@@ -197,6 +198,9 @@ export function createSessionRowModelFactsReader(params: {
         !searchVocabulary ||
         dependencies.some((value, index) => value !== searchVocabulary!.dependencies[index])
       ) {
+        if (mode === "prepared-only") {
+          return true;
+        }
         searchVocabulary = {
           dependencies,
           matches: prepareSessionRowModelSearch({ ...state, rows: params.rows.values() }),
@@ -397,7 +401,7 @@ export function readResidentSessionRow(
     gatewayContext: Parameters<typeof readSessionRowFacts>[0]["context"];
     physicalPaths: Parameters<typeof readSessionRowFacts>[0]["physicalPaths"];
     placementFactsReader?: Parameters<typeof readSessionRowFacts>[0]["placementFactsReader"];
-    links: readonly SessionChildLink[];
+    links: ProjectedSessionRowChildLinks;
     readSourceEntry: (key: string) => records.Row["storedEntry"];
     databaseFacts?: records.PreparedSessionRowDatabaseFacts;
     repositoryWorkspace?: Readonly<SessionRepositoryWorkspaceRecord> | null;
@@ -418,6 +422,7 @@ export function readResidentSessionRow(
   let read: ReturnType<typeof readSessionRowInputs>;
   try {
     read = readSessionRowInputs({
+      physicalPaths: params.physicalPaths,
       key: row.key,
       agentId: row.agentId,
       entry: row.entry,

@@ -148,7 +148,7 @@ export async function gitTargetSupportsReleaseUpdates(
   const marker = "src/update/check-release.ts";
   const deadline = Date.now() + timeoutMs;
   const git = (args: string[]) =>
-    runCommandWithTimeout(["git", "-C", checkout, ...args], {
+    runCommandWithTimeout(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {
       timeoutMs: Math.max(1, deadline - Date.now()),
     });
   const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
@@ -173,7 +173,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
-  npm?: string;
+  npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -235,8 +235,8 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
-    const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
+    const npm = params.npm ? [params.npm.command] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm?.node ?? process.execPath);
     const runCommand: NpmMetadataCommandRunner | undefined =
       params.npm || process.versions.bun || resolveExecutablePath("npm")
         ? (argv, options) =>
@@ -278,7 +278,7 @@ export async function resolveTarget(params: {
       killProcessTree: true,
     });
   const git = async (args: string[], allowMissing = false) => {
-    const result = await runCommand(gitCommandArgv(checkout, args), {});
+    const result = await runCommand(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
       if (result.code === 0) {
         return result.stdout.trim();

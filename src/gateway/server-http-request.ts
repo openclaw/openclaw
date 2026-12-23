@@ -67,6 +67,7 @@ import { normalizePluginNodeCapabilityScopedUrl } from "./plugin-node-capability
 import {
   handleProviderOAuthCallback,
   PROVIDER_OAUTH_CALLBACK_PATH,
+  PROVIDER_OAUTH_CONTINUE_PATH,
 } from "./provider-browser-auth.js";
 import {
   resolveRemoteControlUiHttpRoute,
@@ -450,8 +451,10 @@ export function createGatewayHttpRequestHandler(
         );
       }
 
-      addAdmittedStage(scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH, () =>
-        handleProviderOAuthCallback(req, res),
+      addAdmittedStage(
+        scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH ||
+          scopedRequestPath === PROVIDER_OAUTH_CONTINUE_PATH,
+        () => handleProviderOAuthCallback(req, res),
       );
       addAdmittedStage(
         scopedRequestPath === "/api/chat/video-upload" ||
@@ -533,6 +536,7 @@ export function createGatewayHttpRequestHandler(
           async () =>
             (await loadHandler())(req, res, scopedRequestPath, {
               ...routeAuth,
+              clients,
               basePath: controlUiRouteBasePath,
             }),
           "resource",
