@@ -1,18 +1,3 @@
-/* Channels hub extras on top of settings.css: art tiles in rows, the channel
-   detail overlay, and the guided setup wizard dialog. Everything else uses the
-   shared settings design language. */
-
-/* Compact refresh actions should not retain the spacing reserved for settings
-   headers with full-size controls. Actions are direct children or have one tooltip/form
-   wrapper; bounded child paths avoid scanning large section lists. */
-.settings-section:has(
-  > * > .settings-section__actions > .btn--xs.btn--icon,
-  > * > .settings-section__actions > * > .btn--xs.btn--icon,
-  > * > .settings-section__actions > * > .refresh-button
-) {
-  gap: var(--space-2);
-}
-
 .channels-empty {
   display: grid;
   place-items: center;
@@ -28,37 +13,6 @@
   text-align: left;
 }
 
-.channels-tile {
-  display: grid;
-  width: var(--channels-art-size, 44px);
-  height: var(--channels-art-size, 44px);
-  flex: 0 0 var(--channels-art-size, 44px);
-  place-items: center;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-}
-
-.channels-tile img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.channels-tile--fallback {
-  border-color: transparent;
-  background: linear-gradient(135deg, var(--channels-art-a), var(--channels-art-b));
-  color: rgb(255 255 255 / 92%);
-  font-family: var(--mono);
-  font-size: var(--control-ui-text-sm);
-  font-weight: 700;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 25%);
-}
-
-/* A status line, a flat form and one footer. The top stays put, so opening a
-   disclosure or showing a failure grows the dialog downward and nothing moves
-   under the pointer; a full form still sits centered. */
 .oc-modal-dialog:has(> .oc-modal-dialog__body > .channels-detail) {
   margin-block: max(24px, calc((100dvh - 680px) / 2)) auto;
 }
@@ -78,7 +32,6 @@
   }
 }
 
-/* A rows-only body scrolls right up to the status line without this breathing room. */
 .channels-detail .oc-dialog__header {
   align-items: start;
   padding-block-end: var(--space-2);
@@ -88,7 +41,6 @@
   padding-block-start: var(--space-1);
 }
 
-/* A long name wraps beside the icon and the close button, both on its first line. */
 .channels-detail .oc-dialog__title {
   align-items: flex-start;
   padding-block: calc((var(--overlay-modal-close-size) - 24px) / 2);
@@ -116,12 +68,6 @@
   min-width: 0;
 }
 
-/* The dialog is the surface: what sits in it is rows, not a card in a card. */
-.channels-detail__body {
-  align-content: start;
-}
-
-/* Connection errors and suggested fixes can contain unbroken account or destination IDs. */
 .channels-detail__body > .callout {
   overflow-wrap: anywhere;
 }
@@ -151,7 +97,6 @@
   padding: var(--space-2) 0;
 }
 
-/* The hover surface reaches past the text; the text and chevron stay on the form's edges. */
 .channels-detail .settings-disclosure__summary {
   width: calc(100% + 2 * var(--space-2));
   margin-inline: calc(-1 * var(--space-2));
@@ -164,7 +109,6 @@
   padding: 0 0 var(--space-1);
 }
 
-/* On demand, these read as one short list rather than separate blocks. */
 .channels-detail__form:has(.settings-disclosure) + .settings-disclosure,
 .channels-detail .settings-disclosure + .settings-disclosure {
   margin-block-start: calc(-1 * var(--space-3));
@@ -173,10 +117,6 @@
 .channels-detail .qr-wrap {
   display: grid;
   justify-items: center;
-}
-
-.channels-detail .settings-row--stacked:has(> .qr-wrap) > .settings-row__control {
-  justify-content: center;
 }
 
 .channels-detail .qr-wrap img {
@@ -208,7 +148,6 @@
   overflow-wrap: anywhere;
 }
 
-/* A conflict's choice drops under its message once the dialog is too narrow for both. */
 .channels-detail__feedback .settings-save-indicator {
   flex-wrap: wrap;
 }
@@ -335,6 +274,11 @@
   line-height: 1.4;
 }
 
+.channels-wizard__options[role="radiogroup"] {
+  display: grid;
+  gap: var(--space-2);
+}
+
 .channels-wizard__option {
   position: relative;
   display: grid;
@@ -358,7 +302,8 @@
   box-shadow: var(--focus-ring);
 }
 
-.channels-wizard__option[aria-pressed="true"] {
+.channels-wizard__option[aria-pressed="true"],
+.channels-wizard__option[aria-checked="true"] {
   background: var(--surface-selected);
 }
 
@@ -380,8 +325,7 @@
   font-weight: 620;
 }
 
-.channels-wizard__option-hint,
-.channels-wizard__spinner {
+.channels-wizard__option-hint {
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
 }
@@ -392,23 +336,130 @@
   gap: var(--space-2);
 }
 
-.channels-wizard__qr {
+.whatsapp-link {
   display: grid;
-  gap: var(--space-2);
-  justify-items: center;
-  padding: var(--space-2) 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-5);
 }
 
-.channels-wizard__qr img {
-  width: min(260px, 100%);
-  flex: none;
+.whatsapp-link__code img,
+.whatsapp-link__placeholder {
+  display: grid;
+  width: 184px;
   aspect-ratio: 1;
+  place-items: center;
   border-radius: var(--radius-md);
-  background: var(--qr-bg);
-  padding: var(--space-2);
 }
 
-/* Text/tile area of an available row doubles as the detail opener. */
+.whatsapp-link__code img {
+  border: 1px solid var(--border);
+  padding: var(--space-2);
+  background: var(--qr-bg);
+}
+
+.whatsapp-link__placeholder {
+  background: var(--bg-hover);
+}
+
+.whatsapp-link__steps {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: whatsapp-step;
+  color: var(--text);
+  font-size: var(--control-ui-text-md);
+  line-height: 1.4;
+}
+
+.whatsapp-link__steps li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: var(--space-2);
+  counter-increment: whatsapp-step;
+}
+
+.whatsapp-link__steps li::before {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: var(--radius-full);
+  background: var(--bg-hover);
+  color: var(--muted);
+  content: counter(whatsapp-step);
+  font-size: var(--control-ui-text-xs);
+  font-weight: 620;
+}
+
+.whatsapp-setup__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-sm);
+  font-weight: 560;
+}
+
+.whatsapp-setup__detail {
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  font-weight: 400;
+}
+
+.whatsapp-setup__status--ended,
+.whatsapp-setup__status--done,
+.whatsapp-setup__linked-text {
+  display: grid;
+  gap: 2px;
+}
+
+.whatsapp-setup__linked,
+.whatsapp-setup__request {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.whatsapp-setup__check {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-full);
+  background: var(--ok-subtle);
+  color: var(--ok);
+}
+
+.whatsapp-setup__check svg {
+  width: 16px;
+  height: 16px;
+}
+
+.whatsapp-setup__request {
+  justify-content: space-between;
+  border-radius: var(--menu-item-radius);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: var(--control-ui-text-sm);
+}
+
+@media (max-width: 560px) {
+  .whatsapp-link {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  .whatsapp-link__steps {
+    justify-self: stretch;
+  }
+}
+
 .channels-item__detail {
   display: flex;
   flex: 1;
@@ -418,7 +469,6 @@
 }
 
 @media (max-width: 640px) {
-  /* Refresh shares the section label's row instead of taking one of its own. */
   .settings-section__header.settings-section__header:has(.channels-refresh) {
     flex-direction: row;
     align-items: center;
@@ -433,7 +483,6 @@
     min-width: 44px;
   }
 
-  /* Set up stays beside its channel, where connected rows keep their status. */
   .settings-row.channels-item:has(> .channels-item__detail) {
     flex-wrap: nowrap;
   }

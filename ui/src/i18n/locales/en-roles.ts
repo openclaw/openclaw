@@ -4,7 +4,8 @@ import { en } from "./en.ts";
 const enRoles = {
   rolesPage: {
     title: "Roles",
-    configPath: "Saved in {path}. Changes apply right away; people whose access changes reconnect.",
+    editHint:
+      "Role edits take effect when you select Save. People whose access changes reconnect automatically.",
     adminOnly:
       "Only administrators can manage roles. Ask an administrator to give you a role with Gateway admin access. If nobody can, run openclaw config unset gateway.roles.default on the Gateway host to stop applying roles to everyone.",
     loading: "Loading roles…",
@@ -98,6 +99,7 @@ const enRoles = {
     toolsDefaultHint:
       "Every default participant tool, including defaults added by later OpenClaw versions.",
     toolsCustomHint: "Exactly the tools you tick. Later defaults won’t be added.",
+    toolAdded: "Added",
     toolsLockedHint:
       "Tools that act as the agent or owner, such as sending channel messages, changing Gateway settings or reaching other sessions, are never available to someone invited into a session.",
     execWarning:
@@ -118,20 +120,21 @@ const enRoles = {
     unsavedReconnect: "Saving reconnects {count} people with this role.",
     unsavedReconnectOne: "Saving reconnects 1 person with this role.",
     unsavedNobody: "Nobody has this role yet.",
-    discardConfirm: "Your changes to this role haven’t been saved.",
     discard: "Discard",
     save: "Save",
     saving: "Saving…",
     saved: "Role saved.",
     saveFailed: "Couldn’t save the role.",
-    issueNoAgents: "Pick at least one agent. Without one they can’t start or run anything.",
-    issueNoScopes: "Choose at least one permission. A role with no permissions can’t connect.",
+    issueNoAgents:
+      "Select at least one agent. People with this role can’t start sessions or run agents without one.",
+    issueNoScopes:
+      "Select at least one Gateway permission. People with this role can’t connect without one.",
     issuesTitle: "Fix this before saving",
     errors: {
       changed:
         "Someone changed this role after you opened it. Reload to see their change; your edits are kept until you discard them.",
       exists: "A role with that name already exists.",
-      missing: "This role no longer exists.",
+      missing: "OpenClaw couldn’t find this role.",
       default: "The default role can’t be deleted. Choose another default first.",
       invalid: "Check the highlighted settings.",
     },
@@ -140,7 +143,8 @@ const enRoles = {
     createDescription: "Start from a preset. You can change every setting afterwards.",
     name: "Role name",
     nameHint: "Lowercase letters, digits, - or _, starting with a letter. People see this name.",
-    nameInvalid: "Use 1–64 lowercase letters, digits, - or _, starting with a letter.",
+    nameInvalid:
+      "Start with a lowercase letter (a–z). Use 1–64 characters: a–z, 0–9, hyphens, or underscores.",
     create: "Create role",
     presetGuest: "Guest",
     presetGuestDescription: "Only sessions they’re invited to, up to Send. Always sandboxed.",
@@ -160,7 +164,30 @@ const enRoles = {
     alreadyHasRole: "Already {role}",
     assign: "Assign",
     assignCount: "Assign {count}",
-    assignFailed: "Couldn’t assign {name}.",
+    assignFailed: "Couldn’t confirm the role assignment for {name}.",
+    retryAssign: "Retry assignment",
+    createdNotAssigned:
+      "{role} was created, but not everyone you chose has it yet. Retry, or close and use Assign people on {role}.",
+    permanentTitle: "Make {name}’s tools permanent",
+    permanentDescription:
+      "Copies {role}, {name}’s current role, and adds the tools they were allowed in a session. Change other settings afterwards.",
+    permanentDescriptionNoRole:
+      "Copies {name}’s current role and adds the tools they were allowed in a session.",
+    permanentLoading: "Loading people…",
+    permanentUnknownPerson:
+      "This person isn’t in the people list anymore, so their role can’t be copied.",
+    permanentNoRole: "{name} has no role to copy. Turn on roles or assign them one first.",
+    permanentTools: "Tools added on their invited turns",
+    permanentAssign: "Assign the new role",
+    permanentSubmit: "Create a role for {name}",
+    permanentAddSubmit: "Add {tools} to {name}’s role",
+    permanentDescriptionInPlace:
+      "Only {name} has {role}, so the tools they were allowed in a session are added to it. Every other setting stays the same.",
+    permanentClearsHint:
+      "Once the role includes these tools, {name}’s matching allowances in this session are removed. Work they have running isn’t interrupted.",
+    permanentClearFailed:
+      "Role updated; session allowances couldn’t be removed. Retry, or revoke them in Session details.",
+    permanentRetryClear: "Retry removing allowances",
     deleteTitle: "Delete {role}?",
     deleteMoveTo: "Move its people to",
     deleteMappings: "{count} GitHub mappings point at this role. They move too.",

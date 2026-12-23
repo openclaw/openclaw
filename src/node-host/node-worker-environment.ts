@@ -3,7 +3,6 @@ import { NODE_SERVICE_KIND, resolveNodeLaunchAgentLabel } from "../daemon/consta
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 
-/** Node-local provider custody; never part of a Gateway launch or durable worker descriptor. */
 export type NodeWorkerManagedIdentityTransport = Readonly<{ endpoint: string; header: string }>;
 
 const PLATFORM_TRUST_KEYS = [
@@ -16,7 +15,6 @@ export type NodeWorkerPlatformTrust = Readonly<
   Pick<NodeJS.ProcessEnv, (typeof PLATFORM_TRUST_KEYS)[number]>
 >;
 
-/** Existing trust settings captured by the dedicated node owner, never caller overrides. */
 export function captureNodeWorkerPlatformTrust(source: NodeJS.ProcessEnv): NodeWorkerPlatformTrust {
   return Object.freeze({
     REQUESTS_CA_BUNDLE: source.REQUESTS_CA_BUNDLE,
@@ -26,7 +24,6 @@ export function captureNodeWorkerPlatformTrust(source: NodeJS.ProcessEnv): NodeW
   });
 }
 
-/** Restore admitted node trust after sanitization, replacing any caller-selected paths. */
 export function applyNodeWorkerPlatformTrust(
   env: NodeJS.ProcessEnv,
   trust: NodeWorkerPlatformTrust,
@@ -54,7 +51,6 @@ export function captureNodeWorkerManagedIdentityTransport(
   return Object.freeze({ endpoint, header });
 }
 
-/** Only an admitted dedicated host supplies provider transport after generic sanitization. */
 export function snapshotNodeWorkerExecutionEnv(
   source: NodeJS.ProcessEnv,
   transport?: NodeWorkerManagedIdentityTransport,
@@ -99,7 +95,6 @@ const WINDOWS_WORKER_ENV_KEYS = new Set([
   "PATHEXT",
 ]);
 
-/** Freeze the minimal non-secret environment inherited by node-host workers. */
 export function snapshotNodeWorkerEnv(
   source: NodeJS.ProcessEnv,
   homeDir?: string,
@@ -157,8 +152,6 @@ export function snapshotNodeWorkerEnv(
   } else {
     snapshot.NODE_DISABLE_COMPILE_CACHE = "1";
   }
-  // The supervised start gate is carried by Node IPC. Launcher respawns do not
-  // inherit that channel, so workers must stay in the owned child process.
   snapshot.OPENCLAW_NO_RESPAWN = "1";
   return snapshot;
 }

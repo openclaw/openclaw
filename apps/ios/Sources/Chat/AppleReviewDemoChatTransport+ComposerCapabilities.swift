@@ -2,13 +2,40 @@ import Foundation
 import OpenClawChatUI
 
 extension LocalFixtureChatTransport {
+    var supportsSlashCommandCatalog: Bool {
+        ProcessInfo.processInfo.arguments.contains("--openclaw-slash-catalog-fixture")
+    }
+
+    func listCommands(sessionKey _: String) async throws -> [OpenClawChatCommandChoice] {
+        let commands = ["help", "commands", "tools", "skill", "dashboard", "status", "context", "new", "reset", "stop"]
+        return commands.map { name in
+            OpenClawChatCommandChoice(
+                id: name,
+                name: name,
+                textAliases: ["/\(name)"],
+                description: "Show \(name)",
+                source: .command,
+                acceptsArgs: true)
+        } + (1...24).map { index in
+            let name = "report-\(index)"
+            return OpenClawChatCommandChoice(
+                id: name,
+                name: name,
+                textAliases: ["/\(name)"],
+                description: "Prepare report \(index)",
+                source: .skill,
+                acceptsArgs: true)
+        }
+    }
+
     var supportsComposerCapabilities: Bool {
         true
     }
 
     func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--openclaw-add-slow-catalog") { try? await Task.sleep(for: .seconds(12)) }
@@ -58,13 +85,15 @@ extension LocalFixtureChatTransport {
                             name: "create_issue",
                             label: "Create issue",
                             description: "Open an issue with a title and a body."),
-                    ]),
+                    ],
+                    status: .toolsListed),
                 OpenClawChatComposerConnector(
                     name: "Linear",
                     baseEnabled: true,
                     tools: [
                         OpenClawChatComposerTool(name: "search_issues", label: "Search issues"),
-                    ]),
+                    ],
+                    status: .toolsListed),
             ],
             skillsAvailable: true,
             connectorsAvailable: true,

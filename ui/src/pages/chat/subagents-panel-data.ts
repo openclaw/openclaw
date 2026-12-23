@@ -19,7 +19,8 @@ import {
   resolveUiConversationIdentity,
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import { historySessionId, isHistoryCursor } from "./chat-history-snapshot.ts";
@@ -33,16 +34,16 @@ import {
 } from "./subagents-panel-activity.ts";
 import {
   SubagentsPanelChildren,
+  type ChildView,
   type SubagentsPanelChildrenSnapshot,
+  type SubagentsPanelDepths,
 } from "./subagents-panel-children.ts";
+import { SubagentsPanelSelection } from "./subagents-panel-selection.ts";
 import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-identity.ts";
 
 const MAX_RETAINED_CALLS = 1024;
 
-// One invalidation token per client also covers panels opened during the fresh read.
 const historyRevisions = new WeakMap<GatewayBrowserClient, string>();
-// Gateway frames carry a per-connection sequence. Unsequenced transports
-// still deliver the same publication payload to all of their consumers.
 const unsequencedChanges = new WeakMap<object, number>();
 let nextChange = 0;
 function historyRevision(event: GatewayEventFrame): string {
@@ -61,7 +62,6 @@ function historyRevision(event: GatewayEventFrame): string {
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
-  /** Visible beside the provider's mark; `modelLabel` stays the title and accessible name. */
   modelCompactLabel?: string;
   modelProvider?: string;
   depth?: number;
@@ -73,7 +73,7 @@ export type SubagentsPanelRow = {
   stopAccess: SessionMethodAccess;
 };
 
-export type SubagentsPanelInput = {
+type SubagentsPanelInput = {
   sessionKey: string;
   agentId: string;
   presented: boolean;
@@ -99,7 +99,6 @@ export class SubagentsPanelData {
   nativeError: string | null = null;
   loading = false;
   private failure: { kind: "read" | "stop"; message: string } | null = null;
-  // A stopped child's partial is saved after the Stop answers; a failed save arrives as its event.
   private saveFailure: string | null = null;
   private readonly stoppedRunIds = new Set<string>();
   get error(): string | null {
@@ -118,6 +117,18 @@ export class SubagentsPanelData {
     return this.lifetime.promise;
   }
   hasResult = false;
+  nextPageViews: readonly ChildView[] = [];
+  get hasMore(): boolean {
+    return this.nextPageViews.length > 0;
+  }
+  pageError: string | null = null;
+  get hasCompleteRoster(): boolean {
+    return this.selection.complete;
+  }
+  loadingMore = false;
+  readonly selection: SubagentsPanelSelection;
+  private readonly transferring = new Map<string, { row: GatewaySessionRow; parentKey: string }>();
+  private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
 
   private input: SubagentsPanelInput | null = null;
   private scope: ReturnType<SessionCapability["captureConnectionScope"]> = null;
@@ -146,6 +157,7 @@ export class SubagentsPanelData {
     private readonly context: ApplicationContext,
     private readonly changed: () => void,
   ) {
+    this.selection = new SubagentsPanelSelection(context.sessions, changed);
     this.narrationSource = {
       subscribeMessages: async (key, options) => {
         const generation = this.generation;
@@ -173,7 +185,6 @@ export class SubagentsPanelData {
         await context.sessions.unsubscribeMessages(subscription);
       },
     };
-    // Until disposal, keep rows synchronous and retire connection scopes before observer events.
     this.unsubscribe = [
       this.narration.subscribe(() => this.publish()),
       context.gateway.subscribe(() => {
@@ -215,7 +226,7 @@ export class SubagentsPanelData {
     const visible = this.input?.presented && this.visibilityDocument?.visibilityState !== "hidden";
     const scope = visible ? this.context.sessions.captureConnectionScope() : null;
     if (!scope || !this.input?.sessionKey) {
-      this.retire();
+      this.retire(!visible);
       this.publish();
       return;
     }
@@ -230,14 +241,37 @@ export class SubagentsPanelData {
     this.loading = true;
     this.failure = null;
     this.syncReadCompletion();
+    const saved = this.hiddenPages;
+    this.hiddenPages = undefined;
+    const query = this.childQuery(this.input);
     this.children = new SubagentsPanelChildren(this.context.sessions, {
-      query: this.childQuery(this.input),
+      revealedDepths:
+        saved && this.context.sessions.isConnectionScopeCurrent(saved.scope)
+          ? saved.depths
+          : undefined,
+      query,
       includeDescendants: this.input.includeDescendants === true,
       isCurrent: () => this.current(generation),
       changed: (snapshot) => this.applyList(snapshot),
     });
+    this.selection.attach(
+      {
+        agentId: this.input.agentId,
+        includeDescendants: this.input.includeDescendants === true,
+        query,
+      },
+      scope,
+      this.children,
+    );
     this.children.start();
     void this.readNative();
+  }
+
+  async retryPage(): Promise<void> {
+    await this.children?.retryPage();
+  }
+  async loadMore(view: ChildView): Promise<void> {
+    await this.children?.loadMore(view);
   }
 
   private childQuery(input: SubagentsPanelInput) {
@@ -252,8 +286,6 @@ export class SubagentsPanelData {
     );
     return {
       ...childSessionListQuery(parent.sessionKey),
-      // Global aliases require their physical agent scope. Canonical parents
-      // must retain children spawned on other configured agents.
       ...(parent.sessionKey === "global" ? { agentId: parent.agentId } : {}),
     };
   }
@@ -270,6 +302,9 @@ export class SubagentsPanelData {
     }
     this.failure = null;
     await Promise.all([this.children?.refresh() ?? Promise.resolve(), this.readNative()]);
+    if (this.current(generation)) {
+      this.selection.refresh();
+    }
   }
 
   private readNative(): Promise<void> {
@@ -295,8 +330,6 @@ export class SubagentsPanelData {
         if (!this.current(generation)) {
           return;
         }
-        // Parent authorization and native generation are owned by this read.
-        // Absence is not a saved-history assertion and never creates sessions.
         this.nativeSnapshot = result.session ? result.nativeSubagents : undefined;
         this.nativeError = null;
         this.changed();
@@ -310,7 +343,6 @@ export class SubagentsPanelData {
         if (this.nativeRead === pending) {
           this.nativeRead = null;
           if (this.current(generation)) {
-            // Completion-paced and non-overlapping; hidden/disconnected owners retire.
             this.nativeRefreshTimer = setTimeout(() => void this.readNative(), 5_000);
           }
         }
@@ -320,13 +352,40 @@ export class SubagentsPanelData {
     return pending;
   }
 
+  private previousRows(snapshot: SubagentsPanelChildrenSnapshot): Map<string, GatewaySessionRow> {
+    const previous = new Map(this.sessions.map((row) => [row.key, row]));
+    for (const [key, held] of this.transferring) {
+      previous.set(key, held.row);
+    }
+    const present = new Set(snapshot.rows.map(({ session }) => session.key));
+    for (const [key, row] of previous) {
+      const held = this.transferring.get(key);
+      if (!present.has(key) && !snapshot.error) {
+        const parentKey = held?.parentKey ?? this.selection.parentOf(key);
+        if (row.sessionId && parentKey && this.children?.isRevalidating(parentKey)) {
+          if (!held) {
+            this.transferring.set(key, { row, parentKey });
+          }
+          previous.delete(key);
+          continue;
+        }
+      }
+      this.transferring.delete(key);
+    }
+    return previous;
+  }
+
   private applyList(snapshot: SubagentsPanelChildrenSnapshot): void {
+    const previous = this.previousRows(snapshot);
+    this.selection.accept(snapshot);
+    this.nextPageViews = snapshot.nextPageViews;
+    this.pageError = snapshot.pageError;
+    this.loadingMore = snapshot.loadingMore;
     this.loading = snapshot.loading;
     this.failure = snapshot.error ? { kind: "read", message: snapshot.error } : null;
     this.hasResult = snapshot.hasResult;
     this.syncReadCompletion();
     const sampledAt = Date.now();
-    const previous = new Map(this.sessions.map((row) => [row.key, row]));
     this.depths.clear();
     this.sessions = snapshot.rows.map(({ session: row, depth }) => {
       this.depths.set(row.key, depth);
@@ -336,7 +395,6 @@ export class SubagentsPanelData {
       if (!sameRun) {
         const metrics = this.metrics.get(row.key);
         if (metrics && row.sessionId && row.sessionId === held?.sessionId) {
-          // Call counts span runs of the same transcript; the current step does not.
           this.endMetricCoverage(metrics);
           if (!held?.activeRunIds?.some((id) => row.activeRunIds?.includes(id))) {
             metrics.unidentifiedCall = false;
@@ -477,7 +535,6 @@ export class SubagentsPanelData {
           return;
         }
         const snapshot = readSubagentActivitySnapshot(history);
-        // A complete persisted page can still carry only a byte-bounded suffix of live events.
         const fullPage = snapshot.complete && !history.inFlightRun;
         snapshot.complete = fullPage && snapshot.calls.size <= MAX_RETAINED_CALLS;
         for (const id of snapshot.calls.keys()) {
@@ -509,7 +566,6 @@ export class SubagentsPanelData {
             }
             continue;
           }
-          // History owns the label unless this inspector saw a new update while waiting.
           if (previous.get(id) !== item && (recorded.phase !== "end" || item.phase === "end")) {
             const prepared = metrics.preparedCalls.has(id);
             const update = readSubagentToolEvent(
@@ -529,9 +585,7 @@ export class SubagentsPanelData {
         metrics.tool = snapshot.tool;
         metrics.history = "ready";
       })
-      .catch(() => {
-        // Counts are optional. A new inspection or explicit refresh may retry.
-      })
+      .catch(() => {})
       .finally(() => {
         if (this.metricsRead?.controller !== controller) {
           return;
@@ -565,7 +619,8 @@ export class SubagentsPanelData {
       return;
     }
     if (event.event === "sessions.changed") {
-      const info = parseSessionChangedEvent(event.payload)?.[0];
+      const info = readSessionChangedEvent(event.payload);
+      this.selection.handleSessionChange(event.payload, info);
       if (info && ["reset", "rewind", "branch-switch", "compact"].includes(info.reason ?? "")) {
         const row = this.sessions.find((candidate) =>
           areUiSessionKeysEquivalent(candidate.key, info.key),
@@ -636,8 +691,6 @@ export class SubagentsPanelData {
     }
     metrics.liveToolObserved = true;
     if (!item.toolCallId?.trim()) {
-      // An item identity is not an invocation identity. A later promoted frame
-      // cannot prove whether it aliases a previously observed call.
       metrics.unidentifiedCall = true;
       metrics.complete = false;
       this.publish();
@@ -685,7 +738,6 @@ export class SubagentsPanelData {
                   );
                 })
                 .map(([, item]) => item),
-              new Map(),
             )
           : undefined;
       const stopAccess = readChatSessionActionAccess(this.context.gateway.snapshot, true, {
@@ -805,7 +857,26 @@ export class SubagentsPanelData {
     );
   }
 
-  private retire(): void {
+  private retire(hidden = false): void {
+    if (
+      hidden &&
+      this.scope &&
+      this.children &&
+      this.context.sessions.isConnectionScopeCurrent(this.scope)
+    ) {
+      const depths = this.children.revealedDepths();
+      this.hiddenPages = depths.size ? { scope: this.scope, depths } : undefined;
+    } else if (
+      !hidden ||
+      (this.hiddenPages && !this.context.sessions.isConnectionScopeCurrent(this.hiddenPages.scope))
+    ) {
+      this.hiddenPages = undefined;
+    }
+    this.transferring.clear();
+    this.selection.retire();
+    this.nextPageViews = [];
+    this.pageError = null;
+    this.loadingMore = false;
     this.lifetime.resolve();
     this.lifetime = Promise.withResolvers<void>();
     this.readCompletion?.resolve();

@@ -2,7 +2,6 @@ import { formatByteSize } from "@openclaw/normalization-core";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { SqliteWalHealth } from "../infra/sqlite-wal.js";
 
-/** Render the maintenance owner's recorded warning without probing the database. */
 export function formatSqliteWalHealthWarning(
   health: SqliteWalHealth | undefined,
 ): string | undefined {

@@ -1,19 +1,16 @@
 import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { Deferred } from "../../shared/deferred.js";
+import type { NodeWorkerWorkspaceExecInput } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
-import type { createNodeWorkerLaunchAdapter } from "./node-launch-adapter.js";
 import type { NodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
-import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
-import type { WorkerTunnelStopReason, WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerTunnelStopReason, WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 
 export type NodeWorkerTunnelManagerOptions = {
   gatewayDeviceId: string;
   getEnvironment: (environmentId: string) => WorkerEnvironmentRecord | undefined;
   listEnvironments: () => readonly WorkerEnvironmentRecord[];
   getTransport: () => NodeWorkerSupervisorTransport | undefined;
-  launchNodeWorker: ReturnType<typeof createNodeWorkerLaunchAdapter>["launch"];
-  validateWorkerTurn: (claim: WorkerSessionTurnClaim) => boolean;
   workspaceTransfer: NodeWorkspaceTransferService;
 };
 
@@ -35,17 +32,17 @@ export type NodeEnvironmentOwner = Omit<
   stopReason?: WorkerTunnelStopReason;
   drainLocalWork?: () => Promise<void>;
   deviceFolder?: string;
+  nativeWorkspaceLeases?: Map<string, NodeWorkerWorkspaceExecInput>;
 };
 
 export type NodeTunnelEntry = NodeEnvironmentOwner & {
   expectedBuild: WorkerAdmissionHandshake;
   abortController: AbortController;
-  handle?: WorkerTurnTunnelHandle;
+  handle?: WorkerWorkspaceTunnelHandle;
   initialization?: Promise<void>;
-  launchTasks: Set<Promise<unknown>>;
   workspaceTasks: Set<Promise<unknown>>;
-  nativeWorkspaceLeases: Set<string>;
-  readiness: Deferred<WorkerTurnTunnelHandle>;
+  nativeWorkspaceLeases: Map<string, NodeWorkerWorkspaceExecInput>;
+  readiness: Deferred<WorkerWorkspaceTunnelHandle>;
 };
 
 export type NodeWorkerWorkspaceBinding = {

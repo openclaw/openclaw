@@ -269,20 +269,6 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return try await self.connection.request(request, ifCurrentServerLease: route)
     }
 
-    func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
-        let target = self.sessionTarget(for: sessionKey)
-        let request = OpenClawChatGatewayRequests.fullMessage(
-            sessionKey: target.sessionKey,
-            agentID: target.agentID,
-            messageID: messageID)
-        let data = try await connection.request(request)
-        let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
-        guard result.ok, let encodedMessage = result.message else { return nil }
-        return try JSONDecoder().decode(
-            OpenClawChatMessage.self,
-            from: JSONEncoder().encode(encodedMessage))
-    }
-
     func resolveInlineWidgetResource(
         path: String,
         replacing failedResource: OpenClawChatWidgetResource?) async -> OpenClawChatWidgetResource?
@@ -658,7 +644,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return await self.connection.loadSourceContext()
     }
 
-    func loadSourceFavicon(host: String) async -> Data? {
+    func loadSourceFavicon(host: String) async -> CGImage? {
         guard await self.currentOutboxGatewayMatchesConnection() else { return nil }
         return await self.connection.loadSourceFavicon(host: host)
     }

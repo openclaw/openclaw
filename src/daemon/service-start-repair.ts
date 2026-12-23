@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isMissingPathError } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { resolveServiceEntrypoint } from "./service-layout.js";
@@ -26,10 +27,8 @@ export function collectGatewayServiceStartRepairIssues(
       message: `service port ${servicePort} does not match current gateway config port ${expectedPort}`,
     });
   }
-  for (const candidate of new Set([
-    command.programArguments[0],
-    resolveServiceEntrypoint(command),
-  ])) {
+  const entrypoint = resolveServiceEntrypoint(command);
+  for (const candidate of new Set([command.programArguments[0], entrypoint])) {
     if (!candidate || !path.isAbsolute(candidate)) {
       continue;
     }
@@ -40,9 +39,14 @@ export function collectGatewayServiceStartRepairIssues(
       });
       continue;
     }
-    if (!fs.existsSync(candidate)) {
+    try {
+      fs.accessSync(candidate);
+    } catch (error) {
       issues.push({
         message: `service command points at a missing path: ${candidate}`,
+        ...(candidate === entrypoint && isMissingPathError(error)
+          ? { missingEntrypoint: entrypoint }
+          : {}),
       });
     }
   }

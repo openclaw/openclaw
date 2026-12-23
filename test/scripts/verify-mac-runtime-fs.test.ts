@@ -14,8 +14,6 @@ const builds = useAutoCleanupTempDirTracker(afterAll);
 const fixtures = useAutoCleanupTempDirTracker(afterEach);
 const helper = path.resolve("scripts/verify-mac-runtime-fs.mjs");
 const testNodeExecPath = resolveTestNodeExecPath();
-// Native package containment runs on the test runtime; the packager repeats
-// this proof on the bundled Bun for each shipped architecture.
 describe.skipIf(process.platform !== "darwin")("Mac runtime bundled filesystem proof", () => {
   let compiled: string;
   beforeAll(async () => {
@@ -27,8 +25,6 @@ describe.skipIf(process.platform !== "darwin")("Mac runtime bundled filesystem p
       config: false,
       entry: {
         "plugin-sdk/memory-core-host-engine-fs": "src/plugin-sdk/memory-core-host-engine-fs.ts",
-        // A second real entry keeps the shared loader at the package's dist root,
-        // as in the production unified graph. No replacement SDK facade.
         "fs-safe": "src/infra/fs-safe.ts",
       },
       outDir: path.join(compiled, "dist"),
@@ -40,8 +36,6 @@ describe.skipIf(process.platform !== "darwin")("Mac runtime bundled filesystem p
     );
     const emittedFiles = new Set(chunks.map((chunk) => chunk.fileName));
     const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;
-    // The SDK entry also imports memory helpers; provide their declared runtime
-    // dependencies while keeping fs-safe/native copies owned by each fixture.
     for (const specifier of new Set(
       chunks.flatMap((chunk) => chunk.imports.concat(chunk.dynamicImports)),
     )) {
@@ -134,7 +128,6 @@ describe.skipIf(process.platform !== "darwin")("Mac runtime bundled filesystem p
     const result = probe(packageRoot, home);
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain("fs-safe native package is outside the runtime payload");
-    // The SDK operation succeeded; the package provenance check rejects its source.
     expect(fs.readFileSync(path.join(home, "native-write-proof"), "utf8")).toBe(
       "bundled runtime write proof\n",
     );

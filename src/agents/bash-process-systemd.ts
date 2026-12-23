@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { getHostExecMemoryBudget } from "../process/child-memory.js";
+import { readSmallKernelFile } from "../process/small-kernel-file.js";
 import { describeLiveProcesses } from "../process/supervisor/service-child-group-ownership.js";
 import type { RunExit, TerminationReason } from "../process/supervisor/types.js";
 import {
@@ -23,9 +23,6 @@ const EXIT_REASONS: Record<string, TerminationReason> = {
   "oom-kill": "memory-limit",
 };
 let version: Promise<number> | undefined;
-// systemd stops (and so kills) a unit whose main process fails. Every exit counts as
-// success so what the command left running survives; ExecMainCode/Status keep the real result.
-// Accepted edge case: a root killed by a real-time signal still fails the unit.
 const SUCCESS_EXIT_STATUS = [
   ...Array.from({ length: 255 }, (_, index) => index + 1),
   ...[
@@ -48,7 +45,7 @@ function durableProcessUnitName(id: string): string {
   return `openclaw-proc-${createHash("sha256").update(id).digest("hex")}.service`;
 }
 
-function control(args: string[], unit: string, options?: StopOptions) {
+function control(args: string[], unit: string, options?: ControlOptions) {
   if (!/^openclaw-proc-[a-f0-9]{64}\.service$/.test(unit)) {
     throw new Error("Invalid durable process unit identity.");
   }
@@ -81,7 +78,6 @@ async function requireDurableProcessHost(env: NodeJS.ProcessEnv = process.env): 
 
 async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ unitName: string }> {
   const unitName = durableProcessUnitName(params.id);
-  // The manager can retain credentials ordinary exec omitted; discard names absent from the launch env.
   const manager = await command(["systemctl", "--user", "show-environment"]);
   if (manager.exitCode !== 0) {
     throw failure();
@@ -93,8 +89,6 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
   const budget = getHostExecMemoryBudget();
   const properties = {
     Type: "exec",
-    // The unit ends with the command's own exit; RemainAfterExit retains the result and
-    // whatever the command left running until cleanup finds it gone.
     RemainAfterExit: "yes",
     SuccessExitStatus: SUCCESS_EXIT_STATUS,
     KillMode: "control-group",
@@ -104,7 +98,6 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
     StandardOutput: `append:${params.logPath}`,
     StandardError: "inherit",
     RuntimeMaxSec: params.timeoutMs ? `${params.timeoutMs / 1000}s` : "infinity",
-    // Bound one unit at the full allowance; the sampler accounts concurrent work.
     MemoryMax: budget?.memoryBytes ?? "infinity",
     ...(budget ? { MemorySwapMax: budget.swapBytes, OOMPolicy: "kill" } : {}),
     UnsetEnvironment: unset.join(" "),
@@ -123,7 +116,6 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
       "--description=OpenClaw durable process",
       `--working-directory=${params.cwd}`,
       ...Object.entries(properties).map(([key, value]) => `--property=${key}=${value}`),
-      // Values stay in the helper's environment; systemd-run copies each named value privately.
       ...Object.keys(params.env).map((key) => `--setenv=${key}`),
       "--",
       ...params.argv.map((argument) => argument.replaceAll("$", () => "$$")),
@@ -140,13 +132,17 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
   return { unitName };
 }
 
-async function readDurableProcess(unit: string): Promise<DurableProcessObservation> {
+async function readDurableProcess(
+  unit: string,
+  signal?: AbortSignal,
+): Promise<DurableProcessObservation> {
   const reply = await control(
     [
       "show",
       "--property=LoadState,ActiveState,SubState,MainPID,ControlGroup,ExecMainCode,ExecMainStatus,Result",
     ],
     unit,
+    { signal },
   );
   const fields = parseKeyValueOutput(reply.stdout, "=");
   if (fields.loadstate === "not-found") {
@@ -176,14 +172,15 @@ async function readDurableProcess(unit: string): Promise<DurableProcessObservati
   const reason =
     EXIT_REASONS[fields.result ?? ""] ??
     (signaled ? "signal" : code === 1 ? "exit" : "spawn-error");
-  // An active/exited unit still holds what the command left running.
   const procs = cgroupDirectory
-    ? await readFile(path.join(cgroupDirectory, "cgroup.procs"), "utf8").catch((error: unknown) => {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
-        }
-        return "";
-      })
+    ? await readSmallKernelFile(path.join(cgroupDirectory, "cgroup.procs"))
+        .then((bytes) => bytes.toString("utf8"))
+        .catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return "";
+        })
     : "";
   const pids = new Set(procs.split("\n").filter(Boolean).map(Number));
   return {
@@ -202,10 +199,8 @@ async function stopDurableProcess(unit: string, options?: StopOptions): Promise<
   }
 }
 
-/** The registry records the real result before releasing systemd's retained unit. */
 async function cleanupDurableProcess(unit: string, options?: StopOptions): Promise<boolean> {
   const observed = await readDurableProcess(unit);
-  // Stopping the unit would kill what the command left running; a later cleanup releases it.
   if (observed.state === "exited" && observed.survivors?.length !== 0) {
     return false;
   }

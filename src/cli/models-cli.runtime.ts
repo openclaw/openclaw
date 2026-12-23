@@ -13,7 +13,6 @@ export function resolveModelAgentOption(command: Command): string | undefined {
   return resolveOptionFromCommand<string>(command, "agent");
 }
 
-/** `models` subcommands that operate on global state only, never per-agent. */
 type GlobalOnlyModelCommandName =
   | "set"
   | "set-image"
@@ -28,9 +27,6 @@ export function rejectAgentScopedModelCommand(
   command: Command,
   commandName: GlobalOnlyModelCommandName,
 ): void {
-  // None of these resolve an agent, so accepting --agent would imply a scope that
-  // does not exist. Kept scope-neutral: `scan --no-probe` returns after printing
-  // the catalog without writing config at all.
   const agent = resolveOptionFromCommand<string>(command, "agent");
   if (agent === undefined) {
     return;

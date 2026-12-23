@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Collects property names and descriptions from a JSON-Schema-shaped value. */
 export function readParameterText(parameters: unknown): string {
   const parts: string[] = [];
   collectParameterText(parameters, 0, parts);
@@ -32,12 +31,9 @@ function collectParameterText(parameters: unknown, depth: number, parts: string[
   }
 }
 
-/** BM25 term-frequency saturation. Standard Okapi default. */
 const BM25_K1 = 1.2;
-/** BM25 length normalization. Standard Okapi default. */
 const BM25_B = 0.75;
 
-// Drop filler, but retain capability verbs such as "get" in "get_weather".
 const STOPWORDS = new Set([
   "a",
   "an",
@@ -100,7 +96,6 @@ const STOPWORDS = new Set([
   "your",
 ]);
 
-// Bridge intent to catalog wording using generic capabilities, never vendor or plugin names.
 const QUERY_EXPANSIONS: ReadonlyArray<{ terms: readonly string[]; add: readonly string[] }> = [
   { terms: ["look", "lookup", "google", "research"], add: ["search", "web", "find"] },
   {
@@ -123,7 +118,6 @@ const QUERY_EXPANSIONS: ReadonlyArray<{ terms: readonly string[]; add: readonly 
   { terms: ["directory", "folder", "path"], add: ["file", "list"] },
 ];
 
-// Repeat suffix stripping so "reminders" -> "reminder" -> "remind".
 function stem(token: string): string {
   let current = token;
   for (let pass = 0; pass < 3; pass += 1) {
@@ -136,7 +130,6 @@ function stem(token: string): string {
   return current;
 }
 
-// Preserve non-plurals: stemming "news" to "new" would favor "Create a new ..." tools.
 const NON_PLURAL_S_WORDS = new Set([
   "news",
   "status",
@@ -155,12 +148,9 @@ const NON_PLURAL_S_WORDS = new Set([
   "plus",
 ]);
 
-/** Suffixes whose stripping can expose a consonant doubled only by inflection. */
 const UNDOUBLING_SUFFIXES = new Set(["ing", "ed", "er"]);
-/** Doubles that belong to the root ("call", "process", "off", "buzz"). */
 const KEPT_DOUBLE_CONSONANTS = new Set(["l", "s", "f", "z"]);
 
-// Undo inflection's doubled consonants so "running" and "run" share a stem.
 function undoubleFinalConsonant(token: string): string {
   const last = token.at(-1);
   if (
@@ -183,12 +173,9 @@ function stripOneSuffix(token: string): string {
     if (!token.endsWith(suffix) || token.length - suffix.length < 3) {
       continue;
     }
-    // "ss" is part of the root ("process"), not a plural marker.
     if (suffix === "s" && token.endsWith("ss")) {
       continue;
     }
-    // "repositories" -> "repository", not "repositori", or it never meets the
-    // singular form the catalog is more likely to use.
     if (suffix === "ies") {
       return `${token.slice(0, -3)}y`;
     }
@@ -198,7 +185,6 @@ function stripOneSuffix(token: string): string {
   return token;
 }
 
-// Bound Unicode separator matches; unbounded runs can exhaust the RegExp stack.
 const WORD_SEPARATORS = /[^\p{L}\p{N}_]{1,1024}/u;
 const UPPERCASE_CHARACTER = /\p{Lu}/u;
 const LOWERCASE_CHARACTER = /\p{Ll}/u;
@@ -232,7 +218,6 @@ function readWordParts(input: string): string[] {
     if (UPPERCASE_CHARACTER.test(character)) {
       const uppercase = readCharacterRun(input, index, UPPERCASE_CHARACTER);
       index = uppercase.end;
-      // Keep plural acronyms intact, but leave the last capital for a following word.
       if (input[index] === "s" && !LOWERCASE_CHARACTER.test(characterAt(input, index + 1))) {
         index += 1;
       } else if (LOWERCASE_CHARACTER.test(characterAt(input, index))) {
@@ -254,7 +239,6 @@ function readWordParts(input: string): string[] {
   return parts;
 }
 
-// Index whole identifiers plus underscore/camelCase parts; retain non-Latin words.
 function splitWords(input: string): string[] {
   const words: string[] = [];
   for (const raw of input.split(WORD_SEPARATORS)) {
@@ -272,7 +256,6 @@ function splitWords(input: string): string[] {
   return words;
 }
 
-// Emit both readings of ambiguous -ies plurals ("policies"/"cookies").
 function stemVariants(word: string): string[] {
   if (word.length > 4 && word.endsWith("ies")) {
     const base = word.slice(0, -3);
@@ -282,19 +265,22 @@ function stemVariants(word: string): string[] {
   return stemmed ? [stemmed] : [];
 }
 
-/** Indexable terms for one document, with stopwords dropped and roots collapsed. */
 export function tokenizeDocument(input: string): string[] {
   return splitWords(input)
     .filter((word) => !STOPWORDS.has(word))
     .flatMap(stemVariants);
 }
 
-// Singularize triggers without full stemming, which can conflate unrelated intents.
 function normalizeTrigger(word: string): string {
   if (word.length > 4 && word.endsWith("ies")) {
     return `${word.slice(0, -3)}y`;
   }
-  return word.length > 4 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
+  return word.length > 3 &&
+    word.endsWith("s") &&
+    !word.endsWith("ss") &&
+    !NON_PLURAL_S_WORDS.has(word)
+    ? word.slice(0, -1)
+    : word;
 }
 
 const NORMALIZED_EXPANSIONS: ReadonlyArray<{
@@ -305,12 +291,10 @@ const NORMALIZED_EXPANSIONS: ReadonlyArray<{
   add: group.add.map(stem),
 }));
 
-// Discount inferred terms relative to the caller's own words.
 const EXPANSION_WEIGHT = 0.35;
 
 type WeightedTerm = { term: string; weight: number };
 
-/** Query terms: literal words at full weight, expansions discounted. */
 export function tokenizeQuery(input: string): WeightedTerm[] {
   const words = splitWords(input).filter((word) => !STOPWORDS.has(word));
   const weights = new Map<string, number>();
@@ -323,7 +307,6 @@ export function tokenizeQuery(input: string): WeightedTerm[] {
       continue;
     }
     for (const addition of group.add) {
-      // A word the caller actually wrote keeps full weight.
       weights.set(addition, Math.max(weights.get(addition) ?? 0, EXPANSION_WEIGHT));
     }
   }
@@ -365,19 +348,15 @@ export function buildLexicalIndex<T>(documents: ReadonlyArray<RankedDocument<T>>
   };
 }
 
-/**
- * Okapi BM25; empty queries return no hits. Callers rank literal matches first:
- * rare expansions can still outscore a common literal despite their discount.
- */
 export function scoreLexical<T>(
   index: LexicalIndex<T>,
   queryTerms: readonly WeightedTerm[],
-): Array<{ value: T; score: number; matchedLiteral: boolean }> {
+): Array<{ value: T; score: number; literalMatches: number }> {
   if (queryTerms.length === 0 || index.documents.length === 0) {
     return [];
   }
   const total = index.documents.length;
-  const results: Array<{ value: T; score: number; matchedLiteral: boolean }> = [];
+  const results: Array<{ value: T; score: number; literalMatches: number }> = [];
   for (const { term, weight } of queryTerms) {
     const matches = index.postings.get(term);
     if (!matches) {
@@ -391,11 +370,11 @@ export function scoreLexical<T>(
       const document = index.documents[position]!;
       let result = results[position];
       if (!result) {
-        result = { value: document.value, score: 0, matchedLiteral: false };
+        result = { value: document.value, score: 0, literalMatches: 0 };
         results[position] = result;
       }
       if (weight >= 1) {
-        result.matchedLiteral = true;
+        result.literalMatches += 1;
       }
       const normalized = index.averageLength > 0 ? document.length / index.averageLength : 1;
       result.score +=
@@ -403,6 +382,5 @@ export function scoreLexical<T>(
         (frequency + BM25_K1 * (1 - BM25_B + BM25_B * normalized));
     }
   }
-  // Sparse slots keep document positions; filter skips holes and preserves catalog order.
   return results.filter((result) => result.score > 0);
 }

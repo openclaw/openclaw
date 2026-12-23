@@ -1,4 +1,3 @@
-// Tiny shared value-normalization helpers for script JSON records.
 /**
  * Return whether a value is a plain non-array object record.
  * @param {unknown} value

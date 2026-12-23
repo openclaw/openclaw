@@ -1,10 +1,10 @@
+import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
 type SidebarExpansionMode = "collapsed-by-user" | "expanded-by-user" | "expanded-fully";
 
 type SidebarExpansionScope = { agentId: string; connectionIdentity: unknown };
 
-/** Parent disclosure state: explicit choices and the path to the selected session. */
 export class SidebarChildExpansion {
   readonly #modes = new Map<string, SidebarExpansionMode | "revealed">();
   #restoredPending = false;
@@ -14,10 +14,9 @@ export class SidebarChildExpansion {
 
   constructor(private readonly onChange: () => void) {}
 
-  /** Opens a projection pass; a scope change drops state unless a snapshot handoff is pending. */
   beginPass(
     input: SidebarExpansionScope & {
-      selectedSessionKey: string | null;
+      route: SidebarRouteSelection;
       rows: readonly SidebarRecentSession[];
       referencedRows?: readonly SidebarRecentSession[];
     },
@@ -27,16 +26,19 @@ export class SidebarChildExpansion {
       previous !== null &&
       (previous.agentId !== input.agentId ||
         previous.connectionIdentity !== input.connectionIdentity);
-    if (scopeChanged || this.#activeSessionKey !== input.selectedSessionKey) {
-      this.#activeSessionKey = input.selectedSessionKey;
+    const { highlightedKey } = input.route;
+    if (scopeChanged) {
+      this.#activeSessionKey = highlightedKey;
       this.#revealedPaths.clear();
+    } else {
+      this.#select(highlightedKey);
     }
     if (scopeChanged && !this.#restoredPending) {
       this.#modes.clear();
     }
     this.#restoredPending = false;
     const reveal = (row: SidebarRecentSession): boolean => {
-      if (row.visuallyActive) {
+      if (row.key === highlightedKey) {
         return true;
       }
       if (!row.children.some(reveal)) {
@@ -50,6 +52,22 @@ export class SidebarChildExpansion {
     const selected = input.rows.find(reveal);
     const referenced = input.referencedRows?.find(reveal);
     this.selectedRootKey = selected?.key ?? referenced?.key ?? null;
+  }
+
+  /**
+   * Records a switch to a highlighted row that is already a visible root, which needs no
+   * pass: nothing to reveal, and the row is its own selected root.
+   */
+  selectRoot(key: string | null): void {
+    this.#select(key);
+    this.selectedRootKey = key;
+  }
+
+  #select(key: string | null): void {
+    if (this.#activeSessionKey !== key) {
+      this.#activeSessionKey = key;
+      this.#revealedPaths.clear();
+    }
   }
 
   revealOnce(key: string): boolean {
@@ -88,13 +106,10 @@ export class SidebarChildExpansion {
     this.#revealedPaths.clear();
     this.#modes.clear();
     for (const { key, childrenDisplayMode: mode } of rows) {
-      // Older snapshots cannot tell whether a plain expansion was user-initiated.
       if (mode !== undefined && mode !== "expanded") {
         this.#modes.set(key, mode);
       }
     }
-    // The first authoritative projection changes the connection scope; these
-    // admitted modes belong to that handoff, not the preceding empty projection.
     this.#restoredPending = this.#modes.size > 0;
     this.onChange();
   }

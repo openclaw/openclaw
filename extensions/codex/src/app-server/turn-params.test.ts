@@ -9,7 +9,7 @@ import {
   resetThreadLifecycleTestFixtures,
 } from "./thread-lifecycle.test-fixtures.js";
 import { buildThreadResumeParams } from "./thread-requests.js";
-import { buildTurnStartParams } from "./turn-params.js";
+import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 
 type TurnParams = Parameters<typeof buildTurnStartParams>[0];
 type TurnOptions = Parameters<typeof buildTurnStartParams>[1];
@@ -49,6 +49,43 @@ it("keeps required-root native environments disabled on warm native turns", asyn
   });
   expect(turn.environments).toEqual([]);
 });
+it.each(["user", "cron"] as const)(
+  "preserves omitted native effort for a %s turn without a collaboration override",
+  async (trigger) => {
+    const { thinkLevel: _hostThinkLevel, ...base } = paramsForTurn();
+    const params: TurnParams = {
+      ...base,
+      trigger,
+      expectedSessionRuntimeOwnership: { model: "native", auth: "native" },
+    };
+    const turn = await buildTurnStartParams(params, turnOptions());
+    expect(turn.model).toBe(params.modelId);
+    expect(turn.input).toEqual(textInput(params.prompt));
+    expect(turn).not.toHaveProperty("effort");
+    expect(turn).not.toHaveProperty("collaborationMode");
+    if (trigger === "cron") {
+      expect(buildCodexParentLocalInstructions(params)).toContain(
+        "This is an OpenClaw cron automation turn",
+      );
+    }
+  },
+);
+it.each([undefined, "high"] as const)(
+  "keeps supervision model, effort and collaboration omissions with %s thinking",
+  async (thinkLevel) => {
+    const params = paramsForTurn(undefined, {
+      thinkLevel,
+      expectedSessionRuntimeOwnership: { model: "native", auth: "native" },
+    });
+    const turn = await buildTurnStartParams(
+      params,
+      turnOptions({ preserveNativeTurnSettings: true }),
+    );
+    expect(turn).not.toHaveProperty("model");
+    expect(turn).not.toHaveProperty("effort");
+    expect(turn).not.toHaveProperty("collaborationMode");
+  },
+);
 it("refreshes and clears presence without rewriting native turn input", async () => {
   const params = paramsForTurn();
   let currentPresence = "active_node=unknown";
@@ -134,6 +171,27 @@ it.each([
     );
   },
 );
+it.each(["", "Listen to this"])(
+  'submits accepted recordings in the user input with prompt "%s"',
+  async (prompt) => {
+    const params = paramsForTurn(undefined, { prompt });
+    const prepareInputAudio = vi.fn(async () => [
+      { mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" },
+      { mimeType: "audio/mpeg", data: "SUQzBAAA" },
+    ]);
+    const turn = await buildTurnStartParams(
+      { ...params, hostCapabilities: { ...params.hostCapabilities, prepareInputAudio } },
+      turnOptions(),
+    );
+    expect(turn.input).toEqual([
+      ...(prompt ? textInput(prompt) : []),
+      { type: "audio", url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+      { type: "audio", url: "data:audio/mpeg;base64,SUQzBAAA" },
+    ]);
+    expect(prepareInputAudio).toHaveBeenCalledOnce();
+  },
+);
+
 it("carries explicit current policy without changing native turn input", async () => {
   const params = paramsForTurn(undefined, {
     prompt: "unchanged current request",

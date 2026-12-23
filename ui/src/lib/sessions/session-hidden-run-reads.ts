@@ -16,9 +16,8 @@ type HiddenRunReadRow = Pick<
   GatewaySessionRow,
   "key" | "agentId" | "sessionId" | "sharingRole" | "markedUnreadAt" | "label"
 >;
-export type HiddenRunReadOutcome = { key: string; ok: boolean; error?: unknown };
+type HiddenRunReadOutcome = { key: string; ok: boolean; error?: unknown };
 
-/** One transport owner for folded reads, including concurrent panes and organizer actions. */
 export function createHiddenRunReads(
   host: SessionMutationsHost,
   unread: ReturnType<typeof createOptimisticRowField<"unread">>,
@@ -67,7 +66,6 @@ export function createHiddenRunReads(
           const chunk = entries.slice(start, start + SESSIONS_PATCH_MANY_MAX_TARGETS);
           try {
             const result = await withSessionMutationOperations((runtime) => {
-              // A cold import or an earlier chunk can outlive the original grant.
               const targets = chunk.filter((entry) => entry.allowed()).map((entry) => entry.target);
               return targets.length === 0
                 ? null
@@ -97,8 +95,6 @@ export function createHiddenRunReads(
           }
         }
       } finally {
-        // Admitted row events update the optimistic owner's canonical value,
-        // including newer manual markers; read acknowledgements do not change membership.
         for (const { row, optimisticTarget, token } of entries) {
           if (optimisticTarget && token) {
             unread.settle(

@@ -24,6 +24,7 @@ it("preserves values and private permissions, then removes both file and directo
     UTF8: "test-🦞-環境",
   };
   using sync = vi.spyOn(syncFs, "fsyncSync");
+  using directory = vi.spyOn(syncFs, "lstatSync");
   const staged = await createContainerEnvFile(environment);
   try {
     expect(await fs.readFile(staged.path, "utf8")).toBe(
@@ -36,6 +37,7 @@ it("preserves values and private permissions, then removes both file and directo
     await staged.cleanup();
   }
   await expectRemoved(staged.path);
+  expect(directory.mock.calls.some(([target]) => target === path.dirname(staged.path))).toBe(false);
   await expect(staged.cleanup()).resolves.toBeUndefined();
 });
 
@@ -77,4 +79,18 @@ it.each(["completed", "failed"])("removes the env file after the %s callback", a
     await expect(operation).resolves.toBe("synthetic callback result");
   }
   await expectRemoved(stagedPath);
+});
+
+it("keeps overlapping engine files alive until their individual callbacks finish", async () => {
+  await withContainerEnvFile({ FIRST: "one" }, async (first) => {
+    let finished = "";
+    await withContainerEnvFile({ SECOND: "two" }, async (second) => {
+      finished = second;
+      expect(second).not.toBe(first);
+      expect(await fs.readFile(second, "utf8")).toBe("SECOND=two\n");
+      expect(await fs.readFile(first, "utf8")).toBe("FIRST=one\n");
+    });
+    await expectRemoved(finished);
+    expect(await fs.readFile(first, "utf8")).toBe("FIRST=one\n");
+  });
 });

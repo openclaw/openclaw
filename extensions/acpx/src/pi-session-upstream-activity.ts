@@ -30,8 +30,6 @@ export async function linkContinuedPiSession(
 ): Promise<SessionCatalogContinueProviderResult> {
   try {
     const baseline = await readPiSessionFileBaseline(threadId, process.env);
-    // Legacy Pi versions rewrite during first resume, so the store helper declines
-    // those links. Current v3 sessions persist by appending to this exact file.
     return baseline
       ? {
           sessionKey,
@@ -43,7 +41,6 @@ export async function linkContinuedPiSession(
         }
       : { sessionKey };
   } catch {
-    // Liveness metadata is optional; continuation success must survive baseline failure.
     return { sessionKey };
   }
 }
@@ -91,9 +88,7 @@ export async function checkPiUpstreamActivity(
       if (outcome) {
         outcomes.push(outcome);
       }
-    } catch {
-      // One transient file read must not suppress healthy sessions in the batch.
-    }
+    } catch {}
   }
   return outcomes;
 }

@@ -1,3 +1,8 @@
+import {
+  ErrorCodes,
+  isGatewayProtocolResponseError,
+  readMissingScopeError,
+} from "@openclaw/gateway-client/browser";
 import type {
   FsListDirResult,
   ProjectRecord,
@@ -19,12 +24,13 @@ import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { projectsForGateway } from "../../lib/projects.ts";
 import type { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
+import { showToast } from "../../lib/toast.ts";
 import { PlaceBrowserState } from "../new-session/place-browser-state.ts";
 import { roleProjectsPatch } from "./project-access.ts";
 
 registerSessionOrganizationEnglish();
 
-export type ProjectsOperation = "register" | "clone" | "rename" | "remove" | "access";
+type ProjectsOperation = "register" | "clone" | "rename" | "remove" | "access";
 
 const byDisplayName = (left: ProjectRecord, right: ProjectRecord) =>
   left.displayName.localeCompare(right.displayName);
@@ -33,26 +39,81 @@ function withProjectName(records: ProjectRecord[], projectId: string, displayNam
   return records.map((record) => (record.id === projectId ? { ...record, displayName } : record));
 }
 
-/** Request admission stays synchronous while Solid projects this page's presentation. */
+function showProjectWriteError(
+  project: ProjectRecord,
+  action: "rename" | "remove" | "deleteCheckout",
+  error: unknown,
+) {
+  const response = isGatewayProtocolResponseError(error) ? error : undefined;
+  let rejection: string | undefined;
+  if (response && (response.code === ErrorCodes.FORBIDDEN || readMissingScopeError(response))) {
+    rejection = t("projectsPage.actionErrors.adminRequired");
+  } else if (response?.code === ErrorCodes.INVALID_REQUEST) {
+    if (response.message.startsWith("unknown project id:")) {
+      rejection = t("projectsPage.actionErrors.projectMissing");
+    } else if (
+      action === "deleteCheckout" &&
+      response.message.startsWith("Project checkout is still referenced by ")
+    ) {
+      rejection = t("projectsPage.actionErrors.checkoutInUse");
+    }
+  }
+  showToast({
+    severity: "error",
+    message: t(
+      rejection
+        ? `projectsPage.actionErrors.${action}Rejected`
+        : "projectsPage.actionErrors.writeUnconfirmed",
+      { name: project.displayName },
+    ),
+    description:
+      rejection ??
+      t(
+        action === "deleteCheckout"
+          ? "projectsPage.actionErrors.checkCheckout"
+          : "projectsPage.actionErrors.checkProject",
+      ),
+  });
+}
+
 export class ProjectsModel {
   records: ProjectRecord[] = [];
   listLoaded = false;
   listRead: { result: Promise<void> } = { result: Promise.resolve() };
-  error: string | null = null;
+  listError: string | null = null;
+  accessRecoveryError: string | null = null;
   operation: ProjectsOperation | null = null;
   selectedId: string | null = null;
   browserOpen = false;
-  /** The switch a role-access write is saving, shown until the write settles. */
   pendingAccess: { role: string; projectId: string; enabled: boolean } | null = null;
   pendingRename: ProjectsRenameParams | null = null;
-  private readonly rejectedNames = new Map<string, string>();
+  private readonly renameDrafts = new Map<string, string>();
   readonly browser: PlaceBrowserState;
   gateway!: ReturnType<typeof useGatewayPage>;
   private presentationLifetime = Promise.withResolvers<void>();
   private readonly listRequest = createPageRequest(() => this.update({}), {
-    task: (scope: GatewayConnectionScope, { signal }) =>
-      scope.client.request<ProjectsListResult>("projects.list", {}, { signal }),
+    task: async (
+      { scope, afterChange }: { scope: GatewayConnectionScope; afterChange: boolean },
+      { signal },
+    ) => {
+      try {
+        return await scope.client.request<ProjectsListResult>("projects.list", {}, { signal });
+      } catch (error) {
+        if (!afterChange || !this.listLoaded) {
+          throw error;
+        }
+        return null;
+      }
+    },
     onComplete: (result) => {
+      if (!result) {
+        showToast({
+          severity: "error",
+          message: t("projectsPage.actionErrors.refreshFailed"),
+          description: t("projectsPage.actionErrors.reloadList"),
+        });
+        return;
+      }
       this.records = result.projects.toSorted(byDisplayName);
       this.listLoaded = true;
       if (this.selectedId && !this.records.some((project) => project.id === this.selectedId)) {
@@ -60,7 +121,7 @@ export class ProjectsModel {
       }
     },
     onError: (error) => {
-      this.error = formatUiError(error);
+      this.listError = formatUiError(error);
     },
   });
 
@@ -87,7 +148,8 @@ export class ProjectsModel {
         ProjectsModel,
         | "records"
         | "listLoaded"
-        | "error"
+        | "listError"
+        | "accessRecoveryError"
         | "operation"
         | "selectedId"
         | "browserOpen"
@@ -101,13 +163,18 @@ export class ProjectsModel {
   }
 
   invalidateRequests() {
-    // Gateway binding retires the read and any open browser before a replacement scope publishes.
     this.presentationLifetime.resolve();
     this.presentationLifetime = Promise.withResolvers<void>();
     this.listRequest.cancel();
     this.browser.reset();
-    this.rejectedNames.clear();
-    this.update({ operation: null, pendingAccess: null, pendingRename: null, browserOpen: false });
+    this.renameDrafts.clear();
+    this.update({
+      operation: null,
+      pendingAccess: null,
+      pendingRename: null,
+      browserOpen: false,
+      accessRecoveryError: null,
+    });
   }
 
   get retired() {
@@ -127,7 +194,6 @@ export class ProjectsModel {
     return this.displayedRecords.find((project) => project.id === this.selectedId);
   }
 
-  /** Writes to `gateway.roles` go through the shared config editor; read-only configs refuse them. */
   get canEditAccess(): boolean {
     return (
       this.operatorAccess.canAdmin &&
@@ -140,27 +206,24 @@ export class ProjectsModel {
     return canCallGatewayMethod(this.context.gateway.snapshot, "projects.add", "operator.write");
   }
 
-  /** `replace` retires an in-flight read that may predate a change this page just made. */
-  async load(options: { preserveError?: boolean; replace?: boolean } = {}) {
+  async load({ afterChange = false } = {}) {
     const scope = this.gateway.capture();
-    if (!scope || (this.listRequest.pending && !options.replace)) {
+    if (!scope || (this.listRequest.pending && !afterChange)) {
       return;
     }
-    if (!options.preserveError) {
-      this.error = null;
-    }
+    this.listError = null;
     if (!canCallGatewayMethod(this.context.gateway.snapshot, "projects.list", "operator.read")) {
       this.update({ records: [], listLoaded: true });
       return;
     }
-    const pending = this.listRequest.run(scope);
+    const pending = this.listRequest.run({ scope, afterChange });
     this.listRead = { result: Promise.race([pending, this.retired]) };
     this.publish();
     await pending;
   }
 
   select(projectId: string | null) {
-    this.update({ selectedId: projectId, error: null });
+    this.update({ selectedId: projectId, listError: null, accessRecoveryError: null });
   }
 
   private admit(operation: ProjectsOperation) {
@@ -168,24 +231,21 @@ export class ProjectsModel {
     if (!scope || !this.operatorAccess.canAdmin || this.operation !== null) {
       return null;
     }
-    this.update({ operation, error: null });
+    this.update({ operation, listError: null, accessRecoveryError: null });
     return scope;
   }
 
-  /** Finishes an admitted operation: settles its state and rereads the list it changed. */
-  private async settle(scope: GatewayConnectionScope, changed: boolean, error?: unknown) {
+  private async settle(scope: GatewayConnectionScope, changed: boolean) {
     if (!this.gateway.isCurrent(scope)) {
       return;
     }
     this.update({
       operation: null,
       pendingAccess: null,
-      ...(error === undefined ? {} : { error: formatUiError(error) }),
     });
     if (changed) {
-      // New Session reads the shared catalog; retire it so the change shows there too.
       void projectsForGateway(this.context.gateway).refresh(true);
-      await this.load({ preserveError: true, replace: true });
+      await this.load({ afterChange: true });
     }
   }
 
@@ -200,7 +260,6 @@ export class ProjectsModel {
   }
 
   closeBrowser() {
-    // "Use this folder" closes the browser as it registers; keep it open to show the outcome.
     if (this.operation === "register") {
       return;
     }
@@ -214,7 +273,6 @@ export class ProjectsModel {
       return;
     }
     this.browser.error = null;
-    // Retire the preceding directory error so a registration failure shows by itself.
     this.browser.readCompletion = null;
     try {
       const project = await scope.client.request<ProjectsRegisterResult>("projects.register", {
@@ -234,10 +292,6 @@ export class ProjectsModel {
     }
   }
 
-  /**
-   * Runs an admitted dialog-driven operation. Dialog preparation and the request share
-   * one lifecycle, so any failure is shown and the page leaves its busy state.
-   */
   private async run(
     operation: ProjectsOperation,
     task: (scope: GatewayConnectionScope) => Promise<boolean>,
@@ -246,11 +300,20 @@ export class ProjectsModel {
     if (!scope) {
       return;
     }
+    let changed: boolean;
     try {
-      await this.settle(scope, await task(scope));
-    } catch (error) {
-      await this.settle(scope, false, error);
+      changed = await task(scope);
+    } catch {
+      if (this.gateway.isCurrent(scope)) {
+        showToast({
+          severity: "error",
+          message: t("projectsPage.actionErrors.dialogFailed"),
+          description: t("projectsPage.actionErrors.reloadDialog"),
+        });
+      }
+      changed = false;
     }
+    await this.settle(scope, changed);
   }
 
   cloneFromGitHub() {
@@ -285,7 +348,7 @@ export class ProjectsModel {
         title: t("projectsPage.renameTitle"),
         label: t("projectsPage.renameLabel"),
         defaultValue: project.displayName,
-        draftValue: this.rejectedNames.get(project.id),
+        draftValue: this.renameDrafts.get(project.id),
         submitLabel: t("projectsPage.rename"),
         requireValue: true,
         requireChange: true,
@@ -295,7 +358,7 @@ export class ProjectsModel {
       if (!this.gateway.isCurrent(scope)) {
         return false;
       }
-      this.rejectedNames.delete(project.id);
+      this.renameDrafts.delete(project.id);
       if (name === null) {
         return false;
       }
@@ -314,11 +377,9 @@ export class ProjectsModel {
         return true;
       } catch (error) {
         if (this.gateway.isCurrent(scope)) {
-          this.rejectedNames.set(project.id, name);
-          this.update({
-            pendingRename: null,
-            error: `${project.displayName}: ${formatUiError(error)}`,
-          });
+          this.renameDrafts.set(project.id, name);
+          this.update({ pendingRename: null });
+          showProjectWriteError(project, "rename", error);
         }
         return false;
       }
@@ -348,11 +409,21 @@ export class ProjectsModel {
       if (!choice || !this.gateway.isCurrent(scope)) {
         return false;
       }
-      // The Gateway refuses to delete a checkout that sessions or worktrees still reference.
-      await scope.client.request("projects.remove", {
-        id: project.id,
-        ...(choice === "alternative" ? { deleteCheckout: true } : {}),
-      });
+      try {
+        await scope.client.request("projects.remove", {
+          id: project.id,
+          ...(choice === "alternative" ? { deleteCheckout: true } : {}),
+        });
+      } catch (error) {
+        if (this.gateway.isCurrent(scope)) {
+          showProjectWriteError(
+            project,
+            choice === "alternative" ? "deleteCheckout" : "remove",
+            error,
+          );
+        }
+        return false;
+      }
       if (this.gateway.isCurrent(scope) && this.selectedId === project.id) {
         this.update({ selectedId: null });
       }
@@ -370,6 +441,7 @@ export class ProjectsModel {
     }
     const runtimeConfig = this.context.runtimeConfig;
     this.update({ pendingAccess: { role, projectId: project.id, enabled } });
+    let notice: { message: string; description: string } | undefined;
     try {
       const patched = await runtimeConfig.patchFromSnapshot((config) => {
         const built = roleProjectsPatch(config, role, project.id, enabled);
@@ -384,15 +456,37 @@ export class ProjectsModel {
             }
           : { options: { ...built.options, canDispatch: () => this.gateway.isCurrent(scope) } };
       });
-      await this.settle(
-        scope,
-        false,
-        patched
-          ? undefined
-          : (runtimeConfig.state.lastError ?? t("projectsPage.accessSaveFailed", { role })),
-      );
+      if (!patched && this.gateway.isCurrent(scope)) {
+        const { configAutoSaveStatus, configRecoveryError, lastError } = runtimeConfig.state;
+        if (configRecoveryError) {
+          this.update({ accessRecoveryError: configRecoveryError });
+        } else if (configAutoSaveStatus === "deferred") {
+          notice = {
+            message: t("projectsPage.actionErrors.accessDeferred", { role }),
+            description: lastError || t("projectsPage.actionErrors.checkAccess"),
+          };
+        } else {
+          const checkAccess = t("projectsPage.actionErrors.checkAccess");
+          notice = {
+            message: t("projectsPage.actionErrors.accessUnconfirmed", { role }),
+            description:
+              configAutoSaveStatus === "conflict"
+                ? t("projectsPage.actionErrors.accessConflict")
+                : [lastError, checkAccess].filter(Boolean).join(" "),
+          };
+        }
+      }
     } catch (error) {
-      await this.settle(scope, false, error);
+      notice = {
+        message: t("projectsPage.actionErrors.accessUnconfirmed", { role }),
+        description: [formatUiError(error), t("projectsPage.actionErrors.checkAccess")]
+          .filter(Boolean)
+          .join(" "),
+      };
     }
+    if (notice && this.gateway.isCurrent(scope)) {
+      showToast({ severity: "error", ...notice });
+    }
+    await this.settle(scope, false);
   }
 }

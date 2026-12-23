@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import {
   createContext,
   createGateway,
@@ -60,8 +60,6 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
     "/settings/agents/shared-second",
     "/skills/installed/bravo?agent=main",
   ]);
-  // The changed query examines even nonmatching candidates. Moving or committing
-  // the highlight must not examine that hidden catalog again.
   expect(normalization.mock.contexts).toContain("nonmatching fixture");
   normalization.mockClear();
   for (const [key, index] of [
@@ -81,6 +79,63 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
   });
   expect(palette.isOpen).toBe(false);
   expect(normalization.mock.contexts).not.toContain("nonmatching fixture");
+});
+
+it("keeps keyboard selection through scrolling until the pointer moves", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  onTestFinished(() => page.viewport(viewport.width, viewport.height));
+  await page.viewport(414, 430);
+  const { gateway } = createGateway(true);
+  const context = createContext(gateway);
+  context.agents.ensureList = async () => ({
+    defaultId: "main",
+    mainKey: "main",
+    scope: "per-sender",
+    agents: Array.from({ length: 10 }, (_, index) => ({
+      id: `parked-${index}`,
+      name: `zzparked Agent ${index}`,
+    })),
+  });
+  const { palette, provider } = await mountPalette(context);
+  onTestFinished(() => provider.remove());
+  palette.openPalette();
+  await palette.updateComplete;
+  const input = palette.querySelector<HTMLTextAreaElement>("textarea")!;
+  await userEvent.fill(input, "zzparked");
+  await expect.poll(() => palette.querySelectorAll('[role="option"]').length).toBe(10);
+  const rows = [...palette.querySelectorAll('[role="option"]')];
+  await userEvent.hover(rows[0]!);
+  input.focus();
+  for (let index = 1; index < rows.length; index++) {
+    await userEvent.keyboard("{ArrowDown}");
+    await palette.updateComplete;
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  }
+  expect(palette.querySelector('[role="option"][aria-selected="true"]')).toBe(rows[9]);
+  expect(document.getElementById(input.getAttribute("aria-activedescendant")!)).toBe(rows[9]);
+  await userEvent.keyboard("{Enter}");
+  expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("agents", {
+    pathname: "/settings/agents/parked-9",
+  });
+  palette.openPalette();
+  await palette.updateComplete;
+  await userEvent.fill(palette.querySelector<HTMLTextAreaElement>("textarea")!, "zzparked");
+  await expect.poll(() => palette.querySelectorAll('[role="option"]').length).toBe(10);
+  const reopened = [...palette.querySelectorAll('[role="option"]')];
+  await userEvent.hover(reopened[1]!);
+  await palette.updateComplete;
+  expect(palette.querySelector('[role="option"][aria-selected="true"]')).toBe(reopened[1]);
+  reopened[2]!.dispatchEvent(
+    new PointerEvent("pointermove", { pointerType: "touch", bubbles: true }),
+  );
+  await palette.updateComplete;
+  expect(palette.querySelector('[role="option"][aria-selected="true"]')).toBe(reopened[1]);
+  await userEvent.click(reopened[1]!);
+  expect(palette.onNavigate).toHaveBeenLastCalledWith("agents", {
+    pathname: "/settings/agents/parked-1",
+  });
 });
 
 it("keeps an idle search settled across usage updates and still accepts command changes", async () => {
@@ -115,14 +170,12 @@ it("keeps an idle search settled across usage updates and still accepts command 
   });
   palette.openPalette();
   await palette.updateComplete;
-  // Browser keyboard round trips must not advance the search debounce between keys.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const input = palette.querySelector<HTMLTextAreaElement>("textarea")!;
   input.focus();
   await userEvent.keyboard("zzidlequery");
   await vi.advanceTimersByTimeAsync(200);
   await expect.poll(() => palette.textContent).not.toMatch(/Searching (commands|sessions)/);
-  // Cold-stored transcripts are not a reason to show a notice.
   expect(palette.textContent).not.toContain("Archived sessions");
   expect(palette.textContent).toContain("zzidlequery old skill");
   expect(palette.textContent).toContain("zzidlequery old model");
@@ -139,10 +192,10 @@ it("keeps an idle search settled across usage updates and still accepts command 
   }
   expect(input.value).toBe("zzidlequery");
   expect(request.mock.calls).toHaveLength(initialReads);
-  expect(list).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledTimes(2);
   expect(palette.textContent).not.toContain("Searching commands");
   expect(palette.querySelector('[role="listbox"]')?.getAttribute("aria-busy")).not.toBe("true");
-  expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(1);
+  expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(2);
   skillName = "zzidlequery skill";
   harness.emit("chat.metadata.changed", { modelCatalogChanged: false, authChanged: false });
   await expect.poll(() => request.mock.calls.length).toBeGreaterThan(initialReads);

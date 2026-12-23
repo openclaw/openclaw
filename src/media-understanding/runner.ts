@@ -52,6 +52,7 @@ import { inspectLocalAudioSelection } from "./local-audio.js";
 import {
   hasProviderAuthAvailable,
   isMediaModelEntryAvailable,
+  type ResolveModelBearerToken,
   type MediaExecutionContext,
 } from "./provider-execution.js";
 import {
@@ -83,11 +84,6 @@ type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] & {
   providerRegistry: ProviderRegistry;
   capability: MediaUnderstandingCapability;
 };
-/**
- * A provider registry, or a memoized factory that builds one on first use.
- * `runCapability` receives the factory form so a turn that never needs the
- * registry (the native-vision fast path) never pays to build it.
- */
 type LazyProviderRegistry = ProviderRegistry | (() => ProviderRegistry);
 
 function resolveProviderRegistry(registry: LazyProviderRegistry): ProviderRegistry {
@@ -137,8 +133,6 @@ async function explicitImageModelVisionStatus(
     model: string;
   },
 ): Promise<"supported" | "unsupported" | "unknown"> {
-  // Explicit model overrides should survive unknown catalog state, but known
-  // text-only models must not be routed into image understanding.
   if (
     isMinimaxVlmProvider(params.providerId) &&
     !isMinimaxVlmModel(params.providerId, params.model)
@@ -299,7 +293,6 @@ async function activeModelSupportsNativeVision(
   }
   if (
     isMinimaxVlmProvider(activeProvider) &&
-    // M2.x catalog rows may advertise images but require the separate VLM path.
     !/^MiniMax-M3(\b|[-.])/i.test(params.activeModel?.model?.trim() ?? "")
   ) {
     return false;
@@ -316,12 +309,6 @@ async function activeModelSupportsNativeVision(
   return modelSupportsVision(entry);
 }
 
-/**
- * The one automatic provider order for media understanding: the active chat provider (with its
- * model), then providers that have a `models.providers` entry (config order), then providers by
- * declared `autoPriority`. Advances lazily: unused providers must not refresh credentials, and an
- * upload failure must not silently disclose the same input to another provider.
- */
 async function* resolveAutoMediaProviderEntries(
   params: AutoModelSelectionParams,
 ): AsyncGenerator<MediaUnderstandingModelConfig> {
@@ -380,14 +367,12 @@ async function resolveAutoEntries(
   return first.done ? [] : [{ entry: first.value }];
 }
 
-/**
- * What the runner would try for a capability, in order, each with the readiness check execution
- * uses. Configured `tools.media` entries replace automatic discovery, as in `runCapability`.
- * Listings render this; they do not decide order or readiness themselves.
- */
 export async function listMediaUnderstandingAttempts(
-  params: AutoModelSelectionParams,
+  params: AutoModelSelectionParams & { resolveModelBearerToken?: ResolveModelBearerToken },
 ): Promise<Array<{ entry: MediaUnderstandingModelConfig; available: boolean }>> {
+  if (params.capability === "audio" && params.cfg.tools?.media?.audio?.enabled === false) {
+    return [];
+  }
   const entries = resolveModelEntries({
     cfg: params.cfg,
     capability: params.capability,
@@ -402,7 +387,7 @@ export async function listMediaUnderstandingAttempts(
     }
   }
   const attempts: Array<{ entry: MediaUnderstandingModelConfig; available: boolean }> = [];
-  for (const { entry, secretOwnerId } of entries) {
+  for (const { entry, configuredModelIndex, secretOwnerId } of entries) {
     attempts.push({
       entry,
       available: await isMediaModelEntryAvailable({
@@ -411,6 +396,8 @@ export async function listMediaUnderstandingAttempts(
         agentDir: params.agentDir,
         workspaceDir: params.workspaceDir,
         entry,
+        configuredModelIndex,
+        resolveModelBearerToken: params.resolveModelBearerToken,
         secretOwnerId,
         providerRegistry: params.providerRegistry,
       }),
@@ -462,8 +449,6 @@ async function resolveAutoProviderModelEntry(
   ) {
     return null;
   }
-  // Keep the selected model for this attempt; later selections pick up configuration changes.
-  // Audio always uses its provider default rather than the active chat model.
   let model: string | undefined;
   if (params.capability === "image") {
     model = await resolveAutoImageModelId({
@@ -494,17 +479,30 @@ async function resolveAutoProviderModelEntry(
   };
 }
 
-export async function runCapability(
-  params: Omit<AutoModelSelectionParams, "providerRegistry"> & {
-    ctx: MsgContext;
-    attachments: MediaAttachmentCache;
-    media: MediaAttachment[];
-    providerRegistry: LazyProviderRegistry;
-    assertCurrent?: () => void;
-    execution?: MediaExecutionContext;
-    config?: MediaUnderstandingConfig;
-    request?: MediaRequestOverrides;
-  },
+type RunCapabilityParams = Omit<AutoModelSelectionParams, "providerRegistry"> & {
+  ctx: MsgContext;
+  attachments: MediaAttachmentCache;
+  media: MediaAttachment[];
+  providerRegistry: LazyProviderRegistry;
+  assertCurrent?: () => void;
+  execution?: MediaExecutionContext;
+  config?: MediaUnderstandingConfig;
+  request?: MediaRequestOverrides;
+};
+
+export async function runCapability(params: RunCapabilityParams): Promise<RunCapabilityResult> {
+  return runCapabilityForAttachments(params, false);
+}
+
+export async function runNativeAudioCaptions(
+  params: RunCapabilityParams,
+): Promise<RunCapabilityResult> {
+  return runCapabilityForAttachments(params, true);
+}
+
+async function runCapabilityForAttachments(
+  params: RunCapabilityParams,
+  deferOrdinaryAudio: boolean,
 ): Promise<RunCapabilityResult> {
   const { capability, cfg, ctx } = params;
   const config: MediaUnderstandingConfig = params.config ?? cfg.tools?.media?.[capability] ?? {};
@@ -514,6 +512,9 @@ export async function runCapability(
     previousDecisions: ctx.MediaUnderstandingDecisions,
     policy: config.attachments,
   });
+  if (deferOrdinaryAudio) {
+    selection.selected = selection.selected.filter(({ index }) => ctx.media?.[index]?.nativeAudio);
+  }
   const selectedAttachmentIndexes = selection.selected.map((attachment) => attachment.index);
   const attachmentProcessing: Record<number, MediaAttachmentProcessing> = Object.fromEntries(
     [...selectedAttachmentIndexes, ...selection.droppedAttachmentIndexes].map((index) => [
@@ -522,12 +523,6 @@ export async function runCapability(
     ]),
   );
   const activeProvider = params.activeModel?.provider?.trim();
-  // One memoized owner for the native-vision fact. Probed lazily — only when
-  // the skip branch must decide, or an image decision carries a renderable
-  // disposition — so explicit image models never pay a catalog lookup. A probe
-  // failure yields "unknown" and never alters a decision outcome; unknown
-  // suppresses image markers because a false skip claim beside a natively
-  // delivered image is worse than silence.
   let nativeVisionProbe: Promise<boolean | undefined> | undefined;
   const resolveNativeVisionFlag = (): Promise<boolean | undefined> => {
     nativeVisionProbe ??= activeModelSupportsNativeVision(params).catch((err: unknown) => {
@@ -555,8 +550,6 @@ export async function runCapability(
     attachmentDispositions: Record<number, MediaAttachmentDisposition>,
     outputs: MediaUnderstandingOutput[] = [],
   ): Promise<RunCapabilityResult> => {
-    // Record the fact whenever it is known (probe already ran) or needed
-    // (a marker could render); never fire the probe for marker-free decisions.
     const nativeVisionActive =
       capability === "image" &&
       (nativeVisionProbe !== undefined || rendersMarker(attachmentDispositions))
@@ -582,9 +575,6 @@ export async function runCapability(
       outcome: "skipped" as const,
       reason: "primary model supports vision natively",
     };
-    // Native hydration ignores understanding limits but only resolves local paths
-    // and media-store refs. Selected and dropped remote URLs both need failure
-    // markers; claiming a handoff would silently hide them.
     const nativeDeliverable = (item: MediaAttachment) =>
       Boolean(item.path) ||
       (Boolean(item.url) && classifyMediaReferenceSource(item.url ?? "").isMediaStoreUrl);
@@ -615,7 +605,11 @@ export async function runCapability(
   }
 
   if (selection.selected.length === 0) {
-    return await buildResult("no-attachment", [], {});
+    return await buildResult(
+      "no-attachment",
+      [],
+      createAttachmentDispositions(selection.droppedAttachmentIndexes, { kind: "not-selected" }),
+    );
   }
 
   if (resolveScopeDecision({ scope: config?.scope, ctx }) === "deny") {
@@ -632,8 +626,6 @@ export async function runCapability(
     );
   }
 
-  // Skip image understanding when the primary model supports vision natively.
-  // The image will be injected directly into the model context instead.
   if (
     capability === "image" &&
     activeProvider &&
@@ -643,9 +635,6 @@ export async function runCapability(
     return await handOffToNativeModel(activeProvider);
   }
 
-  // Every path past the native-vision skip branch reads the registry: resolve
-  // it once here (apply.ts's memoized factory builds it at most once per turn)
-  // and reuse the concrete value for every remaining call below.
   const providerRegistry = resolveProviderRegistry(params.providerRegistry);
   let resolvedEntries = resolveModelEntries({
     cfg,
@@ -653,6 +642,15 @@ export async function runCapability(
     config,
     providerRegistry,
     modelOverride: params.request?.modelOverride,
+    defaultModel:
+      (capability === "audio" || capability === "video") && params.request?.modelOverride
+        ? (await import("./defaults.js")).resolveDefaultMediaModel({
+            cfg,
+            capability,
+            providerId: params.request.modelOverride.provider,
+            workspaceDir: params.workspaceDir,
+          })
+        : undefined,
   });
   const automaticAudio = capability === "audio" && resolvedEntries.length === 0;
   if (!automaticAudio && resolvedEntries.length === 0) {
@@ -698,7 +696,6 @@ export async function runCapability(
         ? resolveAutoAudioEntries({
             ...params,
             providerRegistry,
-            // Auto entries have no entry-level language; keep empty overrides intentional.
             language: params.request?.language ?? config.language,
           })
         : resolvedEntries,

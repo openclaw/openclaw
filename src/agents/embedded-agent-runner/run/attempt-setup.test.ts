@@ -18,6 +18,7 @@ import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
 import { log } from "../logger.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
 import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -193,7 +194,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
       getPrePromptMessageCount: () => 0,
       getPromptCache: () => undefined,
       getPromptCacheRetention: () => undefined,
-      getCompactionReplayEnabled: () => false,
       getServerToolClearingEnabled: () => false,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       getSystemPrompt: () => "",
@@ -303,7 +303,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
         getPrePromptMessageCount: () => 0,
         getPromptCache: () => undefined,
         getPromptCacheRetention: () => undefined,
-        getCompactionReplayEnabled: () => false,
         getServerToolClearingEnabled: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "",
@@ -317,7 +316,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
         if (!agent.transformContext) {
           throw new Error("expected installed history transform");
         }
-        // A later turn replays the persisted fact exactly as staging recorded it.
         const [replayed] = await agent.transformContext([
           describeMessage({
             path: params.imagePath,
@@ -368,7 +366,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
 
     const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
     const loaded = { images: [image], warnings: [] };
-    // Refused by the host allowlist itself, not by a missing file or a sandbox check.
     const refused = {
       images: [],
       warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],
@@ -428,6 +425,19 @@ describe("prepareEmbeddedAttemptSetup", () => {
         );
       },
     );
+  });
+
+  it("keeps Ultra orchestration alongside the prepared provider effort", async () => {
+    const preparedThinking = prepareEmbeddedThinking("ultra", attemptModel);
+    const params = {
+      ...attemptDefaults,
+      thinkLevel: "ultra",
+      workspaceDir: tempDirs.make("openclaw-attempt-ultra-"),
+    } as EmbeddedRunAttemptParams;
+    using setup = await prepareEmbeddedAttemptSetup({ ...params, preparedThinking });
+    expect(setup.proactiveSubagentOrchestration).toBe(true);
+    expect(setup.providerThinkingLevel).toBe(preparedThinking.providerThinkingLevel);
+    expect(setup.agentCoreThinkingLevel).toBe(preparedThinking.agentCoreThinkingLevel);
   });
 
   it("prepares one closed session permission policy", async () => {
@@ -496,6 +506,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
 describe("prepareEmbeddedSkills", () => {
   it.each([
     { label: "unrestricted", toolExecutionAllow: undefined, readable: true },
+    { label: "skill reads only", toolExecutionAllow: ["skills_read"], readable: true },
     { label: "read denied", toolExecutionAllow: ["skill_workshop"], readable: false },
   ])("prepares readable skills with $label execution", async ({ toolExecutionAllow, readable }) => {
     const agentWorkspace = await fs.realpath(tempDirs.make("openclaw-agent-skills-"));

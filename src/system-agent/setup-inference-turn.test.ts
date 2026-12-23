@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-binding.js";
@@ -9,6 +9,10 @@ import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selectio
 import * as modelAuth from "../agents/model-auth.js";
 import { createFixtureProviderModels } from "../agents/test-helpers/model-fallback-config-fixture.js";
 import { createTestModelDefinition } from "../commands/test-runtime-config-helpers.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentEventTestHarness } from "../gateway/server-chat.agent-events.test-harness.js";
 import {
@@ -33,6 +37,7 @@ import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js"
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
@@ -40,6 +45,7 @@ import {
   loadSetupInferencePluginGeneration,
   revalidateStableSetupInferenceOwner,
   runSetupInferenceTurn,
+  verifySetupInference,
   verifySetupInferenceConfig,
 } from "./setup-inference-turn.js";
 import { createSystemAgentVerifiedInferenceTestFixture } from "./system-agent.test-helpers.js";
@@ -114,12 +120,31 @@ function revalidateOwner(
   });
 }
 
+it.each([
+  ["work", undefined, "openclaw --profile work onboard"],
+  ["default", undefined, "openclaw --profile default onboard"],
+  ["work", "demo", "openclaw --container demo onboard"],
+])("scopes setup errors (profile=%s, hint=%s)", async (profile, container, command) => {
+  const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+  const hint = `Run \`${command}\` first.`;
+  await withOpenClawTestState({ label: "setup-onboard" }, () =>
+    withEnvAsync(env, async () => {
+      const missing = await verifySetupInference({ runtime });
+      const empty = await verifySetupInferenceConfig({ runtime, config: {} });
+      expect.soft(missing).toMatchObject({ error: `No OpenClaw config exists. ${hint}` });
+      expect(empty).toMatchObject({ error: `No agent model is configured. ${hint}` });
+    }),
+  );
+});
+
 describe("setup inference plugin ownership", () => {
   it.each([
     { cold: false, fallback: undefined, change: undefined },
     { cold: true, fallback: undefined, change: undefined },
     { cold: false, fallback: "unsupported", change: undefined },
     { cold: false, fallback: "unavailable", change: undefined },
+    { cold: false, fallback: "not-allowlisted", change: undefined },
     { cold: false, fallback: undefined, change: "owner" },
     { cold: false, fallback: undefined, change: "bytes" },
   ] as const)(
@@ -150,6 +175,12 @@ describe("setup inference plugin ownership", () => {
             entries: { codex: { enabled: true }, "codex-replacement": { enabled: true } },
           },
         };
+        if (fallback === "not-allowlisted") {
+          const runtimeConfig = { ...config };
+          config.plugins = { allow: ["openai"], load: config.plugins?.load };
+          setRuntimeConfigSnapshot(runtimeConfig, config);
+          onTestFinished(clearRuntimeConfigSnapshot);
+        }
         const createRegistry = (ownerPluginId: string) => {
           const registry = createEmptyPluginRegistry();
           if (fallback === "unavailable") {
@@ -221,8 +252,10 @@ describe("setup inference plugin ownership", () => {
                   agentId: params.agentId,
                   agentHarnessRuntimeOverride: params.agentHarnessRuntimeOverride,
                 });
-                expect(params.agentHarnessRuntimeOverride).toBeUndefined();
-                expect(selection.selectedHarnessId).toBe(fallback ? "openclaw" : "codex");
+                if (fallback !== "not-allowlisted") {
+                  expect(params.agentHarnessRuntimeOverride).toBeUndefined();
+                  expect(selection.selectedHarnessId).toBe(fallback ? "openclaw" : "codex");
+                }
                 params.onSuccessfulAuthBinding?.({
                   agentHarnessId: selection.selectedHarnessId,
                   authFingerprint: fingerprintResolvedProviderAuth(resolvedAuth),
@@ -276,7 +309,12 @@ describe("setup inference plugin ownership", () => {
                 modelRef,
               });
               expect(onVerifiedExecution).toHaveBeenCalledExactlyOnceWith(
-                expect.objectContaining({ ownerPluginIds }),
+                expect.objectContaining({
+                  ownerPluginIds,
+                  auth: expect.objectContaining({
+                    agentHarnessId: fallback ? "openclaw" : "codex",
+                  }),
+                }),
               );
             }
           },
@@ -333,7 +371,6 @@ describe("setup inference plugin ownership", () => {
         disableTools: true,
         thinkLevel: "off",
       });
-      // Reasoning models spend a small cap on thinking; the check sends chat's limits.
       expect(params.streamParams?.maxTokens).toBeUndefined();
       return probeReply(route);
     });
@@ -570,11 +607,16 @@ describe("setup inference plugin ownership", () => {
     expect(mocks.loadAgentRuntimePluginRegistryHandle).toHaveBeenCalledWith(
       expect.objectContaining({
         preferBuiltPluginArtifacts: true,
+        // Unrelated Gateway plugins and harnesses stay out of the private generation.
+        basePluginIds: [],
+        getConfiguredHarnessRuntimes: expect.any(Function),
         selections: [
           { provider: "openai", modelId: "gpt-5.6-sol", runtime: "codex", agentId: "main" },
         ],
       }),
     );
+    const [loadParams] = mocks.loadAgentRuntimePluginRegistryHandle.mock.lastCall ?? [];
+    expect(loadParams?.getConfiguredHarnessRuntimes()).toEqual([]);
   });
 
   it("does not load plugins for a direct custom provider using the built-in OpenClaw harness", async () => {
@@ -640,7 +682,6 @@ describe("setup probe projection", () => {
         expect(runId).toBeDefined();
         expect(getAgentRunContext(runId!)).toBeUndefined();
 
-        // Gateway delivery can consume retained events after the producer has cleaned up.
         for (const event of events) {
           await gateway.handler(event);
         }

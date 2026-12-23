@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 import io
 import hashlib
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,79 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from first_run import role_matches
+from first_run import exercise, role_matches
 from gateway_switch import GatewayOnboardingFixture, GatewaySwitchFixture
 from inline_browser import GatewayFixture
 from stage_onboarding_runtime import stage_onboarding_runtime
+
+
+class FirstRunChoiceTests(unittest.TestCase):
+    def exercise_choices(self, local_name, *, other_bundle_text=False):
+        self.actions = []
+
+        def node(name, role, text=None, *, visible=True, children=()):
+            def activate(_index):
+                self.actions.append(name)
+                return True
+
+            return SimpleNamespace(
+                get_name=lambda: name,
+                get_localized_role_name=lambda: role,
+                get_text_iface=lambda: text,
+                get_state_set=lambda: SimpleNamespace(contains=lambda _state: visible),
+                get_attributes=lambda: {},
+                get_child_count=lambda: len(children),
+                get_child_at_index=lambda index: children[index],
+                get_action_iface=lambda: SimpleNamespace(
+                    get_n_actions=lambda: 1, do_action=activate,
+                ),
+                get_process_id=lambda: 123,
+            )
+
+        controls = [
+            node("Welcome to OpenClaw", "heading"),
+            node("Where should your assistant live?", "heading"),
+            node("Get started", "push button"),
+            node("On another computer", "toggle button"),
+            node("Gateway URL", "toggle button"),
+            node("SSH tunnel", "toggle button"),
+            node("Gateway URL", "entry", ""),
+            node("SSH target", "entry", ""),
+            node("Gateway port", "entry", "18789"),
+            node("Connect to Gateway", "push button"),
+            node("Back", "push button"),
+            node("", "text", "Enter a Gateway URL to continue."),
+            node("", "text", "Enter an SSH target to continue."),
+            node(local_name, "toggle button", local_name),
+            node("Install bundled OpenClaw", "push button"),
+            # The discovery panel's separate version text is hidden on the choice screen.
+            node("", "text", "Bundled with app v1.2.3", visible=other_bundle_text),
+        ]
+        owner = node("OpenClaw", "application", children=controls)
+        desktop = node("", "desktop", children=[owner])
+        atspi = SimpleNamespace(
+            get_desktop=lambda _index: desktop,
+            StateType=SimpleNamespace(VISIBLE="visible", SENSITIVE="sensitive", SHOWING="showing"),
+            Text=SimpleNamespace(get_text=lambda text, _start, _end: text),
+        )
+        glib = SimpleNamespace(Error=type("AccessibilityError", (Exception,), {}))
+        with patch("first_run.time.monotonic", side_effect=count()), \
+                patch("first_run.time.sleep"), redirect_stdout(io.StringIO()):
+            exercise(
+                SimpleNamespace(pid=123, poll=lambda: None), atspi, glib,
+                remote_only=False, inline_fixture=None, binary=Path("unused"), gateway_switch=False,
+            )
+
+    def test_bundle_description_is_read_from_the_visible_local_choice(self):
+        self.exercise_choices(
+            "On this computer Bundled with app v1.2.3 · JIT. Installs and starts automatically. Recommended"
+        )
+        self.assertNotIn("Install bundled OpenClaw", self.actions)
+
+    def test_bundle_text_elsewhere_does_not_qualify_the_local_choice(self):
+        with self.assertRaisesRegex(RuntimeError, "Timed out waiting"):
+            self.exercise_choices("On this computer Private to this computer.", other_bundle_text=True)
+        self.assertNotIn("Install bundled OpenClaw", self.actions)
 
 
 class GatewayPointerTests(unittest.TestCase):
@@ -70,8 +140,6 @@ class OnboardingResourcesTests(unittest.TestCase):
             (runtime / "manifest.json").write_bytes(b'{"fixture":true}\n')
             (runtime / "bin/bun").write_bytes(b"synthetic enveloped runtime")
             home = root / "home"
-            prefix = home / ".openclaw"
-            (prefix / "bin").mkdir(parents=True)
             with patch.dict(os.environ, {"HOME": str(home)}):
                 fixture = GatewayOnboardingFixture.__new__(GatewayOnboardingFixture)
                 staged = fixture.stage_binary(binary)

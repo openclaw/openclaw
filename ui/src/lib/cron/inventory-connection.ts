@@ -32,7 +32,18 @@ export type Entry<Row> = {
     subscribers: Set<Subscriber>;
   };
 };
+export type CardJob = Pick<
+  CronJob,
+  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
+> & {
+  schedule?: CronJob["schedule"];
+  payload?: Pick<CronJob["payload"], "kind">;
+  streamExecutionHost?: CronJob["streamExecutionHost"];
+  payloadSource?: Pick<NonNullable<CronJob["payloadSource"]>, "kind">;
+};
+
 export type Inventory = {
+  cardJobs?: { version: number; jobs: Map<string, CardJob> };
   hello: GatewayHelloOk | null;
   version: number;
   compact: Map<string, Entry<CronCompactJob>>;
@@ -54,7 +65,6 @@ export function isCronInventoryInvalidation(event: GatewayEventFrame): boolean {
   );
 }
 
-/** Hello and disconnect publications retire data before any consumer can reuse it. */
 export function bindCronInventory(client: GatewayBrowserClient, hello: GatewayHelloOk | null) {
   if (inventories.get(client)?.hello === hello) {
     return;
@@ -99,8 +109,7 @@ function invalidateCronInventory(client: GatewayBrowserClient): void {
   }
 }
 
-/** Only the authenticated cron publisher supplies runtime state; it cannot change membership. */
-export function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | undefined {
+function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | undefined {
   if (
     !isRecord(payload) ||
     !["started", "finished", "scheduled"].includes(String(payload.action)) ||
@@ -118,8 +127,6 @@ export function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"
       CronRunLogEntry,
       "runAtMs" | "delivered" | "deliveryStatus" | "deliveryError" | "deliverySuppressionReason"
     >;
-  // A manual condition check can finish without running the payload. Only its last
-  // payload run owns the delivery shown on the job.
   const lastDelivery =
     event.action === "finished" &&
     event.deliveryStatus !== undefined &&
@@ -143,7 +150,6 @@ export function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"
   };
 }
 
-/** Called once by the Gateway event owner, before events reach view subscribers. */
 export function receiveCronInventoryEvent(client: GatewayBrowserClient, event: GatewayEventFrame) {
   const owner = inventories.get(client);
   if (!owner) {
@@ -156,8 +162,6 @@ export function receiveCronInventoryEvent(client: GatewayBrowserClient, event: G
     if (!parsed) {
       return;
     }
-    // A list read can cross a finish and the following start or schedule. Keep the
-    // finished delivery while those snapshots still name the same payload run.
     const previous = owner.runtime.get(parsed.jobId);
     if (
       !parsed.lastDelivery &&
@@ -169,7 +173,6 @@ export function receiveCronInventoryEvent(client: GatewayBrowserClient, event: G
     const runtime = { ...parsed, revision: ++owner.runtimeRevision };
     owner.runtime.delete(runtime.jobId);
     owner.runtime.set(runtime.jobId, runtime);
-    // Keep only recent run facts for responses crossing an event; definitions retire them.
     if (owner.runtime.size > 512) {
       owner.runtime.delete(owner.runtime.keys().next().value!);
     }

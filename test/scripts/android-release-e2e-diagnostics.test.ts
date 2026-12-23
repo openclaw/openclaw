@@ -73,6 +73,130 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|artifact|detail|source|package|host|999/u);
 });
 
+it.each([
+  ["java.net.UnknownHostException: private-host", "dns"],
+  ["javax.net.ssl.SSLHandshakeException: private-certificate", "tls"],
+  ["java.net.ConnectException: Connection refused to private-host", "connection-refused"],
+  ["java.net.SocketTimeoutException: Read timed out from private-host", "timeout"],
+  ["java.net.ConnectException: Connection timed out to private-host", "timeout"],
+  ["No matching variant of private-group:private-artifact:1.0 was found", "variant"],
+  ["Could not find private-group:private-artifact:1.0", "missing-artifact"],
+])("retains the nested dependency-resolution cause without its contents: %s", (cause, expected) => {
+  const facts = commandFacts(
+    "node",
+    ["private-argument"],
+    `Could not resolve private-group:private-artifact:1.0.\n${cause}`,
+    "private-token",
+  );
+  expect(facts).toMatchObject({
+    buildFailure: "dependency-resolution",
+    buildResolutionCause: expected,
+  });
+  expect(JSON.stringify(facts)).not.toMatch(/private|certificate|argument/u);
+});
+
+const launcher = "scripts/run-android-gradle.mts";
+const metadata = "Could not HEAD 'https://private/example.pom'.";
+const artifact = "Could not GET 'https://private/example-1.jar'.";
+const download = "Could not download example.jar (group:example:1)";
+const resource = "Could not get resource 'https://private/example-1.jar'.";
+const status = "Received status code 408 from server: Request Timeout";
+const distribution = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
+const progress = `Downloading ${distribution}`;
+const frame = "\n at org.gradle.wrapper.Download.downloadInternal(Download.java:1)";
+const refused = "java.net.ConnectException: Connection refused";
+const missing = "java.io.FileNotFoundException: https://private/asset?token=private";
+const httpError = "Server returned HTTP response code: 408 for URL:";
+
+it.each([
+  ["Could not HEAD 'https://private/example.module'", "metadata", undefined],
+  ["Could not GET 'https://private/example.aar?secret=private'", "artifact", undefined],
+  [download, "artifact", undefined],
+  ["Could not resolve private:private:1", undefined, undefined],
+  [`${download}\n${metadata}`, undefined, undefined],
+  [`${resource}\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
+  [`${resource}\n> ${metadata}\n> Read timed out`, undefined, "timeout"],
+  [`${download}\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
+  [`${download}\n> Read timed out\n> ${metadata}`, undefined, "timeout"],
+  [`Could not download example-1.jar\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
+  [`Downloading from ${distribution} failed: timeout (10000ms)`, "distribution", "timeout"],
+] as const)("classifies Gradle failures without guessing a target: %s", (message, stage, cause) => {
+  const facts = commandFacts("node", [launcher], "", message);
+  expect(facts.buildFailure).toBe("dependency-resolution");
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(facts.buildResolutionCause).toBe(cause);
+  expect(facts.buildHttpStatus).toBeUndefined();
+  expect(JSON.stringify(facts)).not.toMatch(/private|secret|example|gradle-9|https/u);
+});
+
+it.each([
+  [`${metadata}\n  > ${status}`, "metadata"],
+  [`${metadata}\r\nCaused by: Server returned HTTP response code: 408`, "metadata"],
+  [`${metadata}\nUnknownHostException\n${status}`, undefined],
+  [`${metadata}\nUnknownHostException\n${artifact}\n> ${status}`, "artifact"],
+  [`${metadata}\n\n${status}`, undefined],
+  [`${metadata}; ${artifact} ${status}`, undefined],
+  [`${artifact} ${status}`, "artifact"],
+  [status, undefined],
+  [`${httpError} ${distribution}?token=private`, "distribution"],
+])("binds Gradle HTTP status to the failed request: %s", (message, stage) => {
+  const facts = commandFacts("node", [launcher], metadata, message);
+  expect(facts.buildHttpStatus).toBe("408");
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(JSON.stringify(facts)).not.toMatch(/private|example|gradle-9|token|https/u);
+});
+
+it.each([
+  ["", `java.io.FileNotFoundException: ${distribution}`, "distribution", undefined],
+  [progress, missing, "distribution", undefined],
+  [progress, refused + frame, "distribution", undefined],
+  [
+    progress,
+    "java.io.FileNotFoundException: private.part (Permission denied)" + frame,
+    undefined,
+    undefined,
+  ],
+  [progress, `${refused}\n at other.Client.connect(Client.java:1)`, undefined, undefined],
+  [progress, `${httpError} https://private/asset`, "distribution", "408"],
+  ["", missing, undefined, undefined],
+  [progress, "", undefined, undefined],
+  [`Downloading from ${distribution}`, "", undefined, undefined],
+])("classifies only failed wrapper downloads: %s %s", (stdout, stderr, stage, code) => {
+  const facts = commandFacts("node", [launcher, "--version"], stdout, stderr);
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(facts.buildFailure).toBe(stage ? "dependency-resolution" : "unknown");
+  expect(facts.buildHttpStatus).toBe(code);
+  if (stderr.startsWith(refused)) {
+    expect(facts.buildResolutionCause).toBe("connection-refused");
+  }
+  expect(JSON.stringify(facts)).not.toMatch(/private|https|token/u);
+});
+
+it("identifies only known public build repositories and drops URL paths, queries and unknown hosts", () => {
+  const facts = commandFacts(
+    "node",
+    [],
+    "Could not get resource 'https://dl.google.com/private-artifact?token=private-token'\n" +
+      "https://repo.maven.apache.org/maven2/private-group\n" +
+      "https://plugins.gradle.org/m2/private-group\n" +
+      "https://services.gradle.org/distributions/private-version\n" +
+      "https://api.nuget.org/v3-flatcontainer/private-group\n" +
+      "https://dl.google.com.private-host/private-artifact",
+    "",
+  );
+  expect(facts.buildRepositories).toEqual([
+    "google",
+    "maven-central",
+    "gradle-plugins",
+    "gradle-distribution",
+    "nuget",
+  ]);
+  expect(JSON.stringify(facts)).not.toMatch(/private|https|token/u);
+  expect(
+    commandFacts("node", [], "https://dl.google.com.private-host/secret", "").buildRepositories,
+  ).toEqual([]);
+});
+
 it("drops unknown tool, operation, output and phase names", () => {
   expect(
     commandFacts("/private/unknown-secret", ["secret"], "private-token", "private-secret"),

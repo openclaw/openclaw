@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../../agents/agent-tool-metadata.js";
@@ -16,6 +17,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../secrets/provider-env-vars.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { resolveSkillDispatchTools } from "./tool-dispatch.js";
 
@@ -61,15 +63,11 @@ const liveDispatch = (params: Parameters<typeof dispatch>[0]) =>
   resolveSkillDispatchTools({ ...dispatchDefaults, ...params });
 
 beforeEach(() => {
-  // Exercise auth-source preparation even on hosts with configured search providers.
   for (const name of listKnownProviderAuthEnvVarNamesCore({ config: {} })) {
     vi.stubEnv(name, undefined);
   }
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 it.each([
   [{ surface: "webchat" }, false, true],
@@ -85,7 +83,9 @@ it.each([
     };
     setRuntimeConfigSnapshot(cfg);
     const tools = await liveDispatch({ message, cfg });
-    expect(tools.some((tool) => tool.name === "ask_user")).toBe(available);
+    const askUser = tools.find((tool) => tool.name === "ask_user");
+    expect(askUser !== undefined).toBe(!deny);
+    expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);
   },
 );
 

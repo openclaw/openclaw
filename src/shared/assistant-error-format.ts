@@ -15,9 +15,6 @@ const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
   `^(?:http\\s*)?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
   "i",
 );
-// Built-in provider adapters format status as `OpenAI API error (500): ...` (also
-// Azure OpenAI / Mistral / Provider). Keep this anchored so mid-string numbers
-// like model ids or image dimensions never become fake HTTP statuses.
 const PROVIDER_WRAPPED_HTTP_STATUS_RE =
   /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*\((\d{3})\)(?:\s*:\s*([\s\S]*))?$/i;
 const LABELED_HTTP_STATUS_RE =
@@ -43,9 +40,6 @@ export function formatRoleOrderingError(raw: string): string | undefined {
     : undefined;
 }
 
-export const CONTEXT_OVERFLOW_ERROR_MESSAGE =
-  "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
-/** Keep actionable serving-limit guidance beside the generic overflow copy. */
 export function formatContextOverflowLimitGuidance(provider: string, tokens: number): string {
   return (
     `The server's context limit is ${tokens.toLocaleString("en-US")} tokens. ` +
@@ -54,15 +48,23 @@ export function formatContextOverflowLimitGuidance(provider: string, tokens: num
   );
 }
 
+export const CONTEXT_OVERFLOW_ERROR_TITLE = "Context overflow: prompt too large for the model.";
+export const CONTEXT_OVERFLOW_RECOVERY_GUIDANCE =
+  "Try /reset (or /new) to start a fresh session, or use a larger-context model.";
+export const CONTEXT_OVERFLOW_ERROR_MESSAGE = `${CONTEXT_OVERFLOW_ERROR_TITLE} ${CONTEXT_OVERFLOW_RECOVERY_GUIDANCE}`;
+export const GATEWAY_CREDENTIAL_COPY = {
+  gateway_credential_missing:
+    "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+  gateway_provider_not_in_session:
+    "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
+};
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 
 type ErrorPayload = Record<string, unknown>;
 
-// One sentence for every surface: the Control UI has Reset chat, channels have /reset.
 const PROVIDER_PRECAUTION_NOTICE =
   "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
-// Older transcripts retain only the error code, so this copy is a live producer too.
 const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
 export const PROVIDER_CYBER_POLICY_NOTICE =
@@ -70,24 +72,47 @@ export const PROVIDER_CYBER_POLICY_NOTICE =
 const PROVIDER_REFUSAL_NOTICE_RE =
   /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
 
-/** Recognize canonical display copy, not refusal or retry authority. */
+export function withToolSideEffectsNotice(text: string): string {
+  const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+  return text === PROVIDER_CYBER_POLICY_NOTICE || text.endsWith(suffix) ? text : `${text}${suffix}`;
+}
+
 export function isProviderRefusalNoticeText(text: string): boolean {
   const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
   const notice = text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
   return (
-    text === PROVIDER_CYBER_POLICY_NOTICE ||
+    notice === PROVIDER_CYBER_POLICY_NOTICE ||
     notice === PROVIDER_PRECAUTION_NOTICE ||
     notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
     PROVIDER_REFUSAL_NOTICE_RE.test(notice)
   );
 }
 
-/** User-facing copy for the exact provider code; never use it for retry decisions. */
-export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
-  return errorCode === "cyber_policy" ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+export function resolveSettledProviderRefusalNotice(
+  settledText: string | undefined,
+  provisionalText: string | undefined,
+): string | undefined {
+  return settledText &&
+    isProviderRefusalNoticeText(settledText) &&
+    (!provisionalText || settledText === withToolSideEffectsNotice(provisionalText))
+    ? settledText
+    : undefined;
 }
 
-/** Public lifecycle projections must not replace a sender-facing title with its private diagnostic. */
+export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
+
+export function isPublicProviderFailureCode(code: unknown) {
+  return (
+    code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
+    code === "item_conflict" ||
+    code === "persistent_chain_lost"
+  );
+}
+
+export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
+  return errorCode === PROVIDER_CYBER_POLICY_ERROR_CODE ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+}
+
 export function resolvePublicLifecycleErrorNotice(
   data:
     | {
@@ -126,7 +151,6 @@ export function formatProviderRefusalText(message: {
       )
     : undefined;
   if (!refusal) {
-    // Older transcripts retain the code but have no review findings or continuation state.
     return message.errorCode === "misalignment_policy_violation"
       ? PROVIDER_LEGACY_MISALIGNMENT_NOTICE
       : undefined;
@@ -145,34 +169,29 @@ function isErrorPayloadObject(payload: unknown): payload is ErrorPayload {
   if (!record) {
     return false;
   }
-  if (record.type === "error") {
+  if (record.type === "error" || typeof record.error === "string") {
     return true;
   }
   if (typeof record.request_id === "string" || typeof record.requestId === "string") {
     return true;
   }
   const error = asOptionalRecord(record.error);
-  return (
-    [error?.message, error?.type, error?.code].some((value) => typeof value === "string") ||
-    typeof record.error === "string"
+  return [error?.message, error?.type, error?.code].some((value) => typeof value === "string");
+}
+
+function readDiagnostic(raw?: string) {
+  const value = raw?.trim();
+  if (!value?.endsWith("}")) {
+    return undefined;
+  }
+  return safeParseJsonRecord(
+    value.startsWith("{") ? value : value.replace(ERROR_PAYLOAD_PREFIX_RE, ""),
   );
 }
 
 export function parseApiErrorPayload(raw?: string): ErrorPayload | null {
-  const trimmed = normalizeOptionalString(raw);
-  if (!trimmed) {
-    return null;
-  }
-  const candidate = trimmed.replace(ERROR_PAYLOAD_PREFIX_RE, "").trim();
-  if (!candidate.startsWith("{") || !candidate.endsWith("}")) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(candidate) as unknown;
-    return isErrorPayloadObject(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const payload = readDiagnostic(raw);
+  return isErrorPayloadObject(payload) ? payload : null;
 }
 
 function extractHttpStatusMatch(
@@ -198,7 +217,6 @@ export function extractProviderWrappedHttpStatus(
   return extractHttpStatusMatch(raw.match(PROVIDER_WRAPPED_HTTP_STATUS_RE));
 }
 
-/** Extract an explicitly labeled provider HTTP status without matching embedded numeric text. */
 export function extractErrorHttpStatus(raw: string): { code: number; rest: string } | null {
   const candidate = raw.trim().replace(ERROR_STATUS_ENVELOPE_RE, "");
   return (
@@ -240,7 +258,12 @@ export function isGenericProviderInternalError(raw: string): boolean {
   );
 }
 
-/** Reads a direct bad-request envelope only, not proxy attempts or diagnostic details. */
+// The transport appends timing after a complete body. Leave the original
+// diagnostic intact for retry scheduling and parse just the JSON here.
+function stripRetryTiming(candidate: string): string {
+  return candidate.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
+}
+
 export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (!raw) {
     return undefined;
@@ -249,12 +272,7 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (response && response.code !== 400) {
     return undefined;
   }
-  const candidate = response?.rest ?? raw.trim();
-  // The transport may append this presentation suffix after projecting the body.
-  const body = candidate.replace(
-    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
-    "",
-  );
+  const body = stripRetryTiming(response?.rest ?? raw.trim());
   if (!body.startsWith("{") || !body.endsWith("}")) {
     return undefined;
   }
@@ -272,20 +290,14 @@ export function parseApiErrorInfo(raw?: string) {
     return null;
   }
 
-  let httpCode: string | undefined;
-  let candidate = trimmed;
+  const httpPrefix = extractLeadingHttpStatus(trimmed);
+  const payload = parseApiErrorPayload(stripRetryTiming(httpPrefix?.rest ?? trimmed));
+  return payload ? apiErrorInfo(payload, httpPrefix?.code) : null;
+}
 
-  const httpPrefix = extractLeadingHttpStatus(candidate);
-  if (httpPrefix) {
-    httpCode = String(httpPrefix.code);
-    candidate = httpPrefix.rest;
-  }
-
-  let payload = parseApiErrorPayload(candidate);
-  if (!payload) {
-    return null;
-  }
-  // A proxy can wrap the terminal upstream error in its ordered attempt history.
+function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
+  let payload = initialPayload;
+  const httpCode = status === undefined ? undefined : String(status);
   for (let depth = 0; depth < 4; depth++) {
     const attempts: unknown = asOptionalRecord(payload.error)?.attempts;
     const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
@@ -299,7 +311,6 @@ export function parseApiErrorInfo(raw?: string) {
   const error = asOptionalRecord(payload.error);
   const errorCode = readStringField(error, "code");
   const errorType = readStringField(error, "type");
-  // A nested code also supplies the type when that type is blank or absent.
   const type = error
     ? errorCode !== undefined && !errorType
       ? errorCode
@@ -308,22 +319,116 @@ export function parseApiErrorInfo(raw?: string) {
       ? readStringField(payload, "error")
       : undefined;
   const code = errorCode ?? readStringField(payload, "code");
+  // A proxy can reject different parameters on successive attempts. Keep
+  // the parameter on the same object as the selected message.
+  const message = readStringField(error, "message");
+  const param = readStringField(message === undefined ? payload : error, "param");
   return {
     httpCode,
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
-    message:
-      readStringField(error, "message") ??
-      readStringField(payload, "message") ??
-      readStringField(payload, "error"),
+    ...(param === undefined ? {} : { param }),
+    message: message ?? readStringField(payload, "message") ?? readStringField(payload, "error"),
     requestId: readStringField(payload, "request_id") ?? readStringField(payload, "requestId"),
   };
 }
 
-export function formatRawAssistantErrorForUi(raw?: string): string {
+function isSpecificProviderCode(value: unknown): boolean {
+  return typeof value === "string" && !/^(?:40[13]|ERR_BAD_REQUEST|ERR_BAD_RESPONSE)?$/.test(value);
+}
+
+function gatewayFailureFromPayload(
+  payload: ErrorPayload | undefined,
+  code: unknown,
+  body?: string,
+  status?: number,
+): keyof typeof GATEWAY_CREDENTIAL_COPY | undefined {
+  if (status !== undefined && status !== 401 && status !== 403) {
+    return undefined;
+  }
+  const projected =
+    code === "gateway_credential_missing" || code === "gateway_provider_not_in_session"
+      ? code
+      : undefined;
+  if (!projected && isSpecificProviderCode(code)) {
+    return undefined;
+  }
+  const bodyResponse = body ? extractErrorHttpStatus(body) : null;
+  if (bodyResponse && bodyResponse.code !== 401 && bodyResponse.code !== 403) {
+    return undefined;
+  }
+  const details = readDiagnostic(bodyResponse?.rest ?? body);
+  const label = details?.error ?? payload?.error;
+  const failure =
+    projected ??
+    (label === "not_in_session"
+      ? "gateway_provider_not_in_session"
+      : label === "credential_not_found" || label === "no_service"
+        ? "gateway_credential_missing"
+        : undefined);
+  if (!failure) {
+    return undefined;
+  }
+  for (const record of [payload, details]) {
+    const http = record?.status ?? record?.statusCode;
+    if (
+      (typeof http === "number" && http !== 401 && http !== 403) ||
+      isSpecificProviderCode(record?.code) ||
+      isSpecificProviderCode(asOptionalRecord(record?.error)?.code)
+    ) {
+      return undefined;
+    }
+  }
+  return failure;
+}
+
+export function readGatewayCredentialFailure(
+  raw?: string,
+  code?: unknown,
+  status?: number,
+  body?: string,
+): keyof typeof GATEWAY_CREDENTIAL_COPY | undefined {
+  if (status !== undefined && status !== 401 && status !== 403) {
+    return undefined;
+  }
+  if (
+    code !== "gateway_credential_missing" &&
+    code !== "gateway_provider_not_in_session" &&
+    !raw?.includes("{") &&
+    !body?.includes("{")
+  ) {
+    return undefined;
+  }
+  const response = raw ? extractErrorHttpStatus(raw) : null;
+  const payload = readDiagnostic(response?.rest ?? raw);
+  return gatewayFailureFromPayload(payload, code, body, response?.code);
+}
+
+export function formatGatewayCredentialError(
+  raw?: string,
+  code?: unknown,
+  status?: number,
+  body?: string,
+): string | undefined {
+  const failure = readGatewayCredentialFailure(raw, code, status, body);
+  return failure && GATEWAY_CREDENTIAL_COPY[failure];
+}
+
+export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?: string): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
     return "LLM request failed with an unknown error.";
+  }
+
+  const leading = extractLeadingHttpStatus(trimmed);
+  const candidate = leading?.rest ?? trimmed;
+  const json = candidate.startsWith("{");
+  const payload = json ? readDiagnostic(candidate) : undefined;
+  const gateway = json
+    ? gatewayFailureFromPayload(payload, code, body, leading?.code)
+    : readGatewayCredentialFailure(trimmed, code, leading?.code, body);
+  if (gateway) {
+    return GATEWAY_CREDENTIAL_COPY[gateway];
   }
 
   if (trimmed === MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE) {
@@ -334,18 +439,22 @@ export function formatRawAssistantErrorForUi(raw?: string): string {
     return GENERIC_PROVIDER_INTERNAL_ERROR_USER_MESSAGE;
   }
 
-  if (isCloudflareOrHtmlErrorPage(trimmed)) {
+  if ((!json || (leading && leading.code >= 500)) && isCloudflareOrHtmlErrorPage(trimmed)) {
     return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
   }
 
-  const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
-  if (httpMatch) {
-    if (!httpMatch.rest.startsWith("{")) {
+  if (!json) {
+    const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
+    if (httpMatch && !httpMatch.rest.startsWith("{")) {
       return `HTTP ${httpMatch.code}: ${httpMatch.rest}`;
     }
   }
 
-  const info = parseApiErrorInfo(trimmed);
+  const info = json
+    ? isErrorPayloadObject(payload)
+      ? apiErrorInfo(payload, leading?.code)
+      : null
+    : parseApiErrorInfo(trimmed);
   if (info?.message) {
     const prefix = info.httpCode ? `HTTP ${info.httpCode}` : "LLM error";
     const type = info.type ? ` ${info.type}` : "";

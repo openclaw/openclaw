@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
@@ -18,10 +19,12 @@ public enum OpenClawChatTransportEvent: Sendable {
     case tick
     case chatMetadataChanged(modelCatalogChanged: Bool = true, agentID: String? = nil)
     case personalPinsChanged
+    case modelFavoritesChanged
     case modelSelectionChanged
     case sessionsChanged(OpenClawChatSessionsChangedEvent)
     case sessionObserver(SessionObserverDigest)
     case chat(OpenClawChatEventPayload)
+    case sideResult(OpenClawChatSideResultEvent)
     case sessionMessage(OpenClawSessionMessageEventPayload)
     case sessionReaction(OpenClawChatReactionEvent)
     case agent(OpenClawAgentEventPayload)
@@ -51,6 +54,14 @@ public enum OpenClawChatTransportEvent: Sendable {
             return false
         }
     }
+}
+
+/// The answer or refusal to a `/btw` question (`chat.side_result`).
+public struct OpenClawChatSideResultEvent: Codable, Sendable {
+    public let runId: String
+    public let sessionKey: String
+    public let agentId: String?
+    public let text: String
 }
 
 public struct OpenClawQuestionResolvedEvent: Codable, Sendable {
@@ -318,6 +329,39 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         _ agentID: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
+    public typealias PrepareVideo = @Sendable (
+        OpenClawChatOutboxAttachment,
+        Int,
+        OpenClawChatOutboxCommand) async throws -> String
+    private let prepareVideo: PrepareVideo?
+    private let inlineLimit: Int?
+
+    public func attachments(for command: OpenClawChatOutboxCommand) async throws -> [OpenClawChatAttachmentPayload] {
+        // A queued command can outlive a Gateway downgrade or a move to a WebSocket-only route.
+        if let inlineLimit {
+            var remaining = inlineLimit
+            for file in command.attachments where self.prepareVideo == nil || !file.mimeType.hasPrefix("video/") {
+                guard file.data.count <= remaining else { throw URLError(.dataLengthExceedsMaximum) }
+                remaining -= file.data.count
+            }
+        }
+        var result: [OpenClawChatAttachmentPayload] = []
+        for (index, attachment) in command.attachments.enumerated() {
+            let uploadID: String? = if attachment.mimeType.hasPrefix("video/"), let prepareVideo {
+                try await prepareVideo(attachment, index, command)
+            } else {
+                nil
+            }
+            result.append(.init(
+                type: attachment.type,
+                mimeType: attachment.mimeType,
+                fileName: attachment.fileName,
+                content: uploadID == nil ? attachment.data.base64EncodedString() : "",
+                videoUploadID: uploadID))
+        }
+        return result
+    }
+
     private let sendTargetedMessageImpl: SendTargetedMessage
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
@@ -329,10 +373,14 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
         supportsSessionSettingsCAS: Bool = false,
-        supportsInputCustody: Bool = false)
+        supportsInputCustody: Bool = false,
+        inlineLimit: Int? = nil,
+        prepareVideo: PrepareVideo? = nil)
     {
         self.sendTargetedMessageImpl = sendTargetedMessage
         self.requestTargetedHistoryImpl = requestHistoryWithReceipts
+        self.inlineLimit = inlineLimit
+        self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
@@ -635,6 +683,8 @@ public enum OpenClawChatRunTerminalState: Sendable, Equatable {
 
 public enum OpenClawChatRunObservation: Sendable, Equatable {
     case terminal(OpenClawChatRunTerminalState)
+    /// The run answered a `/btw` question; the text is never saved to history.
+    case sideReply(String)
     case checkAgain
     case unavailable
 
@@ -793,10 +843,12 @@ public enum OpenClawChatMediaKind: String, Sendable {
 public struct OpenClawChatMediaData: Sendable {
     public let data: Data
     public let mimeType: String
+    public let etag: String?
 
-    public init(data: Data, mimeType: String) {
+    public init(data: Data, mimeType: String, etag: String? = nil) {
         self.data = data
         self.mimeType = mimeType
+        self.etag = etag
     }
 }
 
@@ -835,6 +887,8 @@ public struct OpenClawChatSwarmRouteLease: Sendable {
         self.listChildSessions = listChildSessions
     }
 }
+
+public typealias OpenClawChatOpeningPage = @Sendable () async -> OpenClawChatHistoryPayload?
 
 public protocol OpenClawChatTransport: Sendable {
     /// A fixed agent fallback sharing the same Gateway connection and route guards.
@@ -881,7 +935,8 @@ public protocol OpenClawChatTransport: Sendable {
     var supportsComposerCapabilities: Bool { get }
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft: Bool) async -> OpenClawChatComposerCapabilityCatalog
     func isSwarmEnabled(sessionKey: String) async throws -> Bool
     var supportsSlashCommandCatalog: Bool { get }
     func listCommands(sessionKey: String) async throws -> [OpenClawChatCommandChoice]
@@ -928,6 +983,10 @@ public protocol OpenClawChatTransport: Sendable {
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool?
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease?
     func loadAgents(onUpdate: @escaping OpenClawChatAgentCatalogUpdate) async throws
+    func loadModelFavorites(agentID: String?) async throws -> [String]?
+    func updateModelFavorites(
+        agentID: String?,
+        change: @escaping ChatModelFavorites.Change) async throws -> [String]?
     func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease?
     func listSessionGroups() async throws -> OpenClawChatSessionGroupsResponse?
     func putSessionGroups(names: [String]) async throws -> OpenClawChatSessionGroupsMutationResponse
@@ -996,10 +1055,15 @@ public protocol OpenClawChatTransport: Sendable {
     func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
-    func loadSourceFavicon(host: String) async -> Data?
+    func loadEmbedScriptsPermission() async -> Bool
+    func loadSourceFavicon(host: String) async -> CGImage?
+    #if os(iOS)
+    func loadMCPPluginIcons(serverNames: [String]) async -> [String: Data]
+    #endif
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
+    func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
     func resetSession(sessionKey: String) async throws
     func compactSession(sessionKey: String) async throws
 }
@@ -1027,9 +1091,19 @@ extension OpenClawChatTransport {
         nil
     }
 
-    public func loadSourceFavicon(host _: String) async -> Data? {
+    public func loadEmbedScriptsPermission() async -> Bool {
+        false
+    }
+
+    public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
+
+    #if os(iOS)
+    public func loadMCPPluginIcons(serverNames _: [String]) async -> [String: Data] {
+        [:]
+    }
+    #endif
 
     public func scoped(toAgentID _: String) -> (any OpenClawChatTransport)? {
         nil
@@ -1041,7 +1115,8 @@ extension OpenClawChatTransport {
 
     public func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         OpenClawChatComposerCapabilityCatalog()
     }
@@ -1256,6 +1331,11 @@ extension OpenClawChatTransport {
             label: label,
             parentSessionKey: parentSessionKey,
             worktree: worktree)
+    }
+
+    public func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        return nil
     }
 
     public func setActiveSessionKey(_: String) async throws {}

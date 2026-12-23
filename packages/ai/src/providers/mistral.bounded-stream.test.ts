@@ -22,7 +22,6 @@ async function withServer<T>(handler: http.RequestListener, run: (url: string) =
 describe("Mistral bounded-stream-read real wire proof (loopback http.createServer)", () => {
   it("caps an oversized body streamed chunked over real wire", async () => {
     const fetcher = createBoundedMistralFetcher(fetch);
-    // Pending writes may retain this buffer, so keep its bytes unchanged.
     const chunk = Buffer.alloc(1024 * 1024);
     await withServer(
       (_req, res) => {
@@ -46,7 +45,6 @@ describe("Mistral bounded-stream-read real wire proof (loopback http.createServe
           /mistral: stream body exceeds \d+ bytes \(got (\d+)\)/,
         );
         expect(match).not.toBeNull();
-        // TCP framing can merge chunks, but the cap must fire before the full body.
         const got = Number(match?.[1]);
         expect(got).toBeGreaterThan(MAX);
         expect(got).toBeLessThan(TOTAL);

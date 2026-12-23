@@ -198,11 +198,9 @@ it("leaves every store unchanged when no session needs a title", async () => {
     await withDoctorSqliteMaintenanceLock({
       operation: "session title repair",
       run: async (authority) => {
-        // As inside the doctor --fix stop: no connection holds the stores.
         await closeOpenClawAgentDatabasesAsync();
         await closeOpenClawStateDatabaseAsync();
         const root = resolveStateDir(process.env);
-        // A read-only open of an unheld store may leave empty sidecars; only a write counts.
         const before = snapshotStoreFiles(root, { ignoreReadSidecars: true });
 
         const report = await repairLegacySessionTitles({

@@ -349,7 +349,6 @@ suite.define(() => {
       });
       const bootstrapRequested = createDeferred();
       const bootstrapGate = createDeferred();
-      // Startup and activation can share this request, so hold it before navigation.
       await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
         bootstrapRequested.resolve();
         await bootstrapGate.promise;
@@ -365,11 +364,10 @@ suite.define(() => {
         });
         await gateway.waitForRequest("plugins.controlUi.list");
         await expectPluginLoading(page);
-        // Settings owns manager registration; merely opening its catalog leaves it unloaded.
         await button(page, "Pages").click();
         await page
           .locator(".sidebar-pages")
-          .getByRole("link", { name: "ClawHub", exact: true })
+          .getByRole("link", { name: "Customize", exact: true })
           .waitFor();
         await gateway.resolveDeferred("plugins.controlUi.list");
         await bootstrapRequested.promise;
@@ -409,6 +407,43 @@ suite.define(() => {
       } finally {
         bootstrapGate.resolve();
       }
+    });
+  });
+
+  it("activates a native plugin when its asset grant arrives after the first catalog", async () => {
+    await withPluginPage(async ({ page }) => {
+      const gateway = await mockPlugin(page, "one");
+      let granted = false;
+      await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
+        if (granted) {
+          return route.fallback();
+        }
+        const response = await route.fetch();
+        return route.fulfill({
+          response,
+          json: { ...(await response.json()), pluginFrameGrants: [] },
+        });
+      });
+      await routePlugin(page);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main", "chat"));
+      const failed = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(failed.params).toMatchObject({
+        reports: [
+          {
+            pluginId,
+            status: "failed",
+            error: `Native plugin asset grant unavailable: ${pluginId}`,
+          },
+        ],
+      });
+      await sidebar(page, "Pages").click();
+      await expectAbsent(page.getByRole("link", { name: "UI fixture", exact: true }));
+      granted = true;
+      await gateway.emitGatewayEvent("config.changed", {});
+      const activated = await gateway.waitForRequest("plugins.controlUi.report", { after: 1 });
+      expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
+      await page.getByRole("link", { name: "UI fixture", exact: true }).click();
+      await heading(page, "one").waitFor();
     });
   });
 
@@ -463,7 +498,6 @@ suite.define(() => {
       await selectChatLayoutAction(page, "Restore split");
       await restoreChatAsMain(page);
       await expectOneAccessory();
-      // Sessions is already open here; its panel owns collapse.
       await sidebar(page, "Collapse sidebar").click();
       await selectChatLayoutAction(page, "Minimize side panel");
       await expect.poll(() => page.locator(".board-session-surface").isVisible()).toBe(false);
@@ -619,7 +653,6 @@ suite.define(() => {
       const revisions = [
         ["withdrawn", "activated"],
         ["invalid-selection", "failed"],
-        // A rejected revision must remain retryable.
         ["invalid-selection", "failed"],
       ] as const;
       for (const [revision, status] of revisions) {
@@ -682,13 +715,10 @@ suite.define(() => {
       await gateway.deferNext("connect");
       await gateway.closeLatest();
       await gateway.waitForRequest("connect", { after: connected });
-      // A plugin page shows only the rail, which stays usable while reconnecting.
       await page.locator("openclaw-app-sidebar .sidebar-rail").waitFor({ state: "visible" });
-      expect(await page.locator(".connection-action-block").count()).toBe(0);
       expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
       expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
       const navigationSidebar = page.locator("openclaw-app-sidebar");
-      // The rail menu stays usable without leaving the plugin while reconnecting.
       await navigationSidebar.locator("[data-rail-more]").click();
       const pagesMenu = page.locator(".sidebar-pages-menu");
       await pagesMenu.waitFor({ state: "visible" });
@@ -728,14 +758,16 @@ suite.define(() => {
       const reload = button(page, "Reload plugin UI");
       await reload.click();
       await gateway.waitForRequest("fixture.peerStarted");
-      // Keep the manager mounted: it owns the reload button's pending state.
       expect(await reload.isDisabled()).toBe(true);
       await waitForPendingPluginInitializer(page);
       await page.clock.fastForward(15_000);
       await page
-        .getByText("Plugin UI initialization timed out. Check the plugin and reload its UI.", {
-          exact: false,
-        })
+        .getByText(
+          "The plugin’s interface took too long to load. Check the plugin and select Retry.",
+          {
+            exact: false,
+          },
+        )
         .waitFor();
       await expect.poll(() => reload.isEnabled()).toBe(true);
       await returnFromCustomizeUi(page);

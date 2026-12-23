@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import * as authStoreRuntime from "../auth-profiles/store-runtime.js";
@@ -12,6 +17,7 @@ import { runEmbeddedAgentEntry } from "./run-entry.js";
 import {
   makeResult as makeBaseResult,
   createDirectHarness,
+  fallbackAttemptOptions,
   initialAttemptOptions,
   makeResult,
   type FallbackRunnerParams,
@@ -241,6 +247,183 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
     expect(reconcile).not.toHaveBeenCalled();
   });
 
+  async function runWithBackup(params: FallbackRunnerParams) {
+    if (params.fallbacksOverride?.length === 0) {
+      return runFallback(params);
+    }
+    const primary = await params.run(params.provider, params.model, initialAttemptOptions(params));
+    const classify = (result: EmbeddedAgentRunResult, provider: string, model: string) =>
+      params.classifyResult?.({ result, provider, model, attempt: 1, total: 2 });
+    if (!(await classify(primary, params.provider, params.model))) {
+      return {
+        outcome: "completed" as const,
+        result: primary,
+        provider: params.provider,
+        model: params.model,
+        attempts: [],
+      };
+    }
+    const backup = await params.run("anthropic", "claude-sonnet-4-6", {
+      ...fallbackAttemptOptions(params, "unknown"),
+    });
+    const backupFailed = await classify(backup, "anthropic", "claude-sonnet-4-6");
+    return {
+      outcome: backupFailed ? ("exhausted" as const) : ("completed" as const),
+      result: backup,
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      attempts: [],
+    };
+  }
+
+  it("tries the configured fallback first and keeps its answer", async () => {
+    runWithModelFallback.mockImplementation(runWithBackup);
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model) =>
+      provider === "openai" ? makeRefusalResult(provider, model) : makeResult({ provider, model }),
+    );
+    const result = await runEntry(runCandidate);
+    expect(runCandidate.mock.calls.map(([provider]) => provider)).toEqual(["openai", "anthropic"]);
+    expect(result.model).toBe("claude-sonnet-4-6");
+  });
+
+  it.each([
+    { category: "cyber", delivered: true },
+    { category: "cyber", delivered: false },
+    { category: "bio", delivered: true },
+    { category: "bio", delivered: false },
+  ])(
+    "hands read-only work to the fallback after a $category refusal (progress delivered: $delivered)",
+    async ({ category, delivered }) => {
+      runWithModelFallback.mockImplementation(runWithBackup);
+      registerAgentRunContext("cyber-test", {});
+      const context = getAgentRunContext("cyber-test");
+      if (!context) {
+        throw new Error("missing run context");
+      }
+      const continued: boolean[] = [];
+      const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model) => {
+        if (provider !== "openai") {
+          continued.push(context.transcriptContinuation !== undefined);
+          return makeResult({ provider, model });
+        }
+        context.transcriptContinuation = { unsettledTail: false };
+        const refused = makeRefusalResult(provider, model);
+        refused.meta.agentMeta!.providerRefusal = { provider, category };
+        refused.meta.providerRefusalHandoff = true;
+        return refused;
+      });
+      try {
+        const result = await runEntry(runCandidate, {
+          behavior: {
+            kind: "channel-delivery",
+            readDeliveryEvidence: () => ({
+              hasDirectlySentBlockReply: false,
+              hasBlockReplyPipelineOutput: delivered,
+              hasRetryBlockedDelivery: false,
+            }),
+          },
+        });
+        expect(result.model).toBe("claude-sonnet-4-6");
+        expect(continued).toEqual([delivered]);
+      } finally {
+        clearAgentRunContext("cyber-test");
+      }
+    },
+  );
+
+  it("escalates the original model when the configured fallback fails", async () => {
+    runWithModelFallback.mockImplementation(runWithBackup);
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model, options) => {
+      if (provider === "openai") {
+        return options.cyberAccessProgram === "daybreak_blue"
+          ? makeResult({ provider, model })
+          : makeRefusalResult(provider, model);
+      }
+      const failed = makeResult({ provider, model });
+      failed.meta.error = { kind: "incomplete_turn", message: "backup failed", fallbackSafe: true };
+      return failed;
+    });
+    const result = await runEntry(runCandidate);
+    expect(
+      runCandidate.mock.calls.map(([provider, model, options]) => [
+        provider,
+        model,
+        options.cyberAccessProgram,
+      ]),
+    ).toEqual([
+      ["openai", "gpt-5.6", undefined],
+      ["anthropic", "claude-sonnet-4-6", undefined],
+      ["openai", "gpt-5.6", "daybreak_blue"],
+    ]);
+    expect(result.model).toBe("gpt-5.6");
+  });
+
+  it("escalates the alias-resolved selected model when a sticky backup ran first", async () => {
+    runWithModelFallback.mockImplementation(async (params) => {
+      if (params.fallbacksOverride?.length === 0) {
+        return runFallback(params);
+      }
+      const backup = await params.run("anthropic", "claude-sonnet-4-6", {
+        ...fallbackAttemptOptions(params, "unknown"),
+      });
+      await params.classifyResult?.({
+        result: backup,
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        attempt: 1,
+        total: 2,
+      });
+      const selected = await params.run("openai", "gpt-5.6", initialAttemptOptions(params));
+      await params.classifyResult?.({
+        result: selected,
+        provider: "openai",
+        model: "gpt-5.6",
+        attempt: 2,
+        total: 2,
+      });
+      return {
+        outcome: "exhausted" as const,
+        result: selected,
+        provider: "openai",
+        model: "gpt-5.6",
+        attempts: [],
+      };
+    });
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model, options) => {
+      if (provider === "openai") {
+        return options.cyberAccessProgram === "daybreak_blue"
+          ? makeResult({ provider, model })
+          : makeRefusalResult(provider, model);
+      }
+      const failed = makeResult({ provider, model });
+      failed.meta.error = { kind: "incomplete_turn", message: "backup failed", fallbackSafe: true };
+      return failed;
+    });
+    await runEntry(runCandidate, {
+      selection: { cfg: {}, provider: "openai", model: "work" },
+    });
+    expect(runCandidate.mock.calls.at(-1)?.slice(0, 2)).toEqual(["openai", "gpt-5.6"]);
+    expect(runCandidate.mock.calls.at(-1)?.[2].cyberAccessProgram).toBe("daybreak_blue");
+  });
+
+  it("restores the selected model's refusal when the backup also refused and Access fails", async () => {
+    runWithModelFallback.mockImplementation(runWithBackup);
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model, options) => {
+      if (options.cyberAccessProgram === "daybreak_blue") {
+        throw Object.assign(new Error("401 unauthorized"), { status: 401 });
+      }
+      const refusal = makeRefusalResult(provider, model);
+      refusal.payloads = [{ text: `${provider} refusal`, isError: true }];
+      if (provider !== "openai") {
+        refusal.meta.agentMeta!.providerRefusal = { provider, category: "bio" };
+      }
+      return refusal;
+    });
+    const result = await runEntry(runCandidate);
+    expect(result.model).toBe("gpt-5.6");
+    expect(result.result.payloads).toEqual([{ text: "openai refusal", isError: true }]);
+  });
+
   it("propagates a retry's terminal stop", async () => {
     const thrown = new Error("recorded terminal stop");
     recordModelFallbackStop(thrown);
@@ -389,6 +572,51 @@ describe("cyber failover against real fallback", () => {
       runCandidate,
     });
   }
+  it.each([{ backupFailure: "returned" as const }, { backupFailure: "thrown" as const }])(
+    "shows the preferred refusal, not the backup's $backupFailure error, when every fallback fails",
+    async ({ backupFailure }) => {
+      const displayChanges: Array<{ text: string; visible: boolean }> = [];
+      const result = await runFallbackEntry(
+        `run-refusal-then-backup-${backupFailure}`,
+        async (provider, model, options) => {
+          const backup = provider === "anthropic";
+          const message = makeAssistantMessageFixture({
+            provider,
+            model,
+            errorMessage: backup ? "Backup provider error" : "Selected model safety refusal",
+          });
+          options.assistantErrorTranscript.record(message);
+          options.assistantErrorTranscript.bindStream(message, (visible) => {
+            displayChanges.push({ text: message.errorMessage ?? "", visible });
+          });
+          if (backup && backupFailure === "thrown") {
+            throw new FailoverError("Backup provider error", {
+              provider,
+              model,
+              reason: "auth",
+            });
+          }
+          const candidate = makeFallbackResult(provider, model);
+          if (backup) {
+            candidate.payloads = [{ text: "backup failed", isError: true }];
+            candidate.meta.agentMeta!.providerRefusal = undefined;
+            candidate.meta.error = { kind: "context_overflow", message: "Backup provider error" };
+          } else {
+            candidate.meta.agentMeta!.providerRefusal = { provider: "openai", category: "bio" };
+            candidate.meta.error = { kind: "incomplete_turn", message: "safety refusal" };
+          }
+          return candidate;
+        },
+        undefined,
+        ["anthropic/claude-sonnet-4-6"],
+      );
+      expect(result.result.payloads).toEqual([{ text: "policy refusal", isError: true }]);
+      expect(displayChanges.at(-1)).toEqual({
+        text: "Selected model safety refusal",
+        visible: true,
+      });
+    },
+  );
   it("propagates a recognized provider error thrown after the Daybreak retry delivered", async () => {
     const failure = retryFailure("daybreak overloaded after delivering", "overloaded");
     let delivered = false;

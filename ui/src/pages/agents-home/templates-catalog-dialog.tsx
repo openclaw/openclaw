@@ -15,8 +15,9 @@ import { showToast } from "../../lib/toast.ts";
 import type { TemplatePluginPresentation } from "./template-plugin-icon.tsx";
 import {
   addTemplateAgent,
-  receiveTemplateAddFailures,
-  type TemplateAddFailure,
+  dismissTemplateAddConsent,
+  receiveTemplateAddConsent,
+  type TemplateAddConsent,
 } from "./templates-add-agent.ts";
 import {
   readTemplateDetail,
@@ -50,22 +51,45 @@ function pluginReleaseKey(ref: string, version: string) {
   return `${ref}@${version}`;
 }
 
+async function readCatalogPlugin(
+  scope: GatewayConnectionScope,
+  ref: string,
+  version: string,
+): Promise<TemplatePluginPresentation | undefined> {
+  const id = "ch_" + btoa(ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  const remote = await loadPluginDiscoveryDetail(scope.client, id, undefined, version).catch(
+    () => null,
+  );
+  const catalog = remote?.plugin?.catalog;
+  if (
+    !catalog?.name ||
+    remote?.detail?.origin !== "clawhub" ||
+    remote.detail.packageName !== ref ||
+    remote.detail.remoteError ||
+    remote.detail.selectedRelease?.version !== version
+  ) {
+    return undefined;
+  }
+  return {
+    name: catalog.name,
+    imageUrl: catalog.imageUrl,
+    summary: catalog.summary,
+    publisher: remote.detail.author?.handle,
+    publisherOfficial: remote.detail.author?.official,
+  };
+}
+
 class TemplatesCatalogModel {
   selected: TemplateCatalogEntry | null = null;
   detail: TemplateCatalogDetail | null = null;
   preview: {
-    kind: "instruction" | "skill";
     name: string;
     content: string | null;
     request: Promise<void>;
   } | null = null;
   pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
-  /** Why the last Add of a Template left nothing behind; shown with that Template. */
-  addFailure: Pick<TemplateAddFailure, "entry" | "message"> | null = null;
   applying = false;
-  /** ClawHub's audit of the selected release, awaiting the user's decision. */
-  consentWarning: string | null = null;
-  private riskAcknowledged = false;
+  private consent: TemplateAddConsent | null = null;
   gateway!: ReturnType<typeof useGatewayPage>;
   disposed = false;
 
@@ -90,13 +114,11 @@ class TemplatesCatalogModel {
     this.cancelDetailRead();
     this.closePreview();
     this.detailRevision += 1;
-    // A retained detail keeps settled names; retired reads cannot finish pending labels.
     this.pluginPresentations = new Map(
       [...this.pluginPresentations].filter(([, presentation]) => presentation !== null),
     );
     this.applying = false;
-    this.consentWarning = null;
-    this.riskAcknowledged = false;
+    this.consent = null;
   }
 
   dispose() {
@@ -127,7 +149,6 @@ class TemplatesCatalogModel {
     const source = { packageName, ...(version ? { version } : {}) };
     this.presentDetailRequest(
       new Promise((resolve, reject) => {
-        // Disconnect stops a pending skeleton without clearing a settled receipt or error.
         this.cancelDetailRead = () => resolve(this.detail);
         void readTemplateDetail(scope.client, source).then(
           (detail) => {
@@ -184,30 +205,12 @@ class TemplatesCatalogModel {
         if (local) {
           presentation = {
             name: local.name,
+            summary: local.description,
             installed: true,
             pluginId: local.hasIcon ? local.id : undefined,
           };
         } else {
-          const id =
-            "ch_" + btoa(item.ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-          const remote = await loadPluginDiscoveryDetail(
-            scope.client,
-            id,
-            undefined,
-            item.version,
-          ).catch(() => null);
-          const catalog = remote?.plugin?.catalog;
-          if (
-            remote?.detail?.packageName === item.ref &&
-            !remote.detail.remoteError &&
-            remote.detail.selectedRelease?.version === item.version &&
-            catalog?.name
-          ) {
-            presentation = {
-              name: catalog.name,
-              imageUrl: catalog.imageUrl,
-            };
-          }
+          presentation = await readCatalogPlugin(scope, item.ref, item.version);
         }
         if (isCurrent()) {
           const next = new Map(this.pluginPresentations);
@@ -231,9 +234,7 @@ class TemplatesCatalogModel {
     this.detail = null;
     this.presentDetailRequest(undefined);
     this.pluginPresentations = new Map();
-    this.addFailure = null;
-    this.consentWarning = null;
-    this.riskAcknowledged = false;
+    this.consent = null;
   }
 
   refresh() {
@@ -248,24 +249,23 @@ class TemplatesCatalogModel {
     await this.add();
   }
 
-  /** The Gateway undid an Add and returned the user here; false when another Template is shown. */
-  showAddFailure(failure: TemplateAddFailure): boolean {
-    const viewing = this.props.initialPackageName === failure.entry.packageName;
+  private dismissConsent() {
+    if (this.consent) {
+      dismissTemplateAddConsent(this.context, this.consent);
+      this.consent = null;
+    }
+  }
+
+  showConsent(consent: TemplateAddConsent): boolean {
+    const viewing = this.props.initialPackageName === consent.entry.packageName;
     if (this.disposed || (this.props.initialPackageName && !viewing)) {
       return false;
     }
     if (!viewing) {
-      this.resetSelection(failure.entry);
+      this.resetSelection(consent.entry);
+      this.loadDetail();
     }
-    if (failure.trustWarning) {
-      // Ask before acknowledging: the audit and its decision appear with the Template.
-      this.consentWarning = failure.trustWarning;
-      if (!viewing) {
-        this.loadDetail();
-      }
-    } else {
-      this.addFailure = failure;
-    }
+    this.consent = consent;
     return true;
   }
 
@@ -294,7 +294,7 @@ class TemplatesCatalogModel {
     }
   }
 
-  private async add() {
+  private async add(acknowledgeClawHubRisk = false) {
     const entry = this.selected;
     const scope = this.gateway.capture();
     if (!entry || !scope || !this.canAdd() || this.applying) {
@@ -304,17 +304,13 @@ class TemplatesCatalogModel {
     const isCurrent = () =>
       !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision;
     this.applying = true;
-    this.addFailure = null;
     try {
       const source = this.source();
       if (!source) {
         return;
       }
       const detail = this.detail;
-      // Navigation is synchronous. A cold card uses a presentation-only id until
-      // the application-owned lookup resolves the release's actual agent id.
-      // This keeps catalog/detail network latency out of click-to-chat time.
-      void addTemplateAgent(
+      await addTemplateAgent(
         this.context,
         {
           entry,
@@ -323,13 +319,11 @@ class TemplatesCatalogModel {
           ...(detail?.agentName ? { agentName: detail.agentName } : {}),
           ...(!detail ? { resolveAgent: () => readTemplateDetail(scope.client, source) } : {}),
         },
-        this.riskAcknowledged,
-      ).catch((error: unknown) => {
-        showToast({ severity: "error", message: formatUiError(error), durationMs: 12_000 });
-      });
+        acknowledgeClawHubRisk,
+      );
     } catch (error) {
       if (isCurrent()) {
-        this.addFailure = { entry, message: formatUiError(error) };
+        showToast({ severity: "error", message: formatUiError(error) });
       }
     } finally {
       if (isCurrent()) {
@@ -360,7 +354,7 @@ class TemplatesCatalogModel {
     const receipt = Promise.withResolvers<void>();
     this.cancelPreviewRead = receipt.resolve;
     void receipt.promise.catch(() => {});
-    this.preview = { kind, name, content: null, request: receipt.promise };
+    this.preview = { name, content: null, request: receipt.promise };
     if (!source || !scope) {
       receipt.reject(new UserFacingError(t("templatesCatalog.unavailable")));
       return;
@@ -379,7 +373,6 @@ class TemplatesCatalogModel {
     }
   }
 
-  /** Reads one workspace file of the shown release for the page; a newer selection wins. */
   async readInstruction(name: string): Promise<string> {
     const source = this.source();
     const scope = this.gateway.capture();
@@ -402,31 +395,37 @@ class TemplatesCatalogModel {
       detail: this.detail,
       preview: this.preview,
       onClosePreview: () => this.closePreview(),
+      readInstalledPluginPreview: async (ref, version) => {
+        const scope = this.gateway.capture();
+        if (!scope) {
+          return undefined;
+        }
+        const revision = this.detailRevision;
+        const preview = await readCatalogPlugin(scope, ref, version);
+        return !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision
+          ? preview
+          : undefined;
+      },
       readPluginPresentation: (item) =>
         item.kind === "plugin" && item.source === "clawhub"
           ? presentations.get(pluginReleaseKey(item.ref, item.version))
           : undefined,
-      addFailure: this.addFailure,
       applying: this.applying,
       canAdd: this.canAdd(),
-      consentWarning: this.consentWarning,
+      consentWarning: this.consent?.trustWarning ?? null,
       onOpenPreview: (kind, name) => void this.openPreview(kind, name),
       readInstruction: (name) => this.readInstruction(name),
       onBack: () => this.back(),
       onRetryDetail: () => this.loadDetail(),
-      onConfirm: () => {
-        this.riskAcknowledged = false;
-        return this.add();
-      },
+      onConfirm: () => this.add(),
       onConfirmConsent: () => {
-        this.riskAcknowledged = true;
-        this.consentWarning = null;
-        return this.add();
+        if (!this.consent) {
+          return undefined;
+        }
+        this.dismissConsent();
+        return this.add(true);
       },
-      onCancelConsent: () => {
-        this.consentWarning = null;
-        this.riskAcknowledged = false;
-      },
+      onCancelConsent: () => this.dismissConsent(),
     };
   }
 }
@@ -464,11 +463,9 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     ensureInitialData: () => model.refresh(),
   });
   onSettled(() => {
-    const stopFailures = receiveTemplateAddFailures(context, (failure) =>
-      model.showAddFailure(failure),
-    );
+    const stopConsent = receiveTemplateAddConsent(context, (consent) => model.showConsent(consent));
     return () => {
-      stopFailures();
+      stopConsent();
       model.dispose();
     };
   });
@@ -484,7 +481,6 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     if (alreadyApplying || !model.applying || !scope || !completed) {
       return;
     }
-    // Commit owner receipts, including cleared consent, before the action holds.
     onSettled(() => {
       if (model.gateway.isCurrent(scope) && model.applying) {
         void presentMutation(completed);
@@ -495,24 +491,10 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     revision();
     return model.preview;
   });
-  const readInventory = createMemo(() => (preview()?.kind === "skill" ? preview()?.request : null));
   const readFile = createMemo(() => preview()?.request ?? null);
-  const previewPath = () => (preview()?.kind === "skill" ? "SKILL.md" : (preview()?.name ?? ""));
-  const files = () => {
-    const current = preview();
-    if (!current) {
-      return [];
-    }
-    if (current.kind === "instruction") {
-      return (model.detail?.contents.instructions ?? []).map((file) => ({
-        path: file.name,
-        size: "",
-        contents: file.name === current.name ? (current.content ?? "") : "",
-      }));
-    }
-    return current.content === null
-      ? []
-      : [{ path: previewPath(), size: "", contents: current.content }];
+  const skillFiles = () => {
+    const content = preview()?.content;
+    return content == null ? [] : [{ path: "SKILL.md", size: "", contents: content }];
   };
   const content = (
     <TemplatesCatalogView
@@ -537,7 +519,6 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
               onAdd={(entry) => void model.addEntry(entry)}
               addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
               addDisabled={!view().canAdd || view().applying}
-              addFailure={view().addFailure}
               selection={props.explore.selection}
               onSelectionChange={props.explore.onSelectionChange}
             />
@@ -564,24 +545,15 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
       <Show when={!props.modal && preview()}>
         {(current) => (
           <FilePreviewModal
-            label={
-              current().kind === "instruction"
-                ? t("templatesCatalog.workspaceFiles")
-                : current().name
-            }
-            files={files()}
-            activePath={previewPath()}
+            label={current().name}
+            files={skillFiles()}
+            activePath="SKILL.md"
             layout="document"
-            readInventory={readInventory}
-            inventoryRequest={() => (current().kind === "skill" ? current().request : undefined)}
+            readInventory={readFile}
+            inventoryRequest={() => current().request}
             readFile={readFile}
             fileRequest={() => current().request}
-            onFile-preview-select={(event: CustomEvent<string>) => {
-              if (current().kind === "instruction" && event.detail !== current().name) {
-                void model.openPreview("instruction", event.detail);
-              }
-            }}
-            onFile-preview-retry={() => void model.openPreview(current().kind, current().name)}
+            onFile-preview-retry={() => void model.openPreview("skill", current().name)}
             onFile-preview-close={() => model.closePreview()}
           />
         )}

@@ -86,8 +86,6 @@ export function resolveTwilioWebhookSignatureUrl(params: {
   req: IncomingMessage;
   publicWebhookUrl: string;
 }): string {
-  // Twilio connection overrides live in the fragment but are excluded from its
-  // signature input. Strip without URL reserialization so exact port/path bytes survive.
   const hashIndex = params.publicWebhookUrl.indexOf("#");
   const signatureBaseUrl =
     hashIndex === -1 ? params.publicWebhookUrl : params.publicWebhookUrl.slice(0, hashIndex);
@@ -103,7 +101,6 @@ export function resolveTwilioWebhookSignatureUrl(params: {
 
 class TwilioSmsApiError extends Error {
   constructor(httpStatus: number, responseText: string, operation = "send") {
-    // Remote error bodies can reflect request credentials. Redact before formatting diagnostics.
     const redactedResponseText = redactToolPayloadText(responseText);
     const record = asNullableObjectRecord(safeParseJson<unknown>(redactedResponseText));
     const detail =
@@ -144,11 +141,9 @@ function parseTwilioInboundFrom(raw: string): string | null {
   if (kind && kind !== "rcs") {
     return null;
   }
-  const phoneNumber = normalizeSmsPhoneNumber(channelAddress?.[2] ?? trimmed);
-  if (!looksLikeSmsPhoneNumber(phoneNumber)) {
-    return null;
-  }
-  return phoneNumber;
+  const sender = normalizeSmsPhoneNumber(channelAddress?.[2] ?? trimmed);
+  // Alphanumeric sender IDs keep their own identity and go through sender access like any stranger.
+  return looksLikeSmsPhoneNumber(sender) || /\p{L}/u.test(sender) ? sender : null;
 }
 
 export function resolveTwilioInboundSender(form: Record<string, string>): string {
@@ -156,8 +151,6 @@ export function resolveTwilioInboundSender(form: Record<string, string>): string
 }
 
 export function buildTwilioInboundMessage(form: Record<string, string>): SmsInboundMessage | null {
-  // Signature verification owns the untouched form. Canonicalize only after
-  // that boundary so Twilio channel prefixes never change its signed input.
   const from = resolveTwilioInboundSender(form);
   const to = firstTrimmedString(form.To);
   const body = firstString(form.Body);
@@ -212,7 +205,6 @@ export async function readTwilioWebhookForm(req: IncomingMessage): Promise<Recor
   const body = await readRequestBodyWithLimit(req, {
     maxBytes: WEBHOOK_BODY_LIMIT_BYTES,
     timeoutMs: WEBHOOK_BODY_TIMEOUT_MS,
-    // Defer destruction so the webhook can answer 413 before the connection closes.
     destroyOnLimit: false,
   });
   const parsed = querystring.parse(body);
@@ -296,7 +288,6 @@ async function requestTwilioApi(params: {
         return;
       }
       assertTwilioRequestCredentialsAvailable(params.account);
-      // A later callback means the preceding request returned a redirect response.
       requestDispatched = true;
     },
     auditContext: "sms-twilio-api",

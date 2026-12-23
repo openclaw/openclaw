@@ -1,4 +1,3 @@
-/** Agent-run lease admission for lifecycle-owned prepared model runtimes. */
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -18,7 +17,10 @@ import {
   capturePreparedModelRuntimeCatalog,
   withPreparedModelRuntimePolicyConfig,
 } from "./prepared-model-runtime.capture.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimeCatalogSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -130,9 +132,12 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
   options: PreparedModelRuntimeLeaseOptions = {},
 ): Promise<PreparedModelRuntimeLease> {
   const assertLifetime = context.captureLifetime();
-  const generation = options.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
+  const { selectedPluginGeneration, ...unpinnedOptions } = options;
+  const firstOptions: PreparedModelRuntimeLeaseOptions = selectedPluginGeneration
+    ? { ...unpinnedOptions, pluginGeneration: selectedPluginGeneration }
+    : options;
+  const generation = firstOptions.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
   const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
-  // Capture before preparation yields; only exact-config nested admissions inherit policy.
   const input = {
     ...rawInput,
     readPolicyConfig:
@@ -150,27 +155,38 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       });
     }
   };
-  const acquire = () =>
-    acquirePreparedModelRuntimeLeaseAttempt(input, provenance, context, options, assertAdmission);
+  const acquire = (attemptOptions: PreparedModelRuntimeLeaseOptions) =>
+    acquirePreparedModelRuntimeLeaseAttempt(
+      input,
+      provenance,
+      context,
+      attemptOptions,
+      assertAdmission,
+    );
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await (attempt === 0
-        ? acquire()
+        ? acquire(firstOptions)
         : runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-            runOutsidePluginRuntimeGenerationScope(acquire),
+            runOutsidePluginRuntimeGenerationScope(() => acquire(unpinnedOptions)),
           ));
     } catch (error) {
-      // Explicit and inherited pins belong to admitted work, including nested completions.
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        provenance !== "run" ||
-        options.pluginGeneration ||
-        getPreparedModelRuntimePluginGeneration()
+        (provenance === "ephemeral" &&
+          (selectedPluginGeneration ||
+            !(error instanceof PreparedModelRuntimeCatalogSupersededError))) ||
+        (!selectedPluginGeneration &&
+          (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
         throw error;
       }
       assertAdmission();
-      if (attempt === 1) {
+      // Discarding a stale selection does not use up the fresh admission's own retry.
+      if (attempt === (selectedPluginGeneration ? 2 : 1)) {
+        if (provenance === "ephemeral") {
+          throw error;
+        }
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },
@@ -188,7 +204,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   assertAdmission: () => void,
 ): Promise<PreparedModelRuntimeLease> {
   assertAdmission();
-  const generation = options.pluginGeneration;
+  const generation = options.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
   const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
   if (provenance === "run" && options.catalogMode !== "live" && generation && borrowed) {
     const deriveSelections = options.deriveRuntimePluginSelections;
@@ -211,7 +227,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         : {}),
     });
     if (preparedModelRuntimeBorrowMatchesInput(borrowed, generation, input)) {
-      // Admitted work must finish before replacement can drain its retained generation.
       assertAdmission();
       return createPreparedModelRuntimeLease(
         withPreparedModelRuntimePolicyConfig(borrowed, input.readPolicyConfig),
@@ -224,10 +239,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   }
   assertAdmission();
   let replacement = context.getPendingReplacement(rawInput);
-  // Drain, retirement, and failed-activation recovery each own one gate; further churn is best effort.
-  // A refresh continuation has already run tools, so it waits through back-to-back reloads: each
-  // gate is one reload that settles within its own drain and stop budget, a gate that settles
-  // without giving way ends the wait, and the run's abort signal still cancels it.
   const maxWaits = options.waitForReplacementPublication ? Number.POSITIVE_INFINITY : 3;
   for (let waits = 0; replacement && waits < maxWaits; waits += 1) {
     assertPreparedModelRuntimeAdmissionCanWait();
@@ -235,7 +246,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     await racePromiseWithAbortSignal(awaited.promise, options.abortSignal);
     assertAdmission();
     replacement = context.getPendingReplacement(rawInput);
-    // An unbounded wait still needs each gate to give way to the next reload.
     if (replacement === awaited && options.waitForReplacementPublication) {
       break;
     }
@@ -255,8 +265,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     const configured = resolveConfiguredOwner(context.owners, input);
     const recoveryAgentId = configured?.input.agentId;
     if (configured?.catalogRecovery && configured.needsRefresh && recoveryAgentId) {
-      // A failed refresh leaves its owner for demand recovery. Run admission is demand too:
-      // OpenAI-compatible and worker turns never pass through reply dispatch first.
       await runOutsidePreparedModelRuntimePluginGenerationScope(() =>
         runOutsidePluginRuntimeGenerationScope(() =>
           context.ensureReady({ agentId: recoveryAgentId, abortSignal: options.abortSignal }),
@@ -335,8 +343,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     const configuredGeneration = generationAuthorityOwner?.pluginGeneration;
     const requiredConfiguredGeneration =
       requestedGeneration && getPreparedPluginGenerationConfiguredBase(requestedGeneration);
-    // A selected run view may change execution workspaces only while its exact lease remains open
-    // and the configured generation it was derived from still owns publication authority.
     const requestedGenerationIsCurrent =
       configuredGeneration === requestedGeneration ||
       (requestedGeneration !== undefined &&
@@ -443,7 +449,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         `prepared model runtime publication was superseded for ${input.agentDir}`,
       );
     }
-    // Execution purpose isolates plugins, not the configured agent's published inventory.
     const catalogOwner =
       configuredOwner &&
       ownerKey({

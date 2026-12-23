@@ -86,7 +86,17 @@ enum ConfigStore {
         #endif
     }
 
-    @MainActor private static var overrides = Overrides()
+    #if DEBUG
+    @TaskLocal static var scopedOverrides: Overrides?
+    /// Only the standalone health-render process needs fixtures for detached view tasks.
+    @MainActor static var processOverrides = Overrides()
+    @MainActor private static var overrides: Overrides {
+        self.scopedOverrides ?? self.processOverrides
+    }
+    #else
+    private static let overrides = Overrides()
+    #endif
+
     @MainActor
     static func load(gateway: GatewayConnection = .shared) async -> Document {
         let origin = Origin(gateway: gateway)
@@ -213,17 +223,6 @@ enum ConfigStore {
             timeoutMs: 10000,
             ifCurrentRoute: lease.route)
     }
-
-    #if DEBUG
-    @MainActor static func _testSetOverrides(_ overrides: Overrides) async {
-        self.overrides = overrides
-    }
-
-    @MainActor static func _testClearOverrides() async {
-        self.overrides = .init()
-    }
-
-    #endif
 }
 
 extension Notification.Name {

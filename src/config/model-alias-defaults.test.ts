@@ -31,7 +31,6 @@ function providerConfig(
     ...defaults,
     models: [{ id: "gpt-5.4", name: "GPT-5.4", ...model }],
   };
-  // Authored rows omit metadata that applyModelDefaults materializes.
   return { models: { providers: { [provider]: config } } } as never;
 }
 
@@ -39,10 +38,6 @@ function defaultModels(
   models: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["models"],
 ) {
   return applyModelDefaults({ agents: { defaults: { models } } }).agents?.defaults?.models;
-}
-
-function modelRefs(primary: string, fallbacks = [primary]) {
-  return { model: { primary, fallbacks }, models: { [primary]: {} } };
 }
 
 const normalization = { aliases: { latest: "modern-model" }, prefixWhenBare: "vendor" };
@@ -57,40 +52,45 @@ const customManifestRegistry = {
   diagnostics: [],
 } satisfies PluginManifestRegistry;
 
-it("preserves an authored Sonnet alias when the new default target is also present", () => {
-  const models = {
-    "anthropic/claude-sonnet-5": { alias: "Sonnet" },
-    "anthropic/claude-sonnet-5-5": {},
-  };
+it.each(["opus", "sonnet"])("defaults %s without taking over an authored alias", (alias) => {
+  const current = `anthropic/claude-${alias}-5-6`;
+  const pinned = `anthropic/claude-${alias}-5-5`;
+  expect(defaultModels({ [pinned]: {}, [current]: {} })).toEqual({
+    [pinned]: {},
+    [current]: { alias },
+  });
+  const models = { [pinned]: { alias: alias.toUpperCase() }, [current]: {} };
   expect(defaultModels(structuredClone(models))).toEqual(models);
 });
 
 it.each([undefined, ""])("defaults only unauthored Google aliases (%s)", (alias) => {
   expect(
     defaultModels({
-      "google/gemini-4-argon": { alias },
+      "google/gemini-4-carbon": { alias },
       "google/gemini-3.8-flash": { alias },
       "google/gemini-3.5-flash-lite": { alias },
     }),
   ).toEqual({
-    "google/gemini-4-argon": { alias: alias ?? "gemini" },
+    "google/gemini-4-carbon": { alias: alias ?? "gemini" },
     "google/gemini-3.8-flash": { alias: alias ?? "gemini-flash" },
     "google/gemini-3.5-flash-lite": { alias: alias ?? "gemini-flash-lite" },
   });
 });
 
-it.each([
-  ["defaults", "together/moonshotai/Kimi-K2.5", "together/moonshotai/Kimi-K2.6"],
-  ["agent", "google/gemini-3-pro-preview", "google/gemini-3.1-pro-preview"],
-])("normalizes retired %s model refs", (scope, old, current) => {
-  const extra = scope === "defaults" ? ["openai/gpt-5.5"] : [];
-  const refs = modelRefs(old, [old, ...extra]);
+it("normalizes retired default model refs", () => {
+  const old = "together/moonshotai/Kimi-K2.5";
+  const current = "together/moonshotai/Kimi-K2.6";
+  const extra = "openai/gpt-5.5";
   const next = applyModelDefaults({
-    agents: scope === "defaults" ? { defaults: refs } : { entries: { ops: refs } },
-  });
-  const actual = scope === "defaults" ? next.agents?.defaults : next.agents?.entries?.ops;
-  expect([actual?.model, actual?.models]).toEqual([
-    { primary: current, fallbacks: [current, ...extra] },
+    agents: {
+      defaults: {
+        model: { primary: old, fallbacks: [old, extra] },
+        models: { [old]: {} },
+      },
+    },
+  }).agents?.defaults;
+  expect([next?.model, next?.models]).toEqual([
+    { primary: current, fallbacks: [current, extra] },
     { [current]: {} },
   ]);
 });

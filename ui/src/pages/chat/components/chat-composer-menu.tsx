@@ -5,7 +5,6 @@ import { registerChatComposerInvocationMenu } from "./chat-picker-overlay.ts";
 
 const ComposerMenuPointer = createContext<((event: PointerEvent) => boolean) | null>(null);
 
-/** Keep option semantics and geometry while their visual renderer loads. */
 export function ComposerMenuLoadingRows(props: {
   rows: readonly {
     id: string;
@@ -137,7 +136,6 @@ export function renderComposerMenuOption(options: {
         if (event.pointerType === "touch") {
           return;
         }
-        // Keyboard scrolling can move a new row under a stationary pointer.
         const moved = pointerMoved?.(event) ?? true;
         if (moved && !options.active) {
           options.hover();

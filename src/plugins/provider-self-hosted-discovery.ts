@@ -6,6 +6,7 @@ import {
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { parseConfiguredModelVisibilityEntries } from "../agents/model-selection-shared.js";
@@ -13,6 +14,7 @@ import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
 import {
   buildProviderRequestDispatcherPolicy,
+  normalizeBaseUrl,
   resolveProviderRequestPolicyConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "../agents/provider-request-config.js";
@@ -20,7 +22,10 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "../agents/self-hosted-provider-defaults.js";
-import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
+import {
+  createConfiguredProviderModelResolver,
+  resolveMergedModelProviderEntry,
+} from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -30,33 +35,39 @@ import {
 } from "../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  applyAudioInputModality,
+  type OpenAICompatibleModelDiscoveryRow,
+  projectLiveCatalogRow,
+  readLiveModelAudioInputDecision,
+  resolveListedModelDefaults,
+  readLiveModelMaxTokens,
+  selectLiveCatalogRows,
+  type SelectedLiveCatalogRow,
+  readOpenAICompatibleLiveModelId,
+} from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
-import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
-import type { ProviderCatalogContext } from "./types.js";
+import { recordLiveModelSizes, recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
+import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./types.js";
 
 const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
 
-// Self-hosted provider base URLs are user-supplied and untrusted. Cap discovery
-// bodies before parsing so a hostile or buggy endpoint cannot exhaust memory.
 const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS = 200;
 const SELF_HOSTED_RUNTIME_CONTEXT_CONCURRENCY = 8;
 
-export function isSelfHostedReasoningModelId(modelId: string): boolean {
-  return /r1|reason|think|deepseek[-_]?v4|nemotron-3[-_](?:nano|super|ultra)\b/i.test(modelId);
+export function resolveSelfHostedModelReasoning(modelId: string): boolean {
+  return resolveVendorModelFacts({ id: modelId })?.reasoning ?? false;
 }
-
-type OpenAICompatibleModelDiscoveryRow = {
-  model: Record<string, unknown>;
-  props?: Record<string, unknown>;
-};
 
 type OpenAICompatibleModelDiscoveryResult =
   | {
       kind: "success";
       health: "ready" | "loading" | "unknown";
       rows: OpenAICompatibleModelDiscoveryRow[];
+      modelIds: string[];
+      catalogRows: SelectedLiveCatalogRow[];
       fetchedAt: number;
       matchedLocalListener?: true;
     }
@@ -76,8 +87,11 @@ const OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS = [
   "max_model_len",
 ] as const;
 
-function readOpenAICompatibleContextWindow(model: Record<string, unknown>): number | undefined {
-  return readParsedField(model, OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS, readPositiveInteger);
+function readOpenAICompatibleContextWindow(
+  model: Record<string, unknown>,
+  parse = readPositiveInteger,
+): number | undefined {
+  return readParsedField(model, OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS, parse);
 }
 
 function buildSelfHostedDiscoveryHeaders(params: {
@@ -163,17 +177,31 @@ async function fetchSelfHostedDiscoveryJson(params: {
   }
 }
 
-function readDiscoveryRows(body: unknown): Record<string, unknown>[] {
+function readDiscoveryRows(body: unknown, rawResult: boolean | undefined) {
   const bodyRecord = asOptionalRecord(body);
   if (!Array.isArray(bodyRecord?.data)) {
     throw new Error("model list must contain data[]");
   }
-  return bodyRecord.data.filter(isRecord);
+  const models = bodyRecord.data.filter(isRecord);
+  const modelIds = models
+    .map((model) =>
+      rawResult ? readOpenAICompatibleLiveModelId(model) : normalizeOptionalString(model.id),
+    )
+    .filter((id) => id !== undefined);
+  // An empty listing can retire every model. Require an identifiable row
+  // before treating nonempty data as a replacement, even if all are disabled.
+  if (bodyRecord.data.length && !modelIds.length) {
+    throw new Error("model list contains no model IDs");
+  }
+  return { models, modelIds };
 }
 
 function shouldProbeRuntimeProps(model: Record<string, unknown>): boolean {
-  const status = asOptionalRecord(model.status)?.value;
-  return status === undefined || status === "loaded" || status === "sleeping";
+  const status = asOptionalRecord(model.status);
+  return (
+    status?.failed !== true &&
+    (status?.value === undefined || status.value === "loaded" || status.value === "sleeping")
+  );
 }
 
 function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: string }): string {
@@ -185,7 +213,6 @@ function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: strin
   return url.toString();
 }
 
-/** Guarded model-row discovery for OpenAI-compatible self-hosted servers. */
 async function discoverOpenAICompatibleModelRows(
   params: OpenAICompatibleLocalModelsParams,
 ): Promise<OpenAICompatibleModelDiscoveryResult> {
@@ -247,7 +274,7 @@ async function discoverOpenAICompatibleModelRows(
         ]
       : [{ path: "/v1/models", url: `${inferenceBaseUrl}/models` }];
   let modelList:
-    | { kind: "success"; models: Record<string, unknown>[] }
+    | ({ kind: "success" } & ReturnType<typeof readDiscoveryRows>)
     | Exclude<OpenAICompatibleModelDiscoveryResult, { kind: "success" }>
     | undefined;
   for (const candidate of modelCandidates) {
@@ -264,13 +291,11 @@ async function discoverOpenAICompatibleModelRows(
       modelList = { kind: "http-error", path: candidate.path, status: result.status };
     } else {
       try {
-        modelList = { kind: "success", models: readDiscoveryRows(result.body) };
+        modelList = { kind: "success", ...readDiscoveryRows(result.body, params.rawResult) };
       } catch (error) {
         modelList = { kind: "invalid-response", path: candidate.path, error };
       }
     }
-    // A root endpoint may serve a web app instead of a model list. Try the
-    // inference endpoint, while keeping auth and service failures terminal.
     if (
       modelList.kind === "success" ||
       (modelList.kind === "http-error" && modelList.status !== 404)
@@ -282,13 +307,20 @@ async function discoverOpenAICompatibleModelRows(
     return modelList ?? { kind: "unreachable", error: new Error("missing model response") };
   }
   const rows: OpenAICompatibleModelDiscoveryRow[] = modelList.models.map((model) => ({ model }));
+  const catalogRows = selectLiveCatalogRows(rows, {
+    accept: (model) =>
+      (params.rawResult === true || Boolean(normalizeOptionalString(model.id))) &&
+      params.isCatalogModel?.(model) !== false,
+    prefer: params.routerModelProps ? shouldProbeRuntimeProps : undefined,
+  });
   if (params.discoverRuntimeContext !== false) {
     const routerMode =
       params.routerModelProps &&
       rows.some(({ model }) => asOptionalRecord(model.status) !== undefined);
     const queryByModel = routerMode || (!params.routerModelProps && rows.length > 1);
-    const probeRows = rows
-      .filter(({ model }) => shouldProbeRuntimeProps(model))
+    const probeRows = catalogRows
+      .filter(({ source, chat }) => chat !== false && shouldProbeRuntimeProps(source.model))
+      .map(({ source }) => source)
       .slice(0, SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS);
     const deadline = performance.now() + timeoutMs;
     await runTasksWithConcurrency({
@@ -322,10 +354,14 @@ async function discoverOpenAICompatibleModelRows(
     });
   }
 
+  // Download status and missing-model diagnostics need the original rows even
+  // when only a subset can supply live catalog facts.
   return {
     kind: "success",
     health,
     rows,
+    modelIds: modelList.modelIds,
+    catalogRows: catalogRows.map(projectLiveCatalogRow),
     fetchedAt: Date.now(),
     ...(params.localListenerArgument ? { matchedLocalListener: true as const } : {}),
   };
@@ -333,13 +369,11 @@ async function discoverOpenAICompatibleModelRows(
 
 type OpenAICompatibleLocalModelsParams = {
   baseUrl: string;
-  /** Resolve only this configured provider's headers and transport settings for setup discovery. */
   configuredProvider?: {
     config: OpenClawConfig;
     id: string;
     catalogDeclaration?: ModelProviderConfig;
   };
-  /** Revalidate the caller's live authority immediately before each request. */
   beforeRequest?: () => void;
   allowPrivateNetwork?: boolean;
   serverBaseUrl?: string;
@@ -349,7 +383,8 @@ type OpenAICompatibleLocalModelsParams = {
   healthPath?: string;
   modelsPathOrder?: "inference" | "server-first";
   routerModelProps?: boolean;
-  /** Only discover a loopback server whose listening process has this exact flag and value. */
+  /** Reject provider-specific non-model rows before choosing an ID or probing its runtime. */
+  isCatalogModel?: (model: Record<string, unknown>) => boolean;
   localListenerArgument?: { flag: string; value: string };
   contextWindow?: number;
   discoverRuntimeContext?: boolean;
@@ -359,7 +394,7 @@ type OpenAICompatibleLocalModelsParams = {
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   rawResult?: boolean;
-  /** Opt raw catalog results into recording the same serving evidence as normalized results. */
+  onDiscoveryResult?: (result: OpenAICompatibleModelDiscoveryResult) => void;
   captureServingLimits?: boolean;
 };
 
@@ -372,7 +407,6 @@ async function resolveDiscoveryRequestPolicy(
     configured?.catalogDeclaration ?? configured?.config.models?.providers?.[configured.id];
   let provider: ModelProviderConfig | undefined;
   if (configured && source && (source.headers || source.request)) {
-    // Resolve a private transport projection so persisted SecretRefs remain intact.
     provider = structuredClone({
       baseUrl,
       models: [],
@@ -421,7 +455,6 @@ async function resolveDiscoveryRequestPolicy(
   });
   return {
     ...resolved,
-    // A catalog declaration selects one endpoint. Its headers, TLS and network policy stay there.
     sameOriginOnly: Boolean(configured?.catalogDeclaration && request),
     capture:
       request && resolved.headers
@@ -430,7 +463,47 @@ async function resolveDiscoveryRequestPolicy(
   };
 }
 
-/** Discovers normalized model configs from a conventional OpenAI-compatible endpoint. */
+export function recordOpenAICompatibleModelFacts(
+  result: Extract<OpenAICompatibleModelDiscoveryResult, { kind: "success" }>,
+  baseUrl: string,
+  target?: { missingWindowIds: ReadonlySet<string>; missingSizeIds: ReadonlySet<string> },
+) {
+  const sizes = target?.missingSizeIds.size ? new Map<string, number | undefined>() : undefined;
+  for (const { id, model, chat, servingTokens, peers } of result.catalogRows) {
+    if (chat === false || !normalizeOptionalString(model.id)) {
+      continue;
+    }
+    // Catalog rows already share a normalized ID, including supported model aliases.
+    // An observation for a configured route still needs exact wire IDs throughout.
+    if (
+      sizes &&
+      target?.missingSizeIds.has(id) &&
+      id === model.id &&
+      !peers?.some((peer) => peer.id !== id)
+    ) {
+      sizes.set(id, asPositiveSafeInteger(model.parameterCount));
+    }
+    if (target && !target.missingWindowIds.has(id)) {
+      continue;
+    }
+    const tokens =
+      servingTokens ??
+      (target ? readOpenAICompatibleContextWindow(model, asPositiveSafeInteger) : undefined);
+    if (tokens !== undefined) {
+      recordLiveServingContextLimit({
+        id,
+        api: "openai-completions",
+        baseUrl,
+        tokens,
+        observedAt: result.fetchedAt,
+      });
+    }
+  }
+  if (sizes && Array.from(sizes.values()).some((count) => count !== undefined)) {
+    recordLiveModelSizes({ api: "openai-completions", baseUrl, byId: sizes });
+  }
+}
+
 export function discoverOpenAICompatibleLocalModels(
   params: OpenAICompatibleLocalModelsParams & { rawResult: true },
 ): Promise<OpenAICompatibleModelDiscoveryResult>;
@@ -451,21 +524,9 @@ export async function discoverOpenAICompatibleLocalModels(
       params.contextWindow === undefined && params.discoverRuntimeContext !== false,
     propsTimeoutMs: params.propsTimeoutMs ?? 2_500,
   });
+  params.onDiscoveryResult?.(result);
   if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
-    for (const { model } of result.rows) {
-      const id = normalizeOptionalString(model.id);
-      const tokens = asPositiveSafeInteger(model.max_model_len);
-      // Only the instance's reported ceiling is evidence, never defaults or training metadata.
-      if (id && tokens !== undefined) {
-        recordLiveServingContextLimit({
-          id,
-          api: "openai-completions",
-          baseUrl: params.baseUrl,
-          tokens,
-          observedAt: result.fetchedAt,
-        });
-      }
-    }
+    recordOpenAICompatibleModelFacts(result, params.baseUrl);
   }
   if (params.rawResult) {
     return result;
@@ -479,26 +540,28 @@ export async function discoverOpenAICompatibleLocalModels(
     }
     return [];
   }
-  if (result.rows.length === 0) {
+  if (result.catalogRows.length === 0) {
     log.warn(`No ${params.label} models found on local instance`);
     return [];
   }
 
   const topLevelContextByModelId = new Map<string, number>();
-  for (const { model } of result.rows) {
-    const modelId = normalizeOptionalString(model.id);
+  for (const { model, id: modelId, chat } of result.catalogRows) {
     const contextWindow = readOpenAICompatibleContextWindow(model);
-    if (modelId && contextWindow !== undefined) {
+    if (chat !== false && contextWindow !== undefined) {
       topLevelContextByModelId.set(modelId, contextWindow);
     }
   }
 
-  return result.rows.flatMap(({ model, props }) => {
-    const modelId = normalizeOptionalString(model.id);
-    if (!modelId) {
-      return [];
-    }
-    const servingTokens = asPositiveSafeInteger(model.max_model_len);
+  const configured = params.configuredProvider;
+  const savedModel =
+    configured &&
+    createConfiguredProviderModelResolver(
+      configured.catalogDeclaration ?? configured.config.models?.providers?.[configured.id],
+      configured.id,
+    );
+  const models: ModelDefinitionConfig[] = [];
+  for (const { id: modelId, model, props, chat, servingTokens } of result.catalogRows) {
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =
@@ -513,7 +576,28 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-    const modelConfig: ModelDefinitionConfig = {
+    const defaults = chat === false ? undefined : resolveListedModelDefaults(modelId, model);
+    const saved = defaults && savedModel?.(modelId);
+    const optedOut =
+      saved?.reasoning === false &&
+      normalizeBaseUrl(saved.baseUrl, params.baseUrl) === normalizeBaseUrl(params.baseUrl);
+    const reasoning =
+      chat !== false &&
+      !optedOut &&
+      (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
+    const audioDecision = chat === false ? undefined : readLiveModelAudioInputDecision(model);
+    const input = applyAudioInputModality(
+      defaults?.input ?? ["text"],
+      chat !== false && audioDecision === true,
+      chat === false || audioDecision === false,
+    );
+    const inference =
+      chat === false
+        ? { chat: false }
+        : audioDecision === false
+          ? { chat: true, audioInput: false }
+          : undefined;
+    models.push({
       id: modelId,
       name:
         normalizeOptionalString(model.display_name) ??
@@ -521,25 +605,36 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: isSelfHostedReasoningModelId(modelId),
-      input: ["text"],
+      reasoning,
+      ...(defaults && reasoning
+        ? {
+            thinkingLevelMap: defaults.thinkingLevelMap,
+            compat: { ...defaults.compat, thinkingRequired: true },
+          }
+        : {}),
+      ...(inference ? { inference } : {}),
+      input,
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
-      // The serving window (n_ctx, max_model_len) bounds prompt plus output on these servers.
       maxTokens:
         params.maxTokens ??
-        resolveDefaultModelMaxTokens(
-          Math.min(
-            contextWindow,
-            runtimeContextTokens ?? contextWindow,
-            servingTokens ?? contextWindow,
+        Math.min(
+          defaults ? (readLiveModelMaxTokens(model) ?? Infinity) : Infinity,
+          resolveDefaultModelMaxTokens(
+            Math.min(
+              contextWindow,
+              runtimeContextTokens ?? contextWindow,
+              servingTokens ?? contextWindow,
+            ),
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
-    };
-    return [modelConfig];
-  });
+    });
+  }
+  return models;
 }
+
+export type SelfHostedModelListingStatus = "ready" | "failed";
 
 export async function discoverOpenAICompatibleSelfHostedProvider<
   T extends Record<string, unknown>,
@@ -551,7 +646,8 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
     baseUrl?: string;
     configuredEntry?: ReturnType<typeof resolveMergedModelProviderEntry>;
   }) => Promise<T>;
-}): Promise<{ provider: T & { apiKey: string } } | null> {
+  listing?: () => SelfHostedModelListingStatus | undefined;
+}): Promise<{ provider: T & { apiKey: string }; outcomes?: ProviderCatalogOutcome[] } | null> {
   const configuredEntry = resolveMergedModelProviderEntry(params.ctx.config, params.providerId);
   const configuredBaseUrl = normalizeOptionalString(configuredEntry?.providerConfig.baseUrl);
   if (configuredEntry) {
@@ -564,14 +660,23 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
   if (!apiKey) {
     return null;
   }
+  const built = await params.buildProvider({
+    apiKey: discoveryApiKey,
+    ...(configuredEntry ? { configuredEntry } : {}),
+    ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
+  });
+  const listing = params.listing?.();
   return {
-    provider: {
-      ...(await params.buildProvider({
-        apiKey: discoveryApiKey,
-        ...(configuredEntry ? { configuredEntry } : {}),
-        ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
-      })),
-      apiKey,
-    },
+    provider: { ...built, apiKey },
+    ...(listing
+      ? {
+          outcomes: [
+            {
+              provider: params.providerId,
+              status: listing === "ready" ? "ready" : "unavailable",
+            } satisfies ProviderCatalogOutcome,
+          ],
+        }
+      : {}),
   };
 }

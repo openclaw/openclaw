@@ -48,10 +48,7 @@ import { createUpdateDatabaseBackupWithFixtureTransport } from "./backup-capture
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import type { StoreSchema } from "./contract.js";
-import {
-  readAgentCatalog,
-  readAgentReferenceCatalog,
-} from "./doctor-migration.postgres.test-support.js";
+import { readAgentCatalog } from "./doctor-migration.postgres.test-support.js";
 import { openEngineStore } from "./open.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
 import type { PortDescriptor } from "./port-descriptor.js";
@@ -59,8 +56,6 @@ import { resolveDatabaseFamilyEngines } from "./registry.js";
 import { assertRepositoryDiskMigration } from "./repository-disk-migration.test-support.js";
 import { statePortProvider } from "./state-port.js";
 
-// Keep the actual read contracts in-process so all consumers see the
-// synthetic migration registration.
 const reads = vi.hoisted(() => ({
   capture: vi.fn<typeof StateReadWorker.captureOpenClawStateReadSource>(),
   retire: vi.fn<typeof StateReadWorker.retireIdleOpenClawStateReadWorkers>(),
@@ -194,7 +189,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
     };
     backup = await statePortProvider.loadDescriptor(undefined, target - 1);
 
-    // The reference anchor must stay outside the update backup's state inventory.
     const referenceRoot = dirs.make("doctor-pg-agent-reference-");
     const targetNamespace = withEngineStoreAdmission(() => {
       using anchor = openNodeSqliteDatabase(path.join(referenceRoot, "agent.sqlite"));
@@ -215,7 +209,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
       }
     });
     namespaces.add(targetNamespace);
-    targetAgentCatalog = await readAgentReferenceCatalog(client, targetNamespace);
+    targetAgentCatalog = await readAgentCatalog(client, targetNamespace);
   });
 
   afterAll(async () => {
@@ -231,8 +225,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
 
   async function prepareSource(schema: StoreSchema, state: "source" | "migrated" = "source") {
     closeOpenClawStateDatabaseForTest();
-    // Historical versions own different credentials, publication columns, and indexes.
-    // Build their registered DDL instead of relabeling the current predecessor.
     await client.query(`DROP SCHEMA "${namespace}" CASCADE`);
     using anchor = openNodeSqliteDatabase(pathname);
     publishSqliteDatabaseSchemaChange(anchor);
@@ -257,7 +249,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
         .fromSchema,
       version: sourceVersion,
     };
-    // Build an honestly absent optional fragment, rather than dropping a sealed table.
     await prepareSource(
       provenance
         ? source
@@ -487,8 +478,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
 
   it("refuses live Gateway custody before creating a backup or running a migration", async () => {
     await prepare();
-    // Use the Gateway's physical owner primitive without booting a newer
-    // runtime, which would itself run the registered forward migration.
     const gateway = acquireGatewayStateOwner({
       databasePath: pathname,
       payload: { ...defaultPayload(pathname), role: "gateway", port: 19483 },
@@ -610,7 +599,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
               `UPDATE "${namespace}".config_machine_state SET value_json = '"foreign"' WHERE state_key = 'doctor.fixture'`,
             );
           }
-          // The installed driver's descriptor has no knowledge of the candidate's schema.
           Object.assign(stateEngineSchema, installed);
           await lock!.run(() => capture.settle());
           expect(warnings).toEqual([]);
@@ -654,7 +642,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
         namespace = restored.namespace;
         expect(await readRows()).toEqual([{ value_json: '"before"' }]);
         expect(await readMeta()).toMatchObject({ version: String(target) });
-        // Relocation reseals the catalog for its new namespace under the installed schema.
         expect(admit(installed)?.version).toBe(target);
         expect(
           await rows(`SELECT last_value, is_called FROM "${namespace}".audit_events_sequence_seq`),
@@ -664,7 +651,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
       }
     },
   );
-  // Green CI runs 39068774273/39071119824 measured p95 at 104s before fixture reuse.
   it.each([
     [27, false],
     [27, true],
@@ -705,8 +691,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
         postgresTextSearchVersion: migration.fromSchema.postgresTextSearchVersion,
         postgresMigrations: [],
       };
-      // Build the actual historical layout; dropping current columns would leave
-      // PostgreSQL attribute-number holes and change the later migration catalog.
       let agentNamespace = withEngineStoreAdmission(() => {
         using anchor = openNodeSqliteDatabase(agentPath);
         const engine = openEngineStore({
@@ -907,8 +891,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
             warn: (message) => warnings.push(message),
           })!;
           await lock!.run(() => capture.admit());
-          // Keep the registered DDL and predecessor resolution; add observable
-          // candidate writes to prove rollback restores retained rows and allocation.
           const migrationWithCandidateWrites = {
             ...migration,
             sql: `${migration.sql}
@@ -1037,4 +1019,125 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
     },
     220_000,
   );
+
+  it("backs up both PostgreSQL families before repairing native session entries", async () => {
+    await prepareSource(stateEngineSchema, "migrated");
+    closeOpenClawStateDatabaseForTest();
+    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+    try {
+      const agentPath = path.join(
+        env.OPENCLAW_STATE_DIR!,
+        "session-entry-repair",
+        "agents",
+        "main",
+        "agent",
+        "openclaw-agent.sqlite",
+      );
+      fs.mkdirSync(path.dirname(agentPath), { recursive: true });
+      const agentNamespace = withEngineStoreAdmission(() => {
+        using anchor = openNodeSqliteDatabase(agentPath);
+        const engine = openEngineStore({
+          anchor,
+          schema: agentEngineSchema,
+          input: { connection: connection!, schemaPrefix: "doctor_fixture" },
+          inspectSqlite: () => ({ hasExistingData: false, hasEngineAnchor: false }),
+          prepareAnchor() {},
+          openSqlite() {
+            throw new Error("Expected PostgreSQL");
+          },
+        });
+        try {
+          return getPostgresPhysicalFacts(engine)!.namespace;
+        } finally {
+          engine.close();
+        }
+      });
+      namespaces.add(agentNamespace);
+      await client.query(`
+        INSERT INTO "${agentNamespace}".schema_meta
+          VALUES ('primary', 'agent', ${agentEngineSchema.version}, 'main', NULL, 1, 1);
+        INSERT INTO "${agentNamespace}".session_key_contract (id, main_key, updated_at)
+          VALUES (1, 'main', 0);
+        INSERT INTO "${agentNamespace}".memory_index_state VALUES (1, 0);
+        INSERT INTO "${agentNamespace}".session_nodes
+          (session_key, current_session_id, entry_json, updated_at)
+          VALUES ('agent:main:legacy', 'legacy-session',
+            '{"sessionId":"legacy-session","status":"done","endedAt":"2026-06-11T17:50:58.538Z"}', 1),
+          ('agent:main:clean', 'clean-session',
+            '{"sessionId":"clean-session","status":"done","endedAt":1781200258538}', 1);
+        INSERT INTO "${agentNamespace}".session_windows
+          (session_id, session_key, created_at, updated_at, transcript_updated_at)
+          VALUES ('legacy-session', 'agent:main:legacy', 1, 1, 1),
+            ('clean-session', 'agent:main:clean', 1, 1, 1);
+      `);
+      {
+        using anchor = openNodeSqliteDatabase(agentPath);
+        publishSqliteDatabaseSchemaChange(anchor);
+      }
+      const stateArchives = () => archives();
+      const agentArchives = () =>
+        fs.readdirSync(path.dirname(agentPath)).filter((name) => name.endsWith(".postgres.bak"));
+      const beforeState = new Set(stateArchives());
+      const beforeAgent = new Set(agentArchives());
+      const report = await repairLegacySessionEntryStates({
+        apply: true,
+        cfg: config,
+        env,
+        targets: [{ agentId: "main", storePath: agentPath, sqlitePath: agentPath }],
+      });
+      expect(report).toEqual({ found: 1, repaired: 1, scannedStores: 1 });
+      const newStateArchive = stateArchives().find((entry) => !beforeState.has(entry));
+      const newAgentArchive = agentArchives().find((entry) => !beforeAgent.has(entry));
+      expect(newStateArchive).toBeDefined();
+      expect(newAgentArchive).toBeDefined();
+      const stateBackup = await verifyMatchedPostgresBackup(
+        path.join(path.dirname(pathname), newStateArchive!),
+        "exact",
+      );
+      expect(stateBackup.source).toMatchObject({ owner: "state", schemaVersion: target });
+      const agentBackupDirectory = path.join(path.dirname(agentPath), newAgentArchive!);
+      const agentBackup = await verifyMatchedPostgresBackup(agentBackupDirectory, "exact");
+      expect(agentBackup.source).toMatchObject({
+        owner: "agent",
+        schemaVersion: agentEngineSchema.version,
+      });
+      {
+        using image = openNodeSqliteDatabase(path.join(agentBackupDirectory, "database.sqlite"));
+        expect(
+          image
+            .prepare("SELECT entry_json FROM session_nodes WHERE session_key = 'agent:main:legacy'")
+            .get(),
+        ).toEqual({
+          entry_json:
+            '{"sessionId":"legacy-session","status":"done","endedAt":"2026-06-11T17:50:58.538Z"}',
+        });
+      }
+      expect(
+        await rows(
+          `SELECT session_key, entry_json::json->>'endedAt' AS ended_at
+           FROM "${agentNamespace}".session_nodes ORDER BY session_key`,
+        ),
+      ).toEqual([
+        { session_key: "agent:main:clean", ended_at: "1781200258538" },
+        { session_key: "agent:main:legacy", ended_at: "1781200258538" },
+      ]);
+      expect(
+        await rows(
+          `SELECT ended_at FROM "${agentNamespace}".session_windows WHERE session_id = 'legacy-session'`,
+        ),
+      ).toEqual([{ ended_at: "1781200258538" }]);
+      const repeat = await repairLegacySessionEntryStates({
+        apply: true,
+        cfg: config,
+        env,
+        targets: [{ agentId: "main", storePath: agentPath, sqlitePath: agentPath }],
+      });
+      expect(repeat).toEqual({ found: 0, repaired: 0, scannedStores: 1 });
+      expect(stateArchives().length).toBe(beforeState.size + 1);
+      expect(agentArchives().length).toBe(beforeAgent.size + 1);
+    } finally {
+      closeOpenClawStateDatabaseForTest();
+      vi.unstubAllEnvs();
+    }
+  });
 });

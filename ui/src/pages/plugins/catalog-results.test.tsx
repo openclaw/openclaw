@@ -83,6 +83,21 @@ describe("renderPluginCatalogResults", () => {
     });
   });
 
+  it("offers a continuation instead of an empty state after a bounded sparse read", async () => {
+    const props = baseProps({
+      capabilities: "web-fetch",
+      result: { items: [], nextCursor: "sparse", manualContinuation: true },
+    });
+    const { container } = await mount(props);
+    const more = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Show more",
+    );
+    expect(more).toBeDefined();
+    expect(container.textContent).not.toContain(i18n.t("pluginsPage.noDiscoveryResults"));
+    more?.click();
+    expect(props.onLoadMore).toHaveBeenCalledOnce();
+  });
+
   it("keeps first installed catalog matches current without replacing their cards", async () => {
     const installed: PluginCatalogItem = {
       id: "installed",
@@ -109,6 +124,11 @@ describe("renderPluginCatalogResults", () => {
       "disabled",
     );
 
+    update(container, { ...props, inventory: [{ ...installed, state: "needs-setup" }] });
+    await waitForSolid(() =>
+      expect(card?.querySelector(".settings-status--warn")?.textContent).toBe("Needs setup"),
+    );
+
     update(container, { ...props, inventory: [{ ...installed, enabled: true, state: "enabled" }] });
     await waitForSolid(() =>
       expect(card?.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
@@ -123,6 +143,59 @@ describe("renderPluginCatalogResults", () => {
     );
     expect(card?.querySelector("[data-plugin-state]")).toBeNull();
     expect(container.querySelector('[data-plugin-id="catalog"]')).toBe(card);
+  });
+
+  it("offers Sign in on an installed card until its account connects", async () => {
+    const installed: PluginCatalogItem = {
+      id: "installed",
+      name: "Installed plugin",
+      catalogId: "catalog",
+      installed: true,
+      enabled: true,
+      state: "enabled",
+      mcpAuth: [{ serverName: "docs", state: "requires-authorization" }],
+    };
+    const onSignIn = vi.fn();
+    const props = baseProps({
+      query: "catalog",
+      result: { items: [plugin("catalog")] },
+      inventory: [installed],
+      onSignIn,
+    });
+    const { container } = await mount(props);
+    const card = container.querySelector('[data-plugin-id="catalog"]')!;
+    const signIn = () => card.querySelector<HTMLButtonElement>(".plugin-catalog-card__install");
+    expect(signIn()?.textContent).toBe("Sign in");
+    expect(card.querySelector("[data-plugin-state]")).toBeNull();
+    signIn()!.click();
+    expect(onSignIn).toHaveBeenCalledExactlyOnceWith("installed", "docs");
+
+    update(container, { ...props, onSignIn: undefined });
+    await waitForSolid(() => expect(card.querySelector("[data-plugin-state]")).not.toBeNull());
+    expect(signIn()).toBeNull();
+    for (const state of ["disabled", "error"] as const) {
+      update(container, {
+        ...props,
+        inventory: [{ ...installed, enabled: state === "error", state }],
+      });
+      await waitForSolid(() =>
+        expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
+          state,
+        ),
+      );
+      expect(signIn()).toBeNull();
+    }
+
+    update(container, {
+      ...props,
+      inventory: [{ ...installed, mcpAuth: [{ serverName: "docs", state: "authorized" }] }],
+    });
+    await waitForSolid(() =>
+      expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
+        "enabled",
+      ),
+    );
+    expect(signIn()).toBeNull();
   });
 
   it("shows placeholders when the first browse starts after the initial render", async () => {
@@ -270,7 +343,7 @@ describe("renderPluginCatalogResults", () => {
       };
       onSettled(() => {
         void discovery.ensureCategories();
-        void discovery.selectCategory("tools");
+        void discovery.select({ intent: "all", category: "tools" });
       });
       return <PluginCatalogResults {...props()} />;
     });
@@ -339,7 +412,7 @@ describe("renderPluginCatalogResults", () => {
     expect(document.activeElement === search).toBe(false);
   });
 
-  it("does not rescan the large catalog for unrelated feedback updates", async () => {
+  it("groups the catalog once and does not rescan it for unrelated feedback updates", async () => {
     let categoryReads = 0;
     const items = Array.from({ length: 300 }, (_, index) => {
       const entry = plugin(`audit-${index}`);
@@ -354,6 +427,7 @@ describe("renderPluginCatalogResults", () => {
     });
     const props = baseProps({ result: { items }, featured: [], trending: [] });
     const { container, ui } = await mount(props);
+    expect(categoryReads).toBe(items.length);
     const row = container.querySelector('[data-plugin-id="audit-0"]');
     const search = container.querySelector<HTMLInputElement>("input")!;
     search.focus();
@@ -451,7 +525,6 @@ describe("renderPluginCatalogResults", () => {
       container.querySelectorAll<SVGElement>(".plugin-catalog-chip svg"),
     ).slice(3);
     expect(shapes(icons.slice(0, -1))).toEqual(shapes(expected.container.querySelectorAll("svg")));
-    // Entertainment keeps the popcorn artwork rather than the plugin-supplied box.
     expect(icons.at(-1)?.querySelector('path[d="M10 22 9 8"]')).toBeTruthy();
   });
 
@@ -518,7 +591,6 @@ describe("renderPluginCatalogResults", () => {
         expect(container.querySelector("openclaw-panel-empty-state") !== null).toBe(
           kind === "empty",
         );
-        ui.node(".plugin-catalog-pagination").toBeNull();
       }
     },
   );
@@ -633,6 +705,20 @@ describe("renderPluginCatalogResults", () => {
     tools.querySelector<HTMLButtonElement>(".plugin-catalog-section__view-all")!.click();
     expect(onCategoryChange).toHaveBeenCalledWith("tools");
     expect(cardIds(tools)).toEqual(["pin", ...items.slice(0, 7).map((item) => item.id)]);
+  });
+
+  it("keeps shown category cards in their slots while arrivals fill vacated ones", async () => {
+    const ranked = (id: string, downloads: number) => plugin(id, { catalog: { downloads } });
+    const [first, second, third] = [ranked("first", 30), ranked("second", 20), ranked("third", 10)];
+    const props = baseProps({ result: { items: [first, second, third] } });
+    const { container } = await mount(props);
+    const tools = () => container.querySelector('[data-catalog-section="tools"]')!;
+    expect(cardIds(tools())).toEqual(["first", "second", "third"]);
+    update(container, {
+      ...props,
+      result: { items: [ranked("top", 100), ranked("next", 90), first, third] },
+    });
+    await waitForSolid(() => expect(cardIds(tools())).toEqual(["first", "top", "third", "next"]));
   });
 
   it.each(["channels", "tools"])(

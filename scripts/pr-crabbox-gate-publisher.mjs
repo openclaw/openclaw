@@ -576,7 +576,6 @@ export async function runPublisher({
         throw new Error(`Crabbox AWS command failed with exit code ${result.exitCode}`);
       }
       await verifyWorkload();
-      // Run history is immutable; its successful workload can outlive pending cleanup.
       const stopped = await runCrabbox({
         args: ["stop", "--provider", "aws", "--id", context.leaseId, "--wait"],
         bin: crabboxBin,
@@ -610,8 +609,6 @@ export async function runPublisher({
         rmSync(crabboxHome, { force: true, recursive: true });
       }
     }
-    // App tokens expire after one hour. Hand off only joined, verified proof;
-    // the next workflow step mints fresh membership authority before publication.
     appendFileSync(outputPath, `run_id=${context.runId}\nlease_id=${context.leaseId}\n`);
     return { checkId: null, context };
   }

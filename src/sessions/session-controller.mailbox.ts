@@ -1,6 +1,9 @@
-/** Mailbox identity, source reservations and native producer admission. */
 import { randomUUID } from "node:crypto";
-import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
+import {
+  isFollowupRunAborted,
+  type FollowupRun,
+  type QueueSettings,
+} from "../auto-reply/reply/queue/types.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
@@ -14,16 +17,20 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   inputCancellation,
+  type ReplyOperation,
   type SessionControllerInput,
   type SessionControllerMailboxClaim,
   type SessionControllerMailbox,
   type SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
+import { notify } from "./session-controller.lifecycle-state.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
+  publishSessionControllerTurn,
   retireSessionControllerInput,
+  settleSessionControllerSourceInjectionOrder,
 } from "./session-controller.mailbox-source.js";
 import {
   claimSessionControllerTask,
@@ -31,11 +38,13 @@ import {
 } from "./session-controller.mailbox-task.js";
 import { ownerContext } from "./session-controller.owner-context.js";
 import {
+  controllerEntryByOperation,
   getSessionControllerEntry,
   findSessionControllerEntries,
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
+import { rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -76,7 +85,7 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
-    // A retiring turn can wake the mailbox; its writer belongs to neither the queue nor its successor.
+    personStreak: 0,
     wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
@@ -115,6 +124,26 @@ export function getExistingSessionControllerMailbox(key: string, target?: Sessio
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
+  const mailbox = getExistingSessionControllerMailbox(key, target);
+  return (
+    mailbox?.entries.some(
+      (input) =>
+        input.sourceAdapter?.projectSessionActive !== false &&
+        (input.phase === "claimed" ||
+          (input.phase === "waiting" && (input.task || input.ready || input.payload === "ready")) ||
+          (input.phase === "injecting" && input.payload === "ready")) &&
+        !input.retirementRequested &&
+        !input.abortSignal.aborted &&
+        !input.claim?.releaseRequested &&
+        !input.claim?.abortController.signal.aborted &&
+        (input.sourceSessionId ?? input.source?.run.sessionId ?? input.target?.incarnation) ===
+          target.incarnation &&
+        (!input.source || !isFollowupRunAborted(input.source)),
+    ) ?? false
+  );
+}
+
 export function* sessionControllerMailboxes() {
   for (const owner of sessionControllers.values()) {
     if (owner.mailbox) {
@@ -136,6 +165,22 @@ const isUnboundPreparingSource = (input: SessionControllerInput) =>
   !input.retirementRequested &&
   !input.withdrawalHolds &&
   !input.custody.enqueued;
+
+export function releaseSessionControllerSourceTurn(input: SessionControllerInput): void {
+  if (!isUnboundPreparingSource(input)) {
+    return;
+  }
+  input.phase = "replying";
+  if (input.mailbox.priority === input) {
+    input.mailbox.priority = undefined;
+  }
+  settleSessionControllerSourceInjectionOrder(input, false);
+  if (input.mailbox.owner.lifecycle) {
+    notify(input.mailbox.owner);
+  } else {
+    input.mailbox.wake();
+  }
+}
 
 export function claimSessionControllerInput(
   source: FollowupRun,
@@ -166,6 +211,7 @@ export function claimSessionControllerInput(
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   const abort = () => retireSessionControllerInput(input);
   input.ready = (claim) => {
+    input.reject = undefined;
     signal?.removeEventListener("abort", abort);
     pending.resolve(claim);
   };
@@ -180,7 +226,11 @@ export function claimSessionControllerInput(
   }
   signal?.addEventListener("abort", abort, { once: true });
   input.phase = "waiting";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   logSessionControllerSourceClaim(input, "waiting");
+  publishSessionControllerTurn(input);
   input.mailbox.wake();
   return pending.promise;
 }
@@ -193,14 +243,12 @@ export function detachSessionControllerSources(sources: readonly FollowupRun[]):
   }
 }
 
-/** Native producer admission enters the same sequence, not a parallel runnable list. */
 export function submitSessionControllerTask(
   key: string,
   params: {
     signal?: AbortSignal;
     target?: SessionTarget;
     projectSessionActive?: false;
-    /** The connection that asked for this work; Stop authorizes other devices against it. */
     requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
@@ -218,7 +266,6 @@ export function submitSessionControllerTask(
       onSettled: params.onSettled,
     },
   });
-  // A task submitted by a mutation body for its own session is that mutation's turn.
   input.mutation = [...(ownerContext.getStore()?.mutations ?? [])].find(
     (mutation) => mutation.phase === "active" && mutation.entries.includes(input.mailbox.owner),
   );
@@ -232,7 +279,6 @@ type SessionControllerSourceReservation = {
   protocolRunId?: string;
   sourceSessionId?: string;
   reservationId?: string;
-  /** Restart recovery may retire an unclaimed reservation bound to an older target. */
   replaceInactiveTarget?: boolean;
   continuationCaller?: SessionControllerInput["continuationCaller"];
   policy: QueueSettings;
@@ -240,7 +286,6 @@ type SessionControllerSourceReservation = {
   target?: SessionTarget;
 };
 
-/** Reserves identity/custody before attachment or prompt preparation, without owning a turn. */
 export function reserveSessionControllerSource(
   key: string,
   params: SessionControllerSourceReservation,
@@ -248,7 +293,6 @@ export function reserveSessionControllerSource(
   return reserveOrJoinSessionControllerSource(key, params).input;
 }
 
-/** Reserves an input or joins the live one with the same reservationId; only the creator may retire it. */
 function reserveOrJoinSessionControllerSource(
   key: string,
   params: SessionControllerSourceReservation,
@@ -290,6 +334,7 @@ function reserveOrJoinSessionControllerSource(
   const mailbox = getSessionControllerMailbox(key, target);
   const cancellation = new AbortController();
   const injectionOrder = createDeferredCore<boolean>();
+  const injectionSubmission = createDeferredCore();
   let injectionOrderResolved = false;
   const signals = [
     cancellation.signal,
@@ -319,7 +364,10 @@ function reserveOrJoinSessionControllerSource(
       settle(consumed) {
         injectionOrderResolved = true;
         injectionOrder.resolve(consumed);
+        injectionSubmission.resolve();
       },
+      submitted: injectionSubmission.promise,
+      submit: () => injectionSubmission.resolve(),
     },
     phase: "preparing",
     withdrawalHolds: 0,
@@ -327,7 +375,7 @@ function reserveOrJoinSessionControllerSource(
   };
   bindGatewayContextResolver(input, getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
   mailbox.entries.push(input);
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
   if (params.policy.mode === "interrupt") {
     mailbox.priority = input;
   }
@@ -350,7 +398,6 @@ function reserveOrJoinSessionControllerSource(
   return { input, created: true };
 }
 
-/** Transfers one unclaimed in-process reservation into its Gateway turn owner. */
 export function adoptSessionControllerSource(
   input: SessionControllerInput,
   params: {
@@ -381,8 +428,6 @@ export function adoptSessionControllerSource(
   input.protocolRunId = params.protocolRunId;
   input.sourceAdapter = params.adapter;
   input.custody.rpcAdopted = true;
-  // Adoption keeps the original input signal stable for existing observers.
-  // Forward the new source lifetime into that same cancellation owner.
   const signals = [params.adapter.signal, params.adapter.authority?.signal].filter(
     (signal): signal is AbortSignal => Boolean(signal),
   );
@@ -406,21 +451,29 @@ export function adoptSessionControllerSource(
   }
 }
 
-function resolveSourceTarget(key: string, source: FollowupRun, storePath?: string): SessionTarget {
-  return captureSessionTarget({
-    storeScope:
-      storePath ??
-      resolveExplicitSessionStorePathForScope({ agentId: source.run.agentId, sessionKey: key }) ??
-      resolveSessionStorePathCore(source.run.config.session?.store, {
-        agentId: source.run.agentId,
-      }),
-    sessionKey: key,
-    agentId: source.run.agentId,
-    incarnation: source.run.sessionId,
-  });
+export function resolveFollowupSessionTarget(
+  key: string,
+  run: Pick<FollowupRun["run"], "agentId" | "config"> & { sessionId?: string },
+  storePath?: string,
+  operation?: ReplyOperation,
+): SessionTarget {
+  const admitted = operation && controllerEntryByOperation.get(operation)?.target;
+  return (
+    admitted ??
+    captureSessionTarget({
+      storeScope:
+        storePath ??
+        resolveExplicitSessionStorePathForScope({ agentId: run.agentId, sessionKey: key }) ??
+        resolveSessionStorePathCore(run.config.session?.store, {
+          agentId: run.agentId,
+        }),
+      sessionKey: key,
+      agentId: run.agentId,
+      incarnation: run.sessionId,
+    })
+  );
 }
 
-/** Read source-scoped history without creating a mailbox for a rejected redelivery. */
 export function findSessionControllerSourceMailbox(
   key: string,
   source: FollowupRun,
@@ -428,11 +481,13 @@ export function findSessionControllerSourceMailbox(
 ) {
   return (
     source.controllerInput?.mailbox ??
-    getExistingSessionControllerMailbox(key, resolveSourceTarget(key, source, storePath))
+    getExistingSessionControllerMailbox(
+      key,
+      resolveFollowupSessionTarget(key, source.run, storePath),
+    )
   );
 }
 
-/** Capture source identity synchronously, before configuration reads or custody callbacks. */
 export function submitSessionControllerInput(
   key: string,
   source: FollowupRun,
@@ -452,14 +507,12 @@ export function submitSessionControllerInput(
     sourceTurnId: source.sourceTurnId,
     protocolRunId: options?.protocolRunId,
     policy,
-    target: resolveSourceTarget(key, source, options?.storePath),
+    target: resolveFollowupSessionTarget(key, source.run, options?.storePath),
   });
   bindSessionControllerSource(input, source);
   return input;
 }
 
-/** A native command may resolve its execution target after out-of-band handling.
- * Move its still-unbound source, not its identity/custody or a second reservation. */
 export function retargetSessionControllerSource(
   input: SessionControllerInput,
   target: SessionTarget,
@@ -497,6 +550,24 @@ export function retargetSessionControllerSource(
     previous.priority = undefined;
   }
   input.mailbox = next;
+  const previousSources = rpcSourcesByOwner.get(previous.owner);
+  if (previousSources) {
+    for (const [ref, runId] of previousSources) {
+      if (ref.input !== input) {
+        continue;
+      }
+      previousSources.delete(ref);
+      let nextSources = rpcSourcesByOwner.get(next.owner);
+      if (!nextSources) {
+        nextSources = new Map();
+        rpcSourcesByOwner.set(next.owner, nextSources);
+      }
+      nextSources.set(ref, runId);
+    }
+    if (previousSources.size === 0) {
+      rpcSourcesByOwner.delete(previous.owner);
+    }
+  }
   input.sequence = ++next.nextSequence;
   next.entries.push(input);
   if (input.policy.mode === "interrupt") {

@@ -1,10 +1,16 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { WorkerProviderError } from "../../plugins/capability-provider.types.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import type { WorkerProvider } from "../../plugins/types.js";
+import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
+import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { completeWorkerNodeSetupForTest } from "./node-enrollment.test-support.js";
+import { createGatewayNodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
+import { createNodeWorkerBundleTransferService } from "./node-worker-bundle-transfer-service.js";
+import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
 import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import {
   createStandingService,
@@ -16,10 +22,20 @@ import {
   usePreparedPoolFixture,
 } from "./prepared-pool.test-support.js";
 
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+afterEach(() => {
+  switches.nodes = true;
+});
+
 const f = usePreparedPoolFixture();
 afterEach(() => {
   resetPluginRuntimeStateForTest();
   clearRuntimeConfigSnapshot();
+  vi.useRealTimers();
 });
 
 function lifecycle(beforeAllocate?: () => Promise<void>, beforeArtifacts?: () => Promise<void>) {
@@ -62,18 +78,304 @@ function lifecycle(beforeAllocate?: () => Promise<void>, beforeArtifacts?: () =>
     destroy,
   };
   const warn = vi.fn();
-  const service = () => {
+  const service = (overrides: Parameters<typeof createStandingService>[1] = {}) => {
     f.service = createStandingService(f, {
       logger: { warn },
       prepareNodeArtifacts: async () => {
         await beforeArtifacts?.();
         return { artifacts, assertCurrent: () => {} };
       },
+      ...overrides,
     });
     return f.service;
   };
   return { service, allocate, destroy, warn };
 }
+
+it("pauses standing node capacity before artifact preparation and reservation", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 1;
+  const artifacts = vi.fn(async () => {});
+  const effects = lifecycle(undefined, artifacts);
+  const service = effects.service();
+  const reserve = vi.spyOn(f.store, "ensurePreparedIntent");
+  switches.nodes = false;
+  await service.setHumanPresence(false);
+  await service.setHumanPresence(false);
+  expect(artifacts).not.toHaveBeenCalled();
+  expect(reserve).not.toHaveBeenCalled();
+  expect(f.store.list()).toEqual([]);
+  expect(effects.allocate).not.toHaveBeenCalled();
+  expect(effects.warn).not.toHaveBeenCalled();
+  switches.nodes = true;
+  await service.setHumanPresence(false);
+  expect(effects.allocate).toHaveBeenCalledTimes(1);
+  expect(f.reserves()).toHaveLength(1);
+});
+
+it.each(["readyWorkers", "maxTotal"] as const)(
+  "drains only unused paused node capacity when %s is withdrawn after restart",
+  async (policy) => {
+    installStandingPolicy(f.config);
+    f.developmentProfile.readyWorkers = 2;
+    const artifacts = vi.fn(async () => {});
+    const effects = lifecycle(undefined, artifacts);
+    const first = effects.service();
+    await first.setHumanPresence(false);
+    const [reserved, idle] = f.reserves();
+    const attached = await f.attach(reserved!);
+    await first.stop();
+    await f.reopenStore();
+    switches.nodes = false;
+    artifacts.mockClear();
+    effects.allocate.mockClear();
+    const reserve = vi.spyOn(f.store, "ensurePreparedIntent");
+    const restarted = effects.service();
+    await restarted.setHumanPresence(false);
+    expect(f.store.get(idle!.environmentId)).toEqual(idle);
+    expect(effects.destroy).not.toHaveBeenCalled();
+    if (policy === "readyWorkers") {
+      f.developmentProfile.readyWorkers = 0;
+    } else {
+      f.config.cloudWorkers!.preparedPool = { maxTotal: 0 };
+    }
+    await restarted.setHumanPresence(false);
+    expect(f.store.get(idle!.environmentId)?.state).toBe("destroyed");
+    expect(effects.destroy).toHaveBeenCalledOnce();
+    expect(f.store.get(attached.environmentId)).toEqual(attached);
+    expect(artifacts).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
+    expect(effects.allocate).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects direct node intents before preparing artifacts", async () => {
+  installStandingPolicy(f.config);
+  const artifacts = vi.fn(async () => {});
+  const service = lifecycle(undefined, artifacts).service();
+  switches.nodes = false;
+  await expect(
+    service.prepareProjectIntent("development", {
+      imageReserve: true,
+      executionMode: "worker-turn",
+    }),
+  ).rejects.toThrow("Paired nodes disabled");
+  expect(artifacts).not.toHaveBeenCalled();
+});
+
+it("refills capacity after an attached cloud node never reconnects", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 1;
+  const effects = lifecycle();
+  const waiting = f.gate();
+  const service = effects.service({
+    waitForRetainedNode: async () => {
+      waiting.entered.resolve();
+      await waiting.release.promise;
+    },
+  });
+  await service.setHumanPresence(false);
+  const attached = await f.attach(f.reserves()[0]!);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const recovering = service.recoverDisconnectedNode(attached.environmentId, attached.ownerEpoch);
+  try {
+    await waiting.entered.promise;
+    await vi.advanceTimersByTimeAsync(45_000);
+    await expect(recovering).resolves.toBe("retired");
+    expect(effects.destroy).toHaveBeenCalledOnce();
+    await service.setHumanPresence(false);
+    expect(f.store.get(attached.environmentId)?.state).toBe("failed");
+    expect(f.reserves().filter((record) => record.state === "ready")).toHaveLength(1);
+    expect(effects.allocate).toHaveBeenCalledTimes(2);
+  } finally {
+    waiting.release.resolve();
+    vi.useRealTimers();
+    await recovering;
+  }
+});
+
+it("keeps an admitted refill within capacity when the consumed reserve starts cleanup", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 1;
+  f.config.cloudWorkers!.preparedPool = { maxTotal: 1 };
+  const effects = lifecycle();
+  const service = effects.service();
+  await service.setHumanPresence(false);
+  const consumed = await f.attach(f.reserves()[0]!);
+  const prepare = f.provider.prepareProvision!;
+  f.provider.prepareProvision = async (profile, operationId, options) => {
+    const allocate = await prepare(profile, operationId, options);
+    return async () => {
+      await f.store.requestDestroy({
+        environmentId: consumed.environmentId,
+        state: consumed.state,
+      });
+      options!.assertCurrent!();
+      return allocate();
+    };
+  };
+  await service.setHumanPresence(false);
+  expect(
+    f.reserves().filter((row) => row.state === "ready"),
+    JSON.stringify(f.reserves().map((row) => ({ state: row.state, error: row.lastError }))),
+  ).toHaveLength(1);
+  expect(effects.allocate).toHaveBeenCalledTimes(2);
+  expect(effects.warn).not.toHaveBeenCalled();
+});
+
+it.for(["destroy", "destroyUnattached"] as const)(
+  "%s records reserve cancellation and aborts a stalled download before joining provisioning",
+  async (method, { signal }) => {
+    installStandingPolicy(f.config);
+    f.developmentProfile.readyWorkers = 1;
+    const effects = lifecycle();
+    const download = f.gate();
+    const cancelled = f.gate();
+    const prepare = f.provider.prepareProvision!;
+    let downloadSignal: AbortSignal | undefined;
+    f.provider.prepareProvision = async (profile, operationId, options) => {
+      const allocate = await prepare(profile, operationId, options);
+      return async () => {
+        downloadSignal = options!.signal;
+        downloadSignal!.addEventListener("abort", () => cancelled.entered.resolve(), {
+          once: true,
+        });
+        download.entered.resolve();
+        await download.release.promise;
+        downloadSignal!.throwIfAborted();
+        return allocate();
+      };
+    };
+    const service = effects.service();
+    const running = service.setHumanPresence(false);
+    f.operations.add(running);
+    await awaitGateBeforeSettlement(download.entered.promise, running, "Download not reached");
+    const reserve = f.reserves()[0]!;
+    const destroying = service[method](reserve.environmentId);
+    try {
+      await withinTest(cancelled.entered.promise, signal);
+      expect(downloadSignal?.aborted).toBe(true);
+      expect(f.store.get(reserve.environmentId)?.destroyRequestedAtMs).toBe(f.nowMs);
+      expect(effects.destroy).not.toHaveBeenCalled();
+    } finally {
+      download.release.resolve();
+      await Promise.allSettled([running, destroying]);
+    }
+    expect(f.store.get(reserve.environmentId)?.state).toBe("destroyed");
+    expect(effects.destroy).toHaveBeenCalledOnce();
+    f.provider.prepareProvision = prepare;
+    await service.setHumanPresence(false);
+    expect(f.reserves().filter((row) => row.state === "ready")).toHaveLength(1);
+  },
+);
+
+it("retires a reserve after a stalled download fails and refills on the next pool pass", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 1;
+  const effects = lifecycle();
+  const download = f.gate();
+  const prepare = f.provider.prepareProvision!;
+  f.provider.prepareProvision = async (_profile, operationId) => async () => {
+    download.entered.resolve();
+    await download.release.promise;
+    throw WorkerProviderError.cleanupComplete(
+      "lease:" + operationId,
+      new Error("Cloud worker bootstrap download stalled. Reprovision the worker"),
+    );
+  };
+  const service = effects.service();
+  const running = service.setHumanPresence(false);
+  f.operations.add(running);
+  await awaitGateBeforeSettlement(download.entered.promise, running, "Download not reached");
+  const reserve = f.reserves()[0]!;
+  download.release.resolve();
+  await running;
+  expect(f.store.get(reserve.environmentId)).toMatchObject({
+    state: "failed",
+    lastError: expect.stringContaining("download stalled"),
+  });
+  f.provider.prepareProvision = prepare;
+  await service.setHumanPresence(false);
+  expect(f.reserves().filter((row) => row.state === "ready")).toHaveLength(1);
+});
+
+it.each(["active", "unknown", "destroyed", "unavailable"] as const)(
+  "retires and refills a disconnected provisioning reserve when inspection is %s",
+  async (status) => {
+    installStandingPolicy(f.config);
+    f.developmentProfile.readyWorkers = 1;
+    const effects = lifecycle();
+    f.provider.inspect = vi.fn(async () => {
+      if (status === "unavailable") {
+        throw new Error("Provider inspection unavailable");
+      }
+      return { status };
+    });
+    const waiting = f.gate();
+    const transfer = createNodeWorkerBundleTransferService();
+    let lostNodeId: string | undefined;
+    let reconnectSignal: AbortSignal | undefined;
+    const ensure = createGatewayNodeWorkerBundleInstaller({
+      gatewayNamespace: "reserve-reconnect-test",
+      transfer,
+      log: { info: () => {}, warn: () => {} },
+      getTransport: () => transport,
+    });
+    const transport: NodeWorkerSupervisorTransport = {
+      hasCurrentRunner: () => true,
+      isCurrent: () => true,
+      listCurrentNodes: async () => [],
+      getCurrentNode: async (
+        nodeId: string,
+        reconnect?: { afterConnId?: string; signal?: AbortSignal },
+      ) => {
+        if (reconnect?.afterConnId) {
+          reconnectSignal = reconnect.signal;
+          waiting.entered.resolve();
+          return await new Promise<never>(() => {});
+        }
+        return createNodeWorkerBundleTestNode({ nodeId });
+      },
+      invoke: vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async ({ node, params }) => {
+        lostNodeId ??= node.nodeId;
+        if (node.nodeId === lostNodeId) {
+          return { ok: false, error: { code: "DISCONNECTED", message: "node disconnected" } };
+        }
+        return { ok: true, payload: (params as NodeWorkerBundleInstallInput).build };
+      }),
+    };
+    const service = effects.service({ ensureNodeWorkerBundle: ensure });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const running = service.setHumanPresence(false);
+    f.operations.add(running);
+    try {
+      await awaitGateBeforeSettlement(waiting.entered.promise, running, "Node never disconnected");
+      const original = f.reserves()[0]!;
+      expect(original.state).toBe("provisioning");
+      const startedAt = performance.now();
+      const elapsedMs = status === "active" || status === "unavailable" ? 45_000 : 0;
+      await vi.advanceTimersByTimeAsync(elapsedMs);
+      await running;
+      expect(performance.now() - startedAt).toBe(elapsedMs);
+      expect(reconnectSignal?.aborted).toBe(true);
+      expect(f.store.get(original.environmentId)).toMatchObject({
+        state: "failed",
+        lastError: expect.stringContaining("Node provisioning could not resume after DISCONNECTED"),
+      });
+      expect(effects.destroy).toHaveBeenCalledOnce();
+      expect(f.provider.inspect).toHaveBeenCalledOnce();
+      expect(f.store.get(original.environmentId)?.lastError).toContain(
+        elapsedMs ? "reconnect window expired" : "Worker provider no longer recognizes the lease",
+      );
+      await service.setHumanPresence(false);
+      expect(f.reserves().filter((record) => record.state === "ready")).toHaveLength(1);
+      expect(effects.allocate).toHaveBeenCalledTimes(2);
+    } finally {
+      transfer.closeAll();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each(["disabled", "load-error", "disposed"] as const)(
   "cleans up finite and pending reserves under %s integration policy, then recovers",
@@ -126,7 +428,11 @@ it.each(["disabled", "load-error", "disposed"] as const)(
     }
     f.developmentProfile.readyWorkers = 0;
     f.nowMs = expiresAtMs + 1;
-    await expect(service.setHumanPresence(false)).rejects.toThrow();
+    effects.warn.mockClear();
+    await expect(service.setHumanPresence(false)).resolves.toBeUndefined();
+    expect(effects.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Prepared worker maintenance will retry:"),
+    );
     expect(f.store.get("finite-1")?.state).toBe("destroyed");
     expect(f.store.get("finite-2")?.state).toBe("destroyed");
     expect(effects.destroy).toHaveBeenCalledTimes(2);
@@ -212,7 +518,6 @@ it.each([
 );
 
 it("keeps stable v1 project rows, active ownership, settings, and finite deadlines on reopen", async () => {
-  // v2026.10.9 (8b18b5578f66) writes this v1 project identity and the same reserve tuple.
   const expiresAtMs = f.nowMs + 10;
   const legacyProfile = {
     settings: {},
@@ -420,7 +725,11 @@ it.each(["load-error", "disabled", "intent-validation"] as const)(
       policy.record.status = "error";
     }
     f.nowMs += 2;
-    await expect(service.setHumanPresence(false)).rejects.toThrow();
+    effects.warn.mockClear();
+    await expect(service.setHumanPresence(false)).resolves.toBeUndefined();
+    expect(effects.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Prepared worker maintenance will retry:"),
+    );
     for (const record of original) {
       expect(f.store.get(record.environmentId)).toMatchObject({
         state: "ready",
@@ -447,7 +756,6 @@ it.each(["load-error", "disabled", "intent-validation"] as const)(
     ).toEqual(original.map((record) => record.environmentId).toSorted());
     expect(effects.allocate).toHaveBeenCalledTimes(2);
 
-    // A confirmed replacement generation must still retire the old capacity.
     f.developmentProfile.settings = { region: "changed" };
     await service.setHumanPresence(false);
     for (const record of original) {

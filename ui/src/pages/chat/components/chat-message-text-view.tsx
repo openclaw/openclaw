@@ -170,26 +170,14 @@ function TextDisclosure(props: {
   const expanded = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
   return (
     <Show when={collapsed()} fallback={content()}>
-      <div
-        class={[
-          "chat-message-disclosure",
-          {
-            "chat-message-disclosure--forwarded": props.options.isForwarded,
-            "is-expanded": expanded(),
-          },
-        ]}
-      >
-        <DisclosureContent
-          parts={props.parts}
-          expanded={expanded()}
-          forwarded={Boolean(props.options.isForwarded)}
-          getNodes={getNodes}
-        >
+      <div class={["chat-message-disclosure", { "is-expanded": expanded() }]}>
+        <DisclosureContent parts={props.parts} expanded={expanded()} getNodes={getNodes}>
           {content()}
         </DisclosureContent>
         <DisclosureToggle
           expanded={expanded()}
           buttonRef={(element) => {
+            element.hidden = true;
             toggle = element;
           }}
           onToggle={() => props.options.onToggleUserMessageExpanded?.(disclosureId())}
@@ -220,7 +208,6 @@ function DisclosureToggle(props: {
   );
 }
 
-/** A sender description previews a separate message, even when the preview fits. */
 export function ForwardedDescriptionDisclosure(props: {
   description: string;
   expanded?: boolean;
@@ -250,7 +237,6 @@ export function ForwardedDescriptionDisclosure(props: {
         ref={messageOverflowRef(
           () => ({
             expanded: expanded(),
-            forwarded: false,
             connected: presented(),
             plainTextPreview: true,
           }),
@@ -296,10 +282,8 @@ export function ForwardedDescriptionDisclosure(props: {
             if (wasExpanded || document.activeElement === toggle) {
               requestAnimationFrame(() => {
                 if (wasExpanded && !expanded()) {
-                  // The row anchor is above the viewport when a long body shrinks.
                   toggle?.scrollIntoView({ block: "nearest" });
                 } else if (!wasExpanded && document.activeElement === toggle) {
-                  // The revealed content precedes the toggle. Begin Tab order there.
                   original?.focus({ preventScroll: true });
                 }
               });
@@ -314,7 +298,6 @@ export function ForwardedDescriptionDisclosure(props: {
 function DisclosureContent(props: {
   parts: readonly [PreparedMarkdownContent, PreparedMarkdownContent];
   expanded: boolean;
-  forwarded: boolean;
   getNodes: () => { text?: HTMLElement; toggle?: HTMLButtonElement };
   children: JSX.Element;
 }) {
@@ -323,7 +306,6 @@ function DisclosureContent(props: {
     () => ({
       parts: props.parts,
       expanded: props.expanded,
-      forwarded: props.forwarded,
       connected: presented(),
     }),
     {
@@ -331,7 +313,6 @@ function DisclosureContent(props: {
         markdownContentHtml(before.parts[0]) === markdownContentHtml(next.parts[0]) &&
         markdownContentHtml(before.parts[1]) === markdownContentHtml(next.parts[1]) &&
         before.expanded === next.expanded &&
-        before.forwarded === next.forwarded &&
         before.connected === next.connected,
     },
   );
@@ -350,10 +331,7 @@ type MarkdownContentProps = {
   onUpdate?: () => void;
 };
 
-/** Transcript text and inline media share the same incremental DOM owner. */
 export function MarkdownContent(props: MarkdownContentProps) {
-  // The markdown reconciler owns media containers outside Solid's DOM tree.
-  // Its callbacks mount media with this context; the reconciler retires each root.
   const solidOwner = getOwner();
   const presented = useContext(ContentPresentation);
   const display = useContext(ChatRowDisplayContext);
@@ -419,7 +397,6 @@ export function MarkdownText(
   props: MarkdownContentProps & {
     direction?: "ltr" | "rtl" | "auto";
     class?: string;
-    /** Keeps a collapsed preview out of focus, selection and the accessibility tree. */
     inert?: boolean;
     elementRef?: (element: HTMLDivElement) => void;
     fetchLinkFavicon?: LinkFaviconFetcher;

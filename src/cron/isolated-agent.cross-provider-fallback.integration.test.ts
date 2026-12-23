@@ -1,3 +1,6 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { text as readRequestText } from "node:stream/consumers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
@@ -11,6 +14,7 @@ import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-loc
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readTranscriptMessages } from "../sessions/user-turn-transcript.test-support.js";
 import "../agents/ai-transport-runtime-host.js";
 import {
   withOpenClawTestState,
@@ -24,15 +28,10 @@ import {
   loopbackProviderConfig,
   QUOTA_EXHAUSTED_BODY,
 } from "./cross-provider-fallback.test-support.js";
-import { captureCronInferenceBinding } from "./inference-binding.runtime.js";
 import { runCronIsolatedAgentTurn } from "./isolated-agent/run.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import type { CronStoredJob } from "./types.js";
-
-// A job's recorded account governs only its own provider. Configured fallbacks on
-// other providers select credentials live, like an interactive run, so cross-provider failover
-// works again. Only provider HTTP is faked, on loopback.
 
 type Fixture = {
   state: OpenClawTestState;
@@ -43,7 +42,10 @@ type Fixture = {
   reload: (job: CronStoredJob) => Promise<CronStoredJob>;
 };
 
-function withFallbackFixture(run: (fixture: Fixture) => Promise<void>) {
+function withFallbackFixture(
+  run: (fixture: Fixture) => Promise<void>,
+  backupResponse?: (body: string) => string,
+) {
   return withOpenClawTestState(
     { label: "cron-cross-provider-fallback", env: { OPENAI_API_KEY: undefined } },
     async (state) => {
@@ -62,10 +64,21 @@ function withFallbackFixture(run: (fixture: Fixture) => Promise<void>) {
         res.end(QUOTA_EXHAUSTED_BODY);
       });
       const backup = await listenLoopbackProvider((req, res) => {
-        req.resume();
-        hits.backup.push(String(req.headers.authorization));
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.end(completedSse("gpt-4.1", "served by backup provider"));
+        const close = () => res.destroy();
+        res.once("error", close);
+        void readRequestText(req)
+          .then((body) => {
+            if (!req.complete || res.destroyed) {
+              close();
+              return;
+            }
+            hits.backup.push(String(req.headers.authorization));
+            const reply =
+              backupResponse?.(body) ?? completedSse("gpt-4.1", "served by backup provider");
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end(reply);
+          })
+          .catch(close);
       });
       const cfg: OpenClawConfig = {
         plugins: { allow: ["openai"], slots: { memory: "none" } },
@@ -146,20 +159,10 @@ function withFallbackFixture(run: (fixture: Fixture) => Promise<void>) {
   );
 }
 
-/** A job exactly as 2026.10.10 and 2026.11.2 store it: one recorded account, no fallback state. */
-async function boundJob(
-  cfg: OpenClawConfig,
+function legacyPinnedJob(
   id: string,
   payload: Partial<CronStoredJob["payload"]> = { model: "openai/gpt-4.1@openai:primary" },
-): Promise<CronStoredJob> {
-  const binding = await captureCronInferenceBinding({
-    cfg,
-    agentId: "main",
-    model: "openai/gpt-4.1@openai:primary",
-  });
-  if (!binding) {
-    throw new Error("Expected a recorded primary account");
-  }
+): CronStoredJob {
   return {
     id,
     name: id,
@@ -173,7 +176,7 @@ async function boundJob(
     delivery: { mode: "none" },
     payload: { kind: "agentTurn", message: "Reply.", lightContext: true, ...payload },
     state: {},
-    inferenceBinding: binding,
+    inferenceBinding: { source: "user", provider: "openai", profileId: "openai:primary" },
   } as CronStoredJob;
 }
 
@@ -185,14 +188,154 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+function withAgentsApiPrimary(
+  check: (fixture: Fixture) => Promise<void>,
+  backupResponse?: (body: string) => string,
+) {
+  return withFallbackFixture(async (fixture) => {
+    const { cfg, state } = fixture;
+    const fetch = globalThis.fetch;
+    const unexpectedTransport = vi.fn((): never => {
+      throw new Error("Unexpected non-loopback inference request");
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      return url.hostname === "127.0.0.1" ? fetch(input, init) : unexpectedTransport();
+    });
+    cfg.models!.providers!.openai = {
+      ...loopbackProviderConfig("https://api.openai.com/v1"),
+      agentRuntime: { id: "agentsapi" },
+    };
+    cfg.plugins = {
+      ...cfg.plugins,
+      allow: ["openai", "agentsapi"],
+      entries: { agentsapi: { enabled: true } },
+    };
+    cfg.tools = { profile: "full" };
+    cfg.agents!.defaults!.models!["openai/gpt-4.1"] = { agentRuntime: { id: "agentsapi" } };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await check(fixture);
+    expect(unexpectedTransport).not.toHaveBeenCalled();
+  }, backupResponse);
+}
+
+it("honors a saved Gateway execution pin with and without a configured backup", async () => {
+  await withAgentsApiPrimary(async ({ hits, reload, run, state }) => {
+    const pin = { version: 1, host: "gateway" } as const;
+    const requirement = { version: 1, target: pin, grantIndex: 0 } as const;
+    const loadPinned = async (id: string, fallbacks: string[]) => {
+      const stored = await reload({
+        ...legacyPinnedJob(id, { toolsAllow: ["*"], fallbacks }),
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllowExecTarget: pin,
+        toolsAllowExecTargetRequirement: requirement,
+      });
+      expect(stored).toMatchObject({
+        payload: { toolsAllow: ["*"], fallbacks },
+        toolsAllowExecTarget: pin,
+        toolsAllowExecTargetRequirement: requirement,
+      });
+      return stored;
+    };
+    const refused = await run(await loadPinned("gateway-placement", []));
+    expect(refused.status, refused.error).toBe("error");
+    expect(refused.error).toContain("commands to run on the Gateway");
+    expect(hits.backup).toHaveLength(0);
+
+    const completed = await run(await loadPinned("gateway-placement-backup", ["backup/gpt-4.1"]));
+    expect(completed.status, completed.error).toBe("ok");
+    expect(completed).toMatchObject({
+      provider: "backup",
+      model: "gpt-4.1",
+      outputText: "served by backup provider",
+    });
+    expect(hits).toEqual({ primary: [], backup: ["Bearer key-backup"] });
+    const messages = await readTranscriptMessages({
+      sessionId: completed.sessionId!,
+      sessionKey: completed.sessionKey!,
+      storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+    });
+    expect(
+      messages.some((message) => message.role === "assistant" && message.stopReason === "stop"),
+    ).toBe(true);
+    expect(
+      messages.some(
+        (message) =>
+          message.role === "toolResult" ||
+          (Array.isArray(message.content) &&
+            message.content.some((part) => part?.type === "toolCall")),
+      ),
+    ).toBe(false);
+  });
+});
+
+it("preserves the saved tool cap when the configured backup runs after an Agents API refusal", async () => {
+  const toolsOffered: string[][] = [];
+  const observedResults: string[] = [];
+  await withAgentsApiPrimary(
+    async ({ hits, reload, run, state }) => {
+      await mkdir(state.workspaceDir, { recursive: true });
+      await writeFile(path.join(state.workspaceDir, "fixture.txt"), "fixture file result");
+      const capped = {
+        ...legacyPinnedJob("scheduled-cap", {
+          toolsAllow: ["read"],
+          fallbacks: ["backup/gpt-4.1"],
+        }),
+        scheduledToolPolicy: { version: 1, mode: "trusted" } as const,
+      };
+      const completed = await run(await reload(capped));
+      expect(completed.status, completed.error).toBe("ok");
+      expect(completed.summary).toContain("served by backup provider");
+      expect(hits.backup).toHaveLength(3);
+      const catalogControls = new Set(["tool_search", "tool_describe", "dispatch_action"]);
+      expect(
+        toolsOffered.map((names) => names.filter((name) => !catalogControls.has(name))),
+      ).toEqual([["read"], ["read"], ["read"]]);
+      expect(observedResults.join(" ")).toContain("fixture file result");
+      expect(observedResults.join(" ")).toMatch(
+        /(?:unknown tool|not (?:found|available|allowed)|unavailable)/i,
+      );
+      expect(await readFile(path.join(state.workspaceDir, "fixture.txt"), "utf8")).toBe(
+        "fixture file result",
+      );
+    },
+    (raw) => {
+      const request: {
+        tools?: { name?: string }[];
+        input?: { type?: string; output?: unknown }[];
+      } = JSON.parse(raw);
+      toolsOffered.push((request.tools ?? []).flatMap((tool) => (tool.name ? [tool.name] : [])));
+      for (const item of request.input ?? []) {
+        if (item.type === "function_call_output") {
+          observedResults.push(JSON.stringify(item.output));
+        }
+      }
+      return completedSse(
+        "gpt-4.1",
+        toolsOffered.length === 1
+          ? { name: "read", arguments: JSON.stringify({ path: "fixture.txt" }) }
+          : toolsOffered.length === 2
+            ? {
+                name: "write",
+                arguments: JSON.stringify({
+                  path: "fixture.txt",
+                  content: "unexpected fixture change",
+                }),
+              }
+            : "served by backup provider",
+      );
+    },
+  );
+});
+
 it("fails over to another provider's live account when the primary is out of quota", async () => {
-  await withFallbackFixture(async ({ cfg, hits, reload, run, state }) => {
-    const job = await reload(await boundJob(cfg, "xprov"));
+  await withFallbackFixture(async ({ hits, reload, run, state }) => {
+    const job = await reload(legacyPinnedJob("xprov"));
     expect(job.inferenceBinding).toMatchObject({ provider: "openai", profileId: "openai:primary" });
     const first = await run(job);
     expect(first.status, first.error).toBe("ok");
     expect(first.summary).toContain("served by backup provider");
-    // The fallback follows that provider's live account order, like an interactive run.
     await setAuthProfileOrder({
       agentDir: state.agentDir(),
       provider: "backup",
@@ -200,18 +343,15 @@ it("fails over to another provider's live account when the primary is out of quo
     });
     const second = await run(job);
     expect(second.status, second.error).toBe("ok");
-    // The quota failure puts the primary account in cooldown, so the second run may skip it;
-    // it never sends another account's credential to the primary provider.
     expect(hits.primary.every((auth) => auth === "Bearer key-primary")).toBe(true);
     expect(hits.backup).toEqual(["Bearer key-backup", "Bearer key-backup-other"]);
-    // Nothing new is recorded; the binding is exactly what the job stored.
     expect((await reload(job)).inferenceBinding).toEqual(job.inferenceBinding);
   });
 });
 
 it("runs on the recorded account after it was signed in again", async () => {
-  await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
-    const job = await reload(await boundJob(cfg, "primary-replaced"));
+  await withFallbackFixture(async ({ hits, reload, run, setPrimary }) => {
+    const job = await reload(legacyPinnedJob("primary-replaced"));
     await persistAuthProfileBatch({ profiles: [apiKeyProfile("openai:primary", "key-new")] });
     setPrimary("ok");
     const result = await run(job);
@@ -223,33 +363,34 @@ it("runs on the recorded account after it was signed in again", async () => {
 });
 
 it.each(["removed", "signed out"] as const)(
-  "still fails over when the recorded account was %s",
+  "ignores an older recorded account that was %s and selects like a chat turn",
   async (change) => {
     await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
-      const job = await reload(await boundJob(cfg, `primary-${change}`));
+      const job = await reload(legacyPinnedJob(`primary-${change}`, {}));
       expect(await removeAuthProfilesAcrossOwnerStores({ profileIds: ["openai:primary"] })).toBe(
         true,
       );
       if (change === "signed out") {
-        // `openclaw models auth logout` also drops the profile from config; the fallback must
-        // not inherit the gone account as its own selection.
         delete cfg.auth!.profiles!["openai:primary"];
-        setRuntimeConfigSnapshot(cfg);
       }
-      // With no account left on the primary provider, its configured fallback serves the run.
+      await persistAuthProfileBatch({
+        profiles: [apiKeyProfile("openai:secondary", "key-secondary")],
+      });
+      cfg.auth!.profiles!["openai:secondary"] = { provider: "openai", mode: "api_key" };
+      setRuntimeConfigSnapshot(cfg);
+      clearRuntimeAuthProfileStoreSnapshots();
       setPrimary("ok");
       const result = await run(job);
       expect(result.status, result.error).toBe("ok");
-      expect(result.summary).toContain("served by backup provider");
-      expect(hits.primary).toEqual([]);
-      expect(hits.backup).toEqual(["Bearer key-backup"]);
+      expect(hits.primary).toEqual(["Bearer key-secondary"]);
+      expect(hits.backup).toEqual([]);
     });
   },
 );
 
 it("runs on the new default provider when a job without its own model follows the default", async () => {
   await withFallbackFixture(async ({ cfg, hits, reload, run }) => {
-    const job = await reload(await boundJob(cfg, "default-moves", {}));
+    const job = await reload(legacyPinnedJob("default-moves", {}));
     cfg.agents!.defaults!.model = { primary: "backup/gpt-4.1", fallbacks: [] };
     setRuntimeConfigSnapshot(cfg);
     const result = await run(job);
@@ -262,7 +403,7 @@ it("runs on the new default provider when a job without its own model follows th
 
 it("keeps the recorded provider on its recorded account", async () => {
   await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
-    const job = await reload(await boundJob(cfg, "primary-strict"));
+    const job = await reload(legacyPinnedJob("primary-strict"));
     await persistAuthProfileBatch({
       profiles: [apiKeyProfile("openai:other", "key-openai-other")],
     });

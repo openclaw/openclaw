@@ -54,9 +54,7 @@ type SlashHttpHandlerParams = {
   account: ResolvedMattermostAccount;
   cfg: OpenClawConfig;
   runtime: RuntimeEnv;
-  /** Commands registered or reconciled during monitor startup. */
   registeredCommands: readonly MattermostRegisteredCommand[];
-  /** Map from trigger to original command name (for skill commands that start with oc_). */
   triggerMap?: ReadonlyMap<string, string>;
   log?: (msg: string) => void;
 };
@@ -96,7 +94,6 @@ export async function readSlashCommandBody(
     return await readRequestBodyWithLimit(req, {
       maxBytes: MAX_BODY_BYTES,
       timeoutMs: BODY_READ_TIMEOUT_MS,
-      // Let rejection reach Mattermost before closing the connection.
       destroyOnLimit: false,
     });
   } catch (error) {
@@ -242,8 +239,6 @@ async function fetchCurrentMattermostCommandUncached(params: {
     commandLookupFallbackDetail = "command lookup by id returned deleted command";
   } catch (err) {
     commandLookupError = err;
-    // Older Mattermost servers may not expose GET /commands/{id}; fall back to
-    // the team command list, which registration already requires.
   }
 
   try {
@@ -303,13 +298,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
 
     const registeredCommand = findRegisteredCommandForPayload({ registeredCommands, payload });
 
-    // Fail closed when no commands are registered, the payload doesn't map to
-    // a registered (team, trigger), or the payload token doesn't equal the
-    // resolved command's startup token. Comparing against the resolved
-    // command's token (rather than any token in the account) prevents a token
-    // valid for command A from advancing to upstream validation for command B,
-    // which would otherwise let an attacker poison the per-command failure
-    // cache and DoS legitimate invocations of command B.
     if (!registeredCommand || !safeEqualSecret(payload.token, registeredCommand.token)) {
       sendSlashCommandResponse(res, 401, "Unauthorized: invalid command token.");
       return;
@@ -385,7 +373,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
-    // Release the route's pre-auth slot before user authorization or command work.
     onRequestAuthenticated?.();
     const trigger = normalizeSlashCommandTrigger(payload.command);
     const commandText = resolveCommandText(trigger, payload.text, triggerMap);
@@ -393,7 +380,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
     const senderId = payload.user_id;
     const senderName = payload.user_name ?? senderId;
     const messageSid = payload.trigger_id ?? `slash-${Date.now()}`;
-    const { root_id: threadRootId, team_id: teamId } = payload;
+    const { root_id: threadRootId } = payload;
 
     async function authorizeSlashInvocation() {
       const core = getMattermostRuntime();
@@ -435,7 +422,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           threadRootId,
           channelInfo,
           channelType: channelInfo.type ?? "",
-          teamId,
         },
       );
       const decision = await authorizeMattermostCommandInvocation({
@@ -493,7 +479,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
-    // Acknowledge immediately — we'll send the actual reply asynchronously
     sendSlashCommandResponse(res, 200, "Processing...");
 
     let replyRootId: string | undefined;
@@ -554,7 +539,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
         const delivered = await sendMessageMattermost(
           `channel:${channelId}`,
           [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
-          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId },
+          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId, singlePost: true },
         );
         await recordModelPickerExchange(
           [
@@ -655,9 +640,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           accountId: account.accountId,
           replyToId: replyRootId,
         });
-      } catch {
-        // best-effort error reply
-      }
+      } catch {}
     }
   };
 }

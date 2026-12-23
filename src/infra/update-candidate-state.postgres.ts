@@ -13,7 +13,6 @@ import type {
 } from "./update-candidate-state.postgres.types.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 
-/** Registry, versions and plugin facts share one read snapshot on the admitted store. */
 export async function readUpdatePostgresState(
   input: UpdatePostgresStateInput,
   files: Map<string, StateDatabaseDiscovery>,
@@ -43,7 +42,6 @@ export async function readUpdatePostgresState(
   }
 }
 
-/** Retained agents and plugin stores use their physical provider, independent of state. */
 export async function readUpdatePostgresStoreVersion(
   input: UpdatePostgresStateInput,
   sourcePath: string,

@@ -26,12 +26,14 @@ export function sameChatItemsStructuralInput(
     previous.archiveNotice?.key === next.archiveNotice?.key &&
     previous.archiveNotice?.label === next.archiveNotice?.label &&
     previous.runId === next.runId &&
+    previous.soleActiveRunId === next.soleActiveRunId &&
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&
     previous.projectAutomations === next.projectAutomations &&
     previous.messages === next.messages &&
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
+    previous.liveContextHandoff === next.liveContextHandoff &&
     previous.streamSegments === next.streamSegments &&
     previous.streamStartedAt === next.streamStartedAt &&
     previous.reasoning?.runId === next.reasoning?.runId &&
@@ -48,8 +50,6 @@ export function sameChatItemsStructuralInput(
       true) &&
     previous.queue === next.queue &&
     previous.initialTurnId === next.initialTurnId &&
-    // renderChat derives this list of immutable Gateway records on every render,
-    // including scroll-driven ones; identity would rebuild all loaded history.
     sameEntries(previous.pendingInputs, next.pendingInputs) &&
     previous.canResend === next.canResend &&
     previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
@@ -60,11 +60,11 @@ export function sameChatItemsStructuralInput(
     (ignoreWorkingPhase ||
       (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
     previous.runActive === next.runActive &&
+    previous.runFinishing === next.runFinishing &&
     previous.subagentWait?.startedAt === next.subagentWait?.startedAt &&
     previous.subagentWait?.runId === next.subagentWait?.runId &&
     (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&
     previous.questionPrompts === next.questionPrompts &&
-    // Reuse the builder's pre-progress content fact; raw history may be hidden.
     (previous.loading === next.loading ||
       hasContentBeforeProgress ||
       (!next.runWorking && !next.subagentWait)) &&

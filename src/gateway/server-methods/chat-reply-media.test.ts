@@ -25,6 +25,7 @@ import {
 import {
   captureWebchatReplyMediaScope,
   normalizeWebchatReplyMediaPathsForDisplay,
+  prepareWebchatReplyMediaForDisplay,
 } from "./chat-reply-media.js";
 import { buildWebchatAssistantMessageFromReplyPayloads } from "./chat-webchat-media.js";
 
@@ -113,7 +114,8 @@ it("keeps a small ZIP while identifying the unchanged oversized original", async
   const small = await smallZip.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const large = await largeZip.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const smallPath = await writeMedia(path.join(workspaceDir, "orders-sample.zip"), small);
-  const largePath = await writeMedia(path.join(workspaceDir, "orders-large.zip"), large);
+  const largeName = process.platform === "win32" ? "orders-large.zip" : "orders|14:30:05.zip";
+  const largePath = await writeMedia(path.join(workspaceDir, largeName), large);
   const payload = expectDefined(
     await normalizeReplyMedia(cfg, [
       {
@@ -133,7 +135,7 @@ it("keeps a small ZIP while identifying the unchanged oversized original", async
     managedMediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, "main"),
   });
   expect(assistantContent).toContainEqual(
-    attachmentError("file-too-large", "orders-large.zip", "document", "application/zip"),
+    attachmentError("file-too-large", largeName, "document", "application/zip"),
   );
   expect(assistantContent?.filter((block) => block.type === "text")).toEqual([
     { type: "text", text: "Saved the import pack." },
@@ -285,6 +287,70 @@ it("preserves named rejection outcomes and metadata beside trusted local audio",
   ]);
 });
 
+it("saves an embedded audio caption without the rejected file receipt", async () => {
+  const { workspaceDir, cfg } = createMediaTestContext();
+  const pagePath = await writeMedia(path.join(workspaceDir, "hello.html"), "<h1>Hi</h1>\n");
+  const audioPath = path.join(workspaceDir, "voice.mp3");
+  await createAudioFile(audioPath);
+  const scope = await captureWebchatReplyMediaScope({
+    cfg,
+    sessionKey: TEST_SESSION_KEY,
+    agentId: "main",
+    sessionLoadOptions: { agentId: "main" },
+  });
+  onTestFinished(scope.release);
+
+  const prepared = await prepareWebchatReplyMediaForDisplay({
+    scope,
+    inputs: [
+      {
+        kind: "raw",
+        payload: parseReplyDirectives(
+          `Listen, then open the page.\n[the page](file://${pagePath})\nMEDIA:${audioPath}`,
+        ),
+      },
+    ],
+  });
+
+  expect(prepared.payloads[0]?.text).toContain("⚠️ hello.html");
+  expect(prepared.mediaMessage?.content).toContainEqual(
+    expect.objectContaining({ attachment: expect.objectContaining({ kind: "audio" }) }),
+  );
+  expect(prepared.mediaMessage?.transcriptText).toBe("Listen, then open the page.");
+  const saved = prepared.persistedAssistantContent ?? [];
+  expect(saved.filter((block) => block.type === "text")).toEqual([
+    { type: "text", text: "Listen, then open the page." },
+  ]);
+  expect(saved).toContainEqual(
+    attachmentError("unsupported-format", "hello.html", "document", "text/html"),
+  );
+});
+
+it("keeps inline file citations as text without uploading or warning", async () => {
+  const { workspaceDir, cfg } = createMediaTestContext();
+  const toml = await writeMedia(path.join(workspaceDir, "stack.toml"), "[app]\n");
+  const notes = await writeMedia(path.join(workspaceDir, "OPS.md"), "# Ops\n");
+  const scope = await captureWebchatReplyMediaScope({
+    cfg,
+    sessionKey: TEST_SESSION_KEY,
+    agentId: "main",
+    sessionLoadOptions: { agentId: "main" },
+  });
+  onTestFinished(scope.release);
+  const text = `Added entry to [stack.toml](file://${toml}) and verified ([OPS.md](file://${notes})).`;
+
+  const prepared = await prepareWebchatReplyMediaForDisplay({
+    scope,
+    inputs: [{ kind: "raw", payload: parseReplyDirectives(text) }],
+  });
+
+  expect(prepared.payloads[0]?.text).toBe(text);
+  expect(prepared.payloads[0]?.mediaUrls ?? []).toEqual([]);
+  const media = (block: { type?: unknown }) => block.type !== "text";
+  expect((prepared.mediaMessage?.content ?? []).filter(media)).toEqual([]);
+  expect((prepared.persistedAssistantContent ?? []).filter(media)).toEqual([]);
+});
+
 it("preserves sensitive images without staging", async () => {
   const { stateDir, agentDir, cfg } = createMediaTestContext();
   const source = await writeMedia(
@@ -397,7 +463,6 @@ it.each([
     const originalPayload = structuredClone(payload);
     const preparationErrors: string[] = [];
     const requestedUrls: string[] = [];
-    // Import after graph evaluation; the fetch/store modules participate in a mock cycle.
     const mediaFetch = await import("../../media/fetch.js");
     using saveRemoteMedia = vi.spyOn(mediaFetch, "saveRemoteMedia");
     if (!audio) {

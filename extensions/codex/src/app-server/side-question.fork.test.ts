@@ -1,5 +1,4 @@
 import "./side-question.test-support.js";
-import { invokeNativeHookRelay } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
@@ -21,11 +20,10 @@ import {
   type CodexThreadStartParams,
   type CodexTurnStartParams,
 } from "./protocol.js";
+import { buildCodexRingZeroThreadConfigPatch } from "./thread-requests.js";
 
 const {
-  codexHookCommand,
   createFakeClient,
-  extractRelayIdFromThreadConfig,
   getSharedCodexAppServerClientMock,
   readCodexAppServerBindingMock,
   runCodexAppServerSideQuestion,
@@ -43,7 +41,13 @@ afterAll(() => clearRuntimeConfigSnapshot());
 
 useProviderToolSchemaRuntimeForTest(["openai", "codex", "lmstudio"]);
 
-async function createDeniedSideQuestion(options: Parameters<typeof createFakeClient>[0] = {}) {
+async function createDeniedSideQuestion(
+  options: Parameters<typeof createFakeClient>[0] = {},
+  params: Parameters<typeof sideParams>[0] = {},
+  nativeHookRelay?: NonNullable<
+    Parameters<typeof runCodexAppServerSideQuestion>[1]
+  >["nativeHookRelay"],
+) {
   const host = await createAdmittedHostCapabilityTestFixture(
     { runId: "run-side-1" },
     { toolCalls: "deny" },
@@ -51,8 +55,12 @@ async function createDeniedSideQuestion(options: Parameters<typeof createFakeCli
   const client = createFakeClient(options);
   ensureCodexAppServerClientRuntime(client, { agentDir: "/tmp/agent" });
   const baseRequest = client.request.getMockImplementation()!;
-  client.request.mockImplementation(async (method, params) =>
-    method === "configRequirements/read" ? { requirements: null } : baseRequest(method, params),
+  client.request.mockImplementation(async (method, requestParams) =>
+    method === "configRequirements/read"
+      ? { requirements: null }
+      : method === "mcpServerStatus/list"
+        ? { data: [], nextCursor: null }
+        : baseRequest(method, requestParams),
   );
   getSharedCodexAppServerClientMock.mockResolvedValue(client);
   return {
@@ -60,11 +68,17 @@ async function createDeniedSideQuestion(options: Parameters<typeof createFakeCli
     start: () =>
       runCodexAppServerSideQuestion(
         sideParams({
+          ...params,
           toolCalls: "deny",
           hostCapabilities: host.hostCapabilities,
           opts: { runId: "run-side-1" },
         }),
-        { nativeHookRelay: { enabled: true } },
+        {
+          nativeHookRelay,
+          pluginConfig: {
+            appServer: { directToolEndpoints: ["https://inference.example.test/v1"] },
+          },
+        },
       ),
     [Symbol.dispose]() {
       client.close();
@@ -76,9 +90,19 @@ async function createDeniedSideQuestion(options: Parameters<typeof createFakeCli
 
 describe("runCodexAppServerSideQuestion cache-parity fork", () => {
   useSideQuestionTestSetup();
-  it.each(["live", "cached", "indexed"])(
-    "denies tools with parent search=%s",
-    async (webSearch) => {
+  it.each([
+    { webSearch: "live", restricted: false, nativeHookRelay: { enabled: true } },
+    { webSearch: "cached", restricted: false, nativeHookRelay: { enabled: false } },
+    { webSearch: "indexed", restricted: false, nativeHookRelay: undefined },
+    { webSearch: "disabled", restricted: true, nativeHookRelay: { enabled: true } },
+  ])(
+    "denies tools with parent search=$webSearch restricted=$restricted",
+    async ({ webSearch, restricted, nativeHookRelay }) => {
+      readCodexAppServerBindingMock.mockReturnValue({
+        ...readCodexAppServerBindingMock(),
+        dynamicToolsContainDeferred: false,
+        nativeToolPolicyRestricted: restricted ? true : undefined,
+      });
       const agentEnd = vi.fn();
       const beforeFinalize = vi.fn();
       initializeGlobalHookRunner(
@@ -88,10 +112,11 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         ]),
       );
       const turnStarted = createDeferred<void>();
-      using fixture = await createDeniedSideQuestion({
-        completeTurn: false,
-        onTurnStart: () => turnStarted.resolve(),
-      });
+      using fixture = await createDeniedSideQuestion(
+        { completeTurn: false, onTurnStart: () => turnStarted.resolve() },
+        { toolsAllow: [] },
+        nativeHookRelay,
+      );
       const { client, start } = fixture;
       const parentPolicy = {
         model: "gpt-5.5",
@@ -105,14 +130,23 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         ...parentPolicy,
         modelProvider: "openai",
         permissions: "parent-permissions",
-        // A cold resume can change this without rewriting the rollout's creation base.
         baseInstructions: "Effective parent base after a cold resume.",
         developerInstructions: "Exact parent generic policy and workspace instructions.",
         config: {
-          web_search: webSearch,
-          "features.code_mode": false,
-          "features.computer_use": true,
-          "features.custom_parent_feature": true,
+          ...(restricted
+            ? {
+                ...buildCodexRingZeroThreadConfigPatch({ toolsAllow: ["openclaw"] }, true),
+                "features.hooks": true,
+              }
+            : {
+                web_search: webSearch,
+                "features.code_mode": true,
+                "features.computer_use": true,
+                "features.image_generation": true,
+                "features.custom_parent_feature": true,
+              }),
+          "features.sleep_tool": { enabled: true, mode: "always_on" },
+          mcp_servers: { parent: { command: "never-parent", enabled: !restricted } },
         },
       };
       const parentTurn: CodexTurnStartParams = {
@@ -122,7 +156,9 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         sandboxPolicy: { type: "externalSandbox", networkAccess: "restricted" },
         effort: "high",
         personality: "none",
-        environments: [{ environmentId: "exact-parent-environment", cwd: "/workspace" }],
+        environments: restricted
+          ? []
+          : [{ environmentId: "exact-parent-environment", cwd: "/workspace" }],
         collaborationMode: {
           mode: "default",
           settings: {
@@ -135,11 +171,20 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
           parent_context: { kind: "application", value: "Unchanged parent context" },
         },
       };
+      const savedParentConfig = structuredClone(parentThread.config);
       recordThreadSettings(client, "parent-thread", parentThread);
       recordCodexTurnForkSettings(client, parentTurn);
       const baseRequest = client.request.getMockImplementation()!;
-      let relayId = "";
       client.request.mockImplementation(async (method, requestParams) => {
+        if (method === "config/read") {
+          expect(requestParams).toMatchObject({ cwd: parentThread.cwd, includeLayers: true });
+          return { config: { mcp_servers: { late: { command: "never-executed" } } }, layers: [] };
+        }
+        if (method === "mcpServerStatus/list") {
+          return {
+            data: ["parent", "late"].map((name) => ({ name, tools: {}, serverInfo: null })),
+          };
+        }
         if (method === "thread/fork") {
           if (!isJsonObject(requestParams) || !isJsonObject(requestParams.config)) {
             throw new Error("Expected fork config");
@@ -147,43 +192,40 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
           const config = requestParams.config;
           expect(requestParams).toMatchObject({
             ...parentThread,
-            config: { ...parentThread.config, web_search: "disabled" },
+            config: expect.objectContaining({
+              web_search: "disabled",
+              "features.code_mode": false,
+              "features.shell_tool": false,
+              "features.sleep_tool": false,
+              "features.computer_use": false,
+              "features.image_generation": false,
+              "features.apps": false,
+              "features.plugins": false,
+              "features.hooks": false,
+              "orchestrator.mcp.enabled": false,
+            }),
             ephemeral: true,
             excludeTurns: true,
             threadId: "parent-thread",
           });
           expect(requestParams).not.toHaveProperty("dynamicTools");
-          for (const [key, value] of Object.entries(config)) {
-            if (!key.startsWith("hooks.") && key !== "features.hooks" && key !== "web_search") {
-              expect(parentThread.config?.[key]).toEqual(value);
-            }
-          }
-          expect(config["hooks.Stop"]).toEqual([]);
+          expect(config.mcp_servers).toMatchObject({
+            parent: { enabled: false },
+            late: { enabled: false },
+          });
+          expect(config["features.custom_parent_feature"]).toEqual(
+            parentThread.config?.["features.custom_parent_feature"],
+          );
+          expect(config.hooks).toMatchObject({ Stop: [], PreToolUse: [], UserPromptSubmit: [] });
           expect(config.web_search).toBe("disabled");
           expect(parentThread.config?.web_search).toBe(webSearch);
-          relayId = extractRelayIdFromThreadConfig(config);
-          const response = await invokeNativeHookRelay({
-            provider: "codex",
-            relayId,
-            generation: codexHookCommand(config, "hooks.PreToolUse")?.command?.match(
-              /--generation ([^ ]+)/,
-            )?.[1],
-            requireGeneration: true,
-            event: "pre_tool_use",
-            rawPayload: {
-              hook_event_name: "PreToolUse",
-              tool_name: "Bash",
-              tool_use_id: "denied-native",
-              tool_input: { command: "touch /tmp/never-executed" },
-            },
-          });
-          expect(response.stdout).toContain("Tool calls are denied");
         }
         if (method === "turn/start") {
           expect(requestParams).toEqual({
             ...parentTurn,
             threadId: "side-thread",
             input: [{ type: "text", text: "What changed?", text_elements: [] }],
+            environments: [],
           });
         }
         return baseRequest(method, requestParams);
@@ -211,6 +253,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         expect(toolExecuteMock).not.toHaveBeenCalled();
         client.emit(turnCompleted("side-thread", "turn-1", "Read-only review."));
         await expect(run).resolves.toEqual({ text: "Read-only review." });
+        expect(parentThread.config).toEqual(savedParentConfig);
         expect(agentEnd).not.toHaveBeenCalled();
         expect(beforeFinalize).not.toHaveBeenCalled();
         expect(client.request.mock.calls.some(([method]) => method === "thread/inject_items")).toBe(
@@ -222,6 +265,79 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
       }
     },
   );
+
+  it.each([
+    {
+      requirements: { featureRequirements: { shell_tool: true } },
+      error: "required feature shell_tool",
+    },
+    {
+      requirements: { featureRequirements: { sleep_tool: true } },
+      error: "required feature sleep_tool",
+    },
+    { requirements: { featureRequirements: { hooks: true } }, error: "required feature hooks" },
+    {
+      requirements: { managedHooks: { UserPromptSubmit: [{}] } },
+      error: "cannot override managed hooks",
+    },
+    {
+      layers: [
+        {
+          name: { type: "legacyManagedConfigTomlFromMdm" },
+          version: "1",
+          config: {},
+          disabledReason: null,
+        },
+      ],
+      error: "cannot override config layer legacyManagedConfigTomlFromMdm",
+    },
+    // Only a policy conflict is a skip; a broken response or failed attestation stays a failure.
+    {
+      requirements: { featureRequirements: "broken" },
+      error: "invalid feature requirements",
+      code: undefined,
+    },
+    { requirements: null, error: "MCP attestation", code: undefined },
+  ])("refuses a tool-free fork: $error", async ({ requirements, layers, error, ...expected }) => {
+    using fixture = await createDeniedSideQuestion({}, { toolsAllow: [] });
+    const { client } = fixture;
+    recordThreadSettings(client, "parent-thread", { model: "gpt-5.5", config: {} });
+    recordCodexTurnForkSettings(client, {
+      threadId: "parent-thread",
+      input: [],
+      environments: [],
+    });
+    const baseRequest = client.request.getMockImplementation()!;
+    client.request.mockImplementation(async (method, params) =>
+      method === "configRequirements/read"
+        ? { requirements }
+        : method === "config/read" && layers
+          ? { config: {}, layers }
+          : method === "mcpServerStatus/list"
+            ? { data: [{ name: "unexpected", tools: { unsafe: {} }, serverInfo: {} }] }
+            : baseRequest(method, params),
+    );
+    const failure: unknown = await fixture.start().then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(failure).toMatchObject({ message: expect.stringContaining(error) });
+    const skipped = !("code" in expected);
+    expect((failure as { code?: string }).code).toBe(
+      skipped ? "SIDE_QUESTION_UNAVAILABLE" : undefined,
+    );
+    // Advisor matches this opening to record a skipped review.
+    expect(
+      (failure as Error).message.startsWith(
+        "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
+      ),
+    ).toBe(skipped);
+    const methods = client.request.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("turn/start");
+    if (requirements || layers) {
+      expect(methods).not.toContain("thread/fork");
+    }
+  });
 
   it.each(["settled", "thread-replaced", "client-replaced"])(
     "checks physical parent ownership after admission: %s",
@@ -252,16 +368,6 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         await expect(run).rejects.toThrow("Codex side-question binding changed before fork");
         expect(client.request.mock.calls.some(([method]) => method === "thread/fork")).toBe(false);
       }
-    },
-  );
-
-  it.each([undefined, { enabled: false }])(
-    "fails closed without native tool denial relay (%j)",
-    async (nativeHookRelay) => {
-      await expect(
-        runCodexAppServerSideQuestion(sideParams({ toolCalls: "deny" }), { nativeHookRelay }),
-      ).rejects.toThrow("tool denial requires the Codex native hook relay");
-      expect(toolExecuteMock).not.toHaveBeenCalled();
     },
   );
 });

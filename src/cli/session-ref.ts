@@ -26,7 +26,7 @@ export class SessionTargetParseError extends ExpectedCliError {
 
 export type SessionTargetRef =
   | { kind: "main" }
-  | { kind: "short"; shortId: string; slugHint?: string }
+  | { kind: "short"; shortId: string; slugHint?: string; literalSessionKey?: string }
   | { kind: "literal"; sessionKey: string };
 
 export type SessionTargetInput =
@@ -64,6 +64,7 @@ function refFromPathTarget(target: ControlUiSessionPathTarget): SessionTargetRef
     return {
       kind: "short",
       shortId: target.shortId,
+      literalSessionKey: target.literalSessionKey,
       ...(target.slugHint ? { slugHint: target.slugHint } : {}),
     };
   }
@@ -113,7 +114,6 @@ function parseSessionUrl(raw: string): SessionTargetInput {
   url.protocol = normalizeWebSocketProtocol(url.protocol);
   const parsed = parseControlPath(url.pathname);
   const gatewayUrl = `${url.origin}${parsed.basePath}`;
-  // Keep the established plaintext transport gate and its operator guidance canonical.
   buildGatewayConnectionDetailsWithResolvers({ config: {}, url: gatewayUrl });
   return {
     kind: "url",
@@ -199,7 +199,6 @@ function bareSessionOptionError(flag: string): Error {
   );
 }
 
-/** Parse the complete bare-root URL invocation before generic command discovery can see secrets. */
 export function parseBareSessionInvocation(argv: readonly string[]) {
   if (!argv.slice(2).some(isSessionUrlInputCandidate)) {
     return null;
@@ -226,8 +225,6 @@ export function parseBareSessionInvocation(argv: readonly string[]) {
     }
     if (!arg.startsWith("-")) {
       if (!target) {
-        // Message text can itself be a URL; select the target only after consuming option values.
-        // Other first positionals belong to Commander or plugin routing.
         if (!isSessionUrlInputCandidate(arg)) {
           break;
         }
@@ -258,7 +255,6 @@ export function parseBareSessionInvocation(argv: readonly string[]) {
     }
   }
   if (!target && consumedUrlFlag) {
-    // Keep an ambiguous missing value out of generic command discovery and its error output.
     throw new Error(`${consumedUrlFlag} requires a value.`);
   }
   return target ? { target, options } : null;

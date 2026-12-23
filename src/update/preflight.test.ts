@@ -5,7 +5,11 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
-import * as npmCommand from "../infra/npm-command.js";
+import * as processExec from "../process/exec.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
 
@@ -14,24 +18,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("explains how to retry when the updater cannot find npm on PATH", async () => {
-  await withOpenClawTestState({ label: "update-preflight-missing-npm" }, async (state) => {
-    vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation((args) => [
-      path.join(state.root, "npm"),
-      ...args,
-    ]);
+it.each([
+  { install: "npm-global/openclaw", nixMode: undefined, managed: false },
+  { install: "npm-global/openclaw", nixMode: "1", managed: true },
+  { install: "nix/store/abc-openclaw", nixMode: undefined, managed: true },
+])("checks Nix ownership in a Nix shell: $install $nixMode", async ({ install, ...nix }) => {
+  await withOpenClawTestState({ label: "update-preflight-nix" }, async ({ root }) => {
+    const runningRoot = path.join(root, install);
+    await fs.mkdir(runningRoot, { recursive: true });
     const result = await preflight({
-      runningRoot: state.root,
-      target: { kind: "package", spec: "openclaw@latest", version: "2026.11.21" },
-      prefix: state.root,
+      runningRoot,
+      prefix: root,
+      target: { kind: "package", spec: "openclaw@1", version: "1" },
+      env: { ...process.env, IN_NIX_SHELL: "impure", OPENCLAW_NIX_MODE: nix.nixMode },
+      statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
     });
-    expect(result).toMatchObject({
-      ok: false,
-      reason: "missing-tool",
-      message: expect.stringContaining(
-        `Install npm alongside Node.js in ${path.dirname(process.execPath)}`,
-      ),
-    });
+    expect(result).toMatchObject(nix.managed ? { ok: false, reason: "nix-install" } : { ok: true });
   });
 });
 
@@ -67,6 +69,41 @@ it.each(["supported", "unsupported"] as const)(
     });
   },
 );
+
+it("accepts a package without a known Node requirement, with no npm lookup", async () => {
+  await withOpenClawTestState({ label: "update-preflight-engines" }, async (state) => {
+    const run = vi.spyOn(processExec, "runCommandWithTimeout").mockResolvedValue({
+      code: 0,
+      stdout: "v26.1.0",
+      stderr: "",
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    const result = await preflight({
+      runningRoot: state.root,
+      target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
+      prefix: state.root,
+      node: path.join(state.root, "node"),
+      statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
+    });
+    expect(result).toEqual({ ok: true });
+    expect(run.mock.calls.flatMap(([argv]) => argv)).not.toContain("view");
+  });
+});
+
+it("names the Node check, not the install folder, when the service's Node cannot start", async () => {
+  await withOpenClawTestState({ label: "update-preflight-node" }, async (state) => {
+    const result = await preflight({
+      runningRoot: state.root,
+      target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
+      prefix: state.root,
+      node: path.join(state.root, "removed-node"),
+      statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
+    });
+    expect(result).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
+  });
+});
 
 it.each<{
   label: string;
@@ -188,5 +225,40 @@ it.each<{
     if (test.windows || test.caller === 0 || test.owner === 1000) {
       expect(lookup).not.toHaveBeenCalled();
     }
+  });
+});
+
+it.each([
+  '{"agents":{"defaults":{"heartbeat":{"every":"30m"}}}}',
+  '{"tools":{"web":{"x_search":{}}}}',
+])("admits supported legacy config %s for Doctor to migrate", async (raw) => {
+  await withOpenClawTestState({ label: "legacy-config" }, async ({ root, env, configPath }) => {
+    await fs.writeFile(configPath, raw);
+    const schemaVersions = {
+      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    };
+    const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
+    const statfs = async () => ({ bavail: 2_000_000_000, bsize: 1 });
+    const result = await preflight({ runningRoot: root, target, prefix: root, env, statfs });
+    expect(result).toEqual({ ok: true });
+    expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+  });
+});
+
+it.each([
+  [
+    "invalid-config",
+    "configuration is invalid",
+    '{"tools":{"web":{"x_search":{"unknownSetting":true}}}}',
+  ],
+  ["config-read-failed", "configuration could not be read", null],
+])("preserves %s during schema preflight", async (reason, detail, raw) => {
+  await withOpenClawTestState({ label: reason }, async ({ root, env, configPath }) => {
+    await (raw ? fs.writeFile(configPath, raw) : fs.mkdir(configPath));
+    const schemaVersions = { state: 1, agent: 1 };
+    const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
+    const result = await preflight({ runningRoot: root, target, prefix: root, env });
+    expect(result).toMatchObject({ ok: false, reason, message: expect.stringContaining(detail) });
   });
 });

@@ -30,6 +30,7 @@ registerModelSetupEnglish();
 registerEnglishCatalog(registerSettingsEnglish);
 
 export function createWizardLogin(options: {
+  deferBrowserTab?: boolean;
   getClient: () => GatewayBrowserClient | null;
   getAgentId: () => string | null;
   onClose: () => void;
@@ -69,7 +70,6 @@ export function createWizardLogin(options: {
         retireCancellation = undefined;
         setCancellationAttempt(undefined);
       }
-      // A suspended sign-in passes through "starting" and keeps the typed value.
       setDraft((current) => updateModelSetupWizardDraft(current, next));
       setState(next);
       if (next.phase === "starting" || next.phase === "step") {
@@ -77,15 +77,14 @@ export function createWizardLogin(options: {
       }
     },
     cancelledMessage: () => t("modelSetup.wizard.cancelled"),
-    gatewayNotRespondingMessage: () => t("modelSetup.wizard.gatewayNotResponding"),
+    gatewayNotRespondingMessage: () => t("modelSetup.wizard.dialogStartUnconfirmed"),
   });
   onSettled(() => () => {
-    // Cancellation still retires the session, but teardown cannot publish UI state.
     disposed = true;
     generation += 1;
     cancellation = undefined;
     retireCancellation?.();
-    void runner.cancel();
+    runner.dispose();
   });
 
   function reset(): void {
@@ -162,7 +161,6 @@ export function createWizardLogin(options: {
       });
     const result = presentCancellation(pending, lifetime.promise);
     void setCancellationAttempt(result);
-    // Retired dialogs still consume the admitted action's rejection.
     void result.catch(() => {});
   }
 

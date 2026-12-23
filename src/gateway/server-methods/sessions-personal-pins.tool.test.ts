@@ -45,7 +45,6 @@ it("agent tools read and write the original signed-in person's ordered pins; sel
     ).resolves.toMatchObject({
       entries: { [pref]: [layout[0]] },
     });
-    // The original tool request can finish its personal write; a new list cannot disclose another person's draft.
     const write = preferences.setCanonicalUserPreferences;
     using intercept = vi
       .spyOn(preferences, "setCanonicalUserPreferences")
@@ -90,7 +89,7 @@ it("explains how to make room for a pin without dropping any saved shortcut", as
     const pref = "ui.railShortcuts";
     const shortcuts = Array.from(
       { length: 100 },
-      (_, i) => `session-rail:agent:main:dashboard:${String(i).padStart(3, "0")}`,
+      (_, i) => `plugin:workboard/saved-dashboards-${String(i).padStart(3, "0")}`,
     );
     const before = [...shortcuts, `session:${PARTICIPANT_SHARED}`];
     expect(

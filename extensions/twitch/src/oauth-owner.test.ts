@@ -75,8 +75,8 @@ let stateDir: string;
 function manager() {
   return new TwitchClientManager(logger);
 }
-function connect(owner = manager()) {
-  return owner.getClient(initial, current, "default");
+function connect() {
+  return manager().getClient(initial, current, "default");
 }
 async function reopenState() {
   await closeOpenClawStateDatabaseAsync();

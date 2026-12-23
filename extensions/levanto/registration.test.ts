@@ -95,8 +95,6 @@ const questionBatch = (id: string, question: DecisionQuestionV2): DecisionBatchV
 const unavailable = (reason: string) => ({ status: "unavailable", reason });
 const unsupported = unavailable("unsupported-input");
 beforeEach(() => {
-  // The fixture owns a finite caller budget, not a cold request-policy benchmark.
-  // Only deadline scenarios advance time; HTTP, credentials and parsing stay real.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
 });
 afterEach(() => {
@@ -263,6 +261,9 @@ it.each<DecisionBatchV2>([
     criteria: Object.fromEntries(Array.from({ length: 121 }, (_, i) => [String(i), null])),
   }),
   questionBatch("s", { type: "sort" }),
+  { ...batch, state: { type: "audio", dataUri: "data:audio/wav;base64,AA==" } },
+  { ...batch, state: { type: "video", dataUri: "data:video/mp4;base64,AA==" } },
+  { ...batch, state: { type: "document", dataUri: "data:application/pdf;base64,AA==" } },
   boxBatch,
 ])("rejects unsupported native input before an effect %#", async (input) => {
   if (input === boxBatch) {
