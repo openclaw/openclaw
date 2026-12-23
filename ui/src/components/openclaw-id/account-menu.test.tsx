@@ -839,6 +839,26 @@ describe("approved OpenClaw ID account menu", () => {
     });
   });
 
+  it("explains who can set up v2, and shows nothing extra to an admin who can", async () => {
+    const v2 = (overrides: Partial<OpenClawIdStatusResult>) =>
+      status({
+        channel: null,
+        remoteAccessSetup: null,
+        accountSignIn: null,
+        owner: false,
+        connection: { kind: "none" },
+        protocol: { active: null, offered: "v2" },
+        ...overrides,
+      });
+    expect(menu(v2({})).text).toContain("ssh -N -L 18789:127.0.0.1:18789 user@gateway-host");
+    await signIn(status());
+    expect(menu(v2({ accountSignIn: "device" })).text).toContain(
+      "Only an admin can turn on remote access for this claw.",
+    );
+    const admin = menu(v2({ accountSignIn: "device", remoteAccessSetup: "personal_admin" }));
+    expect(admin.text).not.toContain("Set up remote access");
+  });
+
   it("offers Turn on remote access to an admin on a personal sign-in, not to other people", async () => {
     await signIn(status());
     const personal = (remoteAccessSetup: OpenClawIdStatusResult["remoteAccessSetup"]) =>

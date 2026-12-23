@@ -142,6 +142,16 @@ function makeReachableBlocker(status: OpenClawIdStatusResult): string | undefine
   return status.services.loaderDomain ? undefined : t("openclawId.needsLoaderDomain");
 }
 
+function remoteSetupEntries(status: OpenClawIdStatusResult): MenuEntry[] {
+  const offered =
+    status.protocol?.active === null &&
+    status.protocol.offered === "v2" &&
+    !status.link.linked &&
+    !status.pendingSetup;
+  const blocker = offered ? makeReachableBlocker(status) : undefined;
+  return blocker ? [statusRow("remote-setup", t("openclawId.remoteSetup"), "radio", blocker)] : [];
+}
+
 function keyAttentionEntries(
   status: OpenClawIdStatusResult,
   publication: OpenClawIdPublication | null | undefined,
@@ -249,6 +259,17 @@ export function openClawIdMenuEntries(
       : [];
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
+    const setup = status.accountSignIn ? [] : remoteSetupEntries(status);
+    if (setup.length) {
+      return [
+        {
+          kind: "group",
+          id: "openclaw-id-setup",
+          class: "sidebar-openclaw-id__card",
+          items: setup,
+        },
+      ];
+    }
     const blocker = !status.accountSignIn
       ? t("openclawId.signInLocalOnly")
       : !status.services.clientId
@@ -403,6 +424,8 @@ export function openClawIdMenuEntries(
         details: <Icon name="arrowRight" />,
       }),
     );
+  } else {
+    card.push(...remoteSetupEntries(status));
   }
   const entries: MenuEntry[] = [
     {

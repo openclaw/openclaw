@@ -130,7 +130,7 @@ const enOpenClawId = {
     yourDevices: "Signed-in devices",
     reachOffer: "Signed in as {account}. Reach this claw from anywhere?",
     makeReachableLocalOnly:
-      "Only an admin’s personal sign-in, such as Tailscale or Cloudflare Access, or a local connection can turn on remote access. To connect locally from another computer, run ssh -N -L 18789:127.0.0.1:18789 user@gateway-host there (use your Gateway’s port). Then run openclaw dashboard --no-open on the Gateway and open the link it prints.",
+      "To turn on remote access, use an admin’s personal sign-in, such as Tailscale, or a local connection. To connect locally over SSH, run ssh -N -L 18789:127.0.0.1:18789 user@gateway-host on your computer (18789 is the default Gateway port). Then open the link that openclaw dashboard --no-open prints on the Gateway.",
     makeReachableAdminOnly: "Only an admin can turn on remote access for this claw.",
     needsLoaderDomain:
       "Remote access is not set up for this claw. Ask the person who manages it to finish setup.",
