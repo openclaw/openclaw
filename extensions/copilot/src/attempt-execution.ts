@@ -522,6 +522,7 @@ export async function runCopilotExecution(context: {
       if (!hasNativePromptHook) {
         emitLlmInput(attemptInput.prompt);
       }
+      input.onExecutionPhase?.({ phase: "turn_accepted" });
       const result = await session.sendAndWait(messageOptions, input.timeoutMs);
       await bridge.awaitDeltaChain();
       await bridge.awaitAgentEventChain();

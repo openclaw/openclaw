@@ -324,8 +324,9 @@ async function executeAgentTurnInternalLoop(
     const signalExecutionPhaseForTyping = (
       info: Parameters<NonNullable<RunEmbeddedAgentParams["onExecutionPhase"]>>[0],
     ) => {
-      if (isNativeWorkExecutionPhase(info.phase)) {
+      if (!nativeWorkObserved && isNativeWorkExecutionPhase(info.phase)) {
         nativeWorkObserved = true;
+        params.followupRun.run.internalEventExecution?.onNativeWorkStarted?.();
       }
       if (!active) {
         return;

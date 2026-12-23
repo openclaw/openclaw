@@ -1363,16 +1363,21 @@ describe("runCopilotAttempt", () => {
   );
 
   it("active-run abort path marks the attempt as externally aborted", async () => {
+    const onExecutionPhase = vi.fn();
+    let phaseAtSend: unknown;
     gatewayQuestionMock.setActiveEmbeddedRun.mockClear();
     const sendDeferred = createDeferred<SessionEventShape | undefined>();
     const sessionCreated = createDeferred<FakeSession>();
     const { run } = makeAttempt((session) => {
-      session.sendAndWait.mockReturnValue(sendDeferred.promise);
+      session.sendAndWait.mockImplementation(() => {
+        phaseAtSend = onExecutionPhase.mock.lastCall?.[0];
+        return sendDeferred.promise;
+      });
       sessionCreated.resolve(session);
     });
 
     stubToolBridge();
-    const runPromise = run();
+    const runPromise = run({ onExecutionPhase });
     const session = await sessionCreated.promise;
     await vi.waitFor(() => expect(session.sendAndWait).toHaveBeenCalledTimes(1));
     const activeRunHandle = expectDefined(
@@ -1390,6 +1395,7 @@ describe("runCopilotAttempt", () => {
     sendDeferred.resolve(undefined);
     const result = await runPromise;
 
+    expect(phaseAtSend).toMatchObject({ phase: "turn_accepted" });
     expect(result.terminal).toMatchObject({ kind: "aborted", source: "external" });
     await vi.waitFor(() =>
       expect(gatewayQuestionMock.warn).toHaveBeenCalledWith(

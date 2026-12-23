@@ -24,6 +24,7 @@ import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
@@ -195,6 +196,7 @@ export function enqueueSessionEventForHost(
   const acceptance = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
   let accepted = false;
   let startedAtMs: number | undefined;
+  let nativeWorkStarted = false;
   let admissionStarted = false;
   let deferred = false;
   let waitingProvider: string | undefined;
@@ -427,6 +429,27 @@ export function enqueueSessionEventForHost(
   if (beforeNoticeExposure) {
     scheduledNoticeStarts.set(onStarted, prepareStart);
   }
+  const resolveTerminal = (error?: Error | string) =>
+    resolveSessionEventTerminalOutcome({
+      operation,
+      signal,
+      failure: error ?? failure,
+      genericFailure,
+      terminalOutcome,
+      previouslyCommitted,
+    });
+  const inputFailurePolicy = (sourceSignal?: AbortSignal, error?: unknown) =>
+    options.source === "exec" &&
+    options.execResultStored &&
+    !nativeWorkStarted &&
+    !signal.aborted &&
+    !sourceSignal?.aborted &&
+    !operation?.abortSignal.aborted &&
+    resolveTerminal(
+      error === undefined || error instanceof Error ? error : formatErrorMessage(error),
+    ).status === "failed"
+      ? "relinquish"
+      : undefined;
   const finish = () => {
     if (settlement) {
       return;
@@ -447,6 +470,7 @@ export function enqueueSessionEventForHost(
           isDeletionBlocked?.(),
           "cancelled",
           accepted,
+          inputFailurePolicy(queuedInputSignal),
         );
       } catch (error) {
         inputSettled = false;
@@ -487,14 +511,7 @@ export function enqueueSessionEventForHost(
           signal.removeEventListener("abort", onAbort);
           generationLease?.release();
           generationLease = undefined;
-          return resolveSessionEventTerminalOutcome({
-            operation,
-            signal,
-            failure: error ?? failure,
-            genericFailure,
-            terminalOutcome,
-            previouslyCommitted,
-          });
+          return resolveTerminal(error);
         },
         enqueue: enqueueSessionEventForHost,
         log,
@@ -863,6 +880,9 @@ export function enqueueSessionEventForHost(
                 sourceSignal?.aborted ? sourceSignal : signal,
                 error,
                 isDeletionBlocked?.(),
+                "cancelled",
+                false,
+                inputFailurePolicy(sourceSignal, error),
               );
               throw error;
             } finally {
@@ -911,6 +931,9 @@ export function enqueueSessionEventForHost(
             ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
             : {}),
           onStarted,
+          onNativeWorkStarted: () => {
+            nativeWorkStarted = true;
+          },
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
             errorReason =
