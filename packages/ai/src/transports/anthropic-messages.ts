@@ -69,7 +69,11 @@ import {
   resolveAnthropicRequestCache,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
-import { restorePausedSearchReplay, restoreSearchReplay } from "./anthropic-search-replay.js";
+import {
+  pendingSearchUses,
+  restorePausedSearchReplay,
+  restoreSearchReplay,
+} from "./anthropic-search-replay.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import {
@@ -89,6 +93,45 @@ type AnthropicWireMessage = {
   content: string | AnthropicReplayBlock[];
   reasoning_content?: string;
 };
+
+function omitAbandonedSearchUses(
+  messages: AnthropicWireMessage[],
+  from: number,
+  cacheOptOut: Set<number>,
+): void {
+  const pending = pendingSearchUses(messages, from);
+  if (!pending.size) {
+    return;
+  }
+  let write = from;
+  for (let i = from; i < messages.length; i++) {
+    let message = messages[i];
+    if (!message) {
+      continue;
+    }
+    const optedOut = cacheOptOut.delete(i);
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      const content = message.content.filter(
+        (block) =>
+          block.type !== "server_tool_use" ||
+          block.name !== "web_search" ||
+          pending.get(block.id) !== i,
+      );
+      if (!content.length) {
+        continue;
+      }
+      if (content.length !== message.content.length) {
+        message = { ...message, content };
+      }
+    }
+    messages[write] = message;
+    if (optedOut) {
+      cacheOptOut.add(write);
+    }
+    write++;
+  }
+  messages.length = write;
+}
 
 type AnthropicMessageProjection = {
   key: string;
@@ -527,6 +570,7 @@ export async function buildAnthropicRequest(
     immutable?.isDeeplyFrozenPlainData(message) &&
     (typeof message.content === "string" ||
       !message.content.some((block) => block.type === "image"));
+  let searchTurnStart: number | undefined;
   for (let i = 0; i < transformed.length;) {
     const msg = transformed[i];
     if (!msg) {
@@ -578,6 +622,12 @@ export async function buildAnthropicRequest(
       }
     }
     if (output) {
+      if (msg.role === "user" && output.role === "user" && searchTurnStart !== undefined) {
+        omitAbandonedSearchUses(messages, searchTurnStart, cacheBreakpointOptOutMessageIndexes);
+        searchTurnStart = undefined;
+      } else if (msg.role === "assistant" && msg.providerReplay) {
+        searchTurnStart ??= messages.length;
+      }
       appendMessage(output);
       if (msg.role === "user") {
         if (

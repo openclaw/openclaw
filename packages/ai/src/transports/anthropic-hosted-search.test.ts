@@ -312,6 +312,75 @@ it.each(["provider", "transport"] as const)(
     });
     expect(onlySearch.terminal.stopReason).toBe("error");
     expect(onlySearch.requests).toHaveLength(1);
+    const unfinished = { ...use, id: "srvtoolu_unfinished" };
+    const paused = await captureAnthropicExchange(profile, {
+      onPayloadPatch,
+      context: { messages: [question] },
+      events: [
+        anthropicMessageStart({ id: "paused" }),
+        ...[use, result, unfinished, { type: "text", text: "Searching." }].flatMap(
+          (block, index) => [start(index, block), stop(index)],
+        ),
+        anthropicMessageDelta({ stop_reason: "pause_turn" }),
+        { type: "message_stop" },
+      ],
+    });
+    expect(paused.terminal.endTurn).toBe(false);
+    const history = [question, paused.terminal];
+    const active = await captureAnthropicExchange(profile, {
+      cacheRetention: "none",
+      onPayloadPatch,
+      context: { messages: history },
+      leadingResponses: [disabled],
+    });
+    expect(active.requests).toHaveLength(1);
+    expect(active.requests[0]?.payload.messages).toEqual([
+      { role: "user", content: question.content },
+      {
+        role: "assistant",
+        content: [use, result, unfinished, { type: "text", text: "Searching." }],
+      },
+    ]);
+    const ordinary = await captureAnthropicExchange(profile, {
+      cacheRetention: "none",
+      onPayloadPatch,
+      context: { messages: [...history, { ...question, content: "A new question" }] },
+      leadingResponses: [disabled],
+    });
+    expect(ordinary.terminal.stopReason).toBe("stop");
+    expect(ordinary.requests).toHaveLength(2);
+    for (const request of ordinary.requests) {
+      expect(request.payload.messages).toEqual([
+        { role: "user", content: question.content },
+        { role: "assistant", content: [use, result, { type: "text", text: "Searching." }] },
+        { role: "user", content: "A new question" },
+      ]);
+    }
+    const deferred = await captureAnthropicExchange(profile, {
+      onPayloadPatch,
+      context: { messages: history },
+      events: [
+        anthropicMessageStart({ id: "resumed" }),
+        start(0, { ...result, tool_use_id: unfinished.id }),
+        stop(0),
+        anthropicMessageDelta({ stop_reason: "end_turn" }),
+        { type: "message_stop" },
+      ],
+    });
+    const afterResult = await captureAnthropicExchange(profile, {
+      onPayloadPatch,
+      cacheRetention: "none",
+      context: { messages: [...history, deferred.terminal, question] },
+    });
+    expect(afterResult.requests[0]?.payload.messages).toMatchObject([
+      { role: "user" },
+      {
+        role: "assistant",
+        content: [use, result, unfinished, { type: "text", text: "Searching." }],
+      },
+      { role: "assistant", content: [{ ...result, tool_use_id: unfinished.id }] },
+      { role: "user" },
+    ]);
     for (const pendingSearch of [false, true]) {
       const requestTool = {
         type: "tool_use",

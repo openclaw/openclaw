@@ -46,7 +46,11 @@ import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-mess
 import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-payload-policy.js";
 import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
 import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
-import { createSearchCollector, saveSearchReplay } from "./anthropic-search-replay.js";
+import {
+  createSearchCollector,
+  pendingSearchUses,
+  saveSearchReplay,
+} from "./anthropic-search-replay.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
@@ -114,21 +118,7 @@ function canOmitRejectedSearch(body: MessageCreateParams): boolean {
       return false;
     }
   }
-  const pending = new Set<string>();
-  for (const message of body.messages) {
-    if (message.role !== "assistant" || typeof message.content === "string") {
-      continue;
-    }
-    for (const block of message.content) {
-      if (block.type === "server_tool_use" && block.name === "web_search") {
-        pending.add(block.id);
-      }
-      if (block.type === "web_search_tool_result") {
-        pending.delete(block.tool_use_id);
-      }
-    }
-  }
-  return pending.size === 0;
+  return pendingSearchUses(body.messages).size === 0;
 }
 
 function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
