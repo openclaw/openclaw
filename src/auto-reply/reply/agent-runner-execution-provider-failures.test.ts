@@ -326,6 +326,7 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it("surfaces typed periodic rate-limit details in non-direct chats", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-29T06:00:00Z") });
     const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
     const payload = await rejectedPayload(
       new FailoverError(periodicLimitMessage, {
@@ -338,8 +339,9 @@ describe("executeAgentTurn: provider failures", () => {
     );
     expect(payload.isError).toBe(true);
     expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload.text).toContain("weekly limit");
-    expect(payload.text).toContain("resets 6pm");
+    expect(payload.text).toContain("anthropic/claude-opus-4-1 is rate-limited");
+    expect(payload.text).toContain("The provider says to retry in 12 hours");
+    expect(payload.text).not.toContain(periodicLimitMessage);
     expect(payload.text).not.toContain("few minutes");
   });
 
