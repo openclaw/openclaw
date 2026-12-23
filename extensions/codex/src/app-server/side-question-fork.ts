@@ -43,6 +43,7 @@ import {
 } from "./shared-client.js";
 import {
   assertCodexManagedRequirementsDoNotOverrideToolPolicy,
+  CodexManagedPolicyConflictError,
   attestCodexRestrictedToolSurfaceMcpServersDisabled,
   buildCodexRestrictedToolConfigPatch,
   readCodexInheritedMcpServerNames,
@@ -131,6 +132,11 @@ export function registerCodexSideQuestionRelay(
   });
 }
 
+/** A policy or setup refusal, which callers report as a skip instead of a failure. */
+export class CodexSideQuestionUnavailableError extends AgentHarnessPreflightError {
+  override readonly code = "SIDE_QUESTION_UNAVAILABLE";
+}
+
 export async function acquireCodexSideQuestionClient(
   denyToolCalls: boolean,
   parentClientId: string | undefined,
@@ -178,7 +184,16 @@ export class CodexSideQuestionFork {
       this.client,
       { restrictedToolSurface: true },
       signal,
-    );
+    ).catch((error: unknown) => {
+      if (!(error instanceof CodexManagedPolicyConflictError)) {
+        throw error;
+      }
+      throw new CodexSideQuestionUnavailableError(error.message, {
+        cause: error,
+        userMessage:
+          "Codex can't answer side questions here because your administrator's settings require tools that side questions must turn off. Ask in the chat instead.",
+      });
+    });
     const config = {
       ...mergeCodexThreadConfigs(
         parentConfig,

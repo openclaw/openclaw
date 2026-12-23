@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  AgentHarnessPreflightError,
   buildAgentHookContextChannelFields,
   embeddedAgentLog,
   formatErrorMessage,
@@ -115,6 +114,7 @@ import { buildCodexSideForkThreadConfig } from "./side-question-fork-config.js";
 import {
   acquireCodexSideQuestionClient,
   CodexSideQuestionFork,
+  CodexSideQuestionUnavailableError,
   DENIED_DYNAMIC_TOOL_RESPONSE,
   forkCodexSideThread,
   prepareCodexSideQuestionRelay,
@@ -143,10 +143,6 @@ import { buildCodexUserInput } from "./user-input.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
 const SIDE_QUESTION_COMPLETION_TIMEOUT_MS = 600_000;
-
-class CodexSideQuestionUnavailableError extends AgentHarnessPreflightError {
-  override readonly code = "SIDE_QUESTION_UNAVAILABLE";
-}
 
 class CodexSideQuestionTimeoutError extends Error {
   override name = "TimeoutError";

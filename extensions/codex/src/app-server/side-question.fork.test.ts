@@ -276,8 +276,14 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
       requirements: { managedHooks: { UserPromptSubmit: [{}] } },
       error: "cannot override managed hooks",
     },
-    { requirements: null, error: "MCP attestation" },
-  ])("refuses a tool-free fork: $error", async ({ requirements, error }) => {
+    // Only a policy conflict is a skip; a broken response or failed attestation stays a failure.
+    {
+      requirements: { featureRequirements: "broken" },
+      error: "invalid feature requirements",
+      code: undefined,
+    },
+    { requirements: null, error: "MCP attestation", code: undefined },
+  ])("refuses a tool-free fork: $error", async ({ requirements, error, ...expected }) => {
     using fixture = await createDeniedSideQuestion({}, { toolsAllow: [] });
     const { client } = fixture;
     recordThreadSettings(client, "parent-thread", { model: "gpt-5.5", config: {} });
@@ -294,7 +300,14 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
           ? { data: [{ name: "unexpected", tools: { unsafe: {} }, serverInfo: {} }] }
           : baseRequest(method, params),
     );
-    await expect(fixture.start()).rejects.toThrow(error);
+    const failure: unknown = await fixture.start().then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(failure).toMatchObject({ message: expect.stringContaining(error) });
+    expect((failure as { code?: string }).code).toBe(
+      "code" in expected ? expected.code : "SIDE_QUESTION_UNAVAILABLE",
+    );
     const methods = client.request.mock.calls.map(([method]) => method);
     expect(methods).not.toContain("turn/start");
     if (requirements) {
