@@ -160,19 +160,19 @@ export async function channelsCapabilitiesCommand(
   if (!configSnapshot) {
     return;
   }
-  let cfg = await resolveCapabilitiesRuntimeConfig(configSnapshot.config, runtime);
   const timeoutMs = Math.min(
     parseTimeoutMsWithFallback(opts.timeout, 10_000, { invalidType: "error" }),
     CHANNEL_CAPABILITIES_TIMEOUT_MAX_MS,
   );
   const rawTarget = normalizeOptionalString(opts.target) ?? "";
 
-  if ((!rawChannel || rawChannel === "all") && (opts.account || rawTarget)) {
-    const option = opts.account ? "--account" : "--target";
+  if (!canInstall && (opts.account || rawTarget || opts.agent !== undefined)) {
+    const option = opts.account ? "--account" : rawTarget ? "--target" : "--agent";
     const message = `${option} requires a specific --channel. Run ${formatCliCommand("openclaw channels list")} to choose one.`;
     throw new ExpectedCliError({ message, humanOutput: danger(message), machineOutput: message });
   }
 
+  let cfg = await resolveCapabilitiesRuntimeConfig(configSnapshot.config, runtime);
   const plugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
     includeSetupFallbackPlugins: true,
   });

@@ -90,6 +90,8 @@ function selectPlugin(params: Parameters<typeof buildPlugin>[0] = {}) {
 const botAccount = { accountId: "default", botToken: "xoxb-bot" };
 const accountRequired =
   "--account requires a specific --channel. Run openclaw channels list to choose one.";
+const agentRequired =
+  "--agent requires a specific --channel. Run openclaw channels list to choose one.";
 const targetRequired =
   "--target requires a specific --channel. Run openclaw channels list to choose one.";
 const pending = () => Promise.withResolvers<never>().promise;
@@ -145,6 +147,8 @@ describe("channelsCapabilitiesCommand", () => {
   it.each([
     ["account without channel", { account: "ghost", json: true }, accountRequired, 0],
     ["account with all", { channel: "all", account: "ghost" }, accountRequired, 0],
+    ["agent without channel", { agent: "ops", json: true }, agentRequired, 0],
+    ["agent with all", { channel: "all", agent: "ops" }, agentRequired, 0],
     ["target without channel", { target: "channel:1", json: true }, targetRequired, 0],
     ["target with all", { channel: "all", target: "channel:1" }, targetRequired, 0],
     ["account before target", { account: "ghost", target: "channel:1" }, accountRequired, 0],
