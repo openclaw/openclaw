@@ -30,15 +30,12 @@ export function versionMenu(
 ) {
   const { s, feature, failure, askLabel, open, load } = ui;
   const { head, askButton, grid } = view;
-  const seen = new Set<string>();
+  const currentSequence = history.entries.find((entry) => entry.hash === r.hash)?.sequence;
   const menu = el("div", undefined, "knowledge-menu knowledge-surface knowledge-version-menu");
   const append = (entries: History["entries"]) => {
-    for (const entry of entries) {
-      if (!entry.hash || seen.has(entry.hash)) {
-        continue;
-      }
-      seen.add(entry.hash);
-      const current = entry.hash === r.hash;
+    for (const entry of entries.filter((saved) => saved.hash)) {
+      const current = entry.sequence === currentSequence,
+        label = versionDate(entry.at, true);
       const item = button(
         "",
         () => {
@@ -54,16 +51,25 @@ export function versionMenu(
         "knowledge-menu-item",
       );
       item.setAttribute("role", "menuitemradio");
-      item.append(icon("check", 14), el("span", versionDate(entry.at, true)));
+      item.append(icon("check", 14), el("span", label));
       if (current) {
         item.append(el("small", t("knowledge.browse.current")));
+      } else if (
+        entries.some((other) => other !== entry && versionDate(other.at, true) === label)
+      ) {
+        item.append(
+          el("small", t("knowledge.record.revision", { revision: String(entry.revision) })),
+        );
       }
-      item.setAttribute("aria-checked", String(entry.hash === (s.version?.hash ?? r.hash)));
+      item.setAttribute(
+        "aria-checked",
+        String(entry.sequence === (s.version?.sequence ?? currentSequence)),
+      );
       menu.append(item);
     }
   };
   append(history.entries);
-  if (seen.size < 2) {
+  if (menu.children.length < 2) {
     return undefined;
   }
   const trigger = button("", () => {
@@ -100,6 +106,7 @@ export function versionMenu(
     for (const detail of head.querySelectorAll<HTMLElement>("h2 ~ *")) {
       detail.hidden = Boolean(entry);
     }
+    head.querySelector("h2")!.textContent = r.title;
     grid.hidden = Boolean(entry);
     older.hidden = !entry;
     if (!entry) {
@@ -107,7 +114,8 @@ export function versionMenu(
     }
     older.replaceChildren(loadingPlaceholder("detail", t("knowledge.loading.record")));
     try {
-      let raw = "";
+      let raw = "",
+        title = r.title;
       for (let offset: number | null = 0; offset !== null;) {
         const page: Revision = await feature.invoke("revision", {
           sequence: entry.sequence,
@@ -118,13 +126,15 @@ export function versionMenu(
           return;
         }
         raw += page.raw ?? "";
+        title = page.title ?? title;
         offset = page.content?.nextOffset ?? null;
       }
       const body = raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
       const source = el("details", undefined, "knowledge-technical-details");
       source.append(el("summary", t("knowledge.files.viewMarkdown")), el("pre", raw));
+      head.querySelector("h2")!.textContent = title;
       older.replaceChildren(
-        foldTimeline(markdownView(withoutTitleHeading(body, r.title), open, links)),
+        foldTimeline(markdownView(withoutTitleHeading(body, title), open, links)),
         el(
           "span",
           t("knowledge.panels.historyEntry", {

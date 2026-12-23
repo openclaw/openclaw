@@ -895,7 +895,7 @@ it.each([
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
   const failing = ["history"];
-  const { request } = mount(
+  const { request, host } = mount(
     [],
     failing,
     { record: saved.id },
@@ -920,14 +920,15 @@ it.each([
           entries: Array.from({ length: count }, (_, index) => ({
             ...saved,
             sequence: count - index,
-            at: `2026-12-1${count - index}T12:00:00.000Z`,
+            at: `2026-12-11T12:00:0${count - index}.000Z`,
             revision: count - index,
-            hash: `hash-${count - index}`,
+            hash: `hash-${count}`,
           })),
           mutations: [],
           nextOffset: null,
         },
         revision: {
+          title: "Old garden",
           raw: "---\naliases: [Old name]\n---\nEight beds.\n",
           content: { nextOffset: null },
         },
@@ -941,12 +942,26 @@ it.each([
   await vi.waitFor(() =>
     expect($(".knowledge-content")!.textContent).not.toContain("history failed"),
   );
+  for (const [name, fails] of [
+    ["Ember", true],
+    ["Main", false],
+  ] as const) {
+    failing.splice(0, 1, ...(fails ? ["history"] : []));
+    Object.assign(host.agents, { rows: [{ id: "main", name }] });
+    vi.mocked(host.subscribe).mock.calls.forEach(([notify]) => notify());
+    await vi.waitFor(() =>
+      expect($(".knowledge-content")!.textContent!.includes("history failed")).toBe(fails),
+    );
+  }
   expect(document.querySelectorAll('[title="Versions"]')).toHaveLength(count - 1);
   expect($(".knowledge-inline-facts")!.hidden).toBe(false);
   if (count > 1) {
     HTMLElement.prototype.hidePopover = () => {};
-    document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
+    const earlier = document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!;
+    expect(earlier.textContent).toContain("revision 1");
+    earlier.click();
     await shows("Eight beds.");
+    expect($(".knowledge-entity-header h2")!.textContent).toBe("Old garden");
     expect($(".knowledge-entity-grid")!.hidden).toBe(true);
     expect($(".knowledge-inline-facts")!.hidden).toBe(true);
     expect($(".knowledge-content pre")!.textContent).toContain("Old name");

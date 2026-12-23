@@ -68,6 +68,7 @@ export async function showDetail(
     feature,
     live,
     failure,
+    errorText,
     empty,
     agentName,
     askLabel,
@@ -535,13 +536,12 @@ export async function showDetail(
   const { files, filePanel, checkpointValue, technical } = fileDetails(ui, r, id, n);
   aside.append(connections, files);
   if (!history) {
-    files.open = true;
     const retry = el("div", undefined, "knowledge-file-actions");
     retry.append(
-      failure(historyError),
+      el("p", `${t("knowledge.files.history")}: ${errorText(historyError)}`, "knowledge-error"),
       button(t("knowledge.common.retry"), () => void load()),
     );
-    filePanel.prepend(retry);
+    main.prepend(retry);
   }
   if (r.kind === "page") {
     const sources = sourcesRail(ui, result, r.type, id, n);

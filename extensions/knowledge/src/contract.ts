@@ -212,6 +212,7 @@ const RevisionInput = Type.Object(
   { additionalProperties: false },
 );
 const RevisionOutput = Type.Object({
+  title: Type.Optional(Type.String()),
   raw: Type.Union([text(65536), Type.Null()]),
   content: Type.Union([TextWindowContent, Type.Null()]),
 });
