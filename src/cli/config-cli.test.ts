@@ -1337,7 +1337,7 @@ describe("config cli", () => {
 
   describe("config apply hints - issue #80722", () => {
     const serviceHint = (port: number, cli = "openclaw") =>
-      `If this Gateway runs as a service installed by OpenClaw, run \`${cli} gateway install --force --port ${port}\` instead.`;
+      `If this Gateway runs as a service installed by OpenClaw, run \`${cli} gateway install --force --port ${port}\` instead, with the same environment variables as this config command.`;
 
     it.each([
       {
@@ -1403,6 +1403,42 @@ describe("config cli", () => {
         ],
         includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint(19001)}`],
         excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "batch creating the gateway block",
+        config: {},
+        args: [
+          "set",
+          "--batch-json",
+          '[{"path":"gateway","value":{"port":19002}},{"path":"gateway.mode","value":"local"}]',
+        ],
+        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint(19002)}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "batch creating the gateway block with a setting that needs no restart",
+        config: {},
+        args: [
+          "set",
+          "--batch-json",
+          '[{"path":"gateway","value":{"port":19002}},{"path":"gateway.reload.mode","value":"hybrid"}]',
+        ],
+        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint(19002)}`],
+        excludes: ["No gateway restart needed."],
+      },
+      {
+        name: "setting gateway.port to the default it already uses",
+        config: { gateway: { mode: "local" as const } },
+        args: ["set", "gateway.port", "18789"],
+        includes: ["Updated gateway.port. Restart the gateway to apply."],
+        excludes: ["Change will apply without restarting the gateway.", "gateway install --force"],
+      },
+      {
+        name: "unsetting a gateway.port that matches the default",
+        config: { gateway: { port: 18789 } },
+        args: ["unset", "gateway.port"],
+        includes: ["Removed gateway.port. Restart the gateway to apply."],
+        excludes: ["Change will apply without restarting the gateway.", "gateway install --force"],
       },
       {
         name: "setting gateway.port with the work profile",
