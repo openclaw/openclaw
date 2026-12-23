@@ -102,6 +102,7 @@ async function planConfigRepair(
     env = process.env,
     preserveImplicitPrimary = true,
     stateAppVersion,
+    onNoLegacyFetchFallback,
     onAdvisory,
   }: {
     pluginContracts: boolean;
@@ -110,6 +111,7 @@ async function planConfigRepair(
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
     stateAppVersion?: string | null;
+    onNoLegacyFetchFallback?: () => void;
     onAdvisory?: (message: string) => void;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
@@ -120,6 +122,7 @@ async function planConfigRepair(
         snapshot.sourceConfig,
         env,
         stateAppVersion,
+        onNoLegacyFetchFallback,
       );
       if (sourceEdit) {
         onAdvisory(sourceEdit);
@@ -169,7 +172,12 @@ async function planConfigRepair(
     ? await repairGoogleAdaptiveConfig(primary.config, { env })
     : { config: primary.config, changes: [] };
   const fetch = pluginContracts
-    ? await preserveLegacyWebFetchProvider(googleAdaptive.config, env, stateAppVersion)
+    ? await preserveLegacyWebFetchProvider(
+        googleAdaptive.config,
+        env,
+        stateAppVersion,
+        onNoLegacyFetchFallback,
+      )
     : { config: googleAdaptive.config, changes: [], warnings: [] };
   const migrationWarnings = [
     ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
@@ -267,7 +275,11 @@ export async function planAutomaticConfigRepair(
   snapshot: ConfigFileSnapshot,
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
-  options?: { startupState?: { stateAppVersion?: string }; onAdvisory?: (message: string) => void },
+  options?: {
+    startupState?: { stateAppVersion?: string };
+    onNoLegacyFetchFallback?: () => void;
+    onAdvisory?: (message: string) => void;
+  },
 ): Promise<AutomaticConfigRepairPlan | null> {
   const startupState = options?.startupState;
   const startupStateAppVersion = startupState?.stateAppVersion;
@@ -283,6 +295,7 @@ export async function planAutomaticConfigRepair(
           env,
           preserveImplicitPrimary,
           onAdvisory: options?.onAdvisory,
+          onNoLegacyFetchFallback: options?.onNoLegacyFetchFallback,
           stateAppVersion: startupState ? (startupStateAppVersion ?? null) : undefined,
         },
         additionalMigration,

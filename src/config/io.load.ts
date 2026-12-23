@@ -39,6 +39,7 @@ import { logConfigWarningsOnce, warnIfConfigFromFuture } from "./io.warnings.js"
 import { materializeRuntimeConfig } from "./materialize.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
+import { bindWebFetchConfigSource } from "./web-fetch-upgrade-routing.js";
 
 type ConfigLoadOptions = {
   skipSuspiciousRecovery?: boolean;
@@ -100,6 +101,7 @@ function* loadConfigWithEffects(
                 : (await metadata.loadAsync(config)).manifestRegistry,
           }),
       });
+      bindWebFetchConfigSource(materialized, context.stateDir, configPath, hashConfigRaw(null));
       return yield* resolveConfigIoEffect({
         sync: () => context.finalizeLoadedRuntimeConfig(materialized),
         async: () =>
@@ -160,6 +162,7 @@ function* loadConfigWithEffects(
     });
     if (!validated.ok) {
       const invalidSnapshot = createConfigFileSnapshot({
+        stateDir: context.stateDir,
         path: configPath,
         exists: true,
         raw,
@@ -233,6 +236,7 @@ function* loadConfigWithEffects(
           : pluginMetadata.getSnapshot()?.manifestRegistry,
     });
     const snapshot = createConfigFileSnapshot({
+      stateDir: context.stateDir,
       path: configPath,
       exists: true,
       raw,

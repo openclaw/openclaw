@@ -123,6 +123,7 @@ async function readConfigSnapshot(
       Object.defineProperty(issue, "cause", { value: cause });
     }
     return createConfigFileSnapshot({
+      stateDir: context.stateDir,
       path: configPath,
       includedPaths: [...includeFilePathsForWatch].toSorted(),
       exists: true,
@@ -153,6 +154,7 @@ async function readConfigSnapshot(
       const legacyIssues: LegacyConfigIssue[] = [];
       return await finalizeReadConfigSnapshotInternalResult(deps, {
         snapshot: createConfigFileSnapshot({
+          stateDir: context.stateDir,
           path: configPath,
           exists: false,
           raw: null,
@@ -277,6 +279,7 @@ async function readConfigSnapshot(
       () => prepareConfigSnapshotValidation(validationRequest),
     );
     const snapshotSource = () => ({
+      stateDir: context.stateDir,
       path: configPath,
       includedPaths: [...includeFilePathsForWatch].toSorted(),
       exists: true,

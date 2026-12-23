@@ -10,6 +10,10 @@ import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automa
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
+import {
+  admitWebFetchStartup,
+  requiresGatewayOnlyWebFetch,
+} from "../config/web-fetch-upgrade-routing.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -20,6 +24,7 @@ import {
 } from "../infra/schema-migration-diagnostics.js";
 import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
+import { shouldCheckLegacyWebFetchProvider } from "../update/legacy-web-fetch-provider.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { readConfigMachineState } from "./config-machine-state.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -153,6 +158,14 @@ export async function upgradeStateDirectory(params: {
       }),
     ),
   );
+  const freshFetchSource =
+    snapshot.valid &&
+    inventory.targets.length === 0 &&
+    !inventory.legacySources &&
+    !shouldCheckLegacyWebFetchProvider(snapshot.sourceConfig, inventory.stateAppVersion ?? null);
+  admitWebFetchStartup(snapshot.config, freshFetchSource);
+  let fetchConfig = snapshot.config;
+  let fetchRepairPending = false;
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
   let convergenceClean = true;
   const warnMigration = (id: string, error: unknown) => {
@@ -211,7 +224,11 @@ export async function upgradeStateDirectory(params: {
           await import("../commands/doctor/shared/automatic-config-repair.js");
         return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, {
           startupState: inventory,
-          onAdvisory: (message) => log.warn(`config migration: ${message}`),
+          onNoLegacyFetchFallback: () => admitWebFetchStartup(snapshot.config, true),
+          onAdvisory: (message) => {
+            fetchRepairPending ||= requiresGatewayOnlyWebFetch(snapshot.config);
+            log.warn(`config migration: ${message}`);
+          },
         });
       });
     } catch (error) {
@@ -221,6 +238,10 @@ export async function upgradeStateDirectory(params: {
       warnMigration("config migration", error);
     }
   }
+  fetchRepairPending ||= Boolean(
+    configRepair?.config.tools?.web?.fetch?.provider &&
+    !snapshot.sourceConfig.tools?.web?.fetch?.provider,
+  );
   let includeRepair: LegacyConfigUpdatePlan | undefined;
   if (
     (convergenceNeeded || !snapshot.valid) &&
@@ -788,6 +809,8 @@ export async function upgradeStateDirectory(params: {
                       }
                     : undefined,
                 );
+                fetchConfig = configRepair.config;
+                fetchRepairPending &&= requiresGatewayOnlyWebFetch(fetchConfig);
                 log.info(`Migrated config: ${configRepair.changes.join("; ")}`);
                 upgraded ||= configWritePending;
               }
@@ -850,6 +873,7 @@ export async function upgradeStateDirectory(params: {
             if (
               convergenceNeeded &&
               convergenceClean &&
+              !fetchRepairPending &&
               buildId &&
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
@@ -880,6 +904,15 @@ export async function upgradeStateDirectory(params: {
       }
     },
   );
+  if (
+    result.status !== "refused" &&
+    fetchConfig.tools?.web?.fetch?.enabled !== false &&
+    requiresGatewayOnlyWebFetch(fetchConfig)
+  ) {
+    log.warn(
+      "Web fetch stays on the Gateway: no completed fetch choice could be verified. Select a fallback in the authoritative config (tools.web.fetch.provider), or run openclaw config unset tools.web.fetch.provider to record no plugin fallback.",
+    );
+  }
   return result;
 }
 
