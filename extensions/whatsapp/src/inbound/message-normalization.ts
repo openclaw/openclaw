@@ -4,12 +4,14 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/runtime-group-policy";
+import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveWhatsAppAccount } from "../accounts.js";
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
 import { resolveComparableIdentity } from "../identity.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
 import { resolveWhatsAppPhoneTarget } from "../normalize-target.js";
 import { isLidJid } from "../phone-identity.js";
+import { DEFAULT_WHATSAPP_SOCKET_TIMING } from "../socket-timing.js";
 import { toWhatsappJid } from "../targets-runtime.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
@@ -34,13 +36,17 @@ export function createWhatsAppInboundMessageNormalizer(options: {
   parseTimestampSeconds: (value: unknown) => number | undefined;
 }) {
   const { socketSession, groupMetadata } = options;
-  const lidLookups = createDedupeCache({ ttlMs: 15 * 60_000, maxSize: 1 });
+  const lidLookups = createDedupeCache({
+    ttlMs: DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+    maxSize: 1,
+  });
   const resolveAllowedLid = async (jid: string) => {
-    const { dmPolicy, allowFrom } = resolveWhatsAppAccount({
+    const account = resolveWhatsAppAccount({
       cfg: options.loadConfig?.() ?? options.cfg,
       accountId: options.accountId,
     });
-    if (dmPolicy === "disabled" || dmPolicy === "open" || !allowFrom || allowFrom.includes("*")) {
+    const allowFrom = normalizeStringEntries(account.allowFrom ?? []);
+    if (account.dmPolicy === "disabled" || account.dmPolicy === "open" || allowFrom.includes("*")) {
       return null;
     }
     const phones = allowFrom.flatMap((entry) => {
@@ -52,8 +58,9 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     if (!mapping || !key || lidLookups.peek(key)) {
       return null;
     }
+    const startedAt = Date.now();
     await mapping.getLIDsForPNs(phones);
-    lidLookups.check(key);
+    lidLookups.check(key, startedAt);
     return await socketSession.resolveInboundJid(jid);
   };
   const denialLogs = createDedupeCache({ ttlMs: 60_000, maxSize: 32 });

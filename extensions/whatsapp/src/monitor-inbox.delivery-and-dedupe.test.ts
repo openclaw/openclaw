@@ -27,6 +27,7 @@ import {
   waitForInboundWorkDrained,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { DEFAULT_WHATSAPP_SOCKET_TIMING } from "./socket-timing.js";
 
 const reactionStores = await vi.hoisted(async () =>
   (await import("./approval-reactions.test-support.js")).createWhatsAppReactionStores(),
@@ -129,7 +130,7 @@ describe("web monitor inbox delivery and dedupe", () => {
     { domain: "hosted.lid", phone: "888", timeout: false },
   ])("retries unresolved @$domain DMs and checks +$phone", ({ domain, phone, timeout }) =>
     withRetryClock(async () => {
-      let allowFrom = timeout ? ["+999"] : ["+777"];
+      let allowFrom = timeout ? ["+999"] : [" * ", "+777"];
       const loadConfig = () => ({
         channels: { whatsapp: { dmPolicy: "allowlist" as const, allowFrom } },
       });
@@ -142,7 +143,10 @@ describe("web monitor inbox delivery and dedupe", () => {
       });
       const { getPNForLID, getLIDsForPNs } = sock.signalRepository.lidMapping;
       if (timeout) {
-        getLIDsForPNs.mockRejectedValueOnce(new Error("lookup timed out"));
+        getLIDsForPNs.mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
+          return null;
+        });
       }
       getLIDsForPNs.mockImplementation(async (phones) => {
         if (phones.includes("999@s.whatsapp.net")) {
@@ -164,6 +168,7 @@ describe("web monitor inbox delivery and dedupe", () => {
         expect(onMessage).not.toHaveBeenCalled();
         expect(sock.readMessages).not.toHaveBeenCalled();
         expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+        expect(getLIDsForPNs).toHaveBeenCalledTimes(timeout ? 1 : 0);
 
         allowFrom = ["+999"];
         await vi.advanceTimersByTimeAsync(1_000);
