@@ -65,15 +65,25 @@ export class ToolInterruptions {
     };
     this.calls.add(entry);
     this.publish();
+    let holds = 0;
     const hold = () => {
-      if (!entry.controller) {
+      if (!entry.controller && !entry.held) {
         return () => {};
       }
-      const held = { interrupted: false };
+      holds += 1;
       entry.controller = undefined;
-      entry.held = held;
+      const held = (entry.held ??= { interrupted: false });
       this.publish();
+      let released = false;
       return () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        holds -= 1;
+        if (holds > 0) {
+          return;
+        }
         entry.controller = controller;
         entry.held = undefined;
         this.publish();

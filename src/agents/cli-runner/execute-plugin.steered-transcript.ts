@@ -143,13 +143,12 @@ export function createSteeredCliMessageInjection(params: {
             return readPromptContext();
           },
           ...(images.length > 0 ? { images } : {}),
-          ...(fromUser
-            ? {
-                onInputWritten: () => {
-                  markInputRead ??= endLoopbackToolWaitsUntilRead(params.context.params.runId);
-                },
-              }
-            : {}),
+          onInputWritten: () => {
+            options?.onInputSubmitted?.();
+            if (fromUser) {
+              markInputRead ??= endLoopbackToolWaitsUntilRead(params.context.params.runId);
+            }
+          },
         },
       );
       markInputRead?.();

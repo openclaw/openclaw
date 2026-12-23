@@ -61,8 +61,9 @@ it("records messages read together in the order they were sent, each with its na
   const injection = createSteeredCliMessageInjection({
     getInjection: () => ({
       isAvailable: () => true,
-      queueMessage: async (_text, withCurrent) => {
+      queueMessage: async (_text, withCurrent, options) => {
         await withCurrent(() => {});
+        options?.onInputWritten?.();
         return await new Promise((resolve) => {
           acknowledgements.push((externalId) => resolve({ cliSessionId: "native", externalId }));
         });
@@ -74,6 +75,7 @@ it("records messages read together in the order they were sent, each with its na
       backendResolved: { id: "claude-cli" },
     },
   });
+  const submitted: string[] = [];
   const records: string[] = [];
   const steer = (text: string) => {
     let persisted = false;
@@ -81,6 +83,7 @@ it("records messages read together in the order they were sent, each with its na
       text,
       {
         isInboundUserMessage: true,
+        onInputSubmitted: () => submitted.push(text),
         userTurnTranscriptRecorder: {
           resolveMessage: async () => ({ role: "user", content: text }),
           hasPersisted: () => persisted,
@@ -101,6 +104,7 @@ it("records messages read together in the order they were sent, each with its na
   await expect.poll(() => acknowledgements.length).toBe(1);
   const second = steer("second");
   await expect.poll(() => acknowledgements.length).toBe(2);
+  expect(submitted).toEqual(["first", "second"]);
 
   acknowledgements[1]?.("second-id");
   await new Promise(setImmediate);

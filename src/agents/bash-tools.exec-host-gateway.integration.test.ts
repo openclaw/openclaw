@@ -24,6 +24,7 @@ import {
   endLoopbackToolWaitsUntilRead,
   runLoopbackTool,
 } from "./cli-runner/loopback-tool-interruption.js";
+import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -226,6 +227,25 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect(spawn).toHaveBeenCalledTimes(ran ? 1 : 0);
     },
   );
+
+  it("starts a command before a message sent at the same moment ends its wait", async () => {
+    const tool = createLazyExecTool({
+      agentId: "main",
+      host: "gateway",
+      mode: "auto",
+      autoReviewer,
+      cwd: root,
+      pathPrepend: [binDir, "/usr/bin", "/bin"],
+      runId: "steered-run",
+      sessionId: "dispatch-session",
+      messageProvider: "webchat",
+    });
+    const running = runLoopbackTool(tool, "steered-run", "steered", { command: "ls" });
+    endLoopbackToolWaitsUntilRead("steered-run")();
+
+    expect((await running).interrupted).toBe(true);
+    expect(spawn).toHaveBeenCalledOnce();
+  });
 
   it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
     using audit = collectToolAuditEvents();
