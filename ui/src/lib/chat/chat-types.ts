@@ -266,8 +266,6 @@ export type ChatItem =
       tone?: "danger";
       systemEvent?: "info";
       collapsedBody?: true;
-      /** Aligns the notice with the message above it instead of centering it in the thread. */
-      belowMessage?: true;
       showTimestamp?: true;
       handoffBoundary?: true;
       activityBoundary?: true;

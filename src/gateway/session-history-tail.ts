@@ -274,7 +274,11 @@ export function readChatHistorySilentReply({
   return turns.outcome(runId) === "silent" ? { runId, messageId } : undefined;
 }
 
-type ChatHistoryRecoveryContext = { newer: unknown[]; keepActivityFor?: Set<string> };
+type ChatHistoryRecoveryContext = {
+  newer: unknown[];
+  keepActivityFor?: Set<string>;
+  sessionSendRuns?: Set<string>;
+};
 
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
@@ -375,6 +379,11 @@ export async function readChatHistoryRecoveryContext(params: {
             continue;
           }
           context.newer.push(message);
+        } else {
+          const sentRunId = readSessionSendInputRunId(message);
+          if (sentRunId && firstRuns.has(sentRunId)) {
+            (context.sessionSendRuns ??= new Set()).add(sentRunId);
+          }
         }
         if (isNewHistoryTurn(message)) {
           anchorId = undefined;
@@ -518,6 +527,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
           : {}),
         turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
         keepActivityFor: recoveryContext?.keepActivityFor,
+        sessionSendRuns: recoveryContext?.sessionSendRuns,
       },
     );
     if (newerContext.length > 0) {
@@ -567,7 +577,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       readOnly: params.readOnly,
       sessionStartedAt,
     });
-    if (!context.newer.length && !context.keepActivityFor) {
+    if (!context.newer.length && !context.keepActivityFor && !context.sessionSendRuns) {
       return result;
     }
     return project(rawMessages, overreadContextMessage, true, context);

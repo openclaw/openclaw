@@ -18,7 +18,7 @@ import {
 } from "../../lib/chat/chat-types.ts";
 import { stripHeartbeatTokenForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
-import { extractTextCached, extractThinkingCached } from "../../lib/chat/message-extract.ts";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
   normalizeRoleForGrouping,
@@ -65,7 +65,6 @@ import {
   displayChatHistory,
   isHiddenChatCommentary,
   type ChatItemsFacts,
-  unansweredSessionInputs,
 } from "./chat-thread-facts.ts";
 import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
 import {
@@ -225,17 +224,6 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
-  const unansweredInputs = unansweredSessionInputs(history, (message) => {
-    const isAssistant = asRecord(message)?.role === "assistant";
-    return (
-      !isHiddenChatCommentary(props, message, activeCommentaryRunId) &&
-      (showTool(message) ||
-        (isAssistant && Boolean(extractTextCached(message)?.trim())) ||
-        (isAssistant && props.showReasoning === true && Boolean(extractThinkingCached(message)))) &&
-      // Grouping drops rows without visible content, such as hidden reasoning.
-      groupChatDisplayItems(props, buildMessageItems([message])).length > 0
-    );
-  });
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
@@ -535,14 +523,18 @@ export function buildChatItems(
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    if (unansweredInputs.has(msg)) {
+    const unanswered = asRecord(marker?.silentTurnInput);
+    if (
+      unanswered &&
+      !(unanswered.tools && props.showToolCalls) &&
+      !(unanswered.reasoning && props.showReasoning)
+    ) {
       const key = `notice:no-response:${itemKey}`;
       hideSearchMiss(msg, key);
       items.push({
         kind: "notice",
         key,
         text: t("chat.systemNotice.readWithoutResponse"),
-        belowMessage: true,
         timestamp: normalized.timestamp,
       });
     }

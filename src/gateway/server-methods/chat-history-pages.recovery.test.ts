@@ -659,7 +659,7 @@ describe("historical page recovery context", () => {
         ],
         async ({ read }) => {
           expect((await read({ offset: 1 })).messages).toMatchObject([
-            { __openclaw: { id: "sent", silentTurnInput: true } },
+            { __openclaw: { id: "sent", silentTurnInput: {} } },
           ]);
         },
       );
@@ -725,12 +725,50 @@ describe("historical page recovery context", () => {
         async ({ read }) => {
           const { messages } = await read();
           expect(messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
-          const meta = messages[0]?.["__openclaw"] as Record<string, unknown> | undefined;
-          expect(meta?.silentTurnInput === true).toBe(unanswered);
+          if (unanswered) {
+            expect(messages[0]).toHaveProperty("__openclaw.silentTurnInput");
+          } else {
+            expect(messages[0]).not.toHaveProperty("__openclaw.silentTurnInput");
+          }
         },
       );
     },
   );
+
+  it("keeps work visible when the session message it follows is on an older page", async () => {
+    const run = { __openclaw: { runId: "sent-run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          },
+        ],
+        ["call", { ...answer, ...run, stopReason: "toolUse", content: "Checking the jobs." }],
+        ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        for (const [offset, id] of [
+          [1, "result"],
+          [2, "call"],
+        ] as const) {
+          const { messages } = await read({ offset });
+          expect(messages.map(readChatHistoryMessageId)).toEqual([id]);
+          expect(messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity", true);
+        }
+        // Text follows the message on a newer page, so it needs no notice.
+        const sent = await read({ offset: 3 });
+        expect(sent.messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
+        expect(sent.messages[0]).not.toHaveProperty("__openclaw.silentTurnInput");
+      },
+    );
+  });
 
   it("recovers a failed page across a hidden runtime continuation without rewriting history", async () => {
     await withTranscript(

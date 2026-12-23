@@ -180,9 +180,57 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
   );
 }
 
+type SilentTurnResponse = { text?: true; tools?: true; reasoning?: true };
+
+function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): void {
+  const message = asOptionalRecord(value);
+  const isAssistant = message?.role === "assistant";
+  if (isAssistant && extractAssistantTranscriptSourceText(message)?.trim()) {
+    response.text = true;
+  }
+  const blocks = isAssistant && Array.isArray(message.content) ? message.content : [undefined];
+  for (const block of blocks) {
+    const type = asOptionalRecord(block)?.type;
+    if (isAssistantInternalReasoningContentType(type)) {
+      response.reasoning = true;
+    } else if (!isAssistantTextContentType(type)) {
+      response.tools = true;
+    }
+  }
+}
+
+/** Finds session messages in silent runs that no text follows, with the hideable work that does. */
+function findUnansweredSessionSends(
+  messages: unknown[],
+  isSilent: (runId: string) => boolean,
+): ReadonlyMap<unknown, SilentTurnResponse> {
+  const responses = new Map<string, SilentTurnResponse>();
+  const unanswered = new Map<unknown, SilentTurnResponse>();
+  for (const message of messages.toReversed()) {
+    const sentRunId = readSessionSendInputRunId(message);
+    const runId = sentRunId ?? chatTurnRunId(message);
+    if (!runId || !isSilent(runId)) {
+      continue;
+    }
+    const response = responses.get(runId) ?? {};
+    if (!sentRunId && isChatTurnActivity(message)) {
+      addSilentTurnResponse(response, message);
+      responses.set(runId, response);
+    } else if (sentRunId && !response.text) {
+      unanswered.set(message, { ...response });
+    }
+  }
+  return unanswered;
+}
+
+/**
+ * Marks the activity of silent runs so chats can hide it. Activity that follows another session's
+ * message in its run stays unmarked; `sessionSendRuns` names runs whose message is on an older page.
+ */
 export function markSilentTurnActivity(
   messages: unknown[],
   keepActivityFor?: ReadonlySet<string>,
+  sessionSendRuns?: ReadonlySet<string>,
 ): unknown[] {
   if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
     return messages;
@@ -199,12 +247,16 @@ export function markSilentTurnActivity(
       }
     }
   }
+  const isSilent = (runId: string) =>
+    turns.outcome(runId) === "silent" && !keepActivityFor?.has(runId);
+  const unanswered = findUnansweredSessionSends(messages, isSilent);
+  const sentRuns = new Set(sessionSendRuns);
   return mapChatDisplayMessages(messages, (message) => {
     const sentRunId = readSessionSendInputRunId(message);
     if (sentRunId) {
-      return turns.outcome(sentRunId) === "silent" && !keepActivityFor?.has(sentRunId)
-        ? attachOpenClawTranscriptMeta(message, { silentTurnInput: true })
-        : message;
+      sentRuns.add(sentRunId);
+      const silentTurnInput = unanswered.get(message);
+      return silentTurnInput ? attachOpenClawTranscriptMeta(message, { silentTurnInput }) : message;
     }
     const runId = chatTurnRunId(message);
     const handoff = runId && handoffs.get(runId);
@@ -219,11 +271,10 @@ export function markSilentTurnActivity(
         });
       }
     }
-    return runId &&
-      turns.outcome(runId) === "silent" &&
-      !keepActivityFor?.has(runId) &&
-      isChatTurnActivity(message)
-      ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
-      : message;
+    if (!runId || !isSilent(runId) || !isChatTurnActivity(message)) {
+      return message;
+    }
+    // Imported rows can arrive already marked, before their session message is known.
+    return attachOpenClawTranscriptMeta(message, { silentTurnActivity: !sentRuns.has(runId) });
   });
 }

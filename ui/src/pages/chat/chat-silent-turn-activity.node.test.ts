@@ -9,8 +9,22 @@ import {
   sessionMessageTurns,
 } from "../../test-helpers/session-message-turns.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
-import { displayChatHistory, unansweredSessionInputs } from "./chat-thread-facts.ts";
+import { displayChatHistory } from "./chat-thread-facts.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+
+const idOf = (row: unknown) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.id;
+
+/** Returns the messages that the chat shows a "no response" line under. */
+function notedMessageIds(props: Parameters<typeof createProps>[0]) {
+  const items = buildChatItems(createProps(props));
+  return items.flatMap((item, index) => {
+    const previous = items[index - 1];
+    return item.key.startsWith("notice:no-response:") && previous?.kind === "group"
+      ? [idOf(previous.messages[0]?.message)]
+      : [];
+  });
+}
+
 it.each(["silent", "delivered", "error"] as const)(
   "shows only activity outside a settled silent turn with a %s neighbor",
   (neighbor) => {
@@ -173,12 +187,10 @@ it.each([
     unanswered: [],
   },
 ])("keeps what a chat wrote after another session's message $name a silent turn", (example) => {
-  const idsOf = (rows: Iterable<unknown>) =>
-    [...rows].map((row) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.id);
   const { messages } = projectChatDisplayMessagesWithState(example.turns(1700000000000));
   const history = displayChatHistory({ messages });
-  expect(idsOf(history)).toEqual(example.shown);
-  expect(idsOf(unansweredSessionInputs(history, () => true))).toEqual(example.unanswered);
+  expect(history.map(idOf)).toEqual(example.shown);
+  expect(notedMessageIds({ messages })).toEqual(example.unanswered);
 });
 
 it.each([
@@ -196,7 +208,6 @@ it.each([
 ])(
   "notes session messages with no visible response ($activity, tools $tools, reasoning $reasoning)",
   ({ tools, reasoning, activity, unanswered }) => {
-    const idOf = (row: unknown) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.id;
     const rows = sessionMessageTurns(1700000000000).filter(
       (row) => activity.includes("toolCall") || idOf(row) !== "work-result",
     );
@@ -206,15 +217,8 @@ it.each([
       (block) => activity.includes(String(asOptionalRecord(block)?.type)),
     );
     const { messages } = projectChatDisplayMessagesWithState(rows);
-    const items = buildChatItems(
-      createProps({ messages, showToolCalls: tools, showReasoning: reasoning }),
+    expect(notedMessageIds({ messages, showToolCalls: tools, showReasoning: reasoning })).toEqual(
+      unanswered,
     );
-    const noted = items.flatMap((item, index) => {
-      const previous = items[index - 1];
-      return item.kind === "notice" && item.belowMessage && previous?.kind === "group"
-        ? [idOf(previous.messages[0]?.message)]
-        : [];
-    });
-    expect(noted).toEqual(unanswered);
   },
 );
