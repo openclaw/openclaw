@@ -482,7 +482,8 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               ? params.opts.trustedInternalHandoff
               : undefined,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
-            onExecutionStarted: publishCliStartOnExecution(params, assertSettlementCurrent),
+            onExecutionStarted: assertSettlementCurrent,
+            onCommandStart: publishCliStartOnExecution(params, assertSettlementCurrent),
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),

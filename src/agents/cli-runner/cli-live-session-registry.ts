@@ -350,7 +350,7 @@ export function createCliLiveSessionCapability(params: {
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
   onProcessReused?: () => void;
-  onActivated?: () => void;
+  onActivated?: () => void | Promise<void>;
   onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
@@ -565,7 +565,7 @@ export function createCliLiveSessionCapability(params: {
       }
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
-      params.onActivated?.();
+      return params.onActivated?.();
     },
     remove: (handle) => {
       const record = liveSessions.get(ownerKey);

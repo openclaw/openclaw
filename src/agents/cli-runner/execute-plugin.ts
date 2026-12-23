@@ -325,7 +325,7 @@ export async function executePluginOwnedProcess(params: {
   liveSession?: {
     requiredGeneration?: string;
     onProcessReused?: () => void;
-    onActivated?: () => void;
+    onActivated?: () => void | Promise<void>;
   };
 }): Promise<RunExit> {
   const run = params.context.params;

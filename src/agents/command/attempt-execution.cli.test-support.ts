@@ -321,6 +321,9 @@ export function registerCommandCliAdmissionTests({
     );
     runCliAgentMock.mockImplementationOnce(async (run) => {
       await run.onExecutionStarted?.();
+      expect(order).toEqual([]);
+      await run.onCommandStart?.();
+      await run.onCommandStart?.();
       order.push("executing");
       return makeCliResult("started");
     });

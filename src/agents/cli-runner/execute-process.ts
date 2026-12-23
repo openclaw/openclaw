@@ -407,6 +407,9 @@ export async function executeCliProcess(params: {
     }
   };
 
+  if (!params.useManagedClaudeLiveSession && runParams.onCommandStart) {
+    await runParams.onCommandStart();
+  }
   const signalSpawn = () =>
     runParams.onExecutionPhase?.({
       phase: "process_spawned",
@@ -545,7 +548,13 @@ export async function executeCliProcess(params: {
           ? {
               liveSession: {
                 requiredGeneration: requiredLiveGeneration,
-                onActivated: signalSpawn,
+                onActivated: runParams.onCommandStart
+                  ? async () => {
+                      await runParams.onCommandStart?.();
+                      runParams.abortSignal?.throwIfAborted();
+                      signalSpawn();
+                    }
+                  : signalSpawn,
                 onProcessReused: () => {
                   reusedLiveProcess = true;
                 },

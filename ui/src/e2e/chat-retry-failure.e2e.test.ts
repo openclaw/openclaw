@@ -1817,7 +1817,7 @@ suite.define(() => {
           18,
           "waiting_for_model",
           "slot",
-          "Message queued. It will send automatically when a slot opens.",
+          "Waiting for a model slot. Your request will continue automatically.",
         ],
         [19, "waiting_for_model", "response", "Waiting for the local model to respond"],
         [20, "starting_model", undefined, "Waiting for a response"],

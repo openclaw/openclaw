@@ -141,7 +141,7 @@ it("projects transient model waits and clears them across later model calls", as
 
   expect(onItemEvent.mock.calls.map(([payload]) => payload)).toEqual([
     modelWait("update", "Waiting for the local model to respond"),
-    modelWait("update", "Message queued. It will send automatically when a slot opens."),
+    modelWait("update", "Waiting for a model slot. Your request will continue automatically."),
     modelWait("end"),
     modelWait("update", "Waiting for the local model to respond"),
     modelWait("end"),

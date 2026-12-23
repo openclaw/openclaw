@@ -33,7 +33,7 @@ it.each(["final", "aborted", "error"] as const)("clears later model waits on %s"
   expect(label()).toBe("Updating repository");
   receive("status", { phase: "starting_model", seq: 1 });
   receive("status", { phase: "waiting_for_model", waitReason: "slot", seq: 2 });
-  expect(label()).toBe("Message queued. It will send automatically when a slot opens.");
+  expect(label()).toBe("Waiting for a model slot. Your request will continue automatically.");
   receive("delta", { message: { role: "assistant", content: "First result" } });
   expect(label()).toBeUndefined();
   receive("status", { phase: "waiting_for_model", waitReason: "response", seq: 4 });

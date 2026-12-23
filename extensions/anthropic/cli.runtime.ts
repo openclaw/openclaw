@@ -798,7 +798,8 @@ export async function* executeClaudeCli(
   try {
     startup = (async () => {
       context.abortSignal?.throwIfAborted();
-      capability?.activate(session.handle);
+      await capability?.activate(session.handle);
+      context.abortSignal?.throwIfAborted();
       let transport = session.transport;
       if (!transport) {
         session.transportStartup = startSessionTransport(session, context, secretInput);

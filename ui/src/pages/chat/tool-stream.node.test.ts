@@ -239,7 +239,7 @@ describe("status text truncation", () => {
       const host = createHost({ chatRunId: "run-1" });
       emitEvent(host, "run-1", 1, "run_status", { phase: "waiting_for_model", reason: "slot" });
       expect(startupLabel(host)).toBe(
-        "Message queued. It will send automatically when a slot opens.",
+        "Waiting for a model slot. Your request will continue automatically.",
       );
       handleAgentEvent(
         host,
@@ -262,7 +262,7 @@ describe("status text truncation", () => {
       reason: "slot",
     });
     expect(startupLabel(host)).toBe(
-      "Message queued. It will send automatically when a slot opens.",
+      "Waiting for a model slot. Your request will continue automatically.",
     );
     emitEvent(host, "run-1", 3, "run_status", { phase: "starting_model" });
     handleAgentEvent(
