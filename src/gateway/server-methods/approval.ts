@@ -319,18 +319,10 @@ export function createApprovalHandlers(
     },
 
     "approval.resolve": async (options) => {
-      const { respond, client, context } = options;
+      const { params: rawParams, respond, client, context } = options;
       using authority = createApprovalRequestAuthority(options);
-      let rawParams = options.params;
-      if (
-        rawParams.kind === "exec" &&
-        typeof rawParams.note === "string" &&
-        Array.from(rawParams.note).length <= 500
-      ) {
-        const { note: _legacyNote, ...decision } = rawParams;
-        rawParams = decision;
-      }
-      const resolveParams = validateApprovalResolveParams(rawParams) ? rawParams : null;
+      const validParams = validateApprovalResolveParams(rawParams);
+      const resolveParams = validParams ? rawParams : null;
       const hasReviewer = isRecord(rawParams) && "reviewer" in rawParams;
       if (hasReviewer && !resolveParams?.reviewer) {
         respondApprovalNotFound(respond);
@@ -430,7 +422,7 @@ export function createApprovalHandlers(
             requestedDecision,
           ));
       const kindMatches = resolveParams?.kind === record.presentation.kind;
-      const forceMalformedDeny = !resolveParams || !kindMatches || !decisionAllowed;
+      const forceMalformedDeny = !validParams || !kindMatches || !decisionAllowed;
       const assertCurrent = () => {
         approvalGuard.assertCurrent();
         if (
