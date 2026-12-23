@@ -116,6 +116,7 @@ export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extend
         entrySource: params.owner.source,
         artifactBasename,
         origin: params.owner.origin,
+        ...(params.independent ? { useRuntimeRecord: false } : {}),
       });
       location = resolved
         ? {

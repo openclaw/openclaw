@@ -7,7 +7,10 @@ import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { bindPluginRuntimeArtifactSelection } from "./plugin-runtime-artifact-binding.js";
-import { loadPluginPublicArtifactModuleSync } from "./public-surface-loader.js";
+import {
+  loadBundledPluginPublicArtifactModuleFromCandidatesSync,
+  loadPluginPublicArtifactModuleSync,
+} from "./public-surface-loader.js";
 import {
   resolveBundledPluginPublicSurfacePath,
   resolveBundledPluginSourcePublicSurfacePath,
@@ -132,6 +135,49 @@ describe("bundled plugin public surface runtime", () => {
       }
     },
   );
+
+  it("resolves independent owner artifacts before a retired runtime selection", async () => {
+    const root = tempDirs.make("openclaw-public-surface-independent-");
+    const candidateRoot = path.join(root, "candidate");
+    const retiredRoot = path.join(root, "retired");
+    const candidateSource = writeArtifact(path.join(candidateRoot, "index.js"));
+    writeArtifact(
+      path.join(candidateRoot, "dist", "api.js"),
+      'module.exports = { family: "candidate" };',
+    );
+    const retiredSource = writeArtifact(path.join(retiredRoot, "index.js"));
+    writeArtifact(path.join(retiredRoot, "api.js"), 'module.exports = { family: "retired" };');
+    const registry = createEmptyPluginRegistry();
+    const record = createPluginRecord({
+      id: "demo",
+      origin: "bundled",
+      source: candidateSource,
+      rootDir: candidateRoot,
+    });
+    registry.plugins.push(record);
+    bindPluginRuntimeArtifactSelection(record, {
+      runtimeEntry: { source: retiredSource, rootDir: retiredRoot },
+      setupEntry: { source: retiredSource, rootDir: retiredRoot },
+    });
+    const cache = createPluginCache();
+    try {
+      const loaded = withPluginRuntimeRegistryScope(registry, () =>
+        withPluginCache(cache, () =>
+          loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+            family: string;
+          }>({
+            dirName: "demo",
+            artifactCandidates: ["api.js"],
+            owner: record,
+            independent: true,
+          }),
+        ),
+      );
+      expect(loaded?.family).toBe("candidate");
+    } finally {
+      await retirePluginCache(cache);
+    }
+  });
 
   it.each<[string, string, string[], string | null]>([
     ["absent artifact", "index.js", [], null],
