@@ -99,10 +99,14 @@ keeps running. Plan some downtime. Use the Doctor command printed by the update.
 It runs the new package separately, so you can import even if your installed
 Doctor can't handle the history.
 
-1. Use the same account and profile as the running service. If you're updating
-   from a local package, put that package in an empty folder as `openclaw.tgz`
-   and run the commands there. For Git, prepare a separate checkout at the
-   commit shown by the update and run `pnpm install --frozen-lockfile` there.
+1. Run `openclaw gateway status --deep` before stopping the service. Use the
+   [service account and environment](/cli/doctor/recovery#externally-supervised-gateways)
+   for every step. Match the profile and set `OPENCLAW_STATE_DIR` and
+   `OPENCLAW_CONFIG_PATH` to the service's absolute paths if it sets them.
+   Check that the CLI and service point to the same config.
+   For a local package, put it in an empty folder as `openclaw.tgz` and run
+   the import there. For Git, prepare a separate checkout at the commit shown
+   by the update and run `pnpm install --frozen-lockfile` there.
 2. Run `openclaw gateway stop`. Keep OpenClaw stopped until the import finishes.
 3. Run the printed import command. Doctor saves a verified copy of each old chat
    file and index in `before-import` inside each affected sessions folder. It
@@ -110,6 +114,10 @@ Doctor can't handle the history.
 4. If you run out of space, free space elsewhere. If the import stops, repeat
    the same command. Keep the backups and original files in place.
 5. Once Doctor succeeds, run `openclaw gateway start` and retry the update.
+6. Open your old chats after the update and check their messages. Once you
+   have a verified backup of the updated installation and no longer need the
+   old files, you can remove the `before-import` folders yourself. Update
+   cleanup leaves them in place.
 
 ### How Doctor handles retained legacy files
 
