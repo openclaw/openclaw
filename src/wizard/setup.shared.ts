@@ -57,7 +57,9 @@ export function formatQuickstartGatewaySummary(
   defaults: QuickstartGatewayDefaults,
   keepExisting: boolean,
 ): string {
-  const runtimeBind = isContainerEnvironment() ? process.env.OPENCLAW_GATEWAY_BIND : undefined;
+  const runtimeBind = isContainerEnvironment()
+    ? process.env.OPENCLAW_DOCKER_SETUP_GATEWAY_BIND
+    : undefined;
   const bindMode =
     runtimeBind === "auto" ||
     runtimeBind === "custom" ||
