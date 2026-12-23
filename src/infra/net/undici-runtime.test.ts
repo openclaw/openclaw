@@ -232,66 +232,19 @@ it.each([
     expect.any(Function),
   );
 });
-it("destroys factory-created origin dispatchers even after close drops them", async () => {
+it("notifies the origin dispatcher callback for each default-factory child", () => {
+  const seen: unknown[] = [];
   const agent = createHttp1Agent(undefined, undefined, {
-    trackOriginDispatchers: true,
+    onOriginDispatcher: (child) => seen.push(child),
   }) as unknown as MockAgent;
   const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
-  expect(child.destroyed).toBe(false);
-
-  await agent.close();
-  expect(child.destroyed).toBe(false);
-
-  await agent.destroy();
-
-  expect(agent.destroyed).toBe(true);
-  expect(child.destroyed).toBe(true);
+  expect(seen).toEqual([child]);
 });
 
-it("does not double-destroy a child the native agent still owns", async () => {
-  const agent = createHttp1Agent(undefined, undefined, {
-    trackOriginDispatchers: true,
-  }) as unknown as MockAgent;
+it("does not wrap the factory without a callback", () => {
+  const agent = createHttp1Agent() as unknown as MockAgent;
   const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
-
-  await agent.destroy();
-
-  expect(child.destroyed).toBe(true);
-  expect(child.destroyCalls).toBe(1);
-});
-
-it("shares one teardown across repeat destroy calls", async () => {
-  const agent = createHttp1Agent(undefined, undefined, {
-    trackOriginDispatchers: true,
-  }) as unknown as MockAgent;
-  const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
-  await agent.close();
-
-  let releaseChild!: () => void;
-  const childSettled = new Promise<void>((resolve) => {
-    releaseChild = resolve;
-  });
-  child.destroy = () => {
-    child.destroyCalls += 1;
-    child.destroyed = true;
-    return childSettled;
-  };
-
-  const first = agent.destroy();
-  const second = agent.destroy();
-  let firstDone = false;
-  let secondDone = false;
-  void first.then(() => (firstDone = true));
-  void second.then(() => (secondDone = true));
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(firstDone).toBe(false);
-  expect(secondDone).toBe(false);
-
-  releaseChild();
-  await Promise.all([first, second]);
-  expect(firstDone).toBe(true);
-  expect(secondDone).toBe(true);
-  expect(child.destroyCalls).toBe(1);
+  expect(child).toBeInstanceOf(MockClient);
 });
 
 it("passes a caller-supplied origin factory through without wrapping it", () => {
@@ -304,12 +257,4 @@ it("keeps Undici's invalid-factory constructor error for a null factory", () => 
   expect(() => createHttp1Agent({ factory: null as unknown as never })).toThrow(
     /factory must be a function/,
   );
-});
-
-it("does not track origin dispatchers by default", async () => {
-  const agent = createHttp1Agent() as unknown as MockAgent;
-  const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
-  await agent.close();
-  await agent.destroy();
-  expect(child.destroyed).toBe(false);
 });

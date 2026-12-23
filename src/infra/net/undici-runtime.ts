@@ -41,47 +41,20 @@ export function loadUndiciGlobalDispatcherDeps(): UndiciGlobalDispatcherDeps {
 export function createHttp1Agent(
   options?: UndiciAgentOptions,
   timeoutMs?: number,
-  lifecycle?: { trackOriginDispatchers?: boolean },
+  lifecycle?: { onOriginDispatcher?: (dispatcher: import("undici").Dispatcher) => void },
 ): import("undici").Agent {
   const { Agent } = loadUndiciRuntimeDeps();
   const agentOptions = buildHttp1AgentOptions(options, timeoutMs);
-  if (lifecycle?.trackOriginDispatchers !== true || options?.factory !== undefined) {
+  if (lifecycle?.onOriginDispatcher === undefined || options?.factory !== undefined) {
     return withUndiciErrorDiagnostics(new Agent(agentOptions));
   }
-  const ownedOriginDispatchers = new Set<import("undici").Dispatcher>();
+  const onOriginDispatcher = lifecycle.onOriginDispatcher;
   const factory = (origin: string | URL, childOptions: import("undici").Agent.Options) => {
     const child = createUndiciOriginDispatcher(origin, childOptions);
-    for (const tracked of ownedOriginDispatchers) {
-      if (Reflect.get(tracked, "destroyed") === true) {
-        ownedOriginDispatchers.delete(tracked);
-      }
-    }
-    ownedOriginDispatchers.add(child);
+    onOriginDispatcher(child);
     return child;
   };
-  const agent = withUndiciErrorDiagnostics(new Agent({ ...agentOptions, factory }));
-  let teardown: Promise<void> | undefined;
-  const runTeardown = (error: Error | null): Promise<void> =>
-    (teardown ??= (async () => {
-      await agent.destroy(error);
-      const stranded = [...ownedOriginDispatchers].filter(
-        (child) => Reflect.get(child, "destroyed") !== true,
-      );
-      ownedOriginDispatchers.clear();
-      await Promise.all(stranded.map((child) => child.destroy(error)));
-    })());
-  return new Proxy(agent, {
-    get(target, property, receiver) {
-      if (property === "destroy") {
-        return (first?: Error | null | LifecycleCallback, second?: LifecycleCallback) =>
-          completeProxyLifecycle(
-            () => runTeardown(typeof first === "function" ? null : (first ?? null)),
-            typeof first === "function" ? first : second,
-          );
-      }
-      return Reflect.get(target, property, receiver);
-    },
-  });
+  return withUndiciErrorDiagnostics(new Agent({ ...agentOptions, factory }));
 }
 
 function isSocksProxy(uri: string | undefined): boolean {

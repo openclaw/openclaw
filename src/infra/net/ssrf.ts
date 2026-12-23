@@ -624,7 +624,7 @@ export function createPinnedDispatcher(
   timeoutMs?: number,
   streamTimeoutMs?: number,
   envProxyOptions?: EnvHttpProxyAgentProxyOptions,
-  lifecycle?: { trackOriginDispatchers?: boolean },
+  lifecycle?: { onOriginDispatcher?: (dispatcher: Dispatcher) => void },
 ): Dispatcher {
   const lookup = resolvePinnedDispatcherLookup(pinned, policy?.pinnedHostname, ssrfPolicy);
   const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
@@ -672,31 +672,46 @@ function destroyDispatcher(candidate: ClosableDispatcher): void {
   } catch {}
 }
 
-async function waitForDispatcherClose(candidate: ClosableDispatcher): Promise<void> {
+async function waitForDispatcherClose(
+  candidate: ClosableDispatcher,
+  onForcedDestroy?: () => void,
+): Promise<void> {
+  const destroy = onForcedDestroy ?? (() => destroyDispatcher(candidate));
   const close = candidate.close;
   if (typeof close !== "function") {
-    destroyDispatcher(candidate);
+    destroy();
     return;
   }
   try {
     await raceWithTimeout(
       Promise.resolve(close.call(candidate)),
       DISPATCHER_CLOSE_TIMEOUT_MS,
-      () => destroyDispatcher(candidate),
+      destroy,
       { ref: false },
     );
   } catch (err) {
-    destroyDispatcher(candidate);
+    destroy();
     throw err;
   }
 }
 
-export async function closeDispatcher(dispatcher?: Dispatcher | null): Promise<void> {
+export async function closeDispatcher(
+  dispatcher?: Dispatcher | null,
+  originDispatchers?: ReadonlySet<Dispatcher>,
+): Promise<void> {
   if (!dispatcher) {
     return;
   }
   const candidate = dispatcher as ClosableDispatcher;
+  const destroyTracked = () => {
+    destroyDispatcher(candidate);
+    if (originDispatchers) {
+      for (const child of originDispatchers) {
+        destroyDispatcher(child as ClosableDispatcher);
+      }
+    }
+  };
   try {
-    await waitForDispatcherClose(candidate);
+    await waitForDispatcherClose(candidate, destroyTracked);
   } catch {}
 }

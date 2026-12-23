@@ -21,6 +21,7 @@ export type PinnedDispatcherLease = {
 type PinnedDispatcherPoolEntry = {
   key: string;
   dispatcher: Dispatcher;
+  originDispatchers: Set<Dispatcher>;
   activeLeases: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   closePromise?: Promise<void>;
@@ -32,7 +33,7 @@ export class PinnedDispatcherPool {
 
   acquire(params: {
     key: string;
-    createDispatcher: () => Dispatcher;
+    createDispatcher: (onOriginDispatcher?: (dispatcher: Dispatcher) => void) => Dispatcher;
   }): PinnedDispatcherLease | undefined {
     if (this.closed) {
       return undefined;
@@ -58,7 +59,8 @@ export class PinnedDispatcherPool {
       return undefined;
     }
 
-    const dispatcher = params.createDispatcher();
+    const originDispatchers = new Set<Dispatcher>();
+    const dispatcher = params.createDispatcher((child) => originDispatchers.add(child));
     const dispatch = dispatcher.dispatch.bind(dispatcher);
     dispatcher.dispatch = (options, handler) => {
       const family = resolveOutboundHttpFamily();
@@ -76,6 +78,7 @@ export class PinnedDispatcherPool {
     const entry: PinnedDispatcherPoolEntry = {
       key: params.key,
       dispatcher,
+      originDispatchers,
       activeLeases: 1,
     };
     this.entries.set(entry.key, entry);
@@ -132,7 +135,9 @@ export class PinnedDispatcherPool {
   }
 
   private startClose(entry: PinnedDispatcherPoolEntry): Promise<void> {
-    entry.closePromise ??= runInDetachedAsyncContext(() => closeDispatcher(entry.dispatcher));
+    entry.closePromise ??= runInDetachedAsyncContext(() =>
+      closeDispatcher(entry.dispatcher, entry.originDispatchers),
+    );
     return entry.closePromise;
   }
 }

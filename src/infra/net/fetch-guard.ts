@@ -576,7 +576,7 @@ async function fetchWithSsrFGuardInternal(
           });
           dispatcherLease = params.dispatcherPool.acquire({
             key,
-            createDispatcher: () =>
+            createDispatcher: (onOriginDispatcher) =>
               createPinnedDispatcher(
                 pinned,
                 familyConnect ? { mode: "direct", connect: familyConnect } : undefined,
@@ -584,7 +584,7 @@ async function fetchWithSsrFGuardInternal(
                 timeoutMs,
                 streamTimeoutMs,
                 undefined,
-                { trackOriginDispatchers: true },
+                onOriginDispatcher ? { onOriginDispatcher } : undefined,
               ),
           });
           dispatcher = dispatcherLease
