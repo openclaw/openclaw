@@ -87,7 +87,7 @@ export function sessionProjectGuidanceSource(params: {
   ) {
     return undefined;
   }
-  return async (canCreateSessions: boolean) => {
+  return async (canCreateSessions?: boolean) => {
     const [{ listSessionProjects }, { resolveRunProjectRequester }] = await Promise.all([
       import("../gateway/session-project-move-policy.js"),
       import("../gateway/project-access.js"),
