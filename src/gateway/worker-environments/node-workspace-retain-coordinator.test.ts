@@ -642,10 +642,12 @@ describe("node workspace retain coordinator", () => {
     }
   });
 
-  it("retains only recorded builds on a paired device and never prepares the Gateway build", async () => {
+  it("keeps a paired device's workspace without retaining or preparing a Gateway build", async () => {
     const currentBuild = vi.fn(async () => receipt(currentHash));
     const input = {
-      environments: [environment({ bootstrapReceipt: receipt(previousHash) })],
+      environments: [
+        environment({ providerId: "device", bootstrapReceipt: receipt(previousHash) }),
+      ],
       placements: [placement()],
       bundleRetention: { currentBuild, isEnvironmentOwnedNode: () => false },
       results: [
@@ -654,7 +656,10 @@ describe("node workspace retain coordinator", () => {
       ],
     };
     const { coordinator, invoke } = await startHarness(input);
-    expect(requestParams(invoke)).toMatchObject({ bundleHashes: [previousHash] });
+    expect(requestParams(invoke)).toMatchObject({
+      bundleHashes: [],
+      retain: [expect.objectContaining({ environmentId: "environment-1" })],
+    });
     expect(requestParams(invoke)).not.toHaveProperty("acknowledgedBundleGeneration");
     expect(requestParams(invoke)).not.toHaveProperty("bundleStatusHash");
     input.environments = [];
