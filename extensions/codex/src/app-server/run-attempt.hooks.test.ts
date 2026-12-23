@@ -20,6 +20,10 @@ import {
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import {
+  TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
+  TURN_FINALIZE_DRAIN_ABORT_GRACE_MS,
+} from "./attempt-timeouts.js";
 import type { CodexAppServerClient } from "./client.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
@@ -41,6 +45,7 @@ import {
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
 import { createCodexTestOAuthProfile } from "./test-support.js";
+import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 
 type ReplyBackend = Parameters<
   Parameters<Parameters<typeof withAdmittedSessionTurnForTest>[1]>[0]["attachBackend"]
@@ -519,64 +524,128 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     expect(resolveActiveEmbeddedRunSessionId("agent:main:session-1")).toBeUndefined();
   });
 
-  it.each(["withdraw", "stop"] as const)(
-    "settles a provisional answer exactly once after %s during agent_end",
-    async (action) => {
-      const input = createTestParams();
-      await attachSqliteSessionTarget(
-        input,
-        path.join(tempDir, "sessions.sqlite"),
-        input.sessionId,
-      );
-      let wanted = true;
-      const checkRefresh = vi.fn(() => wanted);
-      const {
-        agentEnd,
-        releaseAgentEnd,
-        harness,
-        params,
-        run,
-        turnSettled,
-        onAgentEvent,
-        onAttemptAbort,
-      } = await heldAttempt({ ...input, pluginRuntimeRefreshPending: checkRefresh });
-      await run.waitForTurnAccepted();
-      await harness.notify(agentMessage("answer", "Completed work.", { phase: "final_answer" }));
-      await complete(harness);
-      const stopped = action === "stop";
-      try {
-        await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledOnce(), fastWait);
-        expect(checkRefresh.mock.results.some(({ value }) => value === true)).toBe(true);
-        expect(mockCall(agentEnd, "agent_end")[1]).not.toHaveProperty("completedTurn");
-        if (stopped) {
-          expect(abortAgentHarnessRun(params.sessionId)).toBe(true);
-        } else {
-          wanted = false;
+  it.each([
+    "withdraw",
+    "stop",
+    "during grace",
+    "after grace",
+    "warning before commit",
+    "warning after commit",
+  ] as const)("settles a provisional answer exactly once: %s", async (action) => {
+    const input = createTestParams();
+    await attachSqliteSessionTarget(input, path.join(tempDir, "sessions.sqlite"), input.sessionId);
+    const warned = action !== "withdraw" && action !== "stop";
+    if (warned) {
+      input.timeoutMs = 60 * 60_000;
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+    }
+    let wanted = true;
+    const checkRefresh = vi.fn(() => wanted);
+    const {
+      agentEnd,
+      releaseAgentEnd,
+      harness,
+      params,
+      run,
+      turnSettled,
+      onAgentEvent,
+      onAttemptAbort,
+    } = await heldAttempt({ ...input, pluginRuntimeRefreshPending: checkRefresh });
+    await run.waitForTurnAccepted();
+    await harness.notify(agentMessage("answer", "Completed work.", { phase: "final_answer" }));
+    const receivedAt = Date.now();
+    await harness.notify(
+      turnCompleted({
+        id: "turn-1",
+        status: "completed",
+        items: [
+          { id: "answer", type: "agentMessage", phase: "final_answer", text: "Completed work." },
+        ],
+      }),
+    );
+    const stopped = action === "stop";
+    try {
+      await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledOnce(), fastWait);
+      expect(checkRefresh.mock.results.some(({ value }) => value === true)).toBe(true);
+      expect(mockCall(agentEnd, "agent_end")[1]).not.toHaveProperty("completedTurn");
+      if (stopped) {
+        expect(abortAgentHarnessRun(params.sessionId)).toBe(true);
+      } else {
+        wanted = false;
+        if (warned) {
+          const offset = action === "after grace" ? TURN_FINALIZE_DRAIN_ABORT_GRACE_MS + 1 : 1;
+          const advanceDeadline = () =>
+            vi.advanceTimersByTimeAsync(
+              receivedAt + TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS + offset - Date.now(),
+            );
+          if (action === "warning before commit" || action === "warning after commit") {
+            const mirror = codexTranscriptMirrorRuntime.mirrorBestEffort;
+            const probe = vi
+              .spyOn(codexTranscriptMirrorRuntime, "mirrorBestEffort")
+              .mockImplementationOnce(async (write) => {
+                expect(write.part).toBe("terminal");
+                const committed =
+                  action === "warning after commit" ? await mirror(write) : undefined;
+                await advanceDeadline();
+                return committed ?? mirror(write);
+              });
+            onTestFinished(() => {
+              probe.mockRestore();
+            });
+          } else {
+            await advanceDeadline();
+          }
         }
-      } finally {
-        releaseAgentEnd();
       }
-      const result = await run;
-      await turnSettled;
-      expect(readAttemptTerminal(result).aborted).toBe(stopped);
-      expect(onAttemptAbort).toHaveBeenCalledTimes(stopped ? 1 : 0);
-      expect(result.pluginRuntimeRefreshMessages).toBeUndefined();
-      expect(Boolean(result.assistantTranscriptOwned)).toBe(!stopped);
-      const messages = await readTranscriptMessagesByIdentity(params);
-      expect(messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual(
-        stopped ? [] : [[{ type: "text", text: "Completed work." }]],
+    } finally {
+      releaseAgentEnd();
+    }
+    const result = await run;
+    await turnSettled;
+    expect(readAttemptTerminal(result).aborted).toBe(stopped);
+    expect(onAttemptAbort).toHaveBeenCalledTimes(stopped ? 1 : 0);
+    expect(result.pluginRuntimeRefreshMessages).toBeUndefined();
+    const published = !stopped && action !== "after grace";
+    if (warned) {
+      expect(result.terminal).toMatchObject({
+        kind: "ok",
+        settlementWarning: { timeoutMs: TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS },
+      });
+    }
+    expect(Boolean(result.assistantTranscriptOwned)).toBe(published);
+    const answers = (await readTranscriptMessagesByIdentity(params)).filter(
+      (m) => m.role === "assistant",
+    );
+    expect(answers.map((m) => m.content)).toEqual(
+      published ? [[{ type: "text", text: "Completed work." }]] : [],
+    );
+    const replacements = onAgentEvent.mock.calls.flatMap(([e]) =>
+      e.stream === "assistant" && e.data.replace === true ? [e.data.itemId] : [],
+    );
+    expect(replacements).toEqual(published ? [expect.any(String)] : []);
+    if (published && warned && action !== "warning after commit") {
+      expect(answers[0]).toHaveProperty(
+        "__openclaw.settlementWarning.timeoutMs",
+        TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
       );
-      const replacements = onAgentEvent.mock.calls.flatMap(([e]) =>
-        e.stream === "assistant" && e.data.replace === true ? [e.data.itemId] : [],
-      );
-      expect(replacements).toEqual(stopped ? [] : [expect.any(String)]);
-      if (!stopped) {
-        expect(result.assistantTranscriptIdempotencyKey).toBe(replacements[0]);
-        expect(result.contextEngineTerminalAnchor?.entryId).toBeTruthy();
-      }
-      expect(harness.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
-    },
-  );
+    }
+    if (action === "warning after commit") {
+      expect(codexTranscriptMirrorRuntime.mirrorBestEffort).toHaveBeenCalledOnce();
+      expect(answers[0]).not.toHaveProperty("__openclaw.settlementWarning");
+    }
+    if (published) {
+      expect(result.assistantTranscriptIdempotencyKey).toBe(replacements[0]);
+      expect(answers[0]).toHaveProperty("idempotencyKey", replacements[0]);
+      expect(result.contextEngineTerminalAnchor).toMatchObject({
+        entryId: expect.any(String),
+        idempotencyKey: replacements[0],
+      });
+    }
+    expect(harness.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+  });
 
   it("keeps an already-persisted user request in agent_end observations", async () => {
     const persistedUser = { role: "user" as const, content: "real user request", timestamp: 1 };

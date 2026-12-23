@@ -382,18 +382,18 @@ export async function finalizeCodexAttempt(
         omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
       });
     };
+    const graceCutoff = drainGraceElapsed.promise.then(() => unavailableMirror);
+    const mirrorWithinGrace = (part?: "work" | "terminal") =>
+      Promise.race([mirrorFinal(part), graceCutoff]);
     if (projectionDrained && isSettlementActive() && !state.settlementWarning) {
       mirrorOutcome = await Promise.race([
         mirrorFinal(state.pluginRefreshAtCompletion ? "work" : undefined),
-        drainGraceElapsed.promise.then(() => unavailableMirror),
+        graceCutoff,
         degradedSettlement.then(() => unavailableMirror),
       ]);
     }
     if (state.settlementWarning && !runAbortController.signal.aborted) {
-      mirrorOutcome = await Promise.race([
-        mirrorFinal(state.pluginRefreshAtCompletion ? "work" : undefined),
-        drainGraceElapsed.promise.then(() => unavailableMirror),
-      ]);
+      mirrorOutcome = await mirrorWithinGrace(state.pluginRefreshAtCompletion ? "work" : undefined);
       if (mirrorOutcome === unavailableMirror) {
         trajectoryRecorder?.recordEvent("turn.settlement_persistence_unavailable", {
           pendingStage: "transcript/mirror",
@@ -527,19 +527,25 @@ export async function finalizeCodexAttempt(
         !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
       state.pluginRefreshAtCompletion =
         succeeded && Boolean(params.pluginRuntimeRefreshPending?.());
-      const canSettleAnswer =
-        succeeded &&
-        !state.pluginRefreshAtCompletion &&
-        projectionDrained &&
+      const canSettleAnswer = () =>
         isSettlementActive() &&
-        !state.settlementWarning &&
-        !resourceState.nativeSettlementExpired;
-      if (canSettleAnswer) {
-        const terminal = await Promise.race([
-          mirrorFinal("terminal"),
-          drainGraceElapsed.promise.then(() => unavailableMirror),
-          degradedSettlement.then(() => unavailableMirror),
-        ]);
+        !runAbortController.signal.aborted &&
+        projectTerminalOutcome().turnSucceeded;
+      if (
+        !state.pluginRefreshAtCompletion &&
+        (projectionDrained || state.settlementWarning) &&
+        canSettleAnswer()
+      ) {
+        const initialWarning = state.settlementWarning;
+        let terminal = await mirrorWithinGrace("terminal");
+        if (
+          !initialWarning &&
+          state.settlementWarning &&
+          !terminal.assistantTranscriptOwned &&
+          canSettleAnswer()
+        ) {
+          terminal = await mirrorWithinGrace("terminal");
+        }
         mirrorOutcome = {
           ...terminal,
           mirroredMessages: [...mirrorOutcome.mirroredMessages, ...terminal.mirroredMessages],
@@ -645,9 +651,8 @@ export async function finalizeCodexAttempt(
       !state.pluginRefreshAtCompletion &&
       (!provisionalAnswer ||
         (turnSucceeded &&
-          !state.settlementWarning &&
           !resourceState.nativeSettlementExpired &&
-          (!params.sessionTarget || assistantTranscriptOwned))) &&
+          (params.sessionTarget ? assistantTranscriptOwned : !state.settlementWarning))) &&
       terminalAssistantText &&
       (assistantTranscriptIdempotencyKey ||
         ((!streamState.eventEmitted || streamState.needsTerminalSnapshot) &&
