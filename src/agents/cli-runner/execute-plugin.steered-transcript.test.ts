@@ -86,7 +86,7 @@ it("records messages read together in the order they were sent, even when one be
     return injection.queueMessage(
       text,
       {
-        isInboundUserMessage: true,
+        isInboundUserMessage: text === "second",
         onInputSubmitted: () => submitted.push(text),
         userTurnTranscriptRecorder: {
           resolveMessage: async () => ({ role: "user", content: text }),
