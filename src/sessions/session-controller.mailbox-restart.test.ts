@@ -125,6 +125,33 @@ it.each(places)("never runs a held turn when a restart begins %s and commits", a
   expect(getSessionControllerWorkCount()).toBe(0);
 });
 
+it("does not count a held turn as running work right after an earlier message", async () => {
+  const execute = vi.fn(async () => {});
+  const queue = (messageId: string) => {
+    enqueueFollowupRun(key, createQueueTestRun({ prompt: messageId, messageId }), {
+      mode: "followup",
+      debounceMs: 0,
+      cap: 50,
+    });
+    scheduleFollowupDrain(key, execute);
+  };
+  queue("first");
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  await settle();
+  // The finished message leaves a cleanup timer behind.
+  expect(getExistingSessionControllerMailbox(key)?.timer).toBeDefined();
+  expect(getSessionControllerWorkCount()).toBe(0);
+
+  beginRestart();
+  queue("second");
+  await settle();
+  expect(execute).toHaveBeenCalledOnce();
+  expect(getSessionControllerWorkCount()).toBe(0);
+
+  expect(restart?.rollback()).toBe(true);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+});
+
 it("waits for the restart only once however often the mailbox wakes", async () => {
   const { execute, mailbox, wake } = queueTurnAndBeginRestart("before the pick");
   for (let index = 0; index < 20; index++) {
