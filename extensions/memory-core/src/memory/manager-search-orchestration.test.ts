@@ -239,18 +239,32 @@ describe("memory index", () => {
   });
 
   it("warns when the query embedding is all zeros and keeps keyword results", async () => {
-    const manager = await syncedManager({ provider: "openai", minScore: 0 }, true);
+    await writeMemory("2026-01-12.md", "Support");
+    for (let index = 0; index < 200; index++) {
+      await writeMemory(`draft-${index}.md`, "AI draft");
+    }
+    const manager = await syncedManager(
+      { provider: "openai", minScore: 0, ftsTokenizer: "trigram" },
+      true,
+    );
     const query = vi.spyOn(provider(manager), "embed").mockResolvedValue([0, 0, 0, 0]);
     memoryWarnings.mockClear();
 
-    expectFixtureHit(await manager.search("alpha"));
+    const zero = await manager.search("AI port");
+    expectFixtureHit(zero);
+    expect(zero[0]?.snippet).toBe("Support");
+    expect(zero[0]?.textScore).toBeGreaterThan(0);
     expect(memoryWarnings.mock.calls.map((call) => String(call[0]))).toEqual([
       "memory search: query embedding from mock is all zeros; vector recall skipped; check the embedding service and retry",
     ]);
 
     query.mockRestore();
     memoryWarnings.mockClear();
-    expectFixtureHit(await manager.search("alpha"));
+    const normal = await manager.search("AI port");
+    expectFixtureHit(normal);
+    expect(
+      normal.find((entry) => entry.path === "memory/2026-01-12.md")?.textScore,
+    ).toBeGreaterThan(0);
     expect(memoryWarnings).not.toHaveBeenCalled();
   });
 
