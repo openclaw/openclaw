@@ -65,7 +65,7 @@ export function unansweredSessionInputs(history: readonly unknown[]): ReadonlySe
     if (meta?.silentTurnInput === true) {
       const runId = readSessionSendInputRunId(message);
       unanswered.set(runId, [...(unanswered.get(runId) ?? []), message]);
-    } else if (meta?.runId !== undefined) {
+    } else if (meta?.silentTurnActivity === true) {
       unanswered.delete(meta.runId);
     }
   }

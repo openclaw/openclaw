@@ -303,11 +303,15 @@ function projectImportedTurnRun(
   }
   const key = resolveImportedExternalIdentityKey({ ...meta, externalId: turnExternalId });
   const turn = key ? matchExternal(key) : undefined;
-  const turnKey =
+  const turnMeta =
     turn?.role === "user" && turn.metadata
-      ? normalizeOptionalString(asOptionalRecord(JSON.parse(turn.metadata))?.idempotencyKey)
+      ? asOptionalRecord(JSON.parse(turn.metadata))
       : undefined;
-  const runId = turnKey?.endsWith(":user") ? turnKey.slice(0, -":user".length) : undefined;
+  const turnKey = normalizeOptionalString(turnMeta?.idempotencyKey);
+  // A prompt that joined an active run is answered by that run, not by the run in its own key.
+  const runId =
+    normalizeOptionalString(turnMeta?.steerTargetRunId) ??
+    (turnKey?.endsWith(":user") ? turnKey.slice(0, -":user".length) : undefined);
   if (runId && meta.runId === undefined) {
     meta.runId = runId;
   }

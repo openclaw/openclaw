@@ -10,6 +10,7 @@ import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js"
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { isSilentAssistantTranscriptMessage } from "../shared/chat-message-content.js";
+import { readSessionSendInputRunId } from "../shared/session-send-input.js";
 import { messageHasToolResultShape } from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
@@ -298,9 +299,17 @@ export async function readChatHistoryRecoveryContext(params: {
   const lastRuns = new Set<string>();
   let firstTurn = params.hasOlder;
   for (const message of params.messages) {
-    if (isNewHistoryTurn(message)) {
+    const newTurn = isNewHistoryTurn(message);
+    if (newTurn) {
       firstTurn = false;
       lastRuns.clear();
+    }
+    // The end of the run that answers this input may be on a newer page.
+    const sentRunId = readSessionSendInputRunId(message);
+    if (sentRunId) {
+      lastRuns.add(sentRunId);
+    }
+    if (newTurn) {
       continue;
     }
     const runId = chatTurnRunId(message);

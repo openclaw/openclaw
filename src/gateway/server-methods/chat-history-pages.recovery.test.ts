@@ -638,6 +638,34 @@ describe("historical page recovery context", () => {
     );
   });
 
+  it.each([
+    ["started", "sent-run", {}],
+    ["joined", "busy-run", { __openclaw: { steerTargetRunId: "busy-run" } }],
+  ])(
+    "marks an unanswered session message whose %s run ends on a newer page",
+    async (_name, runId, meta) => {
+      const sent = {
+        role: "user",
+        content: "The disk is free again.",
+        idempotencyKey: "sent-run:user",
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        ...meta,
+      };
+      await withTranscript(
+        [
+          ["user", user],
+          ["sent", sent],
+          ["end", { ...answer, content: "NO_REPLY", __openclaw: { runId } }],
+        ],
+        async ({ read }) => {
+          expect((await read({ offset: 1 })).messages).toMatchObject([
+            { __openclaw: { id: "sent", silentTurnInput: true } },
+          ]);
+        },
+      );
+    },
+  );
+
   it("recovers a failed page across a hidden runtime continuation without rewriting history", async () => {
     await withTranscript(
       [

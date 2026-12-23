@@ -154,6 +154,17 @@ it.each([
     unanswered: ["notice"],
   },
   {
+    name: "starts and an empty row ends",
+    turns: (startedAt: number) =>
+      sessionMessageTurns(startedAt).map((row) =>
+        asOptionalRecord(row["__openclaw"])?.id === "notice-end"
+          ? Object.assign(row, { stopReason: "end_turn", content: [] })
+          : row,
+      ),
+    shown: ["request", "work", "work-result", "notice", "notice-end"],
+    unanswered: ["notice"],
+  },
+  {
     name: "joins",
     turns: joinedSessionMessageTurn,
     shown: ["joined", "later", "later-result"],
