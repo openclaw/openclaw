@@ -243,7 +243,7 @@ function* readSessionTranscriptSearch(
           .end()
           .as("origin"),
       ])
-      .$if(Boolean(topic.rootEntryId), (builder) =>
+      .$if(Boolean(topic.verifyRoot), (builder) =>
         builder.select((eb) => [
           jsonPathValue(connection, event, eb.val("$.message.__openclaw.transport.messageId")).as(
             "messageId",
@@ -257,7 +257,7 @@ function* readSessionTranscriptSearch(
     const rows = executeSqliteQuerySync(connection, events).rows;
     recoveryTruncated = rows.length > RECOVERY_WINDOW;
     recoveryIds = [];
-    let verified = !topic.rootEntryId;
+    let verified = !topic.verifyRoot;
     for (const row of rows.slice(0, RECOVERY_WINDOW)) {
       if (!row.origin) {
         continue;
@@ -278,7 +278,7 @@ function* readSessionTranscriptSearch(
         typeof origin.messageThreadId === "number" && Number.isSafeInteger(origin.messageThreadId)
           ? String(origin.messageThreadId)
           : origin.messageThreadId;
-      if (topic.rootEntryId) {
+      if (topic.verifyRoot) {
         if (
           !row.messageId ||
           row.replyToId != null ||
@@ -286,13 +286,15 @@ function* readSessionTranscriptSearch(
         ) {
           continue;
         }
-        if (row.event_id === topic.rootEntryId && thread === topic.messageThreadId) {
+        if (row.event_id === topic.currentEntryId && thread === topic.messageThreadId) {
           verified = true;
         }
       } else if (thread !== topic.messageThreadId) {
         continue;
       }
-      recoveryIds.push(row.id);
+      if (row.event_id !== topic.currentEntryId) {
+        recoveryIds.push(row.id);
+      }
     }
     if (!verified || !recoveryIds.length) {
       return { found: true, hits: [], truncated: recoveryTruncated };

@@ -108,14 +108,21 @@ it("recovers only attributable user turns in a mixed transcript after reopening 
       { ...topic, chatType: "direct" },
       undefined,
       topic,
+      topic,
     ];
     await replaceTranscriptEvents({ ...scope, sessionKey, sessionId: "mixed" }, [
       { type: "session", id: "mixed", version: 3 },
       ...origins.map((requesterOrigin, index) =>
         timedMessageEvent(`turn-${index}`, index ? `turn-${index - 1}` : null, index + 1, {
-          role: index === origins.length - 1 ? "assistant" : "user",
+          role: index === origins.length - 2 ? "assistant" : "user",
           content:
-            index === 0 ? "needle older" : index === 248 ? "needle approved" : "needle excluded",
+            index === 0
+              ? "needle older"
+              : index === 248
+                ? "needle approved"
+                : index === origins.length - 1
+                  ? "Which needle?"
+                  : "needle excluded",
           ...(requesterOrigin ? { __openclaw: { requesterOrigin } } : {}),
         }),
       ),
@@ -133,7 +140,15 @@ it("recovers only attributable user turns in a mixed transcript after reopening 
     expect(
       (await searchSessionTranscripts({ ...request, query: "excluded" })).hits.length,
     ).toBeGreaterThan(1);
-    const recovery = { ...request, recoveryTopic: topic, limit: 1 };
+    const recovery = {
+      ...request,
+      recoveryTopic: { ...topic, currentEntryId: "turn-257" },
+      order: "recent" as const,
+      limit: 1,
+    };
+    expect(
+      (await searchSessionTranscripts({ ...request, order: "recent", limit: 1 })).hits,
+    ).toMatchObject([{ messageId: "turn-257" }]);
     expect(await searchSessionTranscripts(recovery)).toMatchObject({
       truncated: true,
       hits: [{ messageId: "turn-248", snippet: "needle approved" }],
@@ -188,11 +203,12 @@ it("separates Slack channel roots from replies even when their timestamps coinci
         recoveryTopic: {
           ...topic,
           messageThreadId: turn.threadId,
-          rootEntryId: turn.messageId,
+          currentEntryId: turn.messageId,
+          verifyRoot: true,
         },
       });
       expect(result.hits.map((hit) => hit.messageId)).toEqual(
-        turn.replyToId ? [] : ["2.21", "1.21"],
+        turn.replyToId ? [] : ["2.21", "1.21"].filter((id) => id !== turn.messageId),
       );
     }
   });

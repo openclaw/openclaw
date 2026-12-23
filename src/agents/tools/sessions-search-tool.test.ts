@@ -193,11 +193,30 @@ describe("sessions_search tool", () => {
   async function asCaller<T>(
     run: () => Promise<T>,
     requesterOrigin = telegram,
-    userTurnEntryId?: string,
+    userTurnEntryId: string | (() => string) = () => "active-question",
   ) {
     const registry = captureActivePluginRegistrySnapshot();
     try {
-      setActivePluginRegistry(createSessionConversationTestRegistry());
+      const channels = createSessionConversationTestRegistry();
+      for (const { plugin } of channels.channels) {
+        if (plugin.id === "slack") {
+          plugin.threading = { threadAddressing: "message" };
+          plugin.messaging = { ...plugin.messaging, targetIdComparison: "lowercase" };
+        } else if (plugin.id === "discord") {
+          plugin.threading = {
+            isThreadAddressedByTarget: ({ to, threadId }) => to === `channel:${threadId}`,
+          };
+        } else if (plugin.id === "telegram") {
+          plugin.messaging = {
+            ...plugin.messaging,
+            resolveInboundConversation: ({ conversationId, threadId }) => ({
+              parentConversationId: conversationId,
+              conversationId: `${conversationId}:topic:${threadId}`,
+            }),
+          };
+        }
+      }
+      setActivePluginRegistry(channels);
       return await withGatewayToolCallerIdentity(
         {
           agentId: "main",
@@ -238,7 +257,7 @@ describe("sessions_search tool", () => {
     ]);
     expect(readSessionRecovery(requests[0]?.params)).toMatchObject({
       query: "text",
-      topic: { ...telegram, messageThreadId: "31" },
+      topic: { ...telegram, messageThreadId: "31", currentEntryId: "active-question" },
     });
     expect(result.details).toEqual({
       results: Array.from({ length: limit }, () => ({
@@ -495,7 +514,7 @@ describe("sessions_search tool", () => {
       chatType: "direct" as const,
       sessionKey: "agent:main:slack:direct:team:t111:user:u222",
     },
-    { ...slack, messageThreadId: "3.21" },
+    { ...slack, messageThreadId: "3.21", conversationId: "C999" },
     {
       ...slack,
       sessionKey: "agent:main:slack:channel:team:t222:channel:c123:thread:3.21",
@@ -507,6 +526,16 @@ describe("sessions_search tool", () => {
     const { requests, result } = await asCaller(
       () => searchFixture({ agentSessionKey: origin.sessionKey }, { recoverCurrent: true }),
       origin,
+    );
+    expect(requests).toEqual([]);
+    expect(result.details).toMatchObject({ status: "forbidden" });
+  });
+
+  it("requires an active entry to distinguish a root from a delivery anchor", async () => {
+    const { requests, result } = await asCaller(
+      () => searchFixture({ agentSessionKey: slack.sessionKey }, { recoverCurrent: true }),
+      { ...slack, messageThreadId: "3.21" },
+      "",
     );
     expect(requests).toEqual([]);
     expect(result.details).toMatchObject({ status: "forbidden" });
@@ -526,7 +555,8 @@ describe("sessions_search tool", () => {
       );
       expect(readSessionRecovery(requests[0]?.params)?.topic).toMatchObject({
         ...slack,
-        rootEntryId: "current-entry",
+        currentEntryId: "current-entry",
+        verifyRoot: true,
       });
     },
   );

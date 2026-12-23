@@ -1,6 +1,7 @@
 import { normalizeOptionalStringifiedId } from "@openclaw/normalization-core/string-coerce";
 import { Type, type Static } from "typebox";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { getLoadedChannelPlugin } from "../../channels/plugins/registry.js";
 import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import {
   boundSessionTranscriptSearchSnippet,
@@ -254,7 +255,13 @@ function resolveRecoveryTopic(
   ) {
     return undefined;
   }
+  const plugin = getLoadedChannelPlugin(messageProvider);
+  if (!plugin) {
+    return undefined;
+  }
+  const messageAddressed = plugin.threading?.threadAddressing === "message";
   const topic = {
+    currentEntryId: typeof entry === "function" ? entry() : entry,
     sessionKey: key,
     messageProvider,
     accountId,
@@ -272,56 +279,57 @@ function resolveRecoveryTopic(
   ) {
     return undefined;
   }
-  if (chatType === "direct" && messageProvider === "telegram") {
-    if (!messageThreadId && !suffix.threadId) {
-      return delivery?.accountId === accountId &&
-        delivery.peerKind === "direct" &&
-        delivery.peerId === conversationId
+  if (chatType === "direct") {
+    const exactPeer = delivery?.peerKind === "direct" && delivery.peerId === conversationId;
+    if (!messageThreadId) {
+      return !messageAddressed && !suffix.threadId && exactPeer && delivery.accountId === accountId
         ? topic
         : undefined;
     }
-    return messageThreadId &&
-      suffix.threadId === `${conversationId}:${messageThreadId}` &&
-      (!delivery || (delivery.peerKind === "direct" && delivery.peerId === conversationId))
+    if (suffix.threadId === `${conversationId}:${messageThreadId}` && (!delivery || exactPeer)) {
+      const inbound = plugin.messaging?.resolveInboundConversation?.({
+        conversationId,
+        threadId: messageThreadId,
+        isGroup: false,
+      });
+      return inbound?.parentConversationId === conversationId &&
+        inbound.conversationId &&
+        inbound.conversationId !== conversationId
+        ? topic
+        : undefined;
+    }
+    return delivery?.peerKind === "direct" && suffix.threadId === messageThreadId
       ? topic
       : undefined;
   }
   const route = resolveSessionConversationRef(key, { bundledFallback: false });
-  if (!route) {
-    return delivery?.peerKind === "direct" &&
-      chatType === "direct" &&
-      suffix.threadId &&
-      suffix.threadId === messageThreadId
-      ? topic
-      : undefined;
-  }
-  if (route.channel !== messageProvider || chatType === "direct") {
+  if (!route || route.channel !== messageProvider) {
     return undefined;
   }
-  if (messageProvider === "slack") {
-    const room = route.baseConversationId.toLowerCase();
-    const workspaceRoom =
-      origin.groupSpace && `team:${origin.groupSpace}:channel:${conversationId}`.toLowerCase();
-    if (room !== conversationId.toLowerCase() && room !== workspaceRoom) {
-      return undefined;
-    }
-    if (!suffix.threadId) {
-      const rootEntryId = typeof entry === "function" ? entry() : entry;
-      return rootEntryId ? { ...topic, rootEntryId } : undefined;
-    }
-  } else if (route.baseConversationId !== conversationId) {
+  const fold = (id: string) =>
+    plugin.messaging?.targetIdComparison === "lowercase" ? id.toLowerCase() : id;
+  const room = fold(route.baseConversationId);
+  const workspaceRoom =
+    origin.groupSpace && fold(`team:${origin.groupSpace}:channel:${conversationId}`);
+  if (room !== fold(conversationId) && room !== workspaceRoom) {
     return undefined;
   }
   const routedThread = route.threadId ?? suffix.threadId;
   if (routedThread) {
     return routedThread === messageThreadId ? topic : undefined;
   }
+  if (messageAddressed) {
+    return topic.currentEntryId ? { ...topic, verifyRoot: true } : undefined;
+  }
   if (!messageThreadId) {
     return topic;
   }
-  return (messageProvider === "discord" ? route.rawId === messageThreadId : bound != null)
-    ? topic
-    : undefined;
+  const addressed = plugin.threading?.isThreadAddressedByTarget;
+  if (addressed) {
+    const to = plugin.messaging?.resolveSessionTarget?.({ kind: route.kind, id: route.id });
+    return to && addressed({ to, threadId: messageThreadId }) ? topic : undefined;
+  }
+  return bound != null ? topic : undefined;
 }
 
 export function createSessionsSearchTool(opts?: {
