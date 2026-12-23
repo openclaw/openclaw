@@ -52,7 +52,7 @@ describe("Slack threaded DM history", () => {
     ["direct:u456:thread:1900000000.123456", 4],
     ["channel:c123:thread:1900000000.123456", 9],
     ["group:g123:thread:1900000000.123456", 9],
-    ["direct:u123:topic:1900000000.123456", 4],
+    ["direct:u123:topic:1900000000.123456", 1],
     ["direct:u123:thread:1900000000.", 4],
     ["direct:u123:thread:.123456", 4],
   ] as const)("preserves neighbouring session %s", (suffix, expected) => {
@@ -92,19 +92,16 @@ describe("Slack threaded DM history", () => {
     "mattermost",
     "msteams",
     "googlechat",
-  ])(
-    "recognizes decimal thread IDs for %s without treating decimal topics as threads",
-    (channel) => {
-      const config: OpenClawConfig = {
-        channels: { [channel]: { dmHistoryLimit: 4, dms: { u123: { historyLimit: 1 } } } },
-      };
-      const base = `agent:main:${channel}:direct:u123`;
-      expect(getHistoryLimitFromSessionKey(`${base}:thread:123.456`, config)).toBe(1);
-      expect(getHistoryLimitFromSessionKey(`${base}:thread:123`, config)).toBe(1);
-      expect(getHistoryLimitFromSessionKey(`${base}:topic:123`, config)).toBe(1);
-      expect(getHistoryLimitFromSessionKey(`${base}:topic:123.456`, config)).toBe(4);
-    },
-  );
+  ])("recognizes shared numeric thread and topic suffixes for %s", (channel) => {
+    const config: OpenClawConfig = {
+      channels: { [channel]: { dmHistoryLimit: 4, dms: { u123: { historyLimit: 1 } } } },
+    };
+    const base = `agent:main:${channel}:direct:u123`;
+    expect(getHistoryLimitFromSessionKey(`${base}:thread:123.456`, config)).toBe(1);
+    expect(getHistoryLimitFromSessionKey(`${base}:thread:123`, config)).toBe(1);
+    expect(getHistoryLimitFromSessionKey(`${base}:topic:123`, config)).toBe(1);
+    expect(getHistoryLimitFromSessionKey(`${base}:topic:123.456`, config)).toBe(1);
+  });
 
   it.each(["alice:thread:100", "alice:topic:100", "alice:thread:text", "ALICE:THREAD:1.2"])(
     "preserves main's linked identity handling for %s",

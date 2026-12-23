@@ -12,7 +12,7 @@ import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { resolveLinkedDirectPeerId } from "../../routing/session-key.js";
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 
-const THREAD_SUFFIX_REGEX = /^(.*)(?::thread:\d+(\.\d+)?|:topic:\d+)$/i;
+const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+(\.\d+)?)$/i;
 const SESSION_HISTORY_PRELUDE = Symbol.for("openclaw.sessionHistoryPrelude");
 
 function stripThreadSuffix(
