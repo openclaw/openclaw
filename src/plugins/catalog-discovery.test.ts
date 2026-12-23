@@ -35,27 +35,36 @@ function installed(overrides: Partial<PluginCatalogEntry>): PluginCatalogEntry {
 describe("plugin discovery identity and local join", () => {
   it.each([
     {
-      installedCapabilities: ["web-search"],
+      artifactContracts: { webSearchProviders: ["finder"] },
       filters: ["web-search", "web-fetch"],
       publishedOnly: true,
     },
-    { installedCapabilities: undefined, filters: ["web-fetch"], publishedOnly: true },
-    { installedCapabilities: ["web-fetch"], filters: ["web-fetch"], publishedOnly: undefined },
-    { installedCapabilities: ["web-search"], filters: [], publishedOnly: undefined },
+    { artifactContracts: undefined, filters: ["web-fetch"], publishedOnly: true },
+    {
+      artifactContracts: { webFetchProviders: ["reader"] },
+      filters: ["web-fetch"],
+      publishedOnly: undefined,
+    },
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: [],
+      publishedOnly: undefined,
+    },
   ])(
     "separates selected-release matches from installed declarations: %j",
-    ({ installedCapabilities, filters, publishedOnly }) => {
+    ({ artifactContracts, filters, publishedOnly }) => {
       const local = catalogState([
         installed({
           clawhubPackage: remote.packageName,
           version: "1.0.0",
-          capabilities: installedCapabilities,
         }),
       ]);
       const [row] = joinClawHubPluginCatalog({
         remote: [{ ...remote, latestVersion: "2.0.0" }],
         local,
-        capabilities: filters,
+        capabilityFilter: filters.length
+          ? { slugs: filters, manifests: new Map([["memory-plus", { artifactContracts }]]) }
+          : undefined,
       });
       expect(row?.local.installed).toBe(true);
       expect(row?.local.publishedOnlyCapabilityMatch).toBe(publishedOnly);

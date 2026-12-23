@@ -33,7 +33,11 @@ import {
 import { registerClawHubCatalogIconUrls } from "../../plugins/catalog-icon-registry.js";
 import { searchInstallablePluginPackages } from "../../plugins/catalog-search.js";
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
-import { inspectManagedPlugin, listManagedPlugins } from "../../plugins/management-service.js";
+import {
+  inspectManagedPlugin,
+  listManagedPlugins,
+  resolveManagedPluginMetadata,
+} from "../../plugins/management-service.js";
 import { readManagedPluginSkill } from "../../plugins/management-skill-read.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { listPluginRecipes } from "../../plugins/plugin-recipes.js";
@@ -352,6 +356,10 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const intent = params.intent ?? "all";
       const includeBundledOnly = intent === "bundled" || intent === "official" || intent === "all";
       const capabilities = parsePluginCapabilities(params.capabilities);
+      const config = context.getRuntimeConfig();
+      const metadata = capabilities.length
+        ? resolveManagedPluginMetadata(config, process.env)
+        : undefined;
       const overviewRequest =
         intent === "all" && !query && !params.category && !params.cursor && !capabilities.length;
       const remoteRequest: ReturnType<typeof fetchClawHubPluginCatalog> = overviewRequest
@@ -370,12 +378,14 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             });
       const [[remoteResult], local] = await Promise.all([
         Promise.allSettled([remoteRequest]),
-        listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }),
+        listManagedPlugins({ config, ...(metadata ? { metadata } : {}), cachedCatalogOnly: true }),
       ]);
       const catalogOptions = {
         local,
         includeBundledOnly,
-        capabilities,
+        capabilityFilter: metadata
+          ? { slugs: capabilities, manifests: metadata.byPluginId }
+          : undefined,
         intent,
         category: params.category,
         query: params.query,

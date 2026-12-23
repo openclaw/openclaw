@@ -1,7 +1,6 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { PluginCatalogEntry } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
 import { MANIFEST_KEY } from "../compat/legacy-names.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
@@ -440,7 +439,7 @@ export function normalizeFeaturedAt(value: unknown): number | undefined {
 export function projectPluginCatalogCategoryFacts(
   manifest: PluginManifestRecord | undefined,
   enabled: boolean,
-): Pick<PluginCatalogEntry, "categories" | "category" | "capabilityCategories" | "capabilities"> {
+): Pick<PluginCatalogEntry, "categories" | "category" | "capabilityCategories"> {
   const category = deriveLegacyPluginCategory(manifest);
   const categories = manifest?.categories;
   const mediaGeneration =
@@ -451,7 +450,6 @@ export function projectPluginCatalogCategoryFacts(
       manifest?.contracts?.musicGenerationProviders?.length,
     );
   return {
-    ...(manifest ? { capabilities: declaredPluginCapabilities(manifest.contracts) } : {}),
     ...(categories?.length ? { categories: [...categories] } : {}),
     ...(category ? { category } : {}),
     ...(mediaGeneration ? { capabilityCategories: ["media"] } : {}),

@@ -673,9 +673,18 @@ describe("plugin management Gateway handlers", () => {
   it("joins filtered ClawHub summaries with bundled matches from local declarations", async () => {
     const capabilities = ["web-fetch", "web-search"];
     inventory([
-      { ...memoryBundle, capabilities, enabled: false },
-      { ...memoryBundle, id: "fetch-only", capabilities: ["web-fetch"] },
+      { ...memoryBundle, enabled: false },
+      { ...memoryBundle, id: "fetch-only" },
     ]);
+    managementMocks.metadata.mockReturnValue({
+      byPluginId: new Map([
+        [
+          memoryBundle.id,
+          { artifactContracts: { webFetchProviders: ["reader"], webSearchProviders: ["finder"] } },
+        ],
+        ["fetch-only", { artifactContracts: { webFetchProviders: ["reader"] } }],
+      ]),
+    });
     const remote = createRemotePluginCatalogFixture();
     catalogMocks.browse.mockResolvedValue({
       items: [

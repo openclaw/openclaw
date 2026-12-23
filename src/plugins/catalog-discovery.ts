@@ -7,6 +7,7 @@ import type {
   PluginsInspectResult,
   PluginsListResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
 import { comparePluginCatalogEntries } from "../../packages/plugin-package-contract/src/catalog-order.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
@@ -16,6 +17,7 @@ import type {
 import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { emptyInstalledPluginComponents } from "./installed-plugin-components.js";
 import { projectPluginOverviewCapabilities } from "./installed-plugin-overview.js";
+import type { PluginManifestRecord } from "./manifest-registry.types.js";
 
 const DISCOVERY_ID_PREFIX = "ch_";
 const LOCAL_DISCOVERY_ID_PREFIX = "local_";
@@ -128,18 +130,31 @@ export function joinClawHubPluginCatalog(params: {
   includeBundledOnly?: boolean;
   intent?: "all" | "bundled" | "trending" | "official" | "updated" | "featured";
   category?: string;
-  capabilities?: readonly string[];
+  capabilityFilter?: {
+    slugs: readonly string[];
+    manifests: ReadonlyMap<string, Pick<PluginManifestRecord, "artifactContracts">>;
+  };
   query?: string;
   cursor?: string;
 }): PluginDiscoveryEntry[] {
   const localIndex = indexClawHubPlugins(params.local.plugins);
-  const matches = (slugs?: readonly string[]) =>
-    !params.capabilities?.length || params.capabilities.every((slug) => slugs?.includes(slug));
+  const filter = params.capabilityFilter;
+  const matches = (id: string) => {
+    if (!filter) {
+      return true;
+    }
+    const declared = declaredPluginCapabilities(filter.manifests.get(id)?.artifactContracts);
+    return filter.slugs.every((slug) => declared.includes(slug));
+  };
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
     ];
+    const local = projectLocalFacts(localPlugin, params.local.mutationAllowed);
+    if (localPlugin?.installed && !matches(localPlugin.id)) {
+      local.publishedOnlyCapabilityMatch = true;
+    }
     return {
       id: encodePluginDiscoveryId(plugin.packageName),
       catalog: {
@@ -162,12 +177,7 @@ export function joinClawHubPluginCatalog(params: {
         ...(plugin.trendingRank !== undefined ? { trendingRank: plugin.trendingRank } : {}),
         publishedToClawHub: true,
       },
-      local: {
-        ...projectLocalFacts(localPlugin, params.local.mutationAllowed),
-        ...(localPlugin?.installed && !matches(localPlugin.capabilities)
-          ? { publishedOnlyCapabilityMatch: true as const }
-          : {}),
-      },
+      local,
     };
   });
   if ((!params.includeBundledOnly && params.intent !== "all") || params.cursor) {
@@ -180,7 +190,7 @@ export function joinClawHubPluginCatalog(params: {
   const localOnly = params.local.plugins
     .filter(
       (plugin) =>
-        matches(plugin.capabilities) &&
+        matches(plugin.id) &&
         !publishedPackages.has(normalizedAlias(localClawHubIdentity(plugin))) &&
         ((params.intent === "all" &&
           plugin.installed &&
@@ -191,9 +201,7 @@ export function joinClawHubPluginCatalog(params: {
             ))) ||
           (params.includeBundledOnly &&
             plugin.origin === "bundled" &&
-            (params.intent !== "bundled" ||
-              Boolean(params.capabilities?.length) ||
-              !localClawHubIdentity(plugin)))),
+            (params.intent !== "bundled" || Boolean(filter) || !localClawHubIdentity(plugin)))),
     )
     .filter((plugin) => {
       const categories = localDiscoveryCategories(plugin);

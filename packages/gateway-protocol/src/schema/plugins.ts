@@ -275,7 +275,6 @@ export const PluginCatalogEntrySchema = closedObject({
   runtime: Type.Optional(PluginRuntimeStatusSchema),
   compatibilityNotices: Type.Optional(Type.Array(PluginSdkDeprecationNoticeSchema)),
   categories: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, maxItems: 3 })),
-  capabilities: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
   capabilityCategories: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
   category: Type.Optional(NonEmptyString),
   removable: Type.Optional(Type.Boolean()),
