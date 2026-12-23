@@ -787,9 +787,34 @@ describe("scheduled reconciliation", () => {
     expect(result.statusRequests).toEqual([get(statusesPath())]);
   });
 
+  const firstSlice = ciRunsPath.replace("T23%3A55%3A00", "T21%3A57%3A30");
+  const secondSlice = ciRunsPath.replace("T20%3A00%3A00", "T21%3A57%3A31");
+
+  it("splits a range at the search limit with one active run", () => {
+    const makeRun = (index: number) =>
+      index === 999
+        ? { ...completedRun, id: 1000, run_number: 1000, status: "queued", conclusion: null }
+        : completed({ id: index + 1, run_number: index + 1 });
+    const listing = {
+      ...listingPages(pageSizes(500), 500, firstSlice, makeRun),
+      ...listingPages(pageSizes(500), 500, secondSlice, (index) => makeRun(index + 500)),
+    };
+    const result = scheduled(
+      {
+        ...listingPages(
+          Array.from({ length: 10 }, () => 100),
+          1000,
+          ciRunsPath,
+          makeRun,
+        ),
+        ...listing,
+      },
+      { include: [completionEntry(42, head, 999, 1, 999)] },
+    );
+    expect(result.listingRequests).toEqual([get(ciRunsPath), ...Object.keys(listing).map(get)]);
+  });
+
   it("retries only an incomplete slice with fresh pages and candidates", () => {
-    const firstSlice = ciRunsPath.replace("T23%3A55%3A00", "T21%3A57%3A30");
-    const secondSlice = ciRunsPath.replace("T20%3A00%3A00", "T21%3A57%3A31");
     const responses: Record<string, Reply> = {
       [ciRunsPath]: runListing([completedRun], 1500),
     };
@@ -850,7 +875,7 @@ describe("scheduled reconciliation", () => {
       { status: 1 },
     );
     expect(result.error).toContain(
-      "more than 1000 runs in a creation range shorter than ten minutes",
+      "at least 1000 runs in a creation range shorter than ten minutes",
     );
     expect(result.error).toContain("covered window does not advance");
     expect(result.requests).toEqual([get(scheduledRunsPath), ...listingPaths.map(get)]);

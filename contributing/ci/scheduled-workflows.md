@@ -647,17 +647,19 @@ only when absent, and both uploads run after failure. No report is published.
 Every ten minutes, Security Review reconciles CI completions
 from five minutes before the previous successful scheduled pass started until
 five minutes ago (sixty-minute fallback, twelve-hour cap). Passes tile without gaps;
-late or dropped cron ticks only widen the next window, up to the cap. Run listing
-covers creation times from three hours before the window through the current time.
-GitHub caps each filtered query at 1,000 results, so the resolver bisects ranges
-whose reported total exceeds that limit. Each smaller range is paged until a short
-page, and its distinct run count must cover the total reported on its first page.
-Ten full pages or fewer distinct runs than reported fail the pass before any
-status publication or matrix output, retaining the anchor for a complete retry.
+late or dropped cron ticks only widen the next window, up to the cap.
+The resolver lists runs created from three hours before the window through its
+end, five minutes ago. It checks completion locally because GitHub's status
+filter can omit a rerun that still counts toward the reported total.
+The resolver splits ranges that report 1,000 or more runs, since a full tenth
+page cannot prove that the listing is complete. It reads each smaller range
+until a short page. If there are fewer distinct runs than the first page
+reported, it retries just that range once from page one. A second shortfall or
+ten full pages on either attempt fail the pass before any status or matrix output.
 Inclusive range endpoints are separated by one second, and run IDs are deduplicated
-across pages and slices. A range shorter than ten minutes that still exceeds
-1,000 runs fails before status publication or matrix output, so the covered window
-does not advance. The next pass rescans from the last successful pass.
+across pages and slices. If a range shorter than ten minutes still reports
+at least 1,000 runs, the pass fails without advancing the covered window.
+The next pass rescans from the last successful pass.
 Scheduled resolver passes share one
 concurrency group without canceling an active pass; GitHub keeps one
 pending pass, which still starts from the last successful window.

@@ -134,10 +134,10 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
     if (!Number.isSafeInteger(first.total_count) || first.total_count < 0) {
       throw new Error("CI workflow response has an invalid total_count.");
     }
-    if (first.total_count > MAX_QUERY_RUNS) {
+    if (first.total_count >= MAX_QUERY_RUNS) {
       if (end - start < MIN_SLICE_MS) {
         throw new Error(
-          "CI reconciliation found more than 1000 runs in a creation range shorter than ten minutes; the covered window does not advance, and the next pass rescans from the last successful pass.",
+          "CI reconciliation found at least 1000 runs in a creation range shorter than ten minutes; the covered window does not advance, and the next pass rescans from the last successful pass.",
         );
       }
       // GitHub's timestamp ranges include both endpoints, at second precision.
