@@ -1,4 +1,7 @@
-import { isOfficialAnthropicMessagesEndpoint } from "openclaw/plugin-sdk/claude-model-runtime";
+import {
+  allowsAnthropicHostedWebFetch,
+  isOfficialAnthropicMessagesEndpoint,
+} from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderNativeWebSearchPolicyContext } from "openclaw/plugin-sdk/provider-model-types";
 
 function isDirectMessagesRoute(ctx: ProviderNativeWebSearchPolicyContext): boolean {
@@ -19,11 +22,5 @@ export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext
 }
 
 export function resolveNativeWebFetch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
-  const fetch = ctx.config?.tools?.web?.fetch;
-  return (
-    fetch?.enabled !== false &&
-    !fetch?.provider?.trim() &&
-    !fetch?.ssrfPolicy?.blockedHostnames?.length &&
-    isDirectMessagesRoute(ctx)
-  );
+  return allowsAnthropicHostedWebFetch(ctx.config) && isDirectMessagesRoute(ctx);
 }

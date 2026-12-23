@@ -41,7 +41,7 @@ function readDocument(
       (isRecord(value.citations) && typeof value.citations.enabled === "boolean")
     )
   ) {
-    return;
+    return undefined;
   }
   const {
     source: { type, media_type, data },
@@ -52,7 +52,7 @@ function readDocument(
     !(type === "base64" && media_type === "application/pdf") &&
     !(type === "text" && media_type === "text/plain")
   ) {
-    return;
+    return undefined;
   }
   const bytes =
     data.length > budget.remaining
@@ -81,7 +81,7 @@ export function readFetchResultContent(
   budget: ReturnType<typeof createFetchDocumentBudget>,
 ): WebFetchToolResultBlockParam["content"] | undefined {
   if (!isRecord(value)) {
-    return;
+    return undefined;
   }
   if (value.type === "web_fetch_tool_result_error" && isFetchError(value.error_code)) {
     return { type: value.type, error_code: value.error_code };
@@ -91,7 +91,7 @@ export function readFetchResultContent(
     typeof value.url !== "string" ||
     !(value.retrieved_at == null || typeof value.retrieved_at === "string")
   ) {
-    return;
+    return undefined;
   }
   const content = readDocument(value.content, budget);
   return content

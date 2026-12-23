@@ -196,7 +196,10 @@ it.each([
       ),
       { codeModeToolSurfaceEnabled: true },
     );
-    const tools: Context["tools"] = ["exec", "wait"].map((name) => ({ ...local, name }));
+    const tools: Context["tools"] = [
+      { ...local, name: "exec" },
+      { ...local, name: "wait" },
+    ];
     if (visible) {
       tools.push(local);
     }

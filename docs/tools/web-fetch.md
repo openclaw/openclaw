@@ -78,7 +78,9 @@ fetch them only when `tools.web.fetch.ssrfPolicy` permits; report a policy denia
 retrying. Hooks and tool policy still use the name `web_fetch`.
 
 Set `tools.web.fetch.provider` to select a plugin provider instead. Configured hostname
-blocks also keep fetch local so OpenClaw can check redirects. If a before-call hook or trusted
+blocks also keep fetch local so OpenClaw can check redirects. Custom request headers, a custom
+user agent, or a trusted environment proxy keep fetch local; those settings are not sent to Anthropic.
+If a before-call hook or trusted
 tool policy covers `web_fetch`, fetch stays local so the hook can veto the URL or request approval.
 Set `tools.web.fetch.enabled: false`
 or deny `web_fetch` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) to remove

@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+
 export {
   rejectsClaudeAssistantPrefill,
   requiresClaudeMandatoryAdaptiveThinking,
@@ -15,3 +17,15 @@ export {
 } from "@openclaw/llm-core/model-contracts/anthropic";
 export { isOfficialAnthropicMessagesEndpoint } from "../../packages/ai/src/transports/anthropic-endpoint.js";
 export { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
+
+export function allowsAnthropicHostedWebFetch(config?: OpenClawConfig): boolean {
+  const fetch = config?.tools?.web?.fetch;
+  return (
+    fetch?.enabled !== false &&
+    !fetch?.provider?.trim() &&
+    !fetch?.ssrfPolicy?.blockedHostnames?.length &&
+    !Object.keys(fetch?.headers ?? {}).length &&
+    !fetch?.userAgent?.trim() &&
+    !fetch?.useTrustedEnvProxy
+  );
+}

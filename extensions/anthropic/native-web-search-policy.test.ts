@@ -34,6 +34,9 @@ describe("Anthropic hosted web tools", () => {
     { enabled: false },
     { provider: "firecrawl" },
     { provider: "auto" },
+    { headers: { "X-Routing-Target": "staging" } },
+    { userAgent: "custom-fetch-client" },
+    { useTrustedEnvProxy: true },
     { ssrfPolicy: { blockedHostnames: ["private.example"] } },
   ])("disables hosted fetch for fetch config %j without changing search", (fetch) => {
     const route = { ...direct, config: { tools: { web: { fetch } } } };

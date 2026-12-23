@@ -490,6 +490,11 @@ it("sends hosted fetch only alongside its admitted local fallback, independently
           [expect.objectContaining({ name: "web_fetch", input_schema: local.parameters })],
         ],
         [{ enabled: false }, [], []],
+        [
+          { headers: { "X-Routing-Target": "staging" } },
+          [local],
+          [expect.objectContaining({ name: "web_fetch", input_schema: local.parameters })],
+        ],
         [{}, [], []],
       ] as const) {
         const stream = provider.wrapStreamFn?.({
@@ -516,6 +521,7 @@ it("sends hosted fetch only alongside its admitted local fallback, independently
         ];
         expect(request?.body).toHaveProperty("tools", expect.arrayContaining(expected));
         expect(request?.body).toHaveProperty("tools.length", expected.length);
+        expect(JSON.stringify(request?.body)).not.toContain("X-Routing-Target");
       }
     },
     body,

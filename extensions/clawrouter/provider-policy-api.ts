@@ -1,3 +1,4 @@
+import { allowsAnthropicHostedWebFetch } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ProviderFastModePolicyContext,
@@ -31,11 +32,8 @@ function hostedRoute(ctx: ProviderNativeWebSearchPolicyContext) {
 }
 
 export function resolveNativeWebFetch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
-  const fetch = ctx.config?.tools?.web?.fetch;
   return (
-    fetch?.enabled !== false &&
-    !fetch?.provider?.trim() &&
-    !fetch?.ssrfPolicy?.blockedHostnames?.length &&
+    allowsAnthropicHostedWebFetch(ctx.config) &&
     ctx.api === "anthropic-messages" &&
     hostedRoute(ctx)?.hostedWebFetch === true
   );
