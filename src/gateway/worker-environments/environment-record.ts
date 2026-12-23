@@ -13,6 +13,10 @@ import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-sour
 import type { WorkerSessionPlacementDispatchIdentity } from "./placement-record.js";
 import type { WorkerEnvironmentLeasedState, WorkerEnvironmentUnleasedState } from "./state.js";
 
+/**
+ * The Gateway worker build that admitted this environment. Paired devices also store `bundle`,
+ * although nothing is installed on them, because earlier Gateways only open a chat on that kind.
+ */
 export type WorkerEnvironmentBootstrapReceipt = WorkerAdmissionHandshake & {
   installKind?: "bundle" | "local";
 };

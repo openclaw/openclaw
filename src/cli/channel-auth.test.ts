@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   login: vi.fn(),
   logoutAccount: vi.fn(),
   resolveAccount: vi.fn(),
+  ensureChannelSetupPluginInstalled: vi.fn(),
 }));
 
 vi.mock("../agents/agent-scope.js", () => ({
@@ -88,7 +89,7 @@ vi.mock("../wizard/clack-prompter.js", () => ({
 
 // mock-isolation: Fixture registries replace package installation and host plugin discovery.
 vi.mock("../commands/channel-setup/plugin-install.js", () => ({
-  ensureChannelSetupPluginInstalled: vi.fn(),
+  ensureChannelSetupPluginInstalled: mocks.ensureChannelSetupPluginInstalled,
   loadChannelSetupPluginRegistrySnapshotForChannel:
     mocks.loadChannelSetupPluginRegistrySnapshotForChannel,
 }));
@@ -99,6 +100,27 @@ const readFirstCallArg = (mock: Parameters<typeof mockFirstRecordArg>[0]) =>
 const firstLog = () => String(mocks.runtime.log.mock.calls[0]?.[0]);
 const expectCall = (mock: Parameters<typeof mockFirstRecordArg>[0], fields: object) =>
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(fields));
+
+async function withTerminalTty<T>(value: boolean, run: () => Promise<T>): Promise<T> {
+  const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { configurable: true, value });
+  Object.defineProperty(process.stdout, "isTTY", { configurable: true, value });
+  try {
+    return await run();
+  } finally {
+    if (stdinTty) {
+      Object.defineProperty(process.stdin, "isTTY", stdinTty);
+    } else {
+      Reflect.deleteProperty(process.stdin, "isTTY");
+    }
+    if (stdoutTty) {
+      Object.defineProperty(process.stdout, "isTTY", stdoutTty);
+    } else {
+      Reflect.deleteProperty(process.stdout, "isTTY");
+    }
+  }
+}
 
 function gatewayRequestError(message: string, gatewayCode: string): Error {
   const error = new Error(message) as Error & { gatewayCode: string };
@@ -151,6 +173,7 @@ describe("channel-auth", () => {
     mocks.resolveAccount.mockReturnValue({ id: "resolved-account" });
     mocks.login.mockResolvedValue(undefined);
     mocks.logoutAccount.mockResolvedValue({ cleared: true, loggedOut: true });
+    mocks.ensureChannelSetupPluginInstalled.mockResolvedValue({ cfg: {}, installed: false });
   });
 
   it.each([
@@ -301,6 +324,62 @@ describe("channel-auth", () => {
       'Unsupported channel "bad-channel".',
     );
     expect(mocks.login).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["login", runChannelLogin],
+    ["logout", runChannelLogout],
+  ] as const)(
+    "rejects missing channel plugins without prompting when %s runs without a terminal",
+    async (_mode, run) => {
+      await withTerminalTty(false, async () => {
+        mocks.getLoadedChannelPlugin.mockReturnValue(undefined);
+        mocks.listChannelPluginCatalogEntries.mockReturnValue([
+          { id: "zalouser", pluginId: "zalouser", origin: "bundled" },
+        ]);
+        mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
+          channels: [],
+          channelSetups: [],
+        });
+        mocks.normalizeChannelId.mockReturnValue("zalouser");
+
+        await expect(run({ channel: "zalouser" }, runtime)).rejects.toThrow(
+          'Channel plugin "zalouser" is not installed. Run openclaw channels add --channel zalouser first.',
+        );
+        expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
+        expect(mocks.login).not.toHaveBeenCalled();
+        expect(mocks.logoutAccount).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it("installs a missing channel plugin during interactive login", async () => {
+    await withTerminalTty(true, async () => {
+      const installedCfg: OpenClawConfig = { channels: {} };
+      mocks.getLoadedChannelPlugin.mockReturnValue(undefined);
+      mocks.listChannelPluginCatalogEntries.mockReturnValue([
+        { id: "zalouser", pluginId: "zalouser", origin: "bundled" },
+      ]);
+      mocks.normalizeChannelId.mockReturnValue("zalouser");
+      mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockImplementation(
+        ({ cfg }: { cfg?: OpenClawConfig }) => ({
+          channels: cfg === installedCfg ? [{ plugin: { ...plugin, id: "zalouser" } }] : [],
+          channelSetups: [],
+        }),
+      );
+      mocks.ensureChannelSetupPluginInstalled.mockResolvedValue({
+        cfg: installedCfg,
+        installed: true,
+        pluginId: "zalouser",
+        status: "installed",
+      });
+      unreachableGateway();
+
+      await runChannelLogin({ channel: "zalouser", account: "acct-1" }, runtime);
+
+      expect(mocks.ensureChannelSetupPluginInstalled).toHaveBeenCalledTimes(1);
+      expect(mocks.login).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("rejects unsupported logout", async () => {

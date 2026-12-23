@@ -260,7 +260,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       throw new Error("Invalid transition endpoints");
     }
     const from = tree(source);
-    const to = tree(target);
+    const to = source === target ? from : tree(target);
     const index = new Map(
       records("ls-files", "--stage", "-z").map((record) => {
         const match = /^([0-7]{6}) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(record);

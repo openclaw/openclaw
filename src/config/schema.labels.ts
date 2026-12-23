@@ -182,6 +182,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "tools.alsoAllow": "Tool Allowlist Additions",
   "agents.entries.*.tools.profile": "Agent Tool Profile",
   "agents.entries.*.tools.alsoAllow": "Agent Tool Allowlist Additions",
+  "agents.entries.*.tools.toolSearch": "Agent Tool Search",
   "agents.entries.*.tools.codeMode": "Agent Code Mode",
   "agents.entries.*.tools.swarm": "Agent Swarm",
   "tools.byProvider": "Tool Policy by Provider",

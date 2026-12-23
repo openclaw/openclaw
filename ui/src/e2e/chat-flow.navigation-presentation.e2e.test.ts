@@ -83,7 +83,7 @@ suite.define(() => {
 
   it.each([
     "Design notes",
-    "Design notes [release]: cover selection and accessibility feedback for the final review",
+    "Design notes [release] (ui): cover selection and accessibility feedback for the final review &#91;",
   ])("drops a sidebar session into the current message without opening it: %s", async (title) => {
     const current = "agent:main:release-review";
     const source = "agent:main:design-notes";
@@ -134,6 +134,10 @@ suite.define(() => {
     };
     expect(await chip.evaluate(appearance)).toEqual(await sent.evaluate(appearance));
     expect(await label.textContent()).toBe(title);
+    if (title !== "Design notes") {
+      await chip.hover();
+      await page.getByRole("tooltip", { name: title, exact: true }).waitFor();
+    }
     expect(await label.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
       title !== "Design notes",
     );

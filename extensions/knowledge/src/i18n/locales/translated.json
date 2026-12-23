@@ -1816,11 +1816,11 @@
         "importStoreUnnamed": "請檢查各個代理程式的知識儲存庫指派設定，然後再試一次。",
         "importToolsUnnamed": "有代理程式無法讀取或儲存記憶。請管理員檢查各個代理程式的工具，然後再試一次。",
         "importIncompleteUnnamed": "有代理程式無法完成記憶複製。請檢查各個代理程式的模型和筆記，然後再試一次。",
-        "importTitle": "記憶匯入",
+        "importTitle": "匯入記憶",
         "importStatus": {
           "pending": "{agent} 正在等待開始。",
           "importing": "{agent} 正在複製記憶。",
-          "imported": "{agent} 已完成記憶複製。",
+          "imported": "{agent} 已完成複製記憶。",
           "failed": "{agent} 無法複製所有記憶。"
         },
         "retryImport": "重試",
@@ -4050,7 +4050,7 @@
         "importStatus": {
           "pending": "{agent} wartet auf den Start.",
           "importing": "{agent} kopiert Erinnerungen.",
-          "imported": "{agent} hat die Erinnerungen kopiert.",
+          "imported": "{agent} hat das Kopieren der Erinnerungen abgeschlossen.",
           "failed": "{agent} konnte nicht alle Erinnerungen kopieren."
         },
         "retryImport": "Erneut versuchen",
@@ -5170,7 +5170,7 @@
         },
         "retryImport": "Reintentar",
         "switchBack": "Volver a Memory Core",
-        "switchBackFailed": "No se pudo confirmar el cambio. Comprueba que Memory Core esté activado e inténtalo de nuevo.",
+        "switchBackFailed": "No se pudo confirmar el cambio. Comprueba que Memory Core esté activado y vuelve a intentarlo.",
         "checkImport": "No se pudo confirmar el estado de la importación.",
         "refreshImport": "Comprobar de nuevo"
       },
@@ -6278,16 +6278,16 @@
         "importIncompleteUnnamed": "メモリのコピーを完了できなかったエージェントがあります。エージェントのモデルとメモを確認してから、もう一度お試しください。",
         "importTitle": "メモリのインポート",
         "importStatus": {
-          "pending": "{agent}は開始を待機しています。",
-          "importing": "{agent}はメモリをコピーしています。",
-          "imported": "{agent}はメモリのコピーを完了しました。",
+          "pending": "{agent}は開始を待っています。",
+          "importing": "{agent}がメモリをコピーしています。",
+          "imported": "{agent}がメモリのコピーを完了しました。",
           "failed": "{agent}はすべてのメモリをコピーできませんでした。"
         },
         "retryImport": "再試行",
         "switchBack": "Memory Coreに戻す",
         "switchBackFailed": "切り替えを確認できませんでした。Memory Coreが有効になっていることを確認してから、もう一度お試しください。",
         "checkImport": "インポート状況を確認できませんでした。",
-        "refreshImport": "再確認"
+        "refreshImport": "もう一度確認"
       },
       "scribeDialog": {
         "plugin": {
@@ -7394,7 +7394,7 @@
         "importTitle": "메모리 가져오기",
         "importStatus": {
           "pending": "{agent}: 시작 대기 중입니다.",
-          "importing": "{agent}: 메모리를 복사하는 중입니다.",
+          "importing": "{agent}: 메모리를 복사하고 있습니다.",
           "imported": "{agent}: 메모리 복사를 완료했습니다.",
           "failed": "{agent}: 일부 메모리를 복사하지 못했습니다."
         },
@@ -9623,7 +9623,7 @@
         "importIncompleteUnnamed": "एक एजेंट स्मृतियाँ कॉपी करने का काम पूरा नहीं कर सका। अपने एजेंटों के मॉडल और नोट्स जाँचें, फिर दोबारा कोशिश करें।",
         "importTitle": "मेमोरी आयात",
         "importStatus": {
-          "pending": "{agent} शुरू करने की प्रतीक्षा कर रहा है।",
+          "pending": "{agent} शुरू करने के लिए इंतज़ार कर रहा है।",
           "importing": "{agent} मेमोरी कॉपी कर रहा है।",
           "imported": "{agent} ने मेमोरी कॉपी कर ली हैं।",
           "failed": "{agent} सभी मेमोरी कॉपी नहीं कर सका।"
@@ -10745,9 +10745,9 @@
         },
         "retryImport": "إعادة المحاولة",
         "switchBack": "العودة إلى Memory Core",
-        "switchBackFailed": "تعذّر تأكيد التبديل. تأكد من تفعيل Memory Core، ثم حاول مرة أخرى.",
+        "switchBackFailed": "تعذّر تأكيد التبديل. تأكد من تفعيل Memory Core، ثم حاول مجددًا.",
         "checkImport": "تعذّر تأكيد حالة الاستيراد.",
-        "refreshImport": "التحقق مرة أخرى"
+        "refreshImport": "التحقق مجددًا"
       },
       "scribeDialog": {
         "plugin": {
@@ -11860,9 +11860,9 @@
         },
         "retryImport": "Riprova",
         "switchBack": "Torna a Memory Core",
-        "switchBackFailed": "Impossibile confermare il passaggio. Verifica che Memory Core sia abilitato, quindi riprova.",
+        "switchBackFailed": "Impossibile confermare il passaggio. Verifica che Memory Core sia abilitato, poi riprova.",
         "checkImport": "Impossibile confermare lo stato dell’importazione.",
-        "refreshImport": "Verifica di nuovo"
+        "refreshImport": "Controlla di nuovo"
       },
       "scribeDialog": {
         "plugin": {
@@ -12966,17 +12966,17 @@
         "importStoreUnnamed": "Ajanlarınızın Bilgi deposu atamalarını kontrol edip tekrar deneyin.",
         "importToolsUnnamed": "Bir ajan anıları okuyamıyor veya kaydedemiyor. Bir yöneticiden ajanlarınızın araçlarını kontrol etmesini isteyip tekrar deneyin.",
         "importIncompleteUnnamed": "Bir ajan anıları kopyalamayı tamamlayamadı. Ajanlarınızın modellerini ve notlarını kontrol edip tekrar deneyin.",
-        "importTitle": "Bellek aktarımı",
+        "importTitle": "Bellek içe aktarma",
         "importStatus": {
           "pending": "{agent} başlamak için bekliyor.",
-          "importing": "{agent} bellekleri kopyalıyor.",
-          "imported": "{agent} bellekleri kopyalamayı tamamladı.",
-          "failed": "{agent} tüm bellekleri kopyalayamadı."
+          "importing": "{agent} bellek kayıtlarını kopyalıyor.",
+          "imported": "{agent} bellek kayıtlarını kopyalamayı tamamladı.",
+          "failed": "{agent} tüm bellek kayıtlarını kopyalayamadı."
         },
         "retryImport": "Yeniden dene",
         "switchBack": "Memory Core'a geri dön",
-        "switchBackFailed": "Geçiş doğrulanamadı. Memory Core'un etkin olduğundan emin olun, ardından tekrar deneyin.",
-        "checkImport": "Aktarım durumu doğrulanamadı.",
+        "switchBackFailed": "Geçiş doğrulanamadı. Memory Core'un etkin olduğundan emin olun ve tekrar deneyin.",
+        "checkImport": "İçe aktarma durumu doğrulanamadı.",
         "refreshImport": "Tekrar kontrol et"
       },
       "scribeDialog": {
@@ -14081,7 +14081,7 @@
         "importStoreUnnamed": "Перевірте призначення сховищ знань для ваших агентів і спробуйте ще раз.",
         "importToolsUnnamed": "Агент не може читати або зберігати спогади. Попросіть адміністратора перевірити інструменти ваших агентів і спробуйте ще раз.",
         "importIncompleteUnnamed": "Агент не зміг завершити копіювання спогадів. Перевірте моделі та нотатки ваших агентів і спробуйте ще раз.",
-        "importTitle": "Імпорт спогадів",
+        "importTitle": "Імпорт пам’яті",
         "importStatus": {
           "pending": "{agent} очікує на початок.",
           "importing": "{agent} копіює спогади.",
@@ -15205,8 +15205,8 @@
         },
         "retryImport": "Coba lagi",
         "switchBack": "Beralih kembali ke Memory Core",
-        "switchBackFailed": "Tidak dapat mengonfirmasi peralihan. Pastikan Memory Core diaktifkan, lalu coba lagi.",
-        "checkImport": "Tidak dapat mengonfirmasi status impor.",
+        "switchBackFailed": "Tidak dapat memastikan peralihan. Pastikan Memory Core diaktifkan, lalu coba lagi.",
+        "checkImport": "Tidak dapat memastikan status impor.",
         "refreshImport": "Periksa lagi"
       },
       "scribeDialog": {
@@ -16320,7 +16320,7 @@
         },
         "retryImport": "Spróbuj ponownie",
         "switchBack": "Przełącz z powrotem na Memory Core",
-        "switchBackFailed": "Nie udało się potwierdzić przełączenia. Sprawdź, czy Memory Core jest włączony, i spróbuj ponownie.",
+        "switchBackFailed": "Nie udało się potwierdzić przełączenia. Sprawdź, czy Memory Core jest włączone, a następnie spróbuj ponownie.",
         "checkImport": "Nie udało się potwierdzić stanu importu.",
         "refreshImport": "Sprawdź ponownie"
       },
@@ -18541,12 +18541,12 @@
         "importStoreUnnamed": "Kiểm tra các kho kiến thức được gán cho tác nhân của bạn, rồi thử lại.",
         "importToolsUnnamed": "Một tác nhân không thể đọc hoặc lưu bộ nhớ. Hãy nhờ quản trị viên kiểm tra các công cụ của tác nhân, rồi thử lại.",
         "importIncompleteUnnamed": "Một tác nhân không thể hoàn tất việc sao chép bộ nhớ. Kiểm tra mô hình và ghi chú của các tác nhân, rồi thử lại.",
-        "importTitle": "Nhập ký ức",
+        "importTitle": "Nhập bộ nhớ",
         "importStatus": {
           "pending": "{agent} đang chờ bắt đầu.",
-          "importing": "{agent} đang sao chép ký ức.",
-          "imported": "{agent} đã sao chép xong ký ức.",
-          "failed": "{agent} không thể sao chép tất cả ký ức."
+          "importing": "{agent} đang sao chép các mục bộ nhớ.",
+          "imported": "{agent} đã sao chép xong các mục bộ nhớ.",
+          "failed": "{agent} không thể sao chép tất cả các mục bộ nhớ."
         },
         "retryImport": "Thử lại",
         "switchBack": "Chuyển lại sang Memory Core",
@@ -19658,14 +19658,14 @@
         "importIncompleteUnnamed": "Een agent kon het kopiëren van herinneringen niet voltooien. Controleer de modellen en notities van je agents en probeer het opnieuw.",
         "importTitle": "Herinneringen importeren",
         "importStatus": {
-          "pending": "{agent} wacht om te beginnen.",
+          "pending": "{agent} wacht om te starten.",
           "importing": "{agent} kopieert herinneringen.",
           "imported": "{agent} is klaar met het kopiëren van herinneringen.",
           "failed": "{agent} kon niet alle herinneringen kopiëren."
         },
         "retryImport": "Opnieuw proberen",
         "switchBack": "Terugschakelen naar Memory Core",
-        "switchBackFailed": "Het terugschakelen kon niet worden bevestigd. Controleer of Memory Core is ingeschakeld en probeer het opnieuw.",
+        "switchBackFailed": "De omschakeling kon niet worden bevestigd. Controleer of Memory Core is ingeschakeld en probeer het opnieuw.",
         "checkImport": "De importstatus kon niet worden bevestigd.",
         "refreshImport": "Opnieuw controleren"
       },
@@ -20771,7 +20771,7 @@
         "importStoreUnnamed": "تنظیمات تخصیص مخزن دانش به عامل‌هایتان را بررسی کنید، سپس دوباره تلاش کنید.",
         "importToolsUnnamed": "یکی از عامل‌ها نمی‌تواند خاطرات را بخواند یا ذخیره کند. از یک مدیر بخواهید ابزارهای عامل‌هایتان را بررسی کند، سپس دوباره تلاش کنید.",
         "importIncompleteUnnamed": "یکی از عامل‌ها نتوانست کپی کردن خاطرات را به پایان برساند. مدل‌ها و یادداشت‌های عامل‌هایتان را بررسی کنید، سپس دوباره تلاش کنید.",
-        "importTitle": "وارد کردن خاطرات",
+        "importTitle": "درون‌ریزی حافظه",
         "importStatus": {
           "pending": "{agent} منتظر شروع است.",
           "importing": "{agent} در حال کپی کردن خاطرات است.",
@@ -20780,8 +20780,8 @@
         },
         "retryImport": "تلاش مجدد",
         "switchBack": "بازگشت به Memory Core",
-        "switchBackFailed": "تغییر تأیید نشد. مطمئن شوید که Memory Core فعال است، سپس دوباره تلاش کنید.",
-        "checkImport": "وضعیت وارد کردن خاطرات تأیید نشد.",
+        "switchBackFailed": "تأیید تغییر ممکن نشد. مطمئن شوید Memory Core فعال است، سپس دوباره تلاش کنید.",
+        "checkImport": "تأیید وضعیت درون‌ریزی ممکن نشد.",
         "refreshImport": "بررسی دوباره"
       },
       "scribeDialog": {
@@ -21895,7 +21895,7 @@
         },
         "retryImport": "Повторить",
         "switchBack": "Вернуться к Memory Core",
-        "switchBackFailed": "Не удалось подтвердить переключение. Убедитесь, что Memory Core включён, и попробуйте снова.",
+        "switchBackFailed": "Не удалось подтвердить переключение. Убедитесь, что Memory Core включён, и повторите попытку.",
         "checkImport": "Не удалось подтвердить статус импорта.",
         "refreshImport": "Проверить снова"
       },
@@ -24116,12 +24116,12 @@
         "importStoreUnnamed": "Comprova les assignacions dels magatzems de coneixement dels teus agents i torna-ho a provar.",
         "importToolsUnnamed": "Un agent no pot llegir ni desar records. Demana a un administrador que comprovi les eines dels teus agents i torna-ho a provar.",
         "importIncompleteUnnamed": "Un agent no ha pogut acabar de copiar els records. Comprova els models i les notes dels teus agents i torna-ho a provar.",
-        "importTitle": "Importació de records",
+        "importTitle": "Importació de memòries",
         "importStatus": {
           "pending": "{agent} està esperant per començar.",
-          "importing": "{agent} està copiant records.",
-          "imported": "{agent} ha acabat de copiar els records.",
-          "failed": "{agent} no ha pogut copiar tots els records."
+          "importing": "{agent} està copiant memòries.",
+          "imported": "{agent} ha acabat de copiar les memòries.",
+          "failed": "{agent} no ha pogut copiar totes les memòries."
         },
         "retryImport": "Torna-ho a provar",
         "switchBack": "Torna a Memory Core",

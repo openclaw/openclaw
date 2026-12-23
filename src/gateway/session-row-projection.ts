@@ -25,6 +25,7 @@ import { createSessionProjectionDrain, yieldSessionListWork } from "./session-pr
 import { createSessionRowChildProjection } from "./session-row-child-activity.js";
 import * as rowMembership from "./session-row-membership-read.js";
 import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
+import type { SessionDeviceFilter } from "./session-row-placement-projection.types.js";
 import type { readPreparedSessionRows } from "./session-row-prepared-read.js";
 import * as rowRelations from "./session-row-projection-ancestors.js";
 import {
@@ -92,6 +93,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const rowFacts = rowMembership.createSessionRowFactsReadiness(rows, () => projection);
   let topologyDirty = true,
     disposed = false;
+  let configRefresh = false;
   const isReady = () => !disposed && !topologyDirty;
   const restoredRuns = rowIdentities.createRestoredCompletionIndex(isReady);
   const registryRead = rowScope.createSessionRowRegistryRead({
@@ -266,6 +268,10 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     const rowId = records.identity(row);
     const previous = rows.get(rowId);
     const wasRelinked = pendingLinks.has(rowId);
+    row.configDependency =
+      previous && previous.storedEntry === row.storedEntry
+        ? previous.configDependency
+        : records.classifyConfigDependency(row);
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
@@ -412,6 +418,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       (path) => scope?.physicalPaths(path) ?? [path],
     );
     const broad = "all" in change;
+    if (broad && change.scope === "config") {
+      configRefresh = !change.factsInvalidated;
+    } else if (broad && change.factsInvalidated) {
+      configRefresh = false;
+    }
     if (change !== original) {
       membership.invalidate(change);
     }
@@ -590,6 +601,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     placementFacts,
     membership,
     metadataReady: () => Boolean(inOwnerContext(() => metadata.readPrepared(epoch))),
+    configRefresh: () => configRefresh,
     prepare: () => {
       metadata.prepare(epoch, cfg, matching, put, referenced);
       return cfg;
@@ -889,7 +901,14 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     }),
     ensureMaterialized,
     prepareSelection,
-    withSelectionPreparation,
+    withSelectionPreparation<T>(
+      consume: (filter?: SessionDeviceFilter) => Promise<T>,
+      environmentId?: string,
+    ) {
+      return environmentId
+        ? withSelectionPreparation(() => placementFacts.withDeviceFilter(environmentId, consume))
+        : withSelectionPreparation(consume);
+    },
     needsSelectionPreparation: selectionNeedsPreparation,
     ...membershipRead,
     get materializedCount() {
@@ -897,6 +916,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     get dirtyRowCount() {
       return dirty.size;
+    },
+    get configRefresh() {
+      return configRefresh;
     },
     get needsMaterialization() {
       return needsMaterialization();
@@ -987,7 +1009,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     const sample = channel("openclaw.session.projection.sample");
     const report = () =>
       projectionWork.publish({
-        pending: projection.needsMaterialization,
+        pending: projection.needsMaterialization || catalog.hasPendingWork,
         dirty: projection.dirtyRowCount,
         invalidations: epoch,
       });

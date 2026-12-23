@@ -54,6 +54,7 @@ vi.mock("./doctor/cron/legacy-repair.js", () => ({
 
 // mock-isolation: supply synthetic config snapshots without reading operator config.
 vi.mock("../config/io.js", () => ({
+  createConfigIO: () => ({ readConfigShrinkNotice: async () => null }),
   readConfigFileSnapshot: mocks.snapshot,
   readConfigFileSnapshotWithPluginMetadata: vi.fn(),
   recoverConfigFromJsonRootSuffix: vi.fn(),

@@ -36,6 +36,7 @@ import {
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
+import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import {
@@ -220,7 +221,7 @@ async function handleSystemWhich(rawBins: unknown[], env?: Record<string, string
     for (const dir of directories) {
       for (const ext of extensions) {
         const candidate = path.join(dir, bin + ext);
-        if (fs.existsSync(candidate)) {
+        if (process.platform === "win32" ? fs.existsSync(candidate) : isExecutableFile(candidate)) {
           found[bin] = candidate;
           continue bins;
         }
@@ -566,7 +567,14 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
-        const prepared = await buildSystemRunApprovalPlan(params, bindApproval);
+        const prepared = await buildSystemRunApprovalPlan(
+          params,
+          bindApproval,
+          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
+            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
+            ? execPolicy.approvals.allowlist
+            : undefined,
+        );
         if (!prepared.ok) {
           await response.error(
             "INVALID_REQUEST",
