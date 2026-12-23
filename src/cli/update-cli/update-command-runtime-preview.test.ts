@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
 import { emitNodeSecurityWarning, formatNodeSecurityWarning } from "../../../node-version.mjs";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
@@ -10,6 +11,8 @@ import * as activationPaths from "../../infra/package-update-activation-paths.js
 import * as ports from "../../infra/ports-probe.js";
 import * as packageMetadata from "../../infra/update-check-package-target.js";
 import * as updateGlobal from "../../infra/update-global.js";
+import * as ledger from "../../infra/update-run-ledger.js";
+import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import * as shared from "./shared.js";
 import * as databaseContext from "./update-command-database-context.js";
@@ -108,11 +111,11 @@ it.each([
 );
 
 it.each([
-  ["24.16.0", true],
-  ["26.1.0", false],
+  ["24.16.0", "24.16.0", true],
+  ["26.1.0", "26.13.1", false],
 ] as const)(
-  "warns without refusing an update preview under compatible service Node %s",
-  async (version, json) => {
+  "shows each advisory once in a preview with service Node %s and CLI Node %s",
+  async (version, cliVersion, json) => {
     stubNodeRuntime();
     fixture.managedServiceNodeRunner = process.execPath;
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockResolvedValue(
@@ -122,18 +125,35 @@ it.each([
       ...targetMetadata,
       nodeEngine: ">=24.16.0 <25 || >=26.1.0",
     });
+    const cliWarning = expectDefined(formatNodeSecurityWarning(cliVersion), "CLI advisory");
     const prepare = vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation()!;
     vi.mocked(commandRun.prepareUpdateCommand).mockImplementation(async (opts) => ({
       ...(await prepare(opts)),
-      ...(json ? { nodeSecurityWarning: formatNodeSecurityWarning(version) ?? undefined } : {}),
+      nodeSecurityWarning: cliWarning,
     }));
+    if (!json) {
+      vi.spyOn(ledger, "getUpdateRun").mockImplementation((runId) =>
+        createUpdateRunRecordFixture(runId, {
+          status: "skipped",
+          reason: "dry-run",
+          steps: [
+            { step: "warning:node-security-patch", status: "completed", detail: cliWarning },
+            { step: "warning:cleanup", status: "completed", detail: "Cleanup pending" },
+          ],
+        }),
+      );
+    }
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
 
     await updateCommand({ tag: targetMetadata.version, yes: true, dryRun: true, json });
 
     const output = json ? JSON.stringify(lastJson()) : log.mock.calls.flat().join("\n");
-    expect(output.split("SECURITY WARNING").length - 1).toBe(1);
-    expect(output).toContain(`Node.js ${version}`);
+    expect(output).toContain(`SECURITY WARNING: ${cliWarning}`);
+    expect(output.split(cliWarning).length - 1).toBe(1);
+    if (!json) {
+      expect(output).toContain(`SECURITY WARNING: ${formatNodeSecurityWarning(version)}`);
+      expect(output).toContain("Warning: Cleanup pending");
+    }
     expect(output).not.toContain("Would refuse update");
     expectUnstaged();
   },
