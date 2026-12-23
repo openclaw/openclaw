@@ -146,6 +146,31 @@ describe("PlivoProvider", () => {
     expect(responseBody.indexOf("<GetInput")).toBeLessThan(responseBody.indexOf("<Speak"));
   });
 
+  it.each([
+    { delay: 3, tail: '<Wait length="3" />' },
+    { delay: 0, tail: "<Hangup />" },
+  ])("hangs up only after the message has played (delay=$delay)", async ({ delay, tail }) => {
+    const provider = new PlivoProvider(PROVIDER_CONFIG);
+    getPlivoPrivateCallState(provider).callIdToWebhookUrl.set(callId, webhookUrl);
+    await provider.playTts({
+      callId,
+      providerCallId: callUuid,
+      text: "Your order shipped",
+      hangupAfterPlaybackSec: delay,
+    });
+    const result = provider.parseWebhookEvent(
+      context({
+        rawBody: "CallUUID=call-uuid",
+        url: `${webhookUrl}?provider=plivo&flow=xml-speak&callId=${callId}`,
+        query: { provider: "plivo", flow: "xml-speak", callId },
+      }),
+    );
+    const body = expectDefined(result.providerResponseBody, "Plivo response body");
+    expect(body.replace(/>\s+</g, "><")).toContain(`Your order shipped</Speak>${tail}`);
+    expect(body.trimEnd().replace(/>\s+</g, "><")).toMatch(/<Hangup \/><\/Response>$/);
+    expect(body).not.toContain('length="300"');
+  });
+
   it.each([true, false])("releases terminal call state (query override=%s)", (override) => {
     const provider = new PlivoProvider(PROVIDER_CONFIG);
     const id = override ? callId : callUuid;

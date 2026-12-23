@@ -39,6 +39,12 @@ export interface VoiceCallProvider {
 
   playTts(input: PlayTtsInput): Promise<void>;
 
+  /**
+   * The carrier can end the call itself once playback finishes. Set when playTts
+   * resolves on request acceptance, so a local timer would cut the message off.
+   */
+  readonly hangsUpAfterPlayback?: boolean;
+
   playMessageAndHangup?(input: PlayTtsInput): Promise<void>;
 
   sendDtmf?: (input: SendDtmfInput) => Promise<void>;

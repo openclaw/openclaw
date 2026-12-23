@@ -166,6 +166,7 @@ export type PlayTtsInput = CallControlInput & {
   tts?: VoiceCallTtsConfig;
   locale?: string;
   listenAfterPlayback?: boolean;
+  hangupAfterPlaybackSec?: number;
   turnToken?: string;
 };
 
