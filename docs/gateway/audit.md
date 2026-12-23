@@ -187,8 +187,10 @@ This is not a lossless compliance archive. If you need one, use an external syst
 The existing diagnostics exporters report process-wide `audit.health` snapshots.
 This internal diagnostic event contains only aggregate counts and ages. It adds
 no audit rows, identifiers, content, collection opt-ins, or authorization evidence.
-Enable the normal [OpenTelemetry](/gateway/opentelemetry) or
-[Prometheus](/gateway/prometheus) metrics exporter to consume it.
+Enable the [OpenTelemetry](/gateway/opentelemetry) or
+[Prometheus](/gateway/prometheus) metrics exporter to see these series. If you
+installed the exporter separately, update it to a version that supports audit
+health. Updating the Gateway alone does not add these series to an older exporter.
 
 Snapshots coalesce changes after the current call stack. The existing Gateway
 diagnostics heartbeat also samples idle or blocked writers. Delivery is
