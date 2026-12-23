@@ -183,11 +183,14 @@ describe("migration provider runtime", () => {
       try {
         await withPluginMigrationProviders(
           route === "active provider" ? { providerId: provider.id } : {},
-          async (providers) => {
+          async (providers, resolvedProviders) => {
             const selected = expectDefined(
               providers.find((entry) => entry.id === provider.id),
               "managed migration provider",
             );
+            expect(resolvedProviders).toEqual([
+              { pluginId: "managed-migration", origin: "config", provider: selected },
+            ]);
             const retainedPlan = selected.plan;
             const expectRetired = () => {
               expect(() => retainedPlan(context)).toThrow(
@@ -291,8 +294,13 @@ describe("migration provider runtime", () => {
               },
             },
           },
-          async (providers) =>
-            providers.find((provider) => provider.id === "fixture-import")?.label,
+          async (providers, resolvedProviders) => {
+            const provider = providers.find((entry) => entry.id === "fixture-import");
+            expect(resolvedProviders).toEqual(
+              allowed ? [{ pluginId: "fixture", origin, provider }] : [],
+            );
+            return provider?.label;
+          },
         );
         expect(label).toBe(allowed ? "Fixture public owner" : undefined);
         expect(fs.existsSync(executedPath)).toBe(allowed);

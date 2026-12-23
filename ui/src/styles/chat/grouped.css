@@ -624,6 +624,10 @@
   text-decoration: underline;
 }
 
+.chat-group.user:not(.chat-group--peer) .chat-group-footer .chat-steer-now {
+  order: 1;
+}
+
 .chat-message-actions-row--steer {
   align-items: start;
   min-height: 24px;

@@ -410,7 +410,8 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
         ? avatar
         : undefined,
   }));
-  const earlierSteer = () => props.index < frame().lastMessageIndex && prepared().pendingSteer;
+  const earlier = () => props.index < frame().lastMessageIndex;
+  const earlierSteer = () => earlier() && prepared().pendingSteer;
   const showActions = () =>
     !earlierSteer() &&
     prepared().ownsActions &&
@@ -458,7 +459,6 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
           <ReplyLineConnector line={line()} avatar={frame().hasAvatar} elements={replyElements} />
         </div>
       </Show>
-      <ChatSteerRow input={earlierSteer() || undefined} onSend={options().onSteerNow} />
       <Show when={showActions()}>
         {(_actions) => {
           const media = createMediaQuerySource(
@@ -503,6 +503,11 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
           );
         }}
       </Show>
+      <ChatSteerRow
+        steering={earlier() && prepared().steering}
+        input={earlier() ? prepared().pendingSteer : undefined}
+        onSend={options().onSteerNow}
+      />
     </>
   );
 }
@@ -575,12 +580,16 @@ function FramedMessageGroup(props: {
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),
                 "chat-group-footer--send-status": Boolean(
-                  frame().pendingSteer?.sendNow && options().onSteerNow,
+                  frame().steering || (frame().pendingSteer?.sendNow && options().onSteerNow),
                 ),
               },
             ]}
           >
-            <ChatSteerNow input={frame().pendingSteer} onSend={options().onSteerNow} />
+            <ChatSteerNow
+              steering={frame().steering}
+              input={frame().pendingSteer}
+              onSend={options().onSteerNow}
+            />
             <RowReactions frame={frame()} details={frame().footerActionDetails} />
             <Show when={!options().activeContinuation && !frame().pendingSteer}>
               <Show when={!frame().isPeerGroup}>
@@ -602,14 +611,22 @@ function FramedMessageGroup(props: {
                   when={frame().sendStatus?.id}
                   keyed
                   fallback={
-                    <MessageMeta
-                      timestamp={frame().footerTimestamp}
-                      meta={frame().meta}
-                      durationMs={frame().turnDurationMs}
-                    />
+                    <Show when={!frame().steering}>
+                      <MessageMeta
+                        timestamp={frame().footerTimestamp}
+                        meta={frame().meta}
+                        durationMs={frame().turnDurationMs}
+                      />
+                    </Show>
                   }
                 >
-                  {(_id) => <ChatSendStatus status={frame().sendStatus} actions={options()} />}
+                  {(_id) => (
+                    <ChatSendStatus
+                      status={frame().sendStatus}
+                      steering={frame().steering}
+                      actions={options()}
+                    />
+                  )}
                 </Show>
               </div>
               <Show

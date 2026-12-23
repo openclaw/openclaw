@@ -389,6 +389,72 @@ it("presents each child publication in its originating chat and confirms the sel
     generation,
     requestDigest: confirmation.requestDigest,
   });
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks).toHaveLength(3);
+  });
+  Reflect.set(pane.swarm, "hydrator", null);
+});
+
+it("drops published child tasks and names the unfinished ones by branch", async () => {
+  const { pane, request, state } = createPublicationPane();
+  let newRequest: typeof interrupted | null = null;
+  const children = ["published", "failed"].map((status) => ({
+    key: `agent:main:dashboard:${status}`,
+    sessionId: status,
+    kind: "direct" as const,
+    createdSurface: "github-publication" as const,
+    parentSessionKey: "agent:main:publication",
+    worktree: { id: status, branch: `feature/${status}`, repoRoot: "/synthetic/repository" },
+  }));
+  request.mockImplementation(async (method, params) => {
+    if (method !== "sessions.github.options") {
+      return { subscribed: true };
+    }
+    // SAFETY: the options RPC always carries its session target.
+    const { sessionKey } = params as { sessionKey: string };
+    const child = children.find((row) => row.key === sessionKey);
+    return {
+      ...publicationOptions,
+      pendingPersonal: child?.sessionId === "published" ? newRequest : null,
+      latestShared: child
+        ? {
+            result: { requestId: child.sessionId, publisher: shared, status: child.sessionId },
+            confirmation: null,
+          }
+        : null,
+    };
+  });
+  Reflect.set(pane.swarm, "hydrator", {
+    rows: children,
+    hydrated: true,
+    childrenRead: true,
+    dispose: () => {},
+  });
+  mountSolid(() => {
+    createEffect(
+      () => pane.render(),
+      () => {},
+    );
+    return null;
+  });
+  await vi.waitFor(() => {
+    flush();
+    expect(
+      pane.chatProps?.githubPublicationTasks?.map((view) => [view.result?.status, view.branch]),
+    ).toEqual([["failed", "feature/failed"]]);
+  });
+
+  // A later run reuses the task. No session event announces its personal request.
+  state.chatRunId = "run-publish-again";
+  pane.render();
+  newRequest = interrupted;
+  state.chatRunId = null;
+  pane.render();
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks?.[0]?.onConfirm).toBeTypeOf("function");
+  });
   Reflect.set(pane.swarm, "hydrator", null);
 });
 

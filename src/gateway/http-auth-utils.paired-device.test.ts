@@ -271,7 +271,7 @@ function readBrowser(
   options: Partial<
     Pick<
       Parameters<typeof authorizeControlUiReadRequestOrReply>[0],
-      "res" | "rateLimiter" | "onPluginFrameGrants"
+      "res" | "rateLimiter" | "onPluginFrameGrants" | "allowTailscalePresentationRead"
     >
   > = {},
 ) {
@@ -1156,7 +1156,18 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         const own = await readBrowser(req, cfg, auth, "users.self");
         expect(own?.operatorScopes).not.toContain("operator.admin");
         expect(own?.authenticatedUserProfile?.profileId).toBe(profile.id);
+        const presentation = await readBrowser(req, cfg, auth, "assistant.media.get", {
+          allowTailscalePresentationRead: true,
+        });
+        expect(presentation?.operatorScopes).toEqual(
+          method === "tailscale" ? ["operator.sessions.read"] : undefined,
+        );
       }
+      expect(
+        await readBrowser(request(undefined, ""), cfg, auth, "users.background.get", {
+          allowTailscalePresentationRead: true,
+        }),
+      ).toBeNull();
       for (const [token, canAllow] of [
         [limited, false],
         [admin, true],

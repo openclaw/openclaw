@@ -420,6 +420,10 @@ describe("direct CLI command continuity", () => {
           reuse.mode === "reuse" || reuse.mode === "reuse-with-drift" ? reuse.sessionId : undefined,
         );
         binding = nativeBinding(context);
+        expect(context.systemPromptReport.modelProfile).toMatchObject({
+          profileId: modelProfile === "auto" ? "openclaw/gpt-5" : modelProfile,
+          selectionSource: modelProfile === "auto" ? "class" : "defaults-explicit",
+        });
         return reuse.mode;
       } finally {
         await context.preparedBackend.cleanup?.();

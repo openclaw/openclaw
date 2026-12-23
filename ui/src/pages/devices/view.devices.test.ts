@@ -899,8 +899,8 @@ it("shows command stop recovery only in the expanded row, with steps for the rep
     {
       name: "CLI device",
       clientId: "node-host",
-      instructions: /openclaw update.*openclaw node restart.*openclaw node run/u,
-      docs: "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+      instructions: /openclaw node stop, openclaw update, then openclaw node start.*npx/u,
+      docs: "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
     },
     {
       name: "Mac app device",
