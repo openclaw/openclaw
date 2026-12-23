@@ -278,7 +278,7 @@ function withWarnings(
   const warnings = [
     ...(held.length > 0
       ? [
-          `Left chat(s) ${held.join(", ")} unchanged: a reply or machine setup from before the update is not finished. Connect the chat's machine while the Gateway runs, then restart the Gateway.`,
+          `Left chat(s) ${held.join(", ")} unchanged: a reply or machine setup from before the update is not finished. Leave the Gateway running so it can finish; if the chat's machine is offline, connect it. Then restart the Gateway.`,
         ]
       : []),
     ...(malformed > 0

@@ -209,7 +209,7 @@ async function runDoctorStep() {
 }
 
 const heldWarning = (...sessionIds: string[]) =>
-  `Left chat(s) ${sessionIds.map((id) => `agent:main:${id}`).join(", ")} unchanged: a reply or machine setup from before the update is not finished. Connect the chat's machine while the Gateway runs, then restart the Gateway.`;
+  `Left chat(s) ${sessionIds.map((id) => `agent:main:${id}`).join(", ")} unchanged: a reply or machine setup from before the update is not finished. Leave the Gateway running so it can finish; if the chat's machine is offline, connect it. Then restart the Gateway.`;
 
 describe("Doctor worker placement execution mode migration", () => {
   it("runs as a state migration step only in Doctor", () => {
