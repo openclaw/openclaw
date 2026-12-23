@@ -35,6 +35,8 @@ import {
 } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 
+type CronStore = Parameters<typeof cronStore.saveCronStore>[1];
+
 describe("Telegram physical send acceptance over HTTP", () => {
   const fixture = useTelegramHttpFixture();
   const { cfg, requests, events, rejections, buttons, sendThrough, pinThroughAdapter } = fixture;
@@ -751,12 +753,60 @@ describe("Telegram physical send acceptance over HTTP", () => {
     { gatewayClientScopes: ["operator.write"] },
     { gatewayClientScopes: ["operator.admin"] },
   ])(
-    "reaches target persistence only for internal or admin send authority ($gatewayClientScopes)",
+    "persists a resolved name only for internal or admin sends and never into a job with saved authority ($gatewayClientScopes)",
     async ({ gatewayClientScopes }) => {
       const read = vi
         .spyOn(configMutation, "readConfigFileSnapshotForWrite")
         .mockRejectedValue(new Error("isolated persistence boundary unavailable"));
-      vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({ version: 1, jobs: [] });
+      const plain: CronStore["jobs"][number] = {
+        id: "plain",
+        name: "Report",
+        enabled: true,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Report" },
+        delivery: { mode: "announce", channel: "telegram", to: "@fixture" },
+        state: {},
+      };
+      const sealed: typeof plain = {
+        ...plain,
+        id: "sealed",
+        operatorSource: {
+          executionRevision: "sha256:created",
+          source: {
+            version: 1,
+            kind: "gateway",
+            agentId: "main",
+            sourceRunId: "run",
+            snapshot: {
+              profileId: "owner",
+              scopes: ["operator.admin"],
+              assignedRole: null,
+              githubLogin: null,
+              grant: null,
+              aliasBindingIds: [],
+              authPolicy: {
+                generation: "",
+                grantGeneration: "grant",
+                role: "operator",
+                authMethod: "token",
+              },
+              controlUiAdmin: false,
+              localOperator: true,
+              sourceIngress: "internal",
+            },
+          },
+        },
+      };
+      vi.spyOn(cronStore, "resolveCronStorePathAsync").mockResolvedValue("/synthetic/cron");
+      vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({
+        version: 1,
+        jobs: [structuredClone(sealed), structuredClone(plain)],
+      });
+      const save = vi.spyOn(cronStore, "saveCronStore").mockResolvedValue();
       fixture.responseFor = (method) =>
         method === "getChat" ? { id: 123, type: "private" } : undefined;
       await sendMessageTelegram("@fixture", "Delivered regardless of writeback permission", {
@@ -764,8 +814,11 @@ describe("Telegram physical send acceptance over HTTP", () => {
         api: bot.api,
         gatewayClientScopes,
       });
-      expect(read).toHaveBeenCalledTimes(
-        gatewayClientScopes === undefined || gatewayClientScopes.includes("operator.admin") ? 1 : 0,
+      const persists =
+        gatewayClientScopes === undefined || gatewayClientScopes.includes("operator.admin");
+      expect(read).toHaveBeenCalledTimes(persists ? 1 : 0);
+      expect(save.mock.calls.map(([, store]) => store.jobs)).toEqual(
+        persists ? [[sealed, { ...plain, delivery: { ...plain.delivery, to: "123" } }]] : [],
       );
       expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
     },
