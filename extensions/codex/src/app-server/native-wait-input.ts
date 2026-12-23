@@ -10,8 +10,6 @@ import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 
 const MAX_LIVE_INPUT_BYTES = 256 * 1024;
 
-// These are native history positions, not item ordinals. A sibling yield's watermark
-// precedes the wait output even when the app-server delivered that output first.
 export function sampledNativeWaitCalls(
   appended: string,
   turnId: string,
@@ -69,8 +67,6 @@ export function sampledNativeWaitCalls(
     .map(([id]) => id);
 }
 
-// Pin EOF before this turn starts. Never search for a file, read a prior turn, or
-// use a remote path. Missing, rewritten, over-budget or unflushed evidence is unknown.
 export async function openNativeWaitInputWindow(resources: StartedCodexAttemptResources) {
   const { client, thread } = resources.state;
   if (!thread.rolloutPath || thread.lifecycle?.action !== "resumed") {

@@ -98,8 +98,6 @@ export function nativeParentCompletionOwner(
     : undefined;
 }
 
-// A normal terminal closes model admission immediately. It does not revoke receipt work
-// already admitted for this owner and turn but still behind the router or a submission write.
 const normalReceiptTerminals = new WeakMap<ParentOwner, string>();
 
 export function isCapturedNativeReceiptCurrent(
