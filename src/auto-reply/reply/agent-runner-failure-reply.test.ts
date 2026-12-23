@@ -536,6 +536,28 @@ it.each([
   },
 );
 
+it("anchors a non-Claude CLI retry hint before a slower fallback fails", () => {
+  const start = Date.UTC(2026, 11, 23, 20);
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(start);
+  const requested = { provider: "fixture-cli", model: "fixture-model" };
+  const error = createCliExitFailoverError({
+    context: requested,
+    candidates: ["429 Rate limit reached. Retry after 120 seconds."],
+    retryEmptyFailure: false,
+  });
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({ attempts, candidate: requested, error });
+  clock.mockReturnValue(start + 30_000);
+  const summary = fallbackSummary(attempts[0]!, "requested-first");
+  const facts = resolveReplyFailoverFacts(summary, "All models failed");
+  expect(facts.requestedAttemptObservation).toMatchObject({
+    provider: requested.provider,
+    failoverReason: "rate_limit",
+    rateLimitResetAt: start + 120_000,
+  });
+});
+
 it.each(["claude-cli", "anthropic"])(
   "attributes the requested limit to the executing %s route after fallbacks fail",
   (provider) => {
