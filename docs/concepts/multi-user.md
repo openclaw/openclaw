@@ -182,7 +182,7 @@ Lowering a person's role with `users.setRole` or in **Settings → Team → Role
 These keep running:
 
 - Other people's work.
-- An automation that was saved without the access the person lost.
+- An automation that was saved without the access the person lost, if the new role has the same other limits, such as models and projects.
 - An automation saved without its creator's sign-in, such as some older ones. The new role applies from its next run.
 - Everything, when the only change is that the new role requires a sandbox. That applies from the next message or run.
 - Everything, when you change the configuration or a role definition instead. That applies from the next message or run.

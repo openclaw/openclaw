@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/schema/error-codes.js";
 import type { ErrorShape, HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import type { SessionsDispatchParams } from "../../packages/gateway-protocol/src/schema/session-placement.js";
@@ -89,6 +90,13 @@ function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
   return before.maxInvitedAccess !== after.maxInvitedAccess;
 }
 
+const uncomparedLimits = (role: GatewayOperatorRoleDefinition) => ({
+  ...role,
+  scopes: undefined,
+  agents: undefined,
+  sessions: { ...role.sessions, others: undefined, maxInvitedAccess: undefined },
+});
+
 export function roleChangeLosesAccess(
   cfg: OpenClawConfig,
   change: UserProfileRoleChange,
@@ -121,7 +129,7 @@ export function roleChangeLosesAccess(
     (after.agents !== "*" &&
       (before.agents === "*" || before.agents.some((agent) => !after.agents.includes(agent)))) ||
     sessionsNarrowed(before.sessions, after.sessions) ||
-    (started !== undefined && after.sandbox === "required" && before.sandbox !== "required")
+    (started !== undefined && !isDeepStrictEqual(uncomparedLimits(before), uncomparedLimits(after)))
   );
 }
 
