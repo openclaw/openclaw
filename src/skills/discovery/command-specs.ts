@@ -10,7 +10,7 @@ import {
   parseFrontmatterBlock,
   stripFrontmatterBlock,
 } from "../../../packages/markdown-core/src/frontmatter.js";
-import { canonicalizePath } from "../../agents/utils/paths.js";
+import { canonicalizePath, canonicalizePathAsync } from "../../agents/utils/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -46,6 +46,7 @@ import { isSkillPromptVisible, isSkillUserInvocable } from "./skill-index.js";
 const skillsLogger = createSubsystemLogger("skills");
 const skillCommandDebugOnce = createDedupeCache({ ttlMs: 0, maxSize: 1024 });
 const BUNDLE_COMMAND_MAX_BYTES = 1 * 1024 * 1024;
+const SKILL_FILE_CANONICALIZE_CONCURRENCY = 8;
 const bundleCommandsLogger = createSubsystemLogger("plugins/bundle-commands");
 
 function listMarkdownFilesRecursive(rootDir: string): string[] {
@@ -161,7 +162,48 @@ export async function prepareWorkspaceSkillCommandSpecs(
   const loadOptions = resolveCommandSkillLoadOptions(opts);
   const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
   assertCurrent?.();
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
+  const canonicalSkillFiles = await resolveCanonicalSkillFiles(eligible, opts);
+  assertCurrent?.();
+  return assembleWorkspaceSkillCommandSpecs(
+    workspaceDir,
+    eligible,
+    loadOptions.skillFilter,
+    opts,
+    canonicalSkillFiles,
+  );
+}
+
+function isAssembledSkillEntry(entry: SkillEntry, opts?: WorkspaceSkillCommandOptions): boolean {
+  return (
+    isSkillUserInvocable(entry) && isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
+  );
+}
+
+async function resolveCanonicalSkillFiles(
+  eligible: SkillEntry[],
+  opts?: WorkspaceSkillCommandOptions,
+): Promise<ReadonlyMap<string, string>> {
+  const filePaths = [
+    ...new Set(
+      eligible
+        .filter((entry) => isAssembledSkillEntry(entry, opts))
+        .map((entry) => entry.skill.filePath),
+    ),
+  ];
+  const canonicalSkillFiles = new Map<string, string>();
+  let nextIndex = 0;
+  const workers = Array.from(
+    { length: Math.min(SKILL_FILE_CANONICALIZE_CONCURRENCY, filePaths.length) },
+    async () => {
+      while (nextIndex < filePaths.length) {
+        const filePath = filePaths[nextIndex]!;
+        nextIndex += 1;
+        canonicalSkillFiles.set(filePath, await canonicalizePathAsync(filePath));
+      }
+    },
+  );
+  await Promise.all(workers);
+  return canonicalSkillFiles;
 }
 
 function assembleWorkspaceSkillCommandSpecs(
@@ -169,6 +211,7 @@ function assembleWorkspaceSkillCommandSpecs(
   eligible: SkillEntry[],
   skillFilter: readonly string[] | undefined,
   opts?: WorkspaceSkillCommandOptions,
+  canonicalSkillFiles?: ReadonlyMap<string, string>,
 ): SkillCommandSpec[] {
   const used = new Set<string>();
   for (const reserved of opts?.reservedNames ?? []) {
@@ -203,10 +246,7 @@ function assembleWorkspaceSkillCommandSpecs(
     return unique;
   };
   for (const entry of eligible) {
-    if (
-      !isSkillUserInvocable(entry) ||
-      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
-    ) {
+    if (!isAssembledSkillEntry(entry, opts)) {
       continue;
     }
     const rawName = entry.skill.name;
@@ -247,7 +287,9 @@ function assembleWorkspaceSkillCommandSpecs(
     const spec: SkillCommandSpec = {
       name: unique,
       displayName: entry.skill.displayName ?? rawName,
-      skillFile: canonicalizePath(entry.skill.filePath),
+      skillFile: canonicalSkillFiles
+        ? (canonicalSkillFiles.get(entry.skill.filePath) ?? entry.skill.filePath)
+        : canonicalizePath(entry.skill.filePath),
       skillName: rawName,
       description,
       modelVisible: isSkillPromptVisible(entry),
