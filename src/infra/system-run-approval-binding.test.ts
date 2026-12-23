@@ -447,6 +447,37 @@ describe("mutable file operand binding", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32").each(["shell", "argv"] as const)(
+    "rechecks a single mawk file under AWKPATH for %s approval",
+    async (kind) => {
+      await withTempDir("approval-mawk-", async (cwd) => {
+        const mawk = path.join(cwd, "mawk");
+        const file = path.join(cwd, "rules.awk");
+        const env = { PATH: cwd, AWKPATH: path.join(cwd, "search") };
+        await fsp.mkdir(env.AWKPATH);
+        await fsp.writeFile(mawk, "fixture", { mode: 0o755 });
+        await fsp.writeFile(file, "original");
+        await fsp.writeFile(path.join(env.AWKPATH, "rules.awk"), "other");
+        const argv = [mawk, "-f", "rules.awk"];
+        const binding = await bind(
+          kind === "shell" ? { kind, text: argv.join(" ") } : { kind, argv },
+          cwd,
+          env,
+        );
+        expect(scriptPaths(binding)).toEqual([file]);
+        const recheck = () => revalidateSystemRunMutableFileBinding({ binding, cwd, env });
+        expect((await recheck()).ok).toBe(true);
+        await fsp.writeFile(file, "changed");
+        expect((await recheck()).ok).toBe(false);
+        await fsp.writeFile(file, "original");
+        const gawk = path.join(cwd, "gawk");
+        await fsp.rename(mawk, gawk);
+        await fsp.symlink(gawk, mawk);
+        expect((await recheck()).ok).toBe(false);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["gawk -f ./[ab].awk input.txt", false],
     ["sed -i -f ./one -ie -f ./two input.txt", false],

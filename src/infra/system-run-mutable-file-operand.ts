@@ -11,7 +11,7 @@ import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.j
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
-import { isPosixScriptShell } from "./exec-command-resolution.js";
+import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -745,7 +745,24 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   if (unwrapped.unboundLauncher) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
+  const mawk =
+    executable === "mawk"
+      ? await resolveCommandResolutionFromArgv(
+          params.argv,
+          params.cwd,
+          params.env,
+          process.platform,
+          {
+            useCache: false,
+            literalArgv: true,
+          },
+        )
+      : null;
   const program = resolveProgramFile(unwrapped.argv, executable, {
+    resolvedExecutable:
+      mawk && !mawk.policyBlocked
+        ? path.basename(mawk.execution.resolvedRealPath ?? "")
+        : undefined,
     expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
     sourceArgv: params.argv,
     env: params.env,
