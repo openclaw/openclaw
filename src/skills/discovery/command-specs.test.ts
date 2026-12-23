@@ -175,6 +175,12 @@ describe("prepareWorkspaceSkillCommandSpecs", () => {
     await fs.symlink(targetDir, linkDir, "junction");
     const linkedFile = path.join(linkDir, "SKILL.md");
     const missingFile = path.join(workspaceDir, "missing", "SKILL.md");
+    // Case-alias spelling of the on-disk "real-skill" directory. On a
+    // case-insensitive filesystem this resolves to the same file, and the
+    // async result must keep the synchronous builder's spelling rather than
+    // the native realpath on-disk casing; on case-sensitive filesystems both
+    // fall back to the input path.
+    const caseAliasFile = path.join(workspaceDir, "REAL-SKILL", "SKILL.md");
 
     const linked = createFixtureSkillEntry("linked-skill");
     linked.skill.filePath = linkedFile;
@@ -182,20 +188,41 @@ describe("prepareWorkspaceSkillCommandSpecs", () => {
     linkedDuplicate.skill.filePath = linkedFile;
     const missing = createFixtureSkillEntry("missing-skill");
     missing.skill.filePath = missingFile;
+    const caseAlias = createFixtureSkillEntry("case-alias-skill");
+    caseAlias.skill.filePath = caseAliasFile;
     const hidden = createFixtureSkillEntry("hidden-skill", {
       invocation: { userInvocable: false, disableModelInvocation: false },
     });
     hidden.skill.filePath = path.join(workspaceDir, "hidden", "SKILL.md");
-    preparedEntriesState.entries = [linked, linkedDuplicate, missing, hidden];
+    preparedEntriesState.entries = [linked, linkedDuplicate, missing, caseAlias, hidden];
 
     const specs = await prepareWorkspaceSkillCommandSpecs(workspaceDir, { eligibility: {} });
 
     expect(canonicalizePathSpy).not.toHaveBeenCalled();
-    expect(canonicalizePathAsyncSpy.mock.calls).toEqual([[linkedFile], [missingFile]]);
-    expect(specs.map((spec) => [spec.skillName, spec.skillFile])).toEqual([
-      ["linked-skill", await fs.realpath(targetFile)],
-      ["linked-skill-copy", await fs.realpath(targetFile)],
-      ["missing-skill", missingFile],
+    expect(canonicalizePathAsyncSpy.mock.calls).toEqual([
+      [linkedFile],
+      [missingFile],
+      [caseAliasFile],
     ]);
+    // Expected values come from the synchronous canonicalizePath (the
+    // identity the sync builder and usage accounting already use), not from
+    // the native async realpath under test.
+    const { canonicalizePath: syncCanonicalizePath } = await vi.importActual<
+      typeof import("../../agents/utils/paths.js")
+    >("../../agents/utils/paths.js");
+    expect(specs.map((spec) => [spec.skillName, spec.skillFile])).toEqual([
+      ["linked-skill", syncCanonicalizePath(linkedFile)],
+      ["linked-skill-copy", syncCanonicalizePath(linkedFile)],
+      ["missing-skill", syncCanonicalizePath(missingFile)],
+      ["case-alias-skill", syncCanonicalizePath(caseAliasFile)],
+    ]);
+    // Catalog parity: the async prepare path emits the same skill-file
+    // identities as the synchronous builder for the same entries.
+    const syncSpecs = buildWorkspaceSkillCommandSpecs(workspaceDir, {
+      entries: preparedEntriesState.entries,
+    });
+    expect(specs.map((spec) => [spec.skillName, spec.skillFile])).toEqual(
+      syncSpecs.map((spec) => [spec.skillName, spec.skillFile]),
+    );
   });
 });

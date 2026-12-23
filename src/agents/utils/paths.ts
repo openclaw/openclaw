@@ -1,6 +1,9 @@
-import { promises as fsPromises, realpathSync } from "node:fs";
+import { realpath, realpathSync } from "node:fs";
 import { relative, resolve as resolvePath, sep } from "node:path";
+import { promisify } from "node:util";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
+
+const realpathAsync = promisify(realpath);
 
 export function canonicalizePath(path: string): string {
   try {
@@ -12,7 +15,10 @@ export function canonicalizePath(path: string): string {
 
 export async function canonicalizePathAsync(path: string): Promise<string> {
   try {
-    return await fsPromises.realpath(path);
+    // Callback fs.realpath (not fs.promises.realpath, which is the native
+    // variant) so spelling matches canonicalizePath on case-insensitive
+    // filesystems instead of rewriting to the on-disk casing.
+    return await realpathAsync(path);
   } catch {
     return path;
   }

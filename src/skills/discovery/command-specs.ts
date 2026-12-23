@@ -6,6 +6,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import pMap from "p-map";
 import {
   parseFrontmatterBlock,
   stripFrontmatterBlock,
@@ -190,20 +191,10 @@ async function resolveCanonicalSkillFiles(
         .map((entry) => entry.skill.filePath),
     ),
   ];
-  const canonicalSkillFiles = new Map<string, string>();
-  let nextIndex = 0;
-  const workers = Array.from(
-    { length: Math.min(SKILL_FILE_CANONICALIZE_CONCURRENCY, filePaths.length) },
-    async () => {
-      while (nextIndex < filePaths.length) {
-        const filePath = filePaths[nextIndex]!;
-        nextIndex += 1;
-        canonicalSkillFiles.set(filePath, await canonicalizePathAsync(filePath));
-      }
-    },
-  );
-  await Promise.all(workers);
-  return canonicalSkillFiles;
+  const canonicalPaths = await pMap(filePaths, canonicalizePathAsync, {
+    concurrency: SKILL_FILE_CANONICALIZE_CONCURRENCY,
+  });
+  return new Map(filePaths.map((filePath, index) => [filePath, canonicalPaths[index]!]));
 }
 
 function assembleWorkspaceSkillCommandSpecs(
