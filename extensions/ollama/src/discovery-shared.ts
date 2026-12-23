@@ -171,7 +171,7 @@ export function shouldUseSyntheticOllamaAuth(
   if (
     coerceSecretRef(providerConfig?.apiKey) ||
     (apiKey && !isOllamaApiKeyMarker(apiKey)) ||
-    (!apiKey && !hasMeaningfulExplicitOllamaConfig(providerConfig))
+    (apiKey !== OLLAMA_DEFAULT_API_KEY && !hasMeaningfulExplicitOllamaConfig(providerConfig))
   ) {
     return false;
   }

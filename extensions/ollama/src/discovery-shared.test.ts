@@ -455,13 +455,13 @@ describe("shouldUseSyntheticOllamaAuth", () => {
     ).toBe(synthetic);
   });
 
-  it.each(["OLLAMA_API_KEY", "ollama-local"])(
-    "accepts %s when config normalization adds the default endpoint",
-    (apiKey) => {
-      const providerConfig = normalizeConfig({ provider: "ollama", providerConfig: { apiKey } });
-      expect(shouldUseSyntheticOllamaAuth(providerConfig)).toBe(true);
-    },
-  );
+  it.each([
+    { apiKey: "ollama-local", synthetic: true },
+    { apiKey: "OLLAMA_API_KEY", synthetic: false },
+  ])("resolves $apiKey at the normalized default endpoint", ({ apiKey, synthetic }) => {
+    const providerConfig = normalizeConfig({ provider: "ollama", providerConfig: { apiKey } });
+    expect(shouldUseSyntheticOllamaAuth(providerConfig)).toBe(synthetic);
+  });
 });
 
 describe("configured Ollama context metadata", () => {
