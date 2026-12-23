@@ -37,7 +37,7 @@ export function isGoogleVertexHostname(hostname: string): boolean {
   );
 }
 
-export function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
+function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
   const raw = normalizeOptionalString(baseUrl);
   if (!raw || raw.includes("{location}")) {
     return undefined;
