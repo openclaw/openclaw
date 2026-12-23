@@ -98,9 +98,7 @@ it("warns about ambiguous fetch providers using the prior shared-state version w
       expect(result.status).not.toBe("refused");
     });
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second",
-      ),
+      "config migration: Several fetch providers have credentials (first, second); the previous fallback was not saved. No provider was selected. To choose one, run one of: openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second.",
     );
     expect(fs.readFileSync(state.configPath, "utf8")).toBe(input);
   });

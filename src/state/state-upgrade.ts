@@ -264,8 +264,9 @@ export async function upgradeStateDirectory(params: {
         ),
     );
     if (warnings.length > 0) {
+      const repairHint = configRepair.changes.length > 0 ? " Run openclaw doctor --fix." : "";
       for (const warning of warnings) {
-        log.warn(`config migration: ${warning.message} Run openclaw doctor --fix.`);
+        log.warn(`config migration: ${warning.message}${repairHint}`);
       }
     }
   }
