@@ -49,7 +49,10 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
   const currentImage = () => galleryState().current ?? props.gallery?.initial;
   const preview = () => currentImage()?.document;
   const scrollsSideways = (event: Event) => {
-    const block = event.target instanceof Element && event.target.closest("pre, table");
+    const block =
+      preview() &&
+      event.target instanceof Element &&
+      event.target.closest(".code-content, .markdown pre, .markdown table");
     return block && block.scrollWidth > block.clientWidth;
   };
   const [originalRead, setOriginalRead] = createSignal(

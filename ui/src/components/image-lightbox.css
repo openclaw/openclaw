@@ -197,6 +197,19 @@ openclaw-image-lightbox {
     white-space: pre;
   }
 
+  .preview-document .code-content {
+    margin-top: 0.75em;
+    overflow-x: auto;
+  }
+
+  .preview-document .code-chunk {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: visible;
+  }
+
   .stage.stage--video {
     padding: calc(76px + var(--safe-area-top, 0px)) calc(64px + var(--safe-area-right, 0px))
       calc(76px + var(--safe-area-bottom, 0px)) calc(64px + var(--safe-area-left, 0px));
