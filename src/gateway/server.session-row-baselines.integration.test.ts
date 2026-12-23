@@ -11,6 +11,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import {
   emitSessionsChanged,
   flushPendingSessionsChangedEvents,
@@ -197,7 +198,18 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
   await recap(key);
   await drain();
   expect(await readRetention()).toMatchObject({ entries: keys.length * 2 });
-  await request(sockets[0]!, "sessions.delete", { key: keys[2] });
+  let lastDeletionFact: string | undefined;
+  const stop = sessionChanges.subscribeProjection((change) => {
+    if ("sessionKey" in change && change.sessionKey === keys[2]) {
+      lastDeletionFact = change.facts?.kind;
+    }
+  });
+  try {
+    await request(sockets[0]!, "sessions.delete", { key: keys[2] });
+    expect(lastDeletionFact).toBe("removed");
+  } finally {
+    stop();
+  }
   await drain();
   await recap(key);
   await drain();
