@@ -46,6 +46,7 @@ import {
   commitSessionTransitionJournal,
   trackOpenSessionTransition,
 } from "../../state/continuation-lineage-adoption.js";
+import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
@@ -392,13 +393,14 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             agentId: compactAgentId,
             env: process.env,
           });
-          const compactTransitionDb = fs.existsSync(compactAgentDbPath)
-            ? (openOpenClawAgentDatabase({
-                agentId: compactAgentId,
-                env: process.env,
-                // SAFETY: SQLite continuation custody operates only on SQLite database connections.
-              }).db as DatabaseSync)
-            : undefined;
+          const compactTransitionDb =
+            !agentEngineInput() && fs.existsSync(compactAgentDbPath)
+              ? (openOpenClawAgentDatabase({
+                  agentId: compactAgentId,
+                  env: process.env,
+                  // SAFETY: SQLite continuation custody operates only on SQLite database connections.
+                }).db as DatabaseSync)
+              : undefined;
           let transitionOpen = false;
           let transcriptTrimmed = false;
           const releaseOpenTransition = trackOpenSessionTransition(operationId);

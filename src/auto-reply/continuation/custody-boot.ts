@@ -24,9 +24,11 @@ import {
   reconcilePendingReelectedReplacements,
   runAgentContinuationCustodyBoot,
 } from "../../state/continuation-settlement-boot.js";
+import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmissions } from "../../state/openclaw-agent-write-admission.js";
+import { stateEngineInput } from "../../state/openclaw-state-db-engine-input.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { reapOrphanedContinuationCustody } from "./custody-orphan-reaper.js";
@@ -204,14 +206,23 @@ function discoverAgentStoresForContinuationBoot(
   return [...byPath.values()].toSorted((a, b) => a.dbPath.localeCompare(b.dbPath));
 }
 
+function hasSqliteStateStore(env: NodeJS.ProcessEnv): boolean {
+  return !stateEngineInput() && fs.existsSync(resolveOpenClawStateSqlitePath(env));
+}
+
 /**
- * Boots the agent stores under their writer admissions. Opening a store on the Gateway thread
+ * Boots the agent stores under their writer admissions. Adoption is only recorded in SQLite agent
+ * stores, so a Gateway with PostgreSQL agent stores has nothing to fence and releases its handoffs. Opening a store on the Gateway thread
  * replaces the handle that an admitted session read pins, so an unadmitted boot fails that turn.
  */
 async function runAdmittedGatewayAgentContinuationCustodyBoot(
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const stateDb = fs.existsSync(resolveOpenClawStateSqlitePath(env))
+  if (agentEngineInput()) {
+    completeContinuationBootFenceGate();
+    return;
+  }
+  const stateDb = hasSqliteStateStore(env)
     ? // SAFETY: SQLite continuation custody operates only on SQLite database connections.
       (openOpenClawStateDatabase({ env }).db as DatabaseSync)
     : undefined;
@@ -233,7 +244,7 @@ export function runGatewayAgentContinuationCustodyBoot(
 } {
   try {
     const stateDbPath = resolveOpenClawStateSqlitePath(env);
-    if (!fs.existsSync(stateDbPath)) {
+    if (!hasSqliteStateStore(env)) {
       const diskStores = admittedStores ?? discoverAgentStoresForContinuationBoot(env);
       for (const store of diskStores) {
         const agentDb = openOpenClawAgentDatabase({
