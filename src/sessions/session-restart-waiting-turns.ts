@@ -7,7 +7,6 @@ import { resolveGlobalSet } from "../shared/global-singleton.js";
 export type WaitingRestartTurn = Readonly<{
   agentId: string;
   sessionKey: string;
-  sessionId: string;
   runId?: string;
   profileId?: string;
   stop: () => Promise<void>;
@@ -33,8 +32,6 @@ export function captureWaitingRestartTurns(
   target: {
     sessionKeys: readonly (string | undefined)[];
     agentId?: string;
-    sessionId?: string;
-    runId?: string;
   },
   resolveGatewayContext: GatewayContextResolver | undefined,
 ) {
@@ -43,9 +40,7 @@ export function captureWaitingRestartTurns(
     (turn) =>
       matchesGateway(turn) &&
       target.sessionKeys.includes(turn.sessionKey) &&
-      (!target.agentId || normalizeAgentId(target.agentId) === normalizeAgentId(turn.agentId)) &&
-      (target.sessionId === undefined || target.sessionId === turn.sessionId) &&
-      (target.runId === undefined || target.runId === turn.runId),
+      (!target.agentId || normalizeAgentId(target.agentId) === normalizeAgentId(turn.agentId)),
   );
   let settled: Promise<void> | undefined;
   return {

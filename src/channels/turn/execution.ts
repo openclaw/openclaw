@@ -3,6 +3,8 @@ import {
   type DispatchProcessedNote,
 } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import { clearChannelHistoryIfEnabled } from "../../auto-reply/reply/history.js";
+import { waitForInputOrStop } from "../../auto-reply/reply/stop-input-admission.js";
+import { getRuntimeConfig } from "../../config/io.js";
 import {
   createDiagnosticTraceContextFromActiveScope,
   runWithDiagnosticTraceContext,
@@ -199,7 +201,7 @@ export async function runPreparedChannelTurnCore<
               event: "start",
               reason: "agent-database-preparation-pending",
             });
-            await preparation;
+            await waitForInputOrStop(preparation, params.ctxPayload, getRuntimeConfig);
           }
         }
         params.assertAuthority?.();

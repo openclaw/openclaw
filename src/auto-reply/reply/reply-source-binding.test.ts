@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   claimSessionControllerTask,
@@ -80,6 +81,25 @@ it("lets restart recovery claim its session before a fresh input reserves FIFO c
         ready.resolve();
         retireUnadoptedReplySource((await fresh).input);
       }
+    },
+  );
+});
+
+it("lets only Stop through while a turn waits for access after a restart", async () => {
+  const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+  const unavailable = new GatewayOperatorAccessUnavailableError();
+  owner.registerInputRecovery("main", {
+    sessions: new Map([[key, Promise.resolve()]]),
+    completion: new Promise(() => {}),
+    deferred: new Map([[key, () => Promise.reject(unavailable)]]),
+  });
+  await withAgentDatabasePreparationContext(
+    () => owner,
+    async () => {
+      await expect(prepare({ SessionKey: key, Body: "Hello" })).rejects.toBe(unavailable);
+      const stop = await prepare({ SessionKey: key, Body: "/stop" });
+      expect(stop.input).toBeDefined();
+      retireUnadoptedReplySource(stop.input);
     },
   );
 });

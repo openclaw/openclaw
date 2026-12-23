@@ -102,7 +102,6 @@ export function prepareChatSessionAbort(
     {
       sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
       agentId: params.agentId,
-      sessionId: params.requiredSessionId,
     },
     resolveGatewayContext,
   );

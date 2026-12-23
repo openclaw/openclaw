@@ -97,7 +97,7 @@ it.for(["new message", "stop", "handoff"] as const)(
             await expect(attempt()).rejects.toMatchObject({
               code: "UNAVAILABLE",
               retryable: true,
-              details: { accepted: false },
+              details: { reason: "chat-recovery-pending" },
             });
           }
           expect(await savedMarker()).toBeDefined();

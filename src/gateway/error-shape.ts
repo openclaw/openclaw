@@ -68,8 +68,11 @@ export function errorShapeFromError(
     ? isPendingChatRecovery(error)
       ? errorShape(
           ErrorCodes.UNAVAILABLE,
-          "Your message was not sent. This conversation is waiting to continue work from before the Gateway restarted. Try again soon, or use Stop to end that work.",
-          { retryable: true, details: { code: "OPERATOR_ACCESS_UNAVAILABLE", accepted: false } },
+          "This conversation is waiting to continue work from before the Gateway restarted. Send the same message again soon, or use Stop to end that work.",
+          {
+            retryable: true,
+            details: { code: "OPERATOR_ACCESS_UNAVAILABLE", reason: "chat-recovery-pending" },
+          },
         )
       : errorShape(ErrorCodes.UNAVAILABLE, unavailableAuthority.message, {
           retryable: true,

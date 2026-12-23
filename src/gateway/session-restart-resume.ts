@@ -1151,6 +1151,7 @@ async function resumeRestartStore(
         }
         waiting = false;
         unregister();
+        signal.removeEventListener("abort", unregister);
         const queued = queuedByKey.get(sessionKey);
         if (queued) {
           await replayQueuedInputs(queued, custody, isHuman);
@@ -1196,9 +1197,11 @@ async function resumeRestartStore(
         {
           agentId,
           sessionKey,
-          sessionId: entry.sessionId,
           runId: marker?.sourceRunId ?? entry.lifecycleRunId,
-          profileId: source?.kind === "gateway" ? source.snapshot.profileId : undefined,
+          profileId:
+            source?.kind === "gateway" || source?.kind === "channel"
+              ? source.snapshot.profileId
+              : undefined,
           stop: async () => {
             stop.abort(new Error("The interrupted turn was stopped."));
             await flight?.catch(() => {});

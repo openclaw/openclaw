@@ -79,6 +79,7 @@ import { readReplySourceInput } from "./reply-source-binding.js";
 import { isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import { stageRemoteInboundMediaIfNeeded } from "./stage-remote-inbound-media.js";
+import { waitForInputOrStop } from "./stop-input-admission.js";
 
 export async function gatherDispatchRequest(
   params: DispatchFromConfigParams,
@@ -170,11 +171,15 @@ export async function gatherDispatchRequest(
     config: cfg,
     fallbackAgentId: ctx.AgentId,
   });
-  await waitForAgentInputAdmission(targetAgentId, {
-    cfg,
-    sessionKey: targetSessionKey,
-    signal: params.replyOptions?.abortSignal,
-  });
+  await waitForInputOrStop(
+    waitForAgentInputAdmission(targetAgentId, {
+      cfg,
+      sessionKey: targetSessionKey,
+      signal: params.replyOptions?.abortSignal,
+    }),
+    ctx,
+    () => cfg,
+  );
   const refusal = readAgentDatabaseAdmissionRefusal(targetAgentId);
   if (refusal) {
     const aborted = params.replyOptions?.abortSignal?.aborted === true;

@@ -607,12 +607,10 @@ export async function handleChatAbortRequestWithLifecycle(
       {
         sessionKeys: [canonicalAbortSessionKey],
         agentId: abortAgentId,
-        sessionId: requiredSessionId,
-        runId,
       },
       resolveGatewayContext,
     );
-    if (waitingTurns.turns.length > 0) {
+    if (waitingTurns.runIds.includes(runId)) {
       if (
         waitingTurns.turns.some((turn) => !canRequesterStopWaitingRestartTurn(turn, runRequester))
       ) {

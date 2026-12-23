@@ -140,7 +140,7 @@ export function captureChannelSessionStop(params: {
     agentId: params.agentId,
   });
   const waitingTurns = captureWaitingRestartTurns(
-    { sessionKeys: key ? [key] : [], agentId: params.agentId, sessionId: params.sessionId },
+    { sessionKeys: key ? [key] : [], agentId: params.agentId },
     params.resolveGatewayContext,
   );
   return {

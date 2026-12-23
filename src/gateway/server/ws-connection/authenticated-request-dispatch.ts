@@ -368,7 +368,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       if (
         handlerStarted &&
         details?.code === "OPERATOR_ACCESS_UNAVAILABLE" &&
-        details.accepted !== false
+        details.reason !== "chat-recovery-pending"
       ) {
         failure.retryable = false;
         failure.message =
