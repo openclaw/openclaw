@@ -287,7 +287,6 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
   );
   return createAnthropicHostedWebFetchWrapper(
     search,
-    ({ model }) => ctx.isNativeWebFetchAllowed?.() !== false && resolveNativeWebFetch(route(model)),
-    ctx.config?.tools?.web?.fetch,
+    ({ model }) => ctx.isNativeWebFetchAllowed?.() === true && resolveNativeWebFetch(route(model)),
   );
 }

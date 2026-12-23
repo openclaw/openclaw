@@ -10,7 +10,6 @@ import { calculateCost } from "../model-utils.js";
 import {
   providerToolActivityObserver,
   providerToolResultObserver,
-  type ProviderToolActivity,
   type AnthropicOptions,
 } from "../provider-options.js";
 import { ANTHROPIC_HOSTED_FETCH_TYPE } from "../providers/anthropic-hosted-fetch.js";
@@ -144,17 +143,8 @@ export async function runAnthropicStreamLifecycle(params: {
   const { model, stream, options, profile } = params;
   const output = createAssistantOutput(model, "anthropic-messages");
   const activity = providerToolActivityObserver.get(options);
-  const sink = {
-    push(event: AssistantMessageEvent | ProviderToolActivity) {
-      if (event.type === "provider_tool_activity") {
-        activity?.(event);
-      } else {
-        stream.push(event);
-      }
-    },
-  };
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
-    ? createDeferredEventBuffer(sink)
+    ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
     : undefined;
   let sentMessages = 0;
   try {
@@ -268,7 +258,7 @@ export async function runAnthropicStreamLifecycle(params: {
       const toolProjection = built.toolProjection;
       type AnthropicStreamBlock = (typeof output.content)[number];
       const managed = profile === "transport";
-      const eventSink = refusalBuffer ?? sink;
+      const eventSink = refusalBuffer ?? stream;
       let costModel = billingModel;
       const applyServingModelCost = (servingModelId: string | null) => {
         costModel = {
@@ -304,7 +294,7 @@ export async function runAnthropicStreamLifecycle(params: {
                 admitted: hosted,
                 history,
                 onFetchActivity: (toolCallId, status) =>
-                  eventSink.push({
+                  activity?.({
                     type: "provider_tool_activity",
                     toolName: "web_fetch",
                     toolCallId,

@@ -286,7 +286,6 @@ type HostedSearchPredicate = NonNullable<
 export function createAnthropicHostedWebFetchWrapper(
   baseStreamFn: StreamFn | undefined,
   shouldPatch: HostedSearchPredicate,
-  limits?: Parameters<typeof withAnthropicHostedFetch>[1],
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (
@@ -304,7 +303,7 @@ export function createAnthropicHostedWebFetchWrapper(
       return underlying(model, context, options);
     }
     options?.openclawCodeModeAllowedHostedToolTypes?.add(ANTHROPIC_HOSTED_FETCH_TYPE);
-    return underlying(model, withAnthropicHostedFetch(context, limits), options);
+    return underlying(model, withAnthropicHostedFetch(context), options);
   };
 }
 

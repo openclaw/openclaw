@@ -218,7 +218,6 @@ it.each([
           () => true,
         ),
         () => admitted,
-        { maxChars: 4000 },
       ),
       { codeModeToolSurfaceEnabled: true },
     );
@@ -239,7 +238,7 @@ it.each([
     expect(sent.filter((tool: { name: string }) => tool.name.includes("fetch"))).toMatchObject(
       supported && visible
         ? admitted
-          ? [alias, { ...server, max_content_tokens: 1000 }]
+          ? [alias, server]
           : [{ name: "web_fetch", description: local.description }]
         : [],
     );

@@ -38,6 +38,7 @@ async function plan(
     toolsEnabled?: boolean;
     disableTools?: boolean;
     effectiveToolsAllow?: string[];
+    toolExecutionAllow?: string[];
     sandboxed?: boolean;
     clientTools?: typeof clientTools;
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"];
@@ -92,6 +93,7 @@ async function plan(
       thinkLevel: "off",
       toolsAllow: options.allow === null ? undefined : (options.allow ?? ["missing_tool"]),
       disableTools: options.disableTools,
+      toolExecutionAllow: options.toolExecutionAllow,
       authProfileStore: { version: 1, profiles: {} },
       authStorage,
       modelRegistry: ModelRegistry.inMemory(authStorage),
@@ -143,21 +145,23 @@ async function plan(
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,
-        compactTools: () =>
-          visibleTools
-            ? {
-                ...seed,
-                tools: visibleTools,
-                projectedTools: visibleTools,
-                diagnostics: [],
-                catalog: {
-                  ...seed.catalog,
+        compactTools: (...args: Parameters<typeof surface.compactTools>) =>
+          options.toolExecutionAllow
+            ? surface.compactTools(...args)
+            : visibleTools
+              ? {
+                  ...seed,
                   tools: visibleTools,
-                  catalogRegistered: true,
-                  catalogToolCount: options.catalogToolCount ?? 0,
-                },
-              }
-            : seed,
+                  projectedTools: visibleTools,
+                  diagnostics: [],
+                  catalog: {
+                    ...seed.catalog,
+                    tools: visibleTools,
+                    catalogRegistered: true,
+                    catalogToolCount: options.catalogToolCount ?? 0,
+                  },
+                }
+              : seed,
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
       toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
@@ -196,6 +200,21 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it.each([false, true])(
+    "keeps saved directory fetch declarations separate from execution (admitted=%s)",
+    async (admitted) => {
+      const result = await plan({
+        directory: true,
+        allow: null,
+        clientTools: [],
+        uncompactedTools: [tool("read"), tool("web_fetch")],
+        toolExecutionAllow: admitted ? ["read", "web_fetch"] : ["read"],
+      });
+      expect(result.replayAllowedToolNames.has("web_fetch")).toBe(true);
+      expect(result.capabilityToolNames.has("read")).toBe(true);
+      expect(result.capabilityToolNames.has("web_fetch")).toBe(admitted);
+    },
+  );
   it.each(["direct", "catalog", "directory"] as const)(
     "keeps a refused %s tool listed without advertising a callable capability",
     async (mode) => {

@@ -34,6 +34,8 @@ describe("Anthropic hosted web tools", () => {
     { enabled: false },
     { provider: "firecrawl" },
     { provider: "auto" },
+    { maxChars: 4000 },
+    { maxCharsCap: 800 },
     { maxRedirects: 0 },
     { maxResponseBytes: 32_000 },
     { timeoutSeconds: 2 },

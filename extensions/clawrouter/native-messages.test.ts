@@ -473,19 +473,24 @@ it("sends hosted fetch only alongside its admitted local fallback, independently
       };
       for (const [fetch, tools, expectedTools] of [
         [
-          { maxChars: 4000, maxCharsCap: 800 },
+          {},
           [local],
           [
             expect.objectContaining({
               type: "web_fetch_20250910",
               name: "web_fetch",
-              max_content_tokens: 200,
+              max_content_tokens: 5000,
             }),
             expect.objectContaining({ name: "openclaw_web_fetch", input_schema: local.parameters }),
           ],
         ],
         [
           { provider: "firecrawl" },
+          [local],
+          [expect.objectContaining({ name: "web_fetch", input_schema: local.parameters })],
+        ],
+        [
+          { maxCharsCap: 800 },
           [local],
           [expect.objectContaining({ name: "web_fetch", input_schema: local.parameters })],
         ],
@@ -501,6 +506,7 @@ it("sends hosted fetch only alongside its admitted local fallback, independently
           provider: model.provider,
           modelId: model.id,
           nativeWebSearchAllowedByToolPolicy: true,
+          isNativeWebFetchAllowed: () => true,
           config: { tools: { web: { fetch } } },
           streamFn: streamSimple,
         });

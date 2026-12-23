@@ -80,6 +80,7 @@ retrying. Hooks and tool policy still use the name `web_fetch`.
 Set `tools.web.fetch.provider` to select a plugin provider instead. Configured hostname
 blocks also keep fetch local so OpenClaw can check redirects. Custom request headers, a custom
 user agent, or a trusted environment proxy keep fetch local; those settings are not sent to Anthropic.
+Explicit character limits (`maxChars` or `maxCharsCap`) stay local: a token budget cannot enforce a character ceiling.
 Explicit redirect, download-size, timeout, cache, or extraction settings also keep fetch local, as does a tool already named `openclaw_web_fetch`.
 If a before-call hook or trusted
 tool policy covers `web_fetch`, fetch stays local so the hook can veto the URL or request approval.

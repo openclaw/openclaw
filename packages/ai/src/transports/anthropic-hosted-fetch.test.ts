@@ -1,6 +1,11 @@
 import type { Context } from "@openclaw/llm-core";
 import { expect, it, vi } from "vitest";
 import {
+  createDeferred,
+  awaitGateBeforeSettlement,
+  withinTest,
+} from "../../../../test/helpers/promise.js";
+import {
   providerToolActivityObserver,
   providerToolResultObserver,
   type ProviderToolActivity,
@@ -15,6 +20,7 @@ import {
   createAnthropicTransportTestHostFixture,
   createSseResponse,
   makeAnthropicTransportModel,
+  serializeSseEvents,
 } from "./anthropic-transport-stream.test-support.js";
 
 const fixture = createAnthropicTransportTestHostFixture();
@@ -81,6 +87,76 @@ async function request(
     history: JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)).messages,
   };
 }
+it("reports running fetch before the document is available on a refusal-buffered route", async ({
+  signal,
+}) => {
+  const started = createDeferred();
+  const releaseResult = createDeferred();
+  const activity: string[] = [];
+  const encoder = new TextEncoder();
+  fixture.guardedFetchMock.mockResolvedValueOnce(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              serializeSseEvents([
+                anthropicMessageStart({ id: "msg_running" }),
+                start(0, use),
+                stop(0),
+              ]),
+            ),
+          );
+        },
+        async pull(controller) {
+          await releaseResult.promise;
+          controller.enqueue(
+            encoder.encode(
+              serializeSseEvents([
+                start(1, result(html)),
+                stop(1),
+                start(2, text),
+                stop(2),
+                anthropicMessageDelta({ stop_reason: "end_turn" }),
+                { type: "message_stop" },
+              ]),
+            ),
+          );
+          controller.close();
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    ),
+  );
+  const options = {
+    apiKey: "fixture",
+    onPayload: (payload: unknown) => Object.assign({}, payload, { tools }),
+  };
+  providerToolActivityObserver.set(options, (event) => {
+    activity.push(event.status);
+    if (event.status === "running") {
+      started.resolve();
+    }
+  });
+  const stream = await createAnthropicMessagesTransportStreamFn()(
+    makeAnthropicTransportModel({ id: "claude-haiku-5-5" }),
+    { messages: [question] },
+    options,
+  );
+  const done = stream.result();
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(started.promise, done, "ended before reporting fetch"),
+      signal,
+    );
+    expect(activity).toEqual(["running"]);
+  } finally {
+    releaseResult.resolve();
+    await done;
+  }
+  expect(activity).toEqual(["running", "completed"]);
+});
+
 it.each([html, pdf])(
   "shows document citations, records network evidence, and replays a $media_type fetch",
   async (source) => {

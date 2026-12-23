@@ -116,6 +116,7 @@ describe("anthropic stream wrappers", () => {
   it.each([
     [true, true, undefined, true],
     [false, true, undefined, false],
+    [undefined, true, undefined, false],
     [true, false, undefined, false],
     [true, true, { provider: "firecrawl" }, false],
     [true, true, { enabled: false }, false],
@@ -128,7 +129,7 @@ describe("anthropic stream wrappers", () => {
         options,
         policy: {
           config: { tools: { web: { fetch: fetchConfig } } },
-          isNativeWebFetchAllowed: () => allowed,
+          isNativeWebFetchAllowed: allowed === undefined ? undefined : () => allowed,
           nativeWebSearchAllowedByToolPolicy: true,
         },
         tools: visible

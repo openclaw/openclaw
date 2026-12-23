@@ -23,6 +23,8 @@ export function allowsAnthropicHostedWebFetch(config?: OpenClawConfig): boolean 
   return (
     fetch?.enabled !== false &&
     !fetch?.provider?.trim() &&
+    fetch?.maxChars === undefined &&
+    fetch?.maxCharsCap === undefined &&
     fetch?.maxRedirects === undefined &&
     fetch?.maxResponseBytes === undefined &&
     fetch?.timeoutSeconds === undefined &&
