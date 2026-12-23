@@ -246,29 +246,39 @@ describe("gateway-hosted exec approvals", () => {
       ).rejects.toThrow("exec denied: allowlist miss");
 
       await setPolicy("allowlist", "on-miss");
+      const resolveFromOlderClient = async (decision: "allow-once" | "deny") => {
+        const resolved = await operator.request("approval.resolve", {
+          id: await pendingApprovalId(),
+          kind: "exec",
+          decision,
+          note: "Use a copy instead.",
+        });
+        expect(resolved).toMatchObject({ applied: true, approval: { decision, reason: "user" } });
+      };
       const approved = tool.execute("dynamic-predicate-approved", {
         command,
         workdir: workspaceDir,
       });
-      const approvedId = await pendingApprovalId();
-      await operator.request("approval.resolve", {
-        id: approvedId,
-        kind: "exec",
-        decision: "allow-once",
-      });
-      expect((await approved).details).toMatchObject({
+      await resolveFromOlderClient("allow-once");
+      const result = await approved;
+      expect(result.content).toMatchObject([
+        { type: "text", text: expect.stringContaining("approved") },
+      ]);
+      expect(result.details).not.toHaveProperty("approvalNote");
+      expect(result.details).toMatchObject({
         status: "completed",
         exitCode: 0,
         aggregated: "approved\n",
       });
 
       const denied = tool.execute("dynamic-predicate-declined", { command, workdir: workspaceDir });
-      await operator.request("approval.resolve", {
-        id: await pendingApprovalId(),
-        kind: "exec",
-        decision: "deny",
+      await resolveFromOlderClient("deny");
+      const declined = await denied;
+      expect(declined.details).toMatchObject({ code: "SYSTEM_RUN_DENIED" });
+      expect(declined.content).not.toContainEqual({
+        type: "text",
+        text: expect.stringContaining("Use a copy instead."),
       });
-      expect((await denied).details).toMatchObject({ code: "SYSTEM_RUN_DENIED" });
 
       const revoked = tool.execute("dynamic-predicate-revoked", {
         command,

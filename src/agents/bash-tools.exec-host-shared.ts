@@ -153,12 +153,12 @@ async function createAndRegisterDefaultExecApprovalRequest(
     resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
   const warningText = params.warnings.length ? `${params.warnings.join("\n")}\n\n` : "";
   const approvalSlug = params.createApprovalSlug(approvalId);
-  const registration = await params.register(approvalId);
-  const preResolvedDecision = registration.finalDecision;
   const initiatingSurface = await resolveExecApprovalInitiatingSurfaceStateAsync({
     channel: params.turnSourceChannel,
     accountId: params.turnSourceAccountId,
   });
+  const registration = await params.register(approvalId);
+  const preResolvedDecision = registration.finalDecision;
   const unavailableReason =
     preResolvedDecision === null
       ? "no-approval-route"
