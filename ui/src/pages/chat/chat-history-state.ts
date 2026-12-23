@@ -69,6 +69,7 @@ type ChatHistoryLoadState =
     } & ChatHistoryLoadRequest)
   | {
       phase: "committed";
+      recallInvalidated?: true;
       sessions: ChatHistorySessions;
       client: GatewayBrowserClient;
       connectionEpoch: number;
@@ -319,6 +320,24 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   return Boolean(
     state.currentSessionId &&
     getAcceptedPaneHistory(state, false)?.sessionId === state.currentSessionId,
+  );
+}
+
+export function invalidateChatInputHistory(state: ChatState) {
+  const history = getAcceptedPaneHistory(state, false);
+  if (history) {
+    history.recallInvalidated = true;
+  }
+  state.resetChatInputHistoryNavigation?.();
+}
+
+export function canRecallChatInput(state: ChatState): boolean {
+  const requests = chatHistoryRequests(state);
+  return (
+    !requests.acceptedHistory?.recallInvalidated &&
+    !requests.windowReset?.isCurrent() &&
+    !pendingChatBranchChange(state) &&
+    (!state.chatLoading || Boolean(getAcceptedChatHistorySessionId(state)))
   );
 }
 

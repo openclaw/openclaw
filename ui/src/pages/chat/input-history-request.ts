@@ -3,7 +3,7 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureOlderHistoryWindow } from "./chat-history-request.ts";
-import { chatHistoryRequests, getAcceptedChatHistorySessionId } from "./chat-history-state.ts";
+import { canRecallChatInput } from "./chat-history-state.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   handleChatInputHistoryKey,
@@ -73,8 +73,5 @@ export function createInputHistoryNavigation(
     };
     return result;
   };
-  const canRecallWhileLoading = () =>
-    Boolean(getAcceptedChatHistorySessionId(state)) &&
-    !chatHistoryRequests(state).windowReset?.isCurrent();
-  return (input) => handleChatInputHistoryKey(state, input, read, canRecallWhileLoading);
+  return (input) => handleChatInputHistoryKey(state, input, read, canRecallChatInput(state));
 }

@@ -7,6 +7,8 @@ import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
 } from "./chat-pane-history.test-support.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.ts";
+import { recordNonTranscriptInputHistory } from "./input-history.ts";
 
 const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
 const down = { key: "ArrowDown", selectionStart: 0, selectionEnd: 0 } as const;
@@ -19,25 +21,72 @@ const clipped = (id: string, timestamp: number) => ({
 const full = "A complete repeated instruction.";
 const restored = { ok: true, message: { role: "user", content: full } };
 
-it("recalls visible prompts during a refresh but not while opening another chat", async () => {
-  const { state } = createNativeShowEarlierPane(
-    vi.fn(async () => ({ sessionId: "current", messages: [nativeHistoryMessage(1)] })),
-  );
+async function loadedComposer() {
+  const page = { sessionId: "current", messages: [nativeHistoryMessage(1)] };
+  const request = vi.fn().mockResolvedValue(page);
+  const { state } = createNativeShowEarlierPane(request);
   const load = () => loadChatHistory(state, { deferBranches: true });
   await load();
-  state.handleChatDraftChange("My draft");
+  state.handleChatDraftChange("Ask @Sam", [{ profileId: "sam", start: 4, end: 8 }]);
+  return { state, request, load };
+}
+
+it("recalls visible prompts during a refresh but not while opening another chat", async () => {
+  const { state, load } = await loadedComposer();
   const refresh = load();
   expect(state.handleChatInputHistoryKey(up)).toBe(true);
   expect(state.chatMessage).toBe("message 1");
   expect(state.handleChatInputHistoryKey(down)).toBe(true);
-  expect(state.chatMessage).toBe("My draft");
+  expect(state.chatMessage).toBe("Ask @Sam");
   await refresh;
   state.sessionKey = "agent:main:other";
   const opening = load();
   expect(state.handleChatInputHistoryKey(up)).toBe(false);
-  expect(state.chatMessage).toBe("My draft");
+  expect(state.chatMessage).toBe("Ask @Sam");
   await opening;
 });
+
+it("keeps previous prompts out until a notified branch switch succeeds", async () => {
+  const { state, request, load } = await loadedComposer();
+  recordNonTranscriptInputHistory(state, "Old version prompt");
+  request
+    .mockRejectedValueOnce(new Error("History unavailable"))
+    .mockResolvedValueOnce({ sessionId: "current", messages: [nativeHistoryMessage(3)] });
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("Old version prompt");
+  handlePageGatewayEvent(state, {
+    type: "event",
+    event: "sessions.changed",
+    payload: { sessionKey: state.sessionKey, reason: "branch-switch" },
+  });
+  expect(state.chatLoading).toBe(true);
+  expect(state.handleChatInputHistoryKey(up)).toBe(false);
+  expect(state.chatMessage).toBe("Ask @Sam");
+  expect(await load()).toBeUndefined();
+  expect(state.chatLoading).toBe(false);
+  expect(state.handleChatInputHistoryKey(up)).toBe(false);
+  await load();
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("message 3");
+});
+
+it.each([false, true])(
+  "preserves the draft when history resets during recall (edited: %s)",
+  async (edited) => {
+    const { state, request, load } = await loadedComposer();
+    request.mockResolvedValueOnce({ sessionId: "current", messages: [], windowReset: true });
+    const refresh = load();
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("message 1");
+    if (edited) {
+      state.handleChatDraftChange("My newer edit");
+    }
+    await refresh;
+    expect(state.chatMessage).toBe(edited ? "My newer edit" : "Ask @Sam");
+    expect(state.chatMentions).toEqual(edited ? [] : [{ profileId: "sam", start: 4, end: 8 }]);
+    expect(state.handleChatInputHistoryKey(down)).toBe(false);
+  },
+);
 
 it("keeps in-flight older recall when real hydration refreshes the same recent window", async () => {
   const older = Promise.withResolvers<unknown>();
