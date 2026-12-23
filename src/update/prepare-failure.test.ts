@@ -149,7 +149,9 @@ it("stops without touching the running version when the update folder disappears
     expect(outcome).toMatchObject({
       status: "failed",
       reason: "interrupted",
-      message: `The update folder '${prefix}' disappeared. No new version was activated. Run \`openclaw update\` again.`,
+      message: expect.stringMatching(
+        /files are missing.*no such file.*No new version was activated/u,
+      ),
     });
     expect(await getUpdateRunAsync(run.runId)).toMatchObject({
       status: "failed",

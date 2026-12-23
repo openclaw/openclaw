@@ -92,6 +92,26 @@ it("accepts a package without a known Node requirement, with no npm lookup", asy
   });
 });
 
+it.each(["update folder", "running version"])("explains a missing %s", async (missing) => {
+  await withOpenClawTestState({ label: "update-preflight-missing" }, async (state) => {
+    const prefix = path.join(state.root, "git-install");
+    const missingPath = missing === "update folder" ? prefix : path.join(prefix, "openclaw");
+    const result = await preflight({
+      runningRoot: missing === "update folder" ? state.root : missingPath,
+      target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
+      prefix,
+    });
+    expect(result).toMatchObject({ ok: false, reason: "interrupted" });
+    expect(result).toHaveProperty("message", expect.stringContaining(`'${missingPath}'`));
+    expect(result).toHaveProperty(
+      "message",
+      expect.stringContaining(
+        "Run `openclaw update` again. If that command is missing too, reinstall OpenClaw.",
+      ),
+    );
+  });
+});
+
 it("names the Node check, not the install folder, when the service's Node cannot start", async () => {
   await withOpenClawTestState({ label: "update-preflight-node" }, async (state) => {
     const result = await preflight({
