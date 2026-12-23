@@ -53,6 +53,21 @@ describe("Doctor plugin installation intent", () => {
     },
   );
 
+  it.each([
+    { plugins: { entries: { Kimi: { enabled: true } } }, model: undefined, moonshot: false },
+    { plugins: { entries: { Kimi: { enabled: false } } }, model: "kimi/k3", moonshot: true },
+    { plugins: { deny: ["Kimi"] }, model: "kimi/k3", moonshot: true },
+  ])("respects case-insensitive Kimi plugin settings: $plugins", ({ plugins, model, moonshot }) => {
+    const cfg = { plugins, agents: { defaults: { model } } };
+    const env = { KIMI_API_KEY: "test-shared-key" };
+    expect(collectConfiguredOfficialProviderPluginIds({ cfg, env }).includes("moonshot")).toBe(
+      moonshot,
+    );
+    expect(collectConfiguredWebSearchPluginIds(cfg, env, "backfill").includes("moonshot")).toBe(
+      moonshot,
+    );
+  });
+
   it("prefers a self-hosted endpoint over a leftover Kimi Coding auth alias", () => {
     const cfg: OpenClawConfig = {
       plugins: { entries: { kimi: { enabled: true } } },
