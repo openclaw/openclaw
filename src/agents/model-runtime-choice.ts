@@ -473,7 +473,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const unavailableSubject = `${params.runtimeId ? `Runtime "${params.runtimeId}"` : "A runtime"} is not available for ${params.provider}/${params.model}`;
   const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
   let acquired = await acquireOwner();
-  if (acquired?.nativeLoadAttempted && acquired.published.isCurrent?.() === false) {
+  if (acquired?.nativeLoadAttempted && !acquired.published.isCurrent()) {
     acquired = await acquireOwner();
   }
   if (!acquired) {
