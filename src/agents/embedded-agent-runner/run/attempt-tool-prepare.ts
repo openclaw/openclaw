@@ -23,7 +23,9 @@ import {
   readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agent-tools.async.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import { assertMemoryFlushPersistenceToolAvailable } from "../../agent-tools.memory-flush.js";
 import { getChannelAgentToolMeta } from "../../channel-tool-metadata.js";
 import { createCodeModePermissionChangeReason } from "../../code-mode-permission-change.js";
@@ -528,6 +530,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             }
           : undefined,
         onYield: params.onYield,
+        agentHarnessId: OPENCLAW_AGENT_RUNTIME_ID,
       };
       const allTools = await createOpenClawCodingToolsInternalAsync(
         codingToolOptions,

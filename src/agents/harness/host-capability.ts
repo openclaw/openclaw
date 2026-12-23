@@ -128,6 +128,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
   const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
+  const activeHarnessId = params.harnessId ?? attempt.agentHarnessId;
   const runGrant = copyToolGrant(readToolGrant(attempt));
   const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
   const workSignal = getAsyncWorkSignal();
@@ -540,6 +541,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ),
         skillUsagePaths: options?.skillUsagePaths ?? skillUsagePaths,
         operationalRunInstance,
+        ...(activeHarnessId ? { agentHarnessId: activeHarnessId } : {}),
         pluginExecutionAuthority: callerIdentity?.operatorAuthority,
         pluginExecutionSkillsSnapshot: skillsSnapshot,
         assertInvocationCurrent: assertCurrent,
@@ -702,6 +704,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return await withCaller(() =>
         openHarnessToolLoopback({
           attempt: loopbackAttempt,
+          agentHarnessId: activeHarnessId,
           config,
           assertActive,
           signal: lifetime.bindAbortSignal(attemptSignal),

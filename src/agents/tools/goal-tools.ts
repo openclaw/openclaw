@@ -34,6 +34,7 @@ type GoalToolOptions = {
   agentSessionKey?: string;
   runSessionKey?: string;
   sessionAgentId?: string;
+  agentHarnessId?: string;
   config?: OpenClawConfig;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
 };
@@ -125,6 +126,7 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         ...scope,
         actor: { type: "agent", id: scope.sessionKey },
         objective,
+        ...(options.agentHarnessId ? { agentHarnessId: options.agentHarnessId } : {}),
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       });
       recordGoalStarter(
