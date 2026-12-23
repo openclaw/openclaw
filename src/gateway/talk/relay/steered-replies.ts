@@ -88,7 +88,9 @@ export function streamSteeredRelayReplies(
     if (event.stream === "assistant") {
       if (typeof data.completedText === "string" && data.completedText.trim()) {
         deliver(data.completedText);
-        cursor = undefined;
+        if (cursor) {
+          cursor.start = cursor.text.length;
+        }
         return;
       }
       const delta = typeof data.delta === "string" ? data.delta : undefined;

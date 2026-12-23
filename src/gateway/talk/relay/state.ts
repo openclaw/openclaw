@@ -108,7 +108,7 @@ export class TalkRealtimeRelayOutputOwnership {
   outputGeneration = 0;
   turnId?: string;
   responseId?: string;
-  drain?: { promise: Promise<void>; resolve: () => void };
+  drain?: { promise: Promise<void>; resolve: () => void; waitingForReady?: boolean };
   private cancelledTerminal?: { responseId?: string };
 
   constructor(
@@ -130,13 +130,24 @@ export class TalkRealtimeRelayOutputOwnership {
     return this.phase === "cancelling" || this.discarding;
   }
 
-  submitWhenIdle(send: () => void | Promise<void>, isCurrent: () => boolean): void | Promise<void> {
+  providerReady(): void {
+    if (this.phase === "unowned" && this.drain?.waitingForReady) {
+      this.resolveDrain();
+    }
+  }
+
+  submitWhenIdle(
+    send: () => void | Promise<void>,
+    isCurrent: () => boolean,
+    isReady: () => boolean,
+  ): void | Promise<void> {
     if (!isCurrent()) {
       return;
     }
-    if (this.drain || this.phase === "owned" || this.phase === "cancelling") {
-      this.drain ??= createDeferredCore();
-      return this.drain.promise.then(() => this.submitWhenIdle(send, isCurrent));
+    const ready = isReady();
+    if (this.drain || this.phase === "owned" || this.phase === "cancelling" || !ready) {
+      this.drain ??= { ...createDeferredCore(), waitingForReady: !ready };
+      return this.drain.promise.then(() => this.submitWhenIdle(send, isCurrent, isReady));
     }
     const drain = createDeferredCore();
     this.drain = drain;

@@ -557,6 +557,7 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       ready = true;
+      outputOwnership.providerReady();
       markTalkVoiceSessionReady(relaySessionId, params.connId, relayAgentId);
       continuityResetActive = false;
       emit({ type: "ready" }, { type: "session.ready", payload: null });

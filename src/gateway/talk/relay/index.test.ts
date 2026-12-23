@@ -1806,30 +1806,44 @@ describe("talk realtime gateway relay", () => {
     );
   });
 
-  it("retains forced speech during provider reconnect without reserving an unsent response", async () => {
-    const fixture = await createForcedConsultFixture([]);
-    const delivered = vi.fn();
-    fixture.bridge.isConnected.mockReturnValue(false);
-    fixture.sendUserMessage.mockImplementation((text: string) => {
-      if (fixture.bridge.isConnected()) {
-        delivered(text);
+  it.each([false, true])(
+    "retains forced speech during provider reconnect without reserving an unsent response (stop=%s)",
+    async (stop) => {
+      const fixture = await createForcedConsultFixture([]);
+      const delivered = vi.fn();
+      fixture.bridge.isConnected.mockReturnValue(false);
+      fixture.sendUserMessage.mockImplementation((text: string) => {
+        if (fixture.bridge.isConnected()) {
+          delivered(text);
+        }
+      });
+      const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
+      expect(delivered).not.toHaveBeenCalled();
+      if (stop) {
+        const cancelled = fixture.cancel("user");
+        fixture.bridge.isConnected.mockReturnValue(true);
+        fixture.bridgeRequest?.onReady?.();
+        expect(delivered).not.toHaveBeenCalled();
+        fixture.bridgeRequest?.onResponseDone?.({ status: "cancelled" });
+        await cancelled;
+        await middle;
+        expect(delivered).not.toHaveBeenCalled();
+        return;
       }
-    });
-    const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
-    expect(delivered).not.toHaveBeenCalled();
-    fixture.bridge.isConnected.mockReturnValue(true);
-    fixture.bridgeRequest?.onReady?.();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("forty-two"));
-    const final = fixture.submit({ result: "Original task complete" });
-    fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
-    await middle;
-    await final;
-    expect(delivered.mock.calls.map(([text]) => text)).toEqual([
-      expect.stringContaining("forty-two"),
-      expect.stringContaining("Original task complete"),
-    ]);
-  });
+      fixture.bridge.isConnected.mockReturnValue(true);
+      fixture.bridgeRequest?.onReady?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("forty-two"));
+      const final = fixture.submit({ result: "Original task complete" });
+      fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
+      await middle;
+      await final;
+      expect(delivered.mock.calls.map(([text]) => text)).toEqual([
+        expect.stringContaining("forty-two"),
+        expect.stringContaining("Original task complete"),
+      ]);
+    },
+  );
 
   it("uses native continuations for intermediate replies when the final uses native delivery", async () => {
     const accepted = createDeferred();

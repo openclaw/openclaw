@@ -316,6 +316,7 @@ function sendForcedSpeech(
         session.toolResultEpoch === epoch &&
         !session.toolCalls.isAgentCompleted(callId) &&
         !session.toolCalls.hasCancelled(callId),
+      () => session.bridge.bridge.isConnected(),
     );
   const pending = session.pendingWorkingToolResults.get(callId);
   return pending ? pending.then(send) : send();
