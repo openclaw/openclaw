@@ -322,6 +322,7 @@ it.each(["intact", "damaged", "utf16", "overlap", "partial", "deleted"])(
     }
     db.close();
     mkdirSync(file + ".trajectories");
+    mkdirSync(join(file + ".trajectories", "a".repeat(64) + ".log"));
     const name = createHash("sha256").update("session-one").digest("hex") + ".log";
     const lines = [JSON.stringify({ sessionId: "session-one" })];
     for (let seq = 1; seq <= 7; seq++) {
