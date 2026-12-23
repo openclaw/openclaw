@@ -218,7 +218,10 @@ export async function readSessionUpdatedAtInWorker(input: SessionAccessScope) {
   return entry?.updatedAt;
 }
 
-export { readSessionEntryInWorker } from "./session-entry-read-writable.js";
+export {
+  readSessionEntryInWorker,
+  readSessionEntryWithOwnerAbsenceInWorker,
+} from "./session-entry-read-writable.js";
 
 export function createSessionEntryListReader(
   input: Pick<SessionStoreWorkerReadScope, "agentId" | "storePath" | "env">,

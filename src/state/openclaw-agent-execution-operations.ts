@@ -158,6 +158,7 @@ async function loadAgentEntryReadOperations() {
   const kernel = await import("../config/sessions/session-entry-read.worker.js");
   const result = await import("../config/sessions/session-entry-read-result.worker.js");
   const cohort = await import("../config/sessions/session-entry-cohort.worker.js");
+  const owners = await import("../config/sessions/session-accessor.sqlite-owner-projection.js");
   return {
     "session.entry.readResult": (input: SessionEntryReadWorkerInput, { open }) =>
       result.readSessionEntryResult(input, open()),
@@ -168,6 +169,19 @@ async function loadAgentEntryReadOperations() {
             kernel.readExactSessionEntriesWithLifecycle(request, database),
           )
         : cohort.readSessionEntryDataInDatabase(database, input.sessionKey);
+    },
+    "session.entry.readOwnerAbsence": ({ sessionKey }: { sessionKey: string }, { open }) => {
+      const database = open();
+      const entry = cohort
+        .readSessionEntryDataInDatabase(database, sessionKey)
+        .entries.find((row) => row.sessionKey === sessionKey)?.entry;
+      return {
+        entry,
+        ownerAbsent:
+          entry !== undefined &&
+          !entry.owner &&
+          owners.isSqliteSessionOwnerProvenAbsent(database.db, sessionKey),
+      };
     },
   } satisfies Handlers;
 }
@@ -568,6 +582,7 @@ export function createAgentWorkerOperationLoaders(
   return {
     "authProfiles.read": loadAgentAuthProfileOperations,
     "session.entry.read": loadAgentEntryReadOperations,
+    "session.entry.readOwnerAbsence": loadAgentEntryReadOperations,
     "session.entry.readResult": loadAgentEntryReadOperations,
     "voice.session.read": loadAgentVoiceSessionOperations,
     "voice.session.mutate": loadAgentVoiceSessionOperations,

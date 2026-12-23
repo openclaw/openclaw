@@ -27,6 +27,8 @@ import {
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
+type SessionEntryOwnerAbsence = { entry: SessionEntry | undefined; ownerAbsent: boolean };
+
 export async function readSessionEntryInWorker(
   input: SessionEntryReadScope,
   assertCallerCurrent: () => void = () => {},
@@ -37,6 +39,36 @@ export async function readSessionEntryInWorker(
   if (reader) {
     return readAdmittedSessionEntry(reader, input, assertCallerCurrent, onReadTarget);
   }
+  const { entry } = await readSessionEntryFactsInWorker(
+    input,
+    assertCallerCurrent,
+    onRegistryChange,
+    onReadTarget,
+  );
+  return entry;
+}
+
+/** Also reports whether the row has no owner, which an entry whose owner didn't decode can't show. */
+export async function readSessionEntryWithOwnerAbsenceInWorker(
+  input: SessionEntryReadScope,
+  assertCallerCurrent: () => void = () => {},
+): Promise<SessionEntryOwnerAbsence> {
+  return await readSessionEntryFactsInWorker(
+    input,
+    assertCallerCurrent,
+    undefined,
+    undefined,
+    true,
+  );
+}
+
+async function readSessionEntryFactsInWorker(
+  input: SessionEntryReadScope,
+  assertCallerCurrent: () => void,
+  onRegistryChange?: (change: AgentDatabaseRegistryChange) => void,
+  onReadTarget?: (target: SessionEntryTargetPatchScope) => void,
+  proveOwnerAbsence = false,
+): Promise<SessionEntryOwnerAbsence> {
   const { scope, env } = captureSessionEntryReadScope(input);
   assertCallerCurrent();
   const agentId = scope.agentId
@@ -54,7 +86,8 @@ export async function readSessionEntryInWorker(
       readSource: memory.source,
       target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
     });
-    return entry;
+    // A memory session has no owner columns to misread.
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
   }
   if (!storePath) {
     if (!agentId) {
@@ -89,15 +122,23 @@ export async function readSessionEntryInWorker(
           onRegistryChange?.(change);
         },
       };
-      let entry: SessionEntry | undefined;
+      let facts: SessionEntryOwnerAbsence;
       let readTarget: SessionEntryTargetPatchScope | undefined;
       try {
-        entry = await runOpenClawAgentWorkerWrite(options, async () => {
+        facts = await runOpenClawAgentWorkerWrite(options, async () => {
           await owner.refreshBeforeDispatch(() => execution.assertCurrent());
           execution.assertCurrent();
           await execution.prepare(source);
           assertCurrent();
           const nativeOwner = execution.captureGenerationClaim();
+          if (proveOwnerAbsence) {
+            const proven = await execution.runExisting(source, (worker) =>
+              worker.execute({ type: "session.entry.readOwnerAbsence", input: { sessionKey } }),
+            );
+            assertCurrent();
+            nativeOwner.assertCurrent();
+            return proven ?? { entry: undefined, ownerAbsent: false };
+          }
           const request = {
             sessionKeys: [sessionKey],
             snapshotFields:
@@ -119,7 +160,10 @@ export async function readSessionEntryInWorker(
           if (!cached && selected) {
             retainSessionEntryReadFacts(options, request, selected, before);
           }
-          return selected?.entries.find((row) => row.sessionKey === sessionKey)?.entry;
+          return {
+            entry: selected?.entries.find((row) => row.sessionKey === sessionKey)?.entry,
+            ownerAbsent: false,
+          };
         });
         await owner.revalidateTarget();
         assertCurrent();
@@ -145,7 +189,7 @@ export async function readSessionEntryInWorker(
         await execution.release();
       }
       owner.assertCurrent();
-      return { entry, readTarget, assertCurrent: owner.assertCurrent };
+      return { facts, readTarget, assertCurrent: owner.assertCurrent };
     },
     assertCallerCurrent,
   );
@@ -153,5 +197,5 @@ export async function readSessionEntryInWorker(
   if (loadedRead.readTarget) {
     onReadTarget?.(loadedRead.readTarget);
   }
-  return loadedRead.entry;
+  return loadedRead.facts;
 }

@@ -2,13 +2,8 @@
 // docs/design/continue-work-signal-v2.md §5.4.4): the record fails with its
 // attempts kept and owes exactly one `[continuation:delegate-spawn-interrupted]`
 // notice, whose queue insert and obligation clear commit together (§5.4.2).
-import { getRuntimeConfig } from "../../config/config.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
-import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { prepareSessionDeliveryEnqueue } from "../../infra/session-delivery-queue-storage.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { surfaceDurableContinuationNotice } from "./continuation-notice-surface.js";
 import { settleContinuationNotice } from "./custody/custody-store.js";
 import {
@@ -22,6 +17,12 @@ import {
   updateDelegateRecord,
   type DelegateCustodyRecord,
 } from "./delegate-flow-store.js";
+import { captureContinuationQueueContext } from "./queue-context.js";
+import {
+  loadRequesterSessionEntryInWorker,
+  matchesRequesterOccurrence,
+  resolveClaimedRequesterOccurrence,
+} from "./requester-occurrence.js";
 import type { PendingContinuationDelegate } from "./types.js";
 
 const log = createSubsystemLogger("continuation/delegate-store");
@@ -75,13 +76,6 @@ function interruptedNoticeSource(
   };
 }
 
-class StaleRequesterOccurrenceError extends Error {
-  constructor() {
-    super("requester occurrence mismatch at settlement commit");
-    this.name = "StaleRequesterOccurrenceError";
-  }
-}
-
 export const REFUSED_INTERRUPTED_NOTICE_PHASE =
   "Held: interrupted notice refused (requester replaced)";
 
@@ -98,50 +92,30 @@ export async function deliverOwedDelegateNotice(
     return undefined;
   }
   const state = decodeDelegateState(record);
-  const planned = state?.persistedChainState?.expectedRequesterOccurrence;
-  const capturedOccurrence =
-    planned?.sessionId && planned?.lifecycleRevision
-      ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
-      : state?.claimedRequesterOccurrence;
+  const capturedOccurrence = resolveClaimedRequesterOccurrence(state);
   if (!capturedOccurrence) {
     log.warn(
       `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because no requester occurrence was captured`,
     );
     return undefined;
   }
-  const loadOwnerOccurrenceMatches = (): boolean => {
-    let currentEntry: { sessionId?: string; lifecycleRevision?: string } | undefined;
+  const queueContext = captureContinuationQueueContext();
+  const readOwnerOccurrence = async (): Promise<"current" | "changed" | "unreadable"> => {
     try {
-      const agentId = options.ownerAgentId ?? parseAgentSessionKey(record.ownerSessionKey)?.agentId;
-      const storePath = resolveSessionStorePathCore(
-        getRuntimeConfig().session?.store,
-        agentId ? { agentId } : {},
+      const entry = await loadRequesterSessionEntryInWorker(
+        record.ownerSessionKey,
+        options.ownerAgentId,
+        () => queueContext.admission.assertCurrent(),
       );
-      currentEntry = loadSessionEntry({
-        hydrateSkillPromptRefs: false,
-        readConsistency: "latest",
-        sessionKey: record.ownerSessionKey,
-        storePath,
-      });
+      return matchesRequesterOccurrence(entry, capturedOccurrence) ? "current" : "changed";
     } catch {
-      currentEntry = undefined;
+      return "unreadable";
     }
-    return Boolean(
-      currentEntry?.sessionId &&
-      isSameSessionOccurrence(
-        {
-          sessionId: currentEntry.sessionId,
-          ...(currentEntry.lifecycleRevision
-            ? { lifecycleRevision: currentEntry.lifecycleRevision }
-            : {}),
-        },
-        capturedOccurrence,
-      ),
-    );
   };
-  if (!loadOwnerOccurrenceMatches()) {
+  const ownerOccurrence = await readOwnerOccurrence();
+  if (ownerOccurrence !== "current") {
     log.warn(
-      `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because requester occurrence changed or is unreadable`,
+      `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because requester occurrence ${ownerOccurrence === "changed" ? "changed" : "is unreadable; the obligation stays for the next recovery pass"}`,
     );
     return undefined;
   }
@@ -154,40 +128,22 @@ export async function deliverOwedDelegateNotice(
     expectedRequesterOccurrence: capturedOccurrence,
   });
   const { bound } = prepareSessionDeliveryEnqueue(notice, now);
-  let settled: Awaited<ReturnType<typeof settleContinuationNotice>>;
-  try {
-    settled = await settleContinuationNotice(
-      {
-        recordId: record.recordId,
-        ownerSessionKey: record.ownerSessionKey,
-        expectedRevision: record.revision,
-        notice: bound,
-        now,
-      },
-      {
-        assertBeforeCommit: () => {
-          if (!loadOwnerOccurrenceMatches()) {
-            throw new StaleRequesterOccurrenceError();
-          }
-        },
-      },
-    );
-  } catch (err) {
-    if (err instanceof StaleRequesterOccurrenceError) {
-      log.warn(
-        `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} rolled back settlement due to requester occurrence mismatch at commit`,
-      );
-      return undefined;
-    }
-    throw err;
-  }
+  // The occurrence was read before this commit, so the requester can still change in between. The
+  // notice carries its occurrence: durable delivery rechecks it, and so does the immediate event below.
+  const settled = await settleContinuationNotice({
+    recordId: record.recordId,
+    ownerSessionKey: record.ownerSessionKey,
+    expectedRevision: record.revision,
+    notice: bound,
+    now,
+  });
   if (settled.outcome !== "settled") {
     return undefined;
   }
   log.info(
     `[continuation:delegate-spawn-interrupted-notice] flowId=${record.recordId} session=${record.ownerSessionKey} deliveryId=${settled.entryId}`,
   );
-  if (notice.kind === "systemEvent" && loadOwnerOccurrenceMatches()) {
+  if (notice.kind === "systemEvent" && (await readOwnerOccurrence()) === "current") {
     await surfaceDurableContinuationNotice({
       entryId: settled.entryId,
       entryStatus: settled.entryStatus,

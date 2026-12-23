@@ -69,6 +69,12 @@ import {
   spawnResultNeverDispatched,
 } from "./delegate-store.js";
 import { formatDelegateTaskForSystemEvent } from "./delegate-system-event.js";
+import { captureContinuationQueueContext } from "./queue-context.js";
+import {
+  loadRequesterSessionEntryInWorker,
+  matchesRequesterOccurrence,
+  resolveClaimedRequesterOccurrence,
+} from "./requester-occurrence.js";
 import { checkContinuationBudget, type ChainState } from "./scheduler.js";
 import { releaseHeldDelegateClaimPayload } from "./session-reset.js";
 import { bindContinuationOwner } from "./system-event-ownership.js";
@@ -141,11 +147,19 @@ export async function dispatchToolDelegates(
           lifecycleRevision: params.freshSpawnRequesterOccurrence.lifecycleRevision,
         }
       : undefined;
+  let requesterUnreadable = false;
   const toolDelegates = await consumePendingDelegates(sessionKey, {
     queuedCreatedAtOrBefore: params.queuedCreatedAtOrBefore,
     queuedOriginRunIds: params.queuedOriginRunIds,
     ignoreDelay,
     ...(claimRequesterOccurrence ? { requesterOccurrence: claimRequesterOccurrence } : {}),
+    ...(ctx.ownerAgentId ? { ownerAgentId: ctx.ownerAgentId } : {}),
+    ...(params.freshSpawnRequesterOccurrence?.sessionId
+      ? { requesterSessionId: params.freshSpawnRequesterOccurrence.sessionId }
+      : {}),
+    onRequesterUnreadable: () => {
+      requesterUnreadable = true;
+    },
   });
 
   // Arm (or re-arm) a hedge timer for any remaining queued delegates so a
@@ -165,7 +179,9 @@ export async function dispatchToolDelegates(
     );
     armDelegateDispatchHedge(
       sessionKey,
-      earliestQueuedDueAt,
+      requesterUnreadable
+        ? Math.max(earliestQueuedDueAt, Date.now() + DELEGATE_DISPATCH_RETRY_MS)
+        : earliestQueuedDueAt,
       {
         ...hedgeParamsFor(params),
         ...(params.recoverRunningDelegates ? { recoverRunningDelegates: true } : {}),
@@ -225,6 +241,12 @@ export async function dispatchToolDelegates(
   };
   const liveOwnerEntryForRecovery = params.persistBeforeTerminalCommit
     ? ownerSession.load()
+    : undefined;
+  const recoveryQueueContext = captureContinuationQueueContext();
+  const liveRequesterForRecovery = params.persistBeforeTerminalCommit
+    ? await loadRequesterSessionEntryInWorker(sessionKey, ctx.ownerAgentId, () =>
+        recoveryQueueContext.admission.assertCurrent(),
+      )
     : undefined;
   const acceptedRunCache = new Map<
     string,
@@ -351,24 +373,17 @@ export async function dispatchToolDelegates(
     provablePendingDelegates.slice(0, delegateSlotsAvailable).map((delegate) => ({ delegate })),
   );
   const delegatesOverLimit = provablePendingDelegates.slice(delegateSlotsAvailable);
-  const interruptedClaimOccurrence = (delegate: PendingContinuationDelegate) => {
-    const planned = delegate.persistedChainState?.expectedRequesterOccurrence;
-    if (planned?.sessionId && planned?.lifecycleRevision) {
-      return { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision };
-    }
-    return delegate.claimedRequesterOccurrence;
-  };
   const isUnprovenRecoveryInterruptedClaim = (delegate: PendingContinuationDelegate): boolean => {
     if (!params.persistBeforeTerminalCommit) {
       return false;
     }
-    const occurrence = interruptedClaimOccurrence(delegate);
+    const occurrence = resolveClaimedRequesterOccurrence(delegate);
     if (!occurrence) {
       return true;
     }
     if (
       !liveOwnerEntryForRecovery ||
-      !isSameSessionOccurrence(liveOwnerEntryForRecovery, occurrence)
+      !matchesRequesterOccurrence(liveRequesterForRecovery, occurrence)
     ) {
       return true;
     }
@@ -497,7 +512,7 @@ export async function dispatchToolDelegates(
     const expectedOccurrence = isHistoricalPlan
       ? baseState.expectedRequesterOccurrence
       : (baseState.expectedRequesterOccurrence ??
-        interruptedClaimOccurrence(delegate) ??
+        resolveClaimedRequesterOccurrence(delegate) ??
         params.freshSpawnRequesterOccurrence);
     return persistTerminalChainState(
       delegate,
@@ -516,7 +531,7 @@ export async function dispatchToolDelegates(
 
   for (const { delegate } of unprovenInterruptedDelegates) {
     await persistHeldUnprovenScalarCohort(delegate);
-    const occurrence = interruptedClaimOccurrence(delegate);
+    const occurrence = resolveClaimedRequesterOccurrence(delegate);
     if (
       delegate.flowId &&
       occurrence &&

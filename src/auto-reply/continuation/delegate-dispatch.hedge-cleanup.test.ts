@@ -113,6 +113,15 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
   },
 }));
 
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
+  readSessionEntryWithOwnerAbsenceInWorker: async ({ sessionKey }: { sessionKey: string }) => {
+    const entry: Record<string, unknown> | undefined =
+      chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey);
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
+  },
+}));
+
 // The delegate store's queued-record read: a failure here is the hedge
 // dispatch failing before it can claim anything.
 vi.mock("./delegate-flow-store.js", async (importOriginal) => {

@@ -108,6 +108,21 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
   },
 }));
 
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
+  readSessionEntryWithOwnerAbsenceInWorker: async ({
+    sessionKey,
+    storePath,
+  }: {
+    sessionKey: string;
+    storePath: string;
+  }) => {
+    const store = loadSessionStoreForRecoveryMock(storePath);
+    const entry = store[sessionKey] as Record<string, unknown> | undefined;
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
+  },
+}));
+
 vi.mock("../../infra/session-delivery-queue-storage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/session-delivery-queue-storage.js")>()),
   loadPendingSessionDeliveries: vi.fn(async () => pendingSessionDeliveriesForRecovery),

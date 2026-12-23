@@ -4,6 +4,7 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
+import { readSessionEntryWithOwnerAbsenceInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -38,6 +39,7 @@ import {
   classifyPostCompactionDelegateAge,
   formatPostCompactionStaleRejection,
 } from "./post-compaction-staleness.js";
+import { captureContinuationQueueContext } from "./queue-context.js";
 import type { ChainState } from "./scheduler.js";
 import {
   committedContinuationChainTokens,
@@ -70,8 +72,9 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
       { sessionKey, storePath },
       (sessionEntry) => {
         // Fail closed when the live session occurrence changed from the boot snapshot OR
-        // differs from the accepted run's recorded historical requester occurrence (both
-        // sessionId and lifecycleRevision must match), or when the chain binding mismatches.
+        // differs from the accepted run's recorded historical requester occurrence (same
+        // sessionId, and lifecycleRevision equal or missing on both), or when the chain binding
+        // mismatches.
         // Any recovery write that advances the chain count or changes the chain name MUST
         // prove the historical occurrence (never apply a predecessor marker without one).
         const bootOccurrenceMismatch =
@@ -85,7 +88,6 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
         const historicalMismatch =
           (modifiesChainState || nextState.expectedRequesterOccurrence !== undefined) &&
           (!nextState.expectedRequesterOccurrence?.sessionId ||
-            !nextState.expectedRequesterOccurrence?.lifecycleRevision ||
             !isSameSessionOccurrence(sessionEntry, {
               sessionId: nextState.expectedRequesterOccurrence.sessionId,
               lifecycleRevision: nextState.expectedRequesterOccurrence.lifecycleRevision,
@@ -403,20 +405,25 @@ export async function recoverAndReleaseStagedPostCompactionDelegates(options: {
     const storePath = resolveSessionStorePathCore(runtimeConfigSnapshot.session?.store, {
       agentId,
     });
-    let entry: ReturnType<typeof loadSessionEntry>;
+    let loaded: Awaited<ReturnType<typeof readSessionEntryWithOwnerAbsenceInWorker>>;
     try {
-      entry = loadSessionEntry({
-        hydrateSkillPromptRefs: false,
-        readConsistency: "latest",
-        sessionKey,
-        storePath,
-      });
+      const queueContext = captureContinuationQueueContext();
+      loaded = await readSessionEntryWithOwnerAbsenceInWorker(
+        {
+          hydrateSkillPromptRefs: false,
+          readConsistency: "latest",
+          sessionKey,
+          storePath,
+        },
+        () => queueContext.admission.assertCurrent(),
+      );
     } catch (err) {
       postCompactionRecoveryLog.warn(
         `[continuation:post-compaction-recovery-store-load-failed] path=${storePath} leaving staged delegates recoverable: ${formatErrorMessage(err)}`,
       );
       continue;
     }
+    const { entry, ownerAbsent } = loaded;
     if (!entry?.sessionId) {
       postCompactionRecoveryLog.warn(
         `[continuation:post-compaction-recovery-session-missing] path=${storePath} session=${sessionKey} leaving staged delegates recoverable`,
@@ -465,6 +472,7 @@ export async function recoverAndReleaseStagedPostCompactionDelegates(options: {
         delegate: toSessionPostCompactionDelegate(delegate, now),
         sourceSessionId: entry.sessionId,
         ...(entry.lifecycleRevision ? { sourceLifecycleRevision: entry.lifecycleRevision } : {}),
+        ...(ownerAbsent ? { sourceOwnerAbsent: true } : {}),
         sequence,
         ...(entry.compactionCount !== undefined ? { compactionCount: entry.compactionCount } : {}),
         ...(deliveryContext ? { deliveryContext } : {}),

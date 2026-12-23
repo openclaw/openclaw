@@ -28,6 +28,7 @@ import {
   POST_COMPACTION_DELEGATE_TTL_MS,
 } from "../continuation/post-compaction-staleness.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
+import { loadRequesterSessionEntryInWorker } from "../continuation/requester-occurrence.js";
 import type { ContinuationSignal } from "../continuation/signal.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
 import {
@@ -45,6 +46,7 @@ type PostCompactionDelegateEnqueueParams = {
   sessionKey: string;
   sourceSessionId?: string;
   sourceLifecycleRevision?: string;
+  sourceOwnerAbsent?: true;
   delegate: SessionPostCompactionDelegate;
   sequence: number;
   compactionCount?: number;
@@ -467,14 +469,43 @@ export async function dispatchPostCompactionDelegates(
   if (releasedCompactionDelegates.length > 0 && !sourceEntry?.sessionId) {
     throw new Error("Post-compaction delegate source session owner is unavailable.");
   }
+  let sourceOwnerAbsent = false;
+  let sourceOwnerReadError: unknown;
+  if (sourceEntry && !sourceEntry.owner) {
+    try {
+      const queueContext = captureContinuationQueueContext();
+      const stored = await loadRequesterSessionEntryInWorker(params.sessionKey, ownerAgentId, () =>
+        queueContext.admission.assertCurrent(),
+      );
+      sourceOwnerAbsent =
+        stored?.sessionId === sourceEntry.sessionId && stored?.ownerAbsent === true;
+    } catch (error) {
+      sourceOwnerReadError = error;
+    }
+    if (isFollowupRunAborted(params.followupRun)) {
+      return preserveCancelledPostCompactionDelegates({
+        delegates: releasedCompactionDelegates,
+        deps,
+        dispatch: params,
+        phase: "enqueue",
+      });
+    }
+  }
   const enqueueResults = await Promise.allSettled(
     releasedCompactionDelegates.map(async (delegate, sequence) => {
+      // Without a revision or a readable owner nothing could prove this source later: re-stage.
+      if (sourceOwnerReadError !== undefined && !sourceEntry?.lifecycleRevision) {
+        throw new Error(
+          `post-compaction source owner is unreadable: ${formatErrorMessage(sourceOwnerReadError)}`,
+        );
+      }
       const enqueueParams: PostCompactionDelegateEnqueueParams = {
         sessionKey: params.sessionKey,
         sourceSessionId: sourceEntry?.sessionId,
         ...(sourceEntry?.lifecycleRevision
           ? { sourceLifecycleRevision: sourceEntry.lifecycleRevision }
           : {}),
+        ...(sourceOwnerAbsent ? { sourceOwnerAbsent: true } : {}),
         delegate,
         sequence,
         compactionCount: params.compactionCount,
