@@ -127,10 +127,15 @@ export const usageCostHandler = withUsageRequestBudget(
       agentId: effectiveAgentId,
       agentScope,
     };
-    const retained = readRetainedCostUsageSummary(summaryParams);
     const summary = await budget.read(
       () => loadCostUsageSummaryCached(summaryParams),
-      () => retained,
+      () => {
+        const retained = readRetainedCostUsageSummary(summaryParams);
+        if (!retained?.cacheStatus || retained.cacheStatus.status === "fresh") {
+          return retained;
+        }
+        return { ...retained, partial: { reason: "time-budget" as const, message: budget.hint } };
+      },
     );
     if (!summary) {
       respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);

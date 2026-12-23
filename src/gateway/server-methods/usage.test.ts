@@ -19,6 +19,7 @@ vi.mock("../../infra/session-cost-usage.js", async () => ({
   discoverAllSessions: vi.fn(async () => []),
 }));
 
+import { publishSessionCostUsageUpdated } from "../../infra/session-cost-usage-events.js";
 import {
   discoverAllSessions,
   loadCostUsageSummaryFromCache,
@@ -329,7 +330,9 @@ it.each(["main", "all"])(
       staleFiles: 0,
     };
     loadCost.mockResolvedValueOnce({ ...costSummary(10, 1), cacheStatus });
-    expectUsage(await request(params, config), { cacheStatus });
+    const first = await request(params, config);
+    expectUsage(first, { cacheStatus });
+    expect(first[1]).not.toHaveProperty("partial");
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const started = createDeferred();
@@ -344,7 +347,62 @@ it.each(["main", "all"])(
     try {
       await started.promise;
       await vi.advanceTimersByTimeAsync(15_000);
-      expectUsage(await pending, { totals: { totalTokens: 10, totalCost: 1 }, cacheStatus });
+      expectUsage(await pending, {
+        totals: { totalTokens: 10, totalCost: 1 },
+        cacheStatus,
+        partial: { reason: "time-budget", message: expect.stringContaining("15-second budget") },
+      });
+    } finally {
+      release.resolve();
+      await pending;
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["unavailable", "newer"] as const)(
+  "drops a cost summary invalidated during the deadline wait: %s",
+  async (outcome) => {
+    const config = agents("main");
+    const params = { ...dates, agentId: "main" };
+    const cacheStatus = {
+      status: "refreshing" as const,
+      cachedFiles: 1,
+      pendingFiles: 1,
+      staleFiles: 0,
+    };
+    loadCost.mockResolvedValueOnce({ ...costSummary(10, 1), cacheStatus });
+    expectUsage(await request(params, config), { cacheStatus });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = createDeferred();
+    const release = createDeferred();
+    loadCost.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return costSummary(30, 3);
+    });
+    const pending = request(params, config);
+    try {
+      await started.promise;
+      publishSessionCostUsageUpdated("main");
+      if (outcome === "newer") {
+        loadCost.mockResolvedValueOnce({ ...costSummary(20, 2), cacheStatus });
+        expectUsage(await request(params, config), { totals: { totalTokens: 20 } });
+      }
+      await vi.advanceTimersByTimeAsync(15_000);
+      if (outcome === "newer") {
+        expectUsage(await pending, {
+          totals: { totalTokens: 20, totalCost: 2 },
+          partial: { reason: "time-budget" },
+        });
+      } else {
+        expect(await pending).toEqual([
+          false,
+          undefined,
+          { code: "UNAVAILABLE", message: expect.stringContaining("15-second budget") },
+        ]);
+      }
     } finally {
       release.resolve();
       await pending;

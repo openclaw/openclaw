@@ -228,6 +228,20 @@ describe("gateway-cli coverage", () => {
     );
   });
 
+  it("prints why a usage-cost reply is partial", async () => {
+    callGateway.mockResolvedValue({
+      updatedAt: 1,
+      days: 7,
+      daily: [],
+      totals: createEmptyCostUsageTotals(),
+      partial: { reason: "time-budget", message: "Usage request ran out of time." },
+    });
+
+    await runGatewayCommand(["usage-cost", "--days", "7"]);
+
+    expect(runtimeLogs.join("\n")).toContain("Partial: Usage request ran out of time.");
+  });
+
   it("preserves the first unavailable partial usage-cost result", async () => {
     const totals: CostUsageSummary["totals"] = {
       ...createEmptyCostUsageTotals(),
