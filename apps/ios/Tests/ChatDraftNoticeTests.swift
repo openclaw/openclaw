@@ -48,15 +48,44 @@ final class ChatDraftNoticeTests: XCTestCase {
         XCTAssertEqual(model.input, "Review the outline")
         XCTAssertEqual(model.composerNotice, "Not sent · Queued for more than 48 hours")
         let status = try XCTUnwrap(model.composerStatus)
+        XCTAssertEqual(status.id, OpenClawChatStatus.restoredDraftID)
         XCTAssertEqual(status.text, model.composerNotice)
         XCTAssertFalse(status.isWide)
         model.statusStrip.post(.init(id: "connection", priority: 90, text: "Offline", tone: .error))
         XCTAssertEqual(model.composerStatus?.id, "connection")
         model.statusStrip.clear("connection")
         XCTAssertEqual(model.composerStatus, status)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let panels = ChatComposerPanelController()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: OpenClawChatView(
+            viewModel: model, loadsOnAppear: false, composerChrome: .clean)
+            .environment(\.openClawChatComposerPanels, panels))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        window.layoutIfNeeded()
+        let editor = try XCTUnwrap(panels.editor)
+        XCTAssertFalse(editor.isFirstResponder)
+        editor.selectedRange = NSRange(location: 2, length: 0)
+        panels.focusRestoredDraft()
+        XCTAssertTrue(editor.isFirstResponder)
+        XCTAssertEqual(editor.selectedRange, NSRange(location: "Review the outline".utf16.count, length: 0))
+        XCTAssertEqual(model.input, "Review the outline")
+        XCTAssertEqual(model.composerStatus, status)
+
         let send = try XCTUnwrap(model.send())
         XCTAssertNil(model.composerStatus)
         await send.value
+
+        model.restoreEditorAttachments(nil, incomplete: true)
+        let missingAttachment = try XCTUnwrap(model.composerStatus)
+        XCTAssertNotEqual(missingAttachment.id, OpenClawChatStatus.restoredDraftID)
     }
 
     func testHistoryFailureReplacesDraftIdentityUntilRecovery() async throws {

@@ -5846,6 +5846,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatOlderHistoryPaging.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d4d40add2415ce06","source":"Try again"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatStatusStripView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.27d9b1eef0968373","source":"Change model"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatStatusStripView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.155be3c965dce4f9","source":"Details"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatStatusStripView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.eb3045b4937a6b31","source":"Places the cursor at the end of the draft."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatStatusStripView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b7be941f938a13d4","source":"Set up a model"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatStatusStripView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f50fb1952a724da1","source":"Sign in"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatStatusStripView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2bac736b68242f20","source":"Sign in again"},

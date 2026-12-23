@@ -157,11 +157,26 @@ struct ChatStatusStripFace: View {
     var hasDetails = false
     var showsDetails: Binding<Bool> = .constant(false)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openClawChatComposerPanels) private var panels
     @State private var isPerforming = false
 
     var body: some View {
+        if self.status.id == OpenClawChatStatus.restoredDraftID, let panels {
+            Button(action: panels.focusRestoredDraft) {
+                self.face.contentShape(Capsule()).accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: self.status.text))
+            .accessibilityHint(Text(String(localized: "Places the cursor at the end of the draft.")))
+            .accessibilityIdentifier(self.status.id)
+        } else {
+            self.face
+        }
+    }
+
+    private var face: some View {
         let status = self.status
-        HStack(spacing: 10) {
+        return HStack(spacing: 10) {
             ZStack {
                 self.mark(status)
                     .id(Self.markID(status))

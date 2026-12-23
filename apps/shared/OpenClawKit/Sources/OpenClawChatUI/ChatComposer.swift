@@ -926,6 +926,7 @@ struct OpenClawChatComposer: View {
                     self.focusedEditor = editor
                     self.isFocused = editor != nil
                 },
+                panels: self.composerPanels,
                 onHistoryUp: {
                     !self.isSlashPopoverPresented && self.inputModel?.recallPreviousInput(caretOnFirstLine: $0) == true
                 },
