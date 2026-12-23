@@ -35,6 +35,7 @@ import {
   SessionWorkerPlacementStopError,
 } from "../worker-environments/session-placement-lifecycle.js";
 import {
+  prepareIdleSessionArchive,
   prepareSessionLifecycleDrain,
   SessionLifecycleDrainError,
 } from "./sessions-lifecycle-drain.js";
@@ -360,7 +361,10 @@ async function prepareSessionPatchArchiveFromSource(
   let transferred = false;
   let stoppingProcesses = false;
   try {
-    const drain = await prepareSessionLifecycleDrain({
+    const prepare = target.fullPatch.requireIdle
+      ? prepareIdleSessionArchive
+      : prepareSessionLifecycleDrain;
+    const drain = await prepare({
       action: "archive",
       authorize: assertCurrent,
       onPrepared: params.assertDrainStartAllowed,
@@ -385,21 +389,23 @@ async function prepareSessionPatchArchiveFromSource(
         Boolean(identity),
       ),
     });
-    stoppingProcesses = true;
-    try {
-      await stopSessionExecProcesses(
-        entry?.sessionId ? [...sessionKeys, entry.sessionId] : sessionKeys,
-        assertCurrent,
-      );
-      if (entry?.sessionId) {
-        assertCurrent();
-        await captureSessionMcpRuntimeRetirement({ sessionId: entry.sessionId })?.retire(
+    if (!target.fullPatch.requireIdle) {
+      stoppingProcesses = true;
+      try {
+        await stopSessionExecProcesses(
+          entry?.sessionId ? [...sessionKeys, entry.sessionId] : sessionKeys,
           assertCurrent,
         );
+        if (entry?.sessionId) {
+          assertCurrent();
+          await captureSessionMcpRuntimeRetirement({ sessionId: entry.sessionId })?.retire(
+            assertCurrent,
+          );
+        }
+      } catch (error) {
+        drain.release();
+        throw error;
       }
-    } catch (error) {
-      drain.release();
-      throw error;
     }
     transferred = true;
     return ok({

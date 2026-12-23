@@ -36,7 +36,9 @@ export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
   const fields = Object.entries(patch)
     .filter(
       ([key, value]) =>
-        value !== undefined && Object.hasOwn(SessionsPatchMutationSchema.properties, key),
+        key !== "requireIdle" &&
+        value !== undefined &&
+        Object.hasOwn(SessionsPatchMutationSchema.properties, key),
     )
     .map(([key]) => key);
   if (fields.length === 1) {
@@ -82,6 +84,9 @@ export function applySessionPatchLifecycleFlags(params: {
   archivedBy?: SessionEntry["archivedBy"];
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
+  if (patch.requireIdle !== undefined && patch.archived !== true) {
+    return invalid("requireIdle requires archived: true").error;
+  }
   if (patch.sidebarParentKey !== undefined) {
     const parent = patch.sidebarParentKey.trim();
     if (

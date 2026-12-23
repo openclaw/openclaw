@@ -31,6 +31,10 @@ export class AgentTerminalSessionDrainTracker {
   private readonly active = new Map<string, Set<() => void>>();
   private readonly exiting = new Set<TerminalSession>();
 
+  hasExiting(owner: AgentTerminalOwner): boolean {
+    return [...this.exiting].some((session) => agentTerminalOwnerMatches(session.owner, owner));
+  }
+
   begin(
     owner: AgentTerminalOwner | string,
     params: {

@@ -41,6 +41,7 @@ const SessionsPatchMutationProperties = {
   ),
   ttlMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })),
   archived: Type.Optional(Type.Boolean()),
+  requireIdle: Type.Optional(Type.Boolean()),
   requestArchiveUndo: Type.Optional(Type.Literal(true)),
   pinned: Type.Optional(Type.Boolean()),
   sidebarRoot: Type.Optional(Type.Boolean()),

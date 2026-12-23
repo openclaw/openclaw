@@ -230,23 +230,26 @@ export async function stopTaskExecProcesses(
   await scan();
 }
 
+export function listSessionExecProcesses(
+  scopeKeys: Iterable<string>,
+  startedBy = Number.POSITIVE_INFINITY,
+) {
+  const keys = new Set(scopeKeys);
+  return listExecSessionsForCancellation().filter(
+    (session) =>
+      session.scopeKey !== undefined &&
+      keys.has(session.scopeKey) &&
+      session.startedAt <= startedBy &&
+      (!session.exited || session.finalizing),
+  );
+}
+
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,
   startedBy = Number.POSITIVE_INFINITY,
 ): Promise<void> {
-  const keys = new Set(scopeKeys);
-  await drainExecSessions(
-    listExecSessionsForCancellation().filter(
-      (session) =>
-        session.scopeKey !== undefined &&
-        keys.has(session.scopeKey) &&
-        session.startedAt <= startedBy &&
-        (!session.exited || session.finalizing),
-    ),
-    assertCurrent,
-    "Session",
-  );
+  await drainExecSessions(listSessionExecProcesses(scopeKeys, startedBy), assertCurrent, "Session");
 }
 
 export function captureExecRequestCancellation(

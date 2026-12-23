@@ -371,6 +371,16 @@ export class TerminalSessionManager {
     return { ok: true };
   }
 
+  hasAgentSessionWork(owner: AgentTerminalOwner): boolean {
+    return (
+      [...this.pendingOpens.values()].some((entry) => agentTerminalOwnerMatches(entry, owner)) ||
+      [...this.sessions.values()].some(
+        (session) => !session.closed && agentTerminalOwnerMatches(session.owner, owner),
+      ) ||
+      this.agentSessionDrain.hasExiting(owner)
+    );
+  }
+
   beginAgentSessionDrain(
     owner: AgentTerminalOwner | string,
     assertCurrent?: () => void,

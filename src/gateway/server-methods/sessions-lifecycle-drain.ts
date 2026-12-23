@@ -5,12 +5,15 @@ import {
   type ErrorShape,
   type SessionWorkspaceRecoveryRequiredErrorDetails,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { listSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
   hasSessionControllerQueuedWork,
   isCompetingSessionControllerWorkActive,
+  isSessionControllerWorkActive,
   runSessionMutation,
   startSessionControllerInterruption,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
@@ -97,6 +100,46 @@ function hasAuthoritativeSessionWork(
     workerDrain?.hasWork() === true ||
     terminalDrains.some((drain) => drain.hasWork())
   );
+}
+
+export async function prepareIdleSessionArchive(
+  params: SessionLifecycleParams,
+): Promise<SessionLifecycleDrain> {
+  const { countActiveRunsForSession } =
+    await import("../../agents/subagents/registry/subagent-registry.js");
+  const { context, sessionId, sessionKeys, agentId, storePath } = params;
+  const scopes = sessionId ? [...sessionKeys, sessionId] : sessionKeys;
+  const worker = getWorkerInferenceSessionControl(context.workerEnvironmentService);
+  const hasAuthoritativeWork = () =>
+    isSessionControllerWorkActive(storePath, params.lifecycleIdentities, agentId) ||
+    hasAuthoritativeSessionWork(params, undefined, []) ||
+    hasPendingFollowupQueueWork(scopes, { storeScope: storePath, agentId }) ||
+    listSessionExecProcesses(scopes).length > 0 ||
+    Boolean(
+      sessionId &&
+      (worker?.hasSession(sessionId, undefined, { includeOperations: true }) ||
+        sessionKeys.some((agentSessionKey) =>
+          context.terminalSessions?.hasAgentSessionWork({
+            kind: "agent",
+            agentSessionKey,
+            agentSessionId: sessionId,
+            agentId,
+          }),
+        )),
+    ) ||
+    sessionKeys.some((key) => countActiveRunsForSession(key) > 0);
+  params.authorize?.();
+  if (hasAuthoritativeWork()) {
+    throw new SessionLifecycleDrainError(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        `Session ${params.sessionKey} is busy. Wait for active work to finish before archiving.`,
+        { retryable: true },
+      ),
+    );
+  }
+  params.onPrepared?.();
+  return { hasAuthoritativeWork, handoffToMutation() {}, release() {} };
 }
 
 export async function prepareSessionLifecycleDrain(

@@ -262,6 +262,7 @@ Who can use the `sessions` tool:
 Actions:
 
 - `patch`: change `label`, `icon`, `group`, pin or archive state, model, thinking level, or `snoozedUntil` of the current session or the one in `sessionKey`.
+  Set `archived: true, requireIdle: true` to archive only if the session is idle. If a turn, queued input, background command, or helper is active, the Gateway refuses without stopping it. Older Gateways reject the option. Do not retry without it unless you want to stop the work.
 - `reset`: reset another session.
 - `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means that the stop is still in progress; check the status before you retry.
 - `delete`: archive and then delete another session. The transcript is kept as a deleted archive. With `deleteTranscript: false`, the transcript is left as it is.

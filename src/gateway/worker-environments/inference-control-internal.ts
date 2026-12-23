@@ -214,7 +214,12 @@ export function createWorkerInferenceSessionControls(params: {
   };
   const cancelSession = (sessionId: string, runId?: string): Promise<string[]> =>
     captureSessionCancellation(sessionId, runId).cancel();
-  const hasSession = (sessionId: string, runId?: string): boolean =>
+  const hasSession = (
+    sessionId: string,
+    runId?: string,
+    options?: { includeOperations: boolean },
+  ): boolean =>
+    (options?.includeOperations === true && hasSessionOperation(sessionId)) ||
     [...active.values()].some(
       (entry) =>
         entry.storeInput.sessionId === sessionId &&

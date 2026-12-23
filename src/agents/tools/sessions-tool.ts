@@ -220,6 +220,9 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       if (sandboxRenameOnly && !restrictedRename) {
         throw new ToolAuthorizationError("This sandbox session tool only permits renaming");
       }
+      if (params.requireIdle !== undefined && (action !== "patch" || params.archived !== true)) {
+        throw new ToolInputError("requireIdle requires patch with archived: true");
+      }
       if (action === "stop" && !stopAllowed) {
         throw new ToolAuthorizationError(
           "Session Stop is unavailable to non-interactive collectors",
@@ -522,6 +525,9 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         });
       }
 
+      if (patch.requireIdle && isRequesterSession) {
+        throw new ToolInputError("Session is busy: the current turn is still running.");
+      }
       if (patch.archived === true && isRequesterSession && key !== "global") {
         if (key !== resolveAgentMainSessionKey({ cfg, agentId })) {
           const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });

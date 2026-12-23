@@ -126,6 +126,9 @@ const SessionsToolSchema = Type.Object(
     archived: Type.Optional(
       Type.Boolean({ description: "True archives without deleting; false restores the session." }),
     ),
+    requireIdle: Type.Optional(
+      Type.Boolean({ description: "With archived: true, refuse rather than stop active work." }),
+    ),
     snoozedUntil: Type.Optional({
       ...SessionsPatchMutationSchema.properties.snoozedUntil,
       description:
@@ -175,6 +178,7 @@ export const SessionControlToolSchema = Type.Object(
           "patch archive/restore: true archives without deleting, false restores. Omit when renaming.",
       }),
     ),
+    requireIdle: SessionsToolSchema.properties.requireIdle,
     snoozedUntil: SessionsToolSchema.properties.snoozedUntil,
     runId: SessionsToolSchema.properties.runId,
     clearQueued: SessionsToolSchema.properties.clearQueued,
