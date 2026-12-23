@@ -319,20 +319,57 @@ it("orders activity after a withdrawal starts, without waiting for it to apply",
       dispatch("activity", "presence.activity"),
       dispatch("stop", "sessions.abort", { key: beta, userInitiated: true }),
       dispatch("question", "question.list"),
+      dispatch("after-question", "sessions.abort", { key: beta }),
     );
     await dispatch("before-start", "health");
-    expect(starts).toEqual(["before-start"]);
+    expect([...starts]).toEqual(["stop", "before-start"]);
     prepare.release();
     await apply.entered;
     await dispatch("before-apply", "health");
-    expect(starts).toEqual(["before-start", "withdraw", "activity", "stop", "before-apply"]);
+    expect(starts).toEqual(["stop", "before-start", "withdraw", "activity", "before-apply"]);
   } finally {
     prepare.release();
     apply.release();
     await Promise.all(requests);
   }
-  expect(starts.at(-1)).toBe("question");
+  expect(starts.slice(-2)).toEqual(["question", "after-question"]);
 });
+
+it.each([
+  ["replacement", "presence.activity", {}],
+  ["oversized", "sessions.abort", { key: beta, runId: "r".repeat(4096) }],
+  ["unscoped", "sessions.abort", { runId: "active" }],
+] as const)(
+  "lets a bounded, scoped Stop, but not %s, pass activity in profile preparation",
+  async (id, method, params) => {
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+    });
+    const prepare = createEnteredGate();
+    vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+      await prepare.wait();
+      return undefined;
+    });
+    const starts: string[] = [];
+    handle.mockImplementation(({ req }) => {
+      starts.push(req.id);
+    });
+    const requests = [dispatch("activity", "presence.activity", {}, "selected")];
+    try {
+      await prepare.entered;
+      requests.push(
+        dispatch("stop", "chat.abort", { sessionKey: beta, runId: "active" }),
+        dispatch(id, method, params),
+      );
+      await dispatch("marker", "health");
+      expect([...starts]).toEqual(["stop", "marker"]);
+    } finally {
+      prepare.release();
+      await Promise.all(requests);
+    }
+    expect(starts.slice(2)).toEqual(["activity", id]);
+  },
+);
 
 it.each([
   {
@@ -570,6 +607,7 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
     requests.push(
       dispatch("event-only", "sessions.subscribe", { includeMessageBodies: true }),
       dispatch("alpha-send", "chat.send", { ...send, sessionKey: "agent:main:alpha" }),
+      dispatch("activity", "presence.activity"),
       dispatch("cross-agent", "sessions.abort", { key: "agent:research:beta" }),
       dispatch("clear", "sessions.abort", clear),
       dispatch("exact", "chat.abort", { sessionKey: key, runId: "run" }),
@@ -594,7 +632,9 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
     apply.release();
     await Promise.all(requests);
   }
-  expect(starts.slice(-7, -4)).toEqual(["roster", "event-only", "alpha-send"]);
+  const afterRelease = starts.slice(starts.indexOf("released-marker") + 1);
+  expect(afterRelease.slice(0, 3)).toEqual(["roster", "event-only", "alpha-send"]);
+  expect(afterRelease.indexOf("activity")).toBeGreaterThan(afterRelease.indexOf("alpha-send"));
   expect(starts.indexOf("same-chat")).toBeGreaterThan(starts.indexOf("alpha-send"));
   expect(starts.filter((id) => ["withdraw", "next-stop", "unknown-stop"].includes(id))).toEqual([
     "withdraw",
