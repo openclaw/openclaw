@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { MODEL_NOT_FOUND_USER_TEXT } from "../agents/embedded-agent-helpers/error-text.js";
 import type { WizardSelectParams } from "../wizard/prompts.js";
 import { runManualStage } from "./onboard-guided-manual.js";
 
@@ -55,8 +56,8 @@ describe("guided provider catalog", () => {
           profileSaved = true;
           return {
             ok: false,
-            status: "timeout",
-            error: "Fixture verification failed after saving sign-in",
+            status: "format",
+            error: `Your sign-in is saved. ${MODEL_NOT_FOUND_USER_TEXT}`,
           };
         })
         .mockResolvedValueOnce({
@@ -98,6 +99,13 @@ describe("guided provider catalog", () => {
         activate,
       };
       await expect(runManualStage(params)).resolves.toContain("Connected");
+      expect(prompter.note).toHaveBeenCalledOnce();
+      expect(prompter.note).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Your sign-in is saved. This model was not found. To try another model with a saved sign-in, choose "Detected on this machine" below.',
+        ),
+        expect.any(String),
+      );
       expect(refreshSavedCandidates).toHaveBeenCalledTimes(alreadySaved ? 0 : 1);
       expect(activate).toHaveBeenCalledTimes(2);
       expect(activate).toHaveBeenNthCalledWith(
@@ -116,6 +124,51 @@ describe("guided provider catalog", () => {
       expect(prompter.text).toHaveBeenCalledOnce();
     },
   );
+  it.each([
+    { name: "discovery is off", saved: undefined },
+    { name: "no sign-in was saved", saved: [] },
+    { name: "the saved entry keeps a fixed model", saved: [{ modelTarget: "utility" as const }] },
+  ])("keeps the original failure text when $name", async ({ saved }) => {
+    const modelRef = "fixture/default";
+    const prompter = createWizardPrompter({}, { selectValues: ["fixture", "skip"] });
+    await expect(
+      runManualStage({
+        detection: {
+          candidates: [],
+          unavailableCandidates: [],
+          manualProviders: [],
+          authOptions: [],
+          recommendedInstalls: [],
+          workspace: "/tmp/fixture-workspace",
+          setupComplete: false,
+        },
+        ...(saved
+          ? {
+              refreshSavedCandidates: async () =>
+                saved.map((entry) => ({
+                  kind: "saved-auth:fixture%3Asetup" as const,
+                  modelRef,
+                  label: "Saved fixture sign-in",
+                  detail: modelRef,
+                  recommended: false,
+                  credentials: true,
+                  ...entry,
+                })),
+            }
+          : {}),
+        config: {},
+        workspace: "/tmp/fixture-workspace",
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never },
+        prompter,
+        activate: async () => ({ ok: false, status: "format", error: MODEL_NOT_FOUND_USER_TEXT }),
+      }),
+    ).resolves.toBeNull();
+    expect(prompter.note).toHaveBeenCalledOnce();
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining(MODEL_NOT_FOUND_USER_TEXT),
+      expect.any(String),
+    );
+  });
   it("offers an install-catalog provider before its manifest is installed", async () => {
     const activate = vi.fn(async () => ({
       ok: true as const,

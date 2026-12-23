@@ -131,14 +131,6 @@ export async function runManualStage(params: {
         t("wizard.guided.repliedIn", { seconds: (result.latencyMs / 1000).toFixed(1) }),
       ];
     }
-    await params.prompter.note(
-      t("wizard.guided.testFailure", {
-        label: candidate?.label ?? choice,
-        reason: t(SETUP_FAILURE_REASON_KEYS[result.status]),
-        detail: result.error,
-      }),
-      t("wizard.guided.aiAccessTitle"),
-    );
     if (candidate?.kind.startsWith("saved-auth:")) {
       savedRetryKinds.add(candidate.kind);
     } else if (!candidate && params.refreshSavedCandidates) {
@@ -148,6 +140,28 @@ export async function runManualStage(params: {
         savedRetryKinds.add(entry.kind);
       }
     }
+    // The shared copy sends people to the app. When the next picker can change the model of a
+    // saved sign-in, name that entry instead. Utility entries keep their fixed model.
+    const canChangeSavedModel = Array.from(candidatesByKind.values()).some(
+      (entry) => savedRetryKinds.has(entry.kind) && !entry.modelTarget,
+    );
+    const { MODEL_NOT_FOUND_USER_TEXT } =
+      await import("../agents/embedded-agent-helpers/error-text.js");
+    await params.prompter.note(
+      t("wizard.guided.testFailure", {
+        label: candidate?.label ?? choice,
+        reason: t(SETUP_FAILURE_REASON_KEYS[result.status]),
+        detail: canChangeSavedModel
+          ? result.error.replace(
+              MODEL_NOT_FOUND_USER_TEXT,
+              t("wizard.guided.savedSignInModelNotFound", {
+                group: t("wizard.guided.detectedGroupLabel"),
+              }),
+            )
+          : result.error,
+      }),
+      t("wizard.guided.aiAccessTitle"),
+    );
     if (candidate?.kind === "existing-model") {
       await params.prompter.note(
         t("wizard.guided.existingModelKept"),
