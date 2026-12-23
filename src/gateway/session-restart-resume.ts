@@ -19,7 +19,10 @@ import {
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
+import {
+  readQueuedWriterInputForYieldedSession,
+  readSessionSubmittedInput,
+} from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
@@ -811,6 +814,11 @@ async function resumeRestartStore(
           let failed = false;
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
+          const operatorSource = selectRestartResumeOperatorSource(entry, marker);
+          const browser =
+            !childResume &&
+            operatorSource.kind === "gateway" &&
+            operatorSource.snapshot.sourceIngress === "control-ui";
           try {
             const memoryImport = marker.memoryImport && {
               kind: marker.memoryImport.kind,
@@ -822,13 +830,10 @@ async function resumeRestartStore(
               );
             }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
-            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
+            const scope = { ...target, agentId, sessionKey, sessionId: entry.sessionId };
             authority = await prepareSessionSystemTurnAuthority({
               context,
-              ...target,
-              agentId,
-              sessionKey,
-              sessionId: entry.sessionId,
+              ...scope,
               preserveRecordedSource: true,
               operatorSource,
               requiredQueuedStartScope,
@@ -891,6 +896,20 @@ async function resumeRestartStore(
               }));
             const unresolved = checked?.pendingShellCalls;
             pendingShellCalls = unresolved?.calls.length;
+            const input =
+              browser && !memoryImport && marker.sourceRunId
+                ? await readSessionSubmittedInput(scope, `${marker.sourceRunId}:user`)
+                : undefined;
+            const choice = input?.["__openclaw"]?.chatSendDelivery;
+            const external =
+              choice?.deliver && choice.originatingChannel && choice.originatingTo
+                ? {
+                    channel: choice.originatingChannel,
+                    to: choice.originatingTo,
+                    accountId: choice.originatingAccountId,
+                    threadId: choice.originatingThreadId,
+                  }
+                : undefined;
             const originalRoute =
               unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const showProgress =
@@ -922,6 +941,7 @@ async function resumeRestartStore(
                     expectedTarget: captured,
                     abortSignal: signal,
                     ...(unresolved &&
+                      !browser &&
                       !memoryImport &&
                       (originalRoute
                         ? {
@@ -934,7 +954,8 @@ async function resumeRestartStore(
                             },
                           }
                         : { deliver: false })),
-                    ...(memoryImport && {
+                    ...(external && { deliveryContext: external }),
+                    ...((memoryImport || (browser && !external)) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),
@@ -960,7 +981,7 @@ async function resumeRestartStore(
                   assertRecoveryCurrent();
                   requesterSignal?.throwIfAborted();
                 },
-                transcriptOnly: admissionStage !== "session-event",
+                transcriptOnly: browser || admissionStage !== "session-event",
               });
             }
             failed = true;

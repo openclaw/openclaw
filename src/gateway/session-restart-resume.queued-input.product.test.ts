@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
@@ -219,6 +220,65 @@ it.for([false, true])(
             recorded,
           );
           expect(fixture.errors).toEqual([]);
+        },
+        () => fixture.close(),
+      );
+    }),
+);
+
+it.for([false, true])(
+  "keeps a restarted browser answer on the selected route (external: %s)",
+  { timeout: 165_000 },
+  async (external, { signal }) =>
+    withOpenClawTestState(kernelGatewayTestStateOptions("browser-restart"), async () => {
+      const started = createDeferred();
+      const sessionKey = "agent:main:main";
+      const fixture = createChatFixture("browser-restart", {
+        async respond(body) {
+          if (body.includes("Browser question") && !body.includes("The Gateway restarted")) {
+            started.resolve();
+            return undefined;
+          }
+          return "Browser answer";
+        },
+      });
+      await runQaGatewayFixture(
+        async () => {
+          await fixture.start();
+          const context = { channel: "telegram", to: "100001" };
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey },
+            {
+              sessionId: "shared-main",
+              updatedAt: Date.now(),
+              delivery: {
+                kind: "external",
+                context,
+                origin: { provider: context.channel },
+                route: { channel: context.channel, target: { to: context.to } },
+              },
+            },
+          );
+          await fixture.client.request("chat.send", {
+            sessionKey,
+            message: "Browser question",
+            deliver: external,
+            ...(external && { originatingChannel: context.channel, originatingTo: context.to }),
+            idempotencyKey: "browser-question",
+          });
+          await withinTest(started.promise, signal);
+          using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+          await fixture.restart();
+          const restart = () =>
+            enqueue.mock.calls.find(([, options]) => options.source === "restart")?.[1];
+          await expect.poll(restart, { timeout: 30_000 }).toBeDefined();
+          expect(restart()).toMatchObject({
+            sessionKey,
+            expectedTarget: { deliveryContext: context },
+            ...(external
+              ? { deliveryContext: context }
+              : { deliver: false, deliveryContext: { channel: "webchat", to: sessionKey } }),
+          });
         },
         () => fixture.close(),
       );
