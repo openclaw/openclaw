@@ -29,6 +29,7 @@ export function showChatSelectionToolbar(
   if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
+  const addToHome = actions.onAddToHomeAgent;
   const currentRange = (text = selection.toString()) => {
     if (selection.rangeCount !== 1 || !text.trim()) {
       return null;
@@ -87,8 +88,8 @@ export function showChatSelectionToolbar(
               {t("chat.messages.addToChat")}
             </button>
           ) : undefined}
-          {actions.onAddToHomeAgent ? (
-            <button type="button" onClick={() => activate(actions.onAddToHomeAgent)}>
+          {addToHome ? (
+            <button type="button" onClick={() => activate(addToHome)}>
               {t("chat.messages.addToHomeAgent")}
             </button>
           ) : undefined}

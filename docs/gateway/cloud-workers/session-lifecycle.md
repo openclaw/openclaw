@@ -17,6 +17,8 @@ After a Gateway restart, the first turn checks that the machine still exists. If
 
 ## Update the Gateway and worker runtime
 
+This section covers cloud machines. A [paired device](/nodes/session-hosting#node-and-gateway-versions) keeps its own OpenClaw install and needs no update from the Gateway.
+
 A Gateway update keeps the cloud machine and updates OpenClaw on it. The workspace, installed packages, and desktop stay. If the update fails, the machine is kept so you can recover it.
 
 | Situation                              | What happens to your message                                                              |

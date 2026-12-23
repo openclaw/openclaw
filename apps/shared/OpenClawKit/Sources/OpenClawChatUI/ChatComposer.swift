@@ -126,7 +126,7 @@ struct OpenClawChatComposer: View {
     #if os(iOS)
     /// UIKit owns first responder; its bridge needs stored state, not an unbound SwiftUI FocusState.
     @State var isFocused = false
-    @State private var focusedEditor: UITextView?
+    @State var focusedEditor: UITextView?
     @Environment(\.isEnabled) var interactionEnabled
     @Environment(\.openClawChatComposerPanels) var composerPanels
     @State private var slashCommandColumnWidth: CGFloat = 0

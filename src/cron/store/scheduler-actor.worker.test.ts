@@ -160,7 +160,10 @@ function storedScheduler(label: string, jobs: CronJob[]) {
         cancelCronRequestsInWorker(database, { storeKey, receiptIds, nowMs, reason }),
       ),
     refresh: (
-      input: Omit<CronSchedulerOperations["cron.schedulerRefresh"]["input"], "storeKey"> = {},
+      input: Omit<
+        CronSchedulerOperations["cron.schedulerRefresh"]["input"],
+        "storeKey" | "monotonicMs"
+      > & { monotonicMs?: number } = {},
     ) =>
       run({
         type: "cron.schedulerRefresh",

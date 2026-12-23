@@ -72,6 +72,11 @@ Select **Home** in the sidebar footer, or in the toolbar when the sidebar is
 collapsed. The selected agent's main conversation opens beside your current page.
 Select the agent's name to open the full chat page.
 
+In chat windows wider than 640 pixels and narrower than 840 pixels, **Home**
+opens full screen. To quote another chat, highlight text there and choose
+**Add to Home agent**. Home opens with the quote attached to your draft.
+Your other draft stays in the original chat.
+
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
   360 to 480 pixels. On phones it opens as a full-width sheet.
 - When a panel leaves too little room for the page, the sidebar collapses. It
@@ -81,10 +86,10 @@ Select the agent's name to open the full chat page.
 - Pills above the composer show running subagents, task progress, a goal, or pull
   requests. Select one to open it.
 
-**Quote another chat.** Highlight text and choose **Add to Home agent**. With
-Home docked, you can add a comment before saving. In a narrow tablet window,
-Home opens with the quote attached. Your original draft stays in the other chat.
-Home sends the quote with your next message.
+**Add context from another chat.** With the dock open, highlight text in the chat and
+choose **Add to Home agent**. You can add a comment. Home sends the quote with your
+next message. To see what was sent, open Home as a full page and expand **Context
+attached** below the message. The dock never attaches the current page by itself.
 
 ## Plugin conversation docks
 
