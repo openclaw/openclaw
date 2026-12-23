@@ -25,6 +25,7 @@ describe("projectMemoryWikiImportInsight", () => {
     ${"case and cap"}      | ${["same", "same", "Same", "third", "fourth", "fifth"]} | ${[correction]}                                          | ${["same", "Same", "third", "fourth"]}                  | ${[correction]}                       | ${false}
     ${"cross-list dedupe"} | ${[prefixed, "first"]}                                  | ${[correction, reset]}                                   | ${[prefixed, "first", `Correction detected: ${reset}`]} | ${[correction, reset]}                | ${false}
     ${"correction cap"}    | ${[]}                                                   | ${["You're right.", "You're right.", "Bad assumption."]} | ${["Correction detected: You're right."]}               | ${["You're right.", "You're right."]} | ${false}
+    ${"later paragraph"}   | ${[]}                                                   | ${["Use blue.\n\nExample: You're right."]}               | ${[]}                                                   | ${[]}                                 | ${false}
     ${"empty"}             | ${[]}                                                   | ${[]}                                                    | ${[]}                                                   | ${[]}                                 | ${false}
     ${"withheld"}          | ${["private preference"]}                               | ${["You're right, private correction."]}                 | ${[]}                                                   | ${[]}                                 | ${true}
   `(

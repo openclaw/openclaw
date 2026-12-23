@@ -80,9 +80,11 @@ function makeAttempt(
 
 function expectPayload(
   result: Awaited<ReturnType<typeof finalize>>,
-  payload: Record<string, unknown>,
+  ...payloads: Record<string, unknown>[]
 ) {
-  expect(result.prepared.payloadsWithToolMedia).toEqual([expect.objectContaining(payload)]);
+  expect(result.prepared.payloadsWithToolMedia).toEqual(
+    payloads.map((payload) => expect.objectContaining(payload)),
+  );
 }
 
 function settledAttempt(failed = true): EmbeddedRunAttemptWithReceiptEvidence {
@@ -662,10 +664,13 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
         expect(result.finalizationOutcome).toBe("failed");
         expect(result.attempt).toBe(attempt);
         expect(result.terminalState).toBe(input.initial.terminalState);
-        expectPayload(result, {
-          isError: true,
-          text: expect.stringContaining(errorText),
-        });
+        expectPayload(
+          result,
+          ...(attempt.lastToolError
+            ? [{ isError: true, text: expect.stringContaining("native context compaction failed") }]
+            : []),
+          { isError: true, text: expect.stringContaining(errorText) },
+        );
         if (attempt.lastToolError) {
           expect(result.prepared.attemptToolSummary).toMatchObject({
             failures: 1,
@@ -764,7 +769,11 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     expect(backendMocks.finalize).toHaveBeenCalledOnce();
     expect(result.finalizationOutcome).toBe("failed");
     expect(result.attempt).toBe(attempt);
-    expectPayload(result, { text: expect.stringContaining("failed"), isError: true });
+    expectPayload(
+      result,
+      { text: expect.stringContaining("native context compaction failed"), isError: true },
+      { text: expect.stringContaining("Exec failed"), isError: true },
+    );
     expect(result.prepared.failureSignal).toEqual({
       kind: "execution_denied",
       source: "tool",

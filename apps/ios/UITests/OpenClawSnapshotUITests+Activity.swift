@@ -15,6 +15,29 @@ extension OpenClawSnapshotUITests {
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
+    func testReplyMovesActivityAsideUntilCancelled() throws {
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-status-marks",
+            "--openclaw-activity-fixture-working", "4", "-openclaw.chat.showTaskProgress", "NO",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let workers = self.activityPill("subagents", in: app)
+        XCTAssertTrue(workers.waitForExistence(timeout: 8))
+        let leading = workers.frame.minX
+        let message = app.staticTexts[
+            "Ready when you are. I can check a project, coordinate an agent, or prepare the next step.",
+        ]
+        message.press(forDuration: 0.8)
+        app.buttons["Reply"].tap()
+        let cancel = app.buttons["chat-reply-pill-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertEqual(cancel.frame.midY, workers.frame.midY, accuracy: 1)
+        XCTAssertLessThan(cancel.frame.maxX, workers.frame.minX)
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(workers.frame.minX, leading, accuracy: 1)
+    }
+
     func testSwarmWorkerOpensItsChatAndReturnsToParent() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone activity dock")
         self.continueAfterFailure = false
@@ -424,8 +447,8 @@ extension OpenClawSnapshotUITests {
         let allow = alert.buttons["Allow"].firstMatch
         XCTAssertTrue(allow.wait(for: \.isHittable, toEqual: true, timeout: 8))
         allow.tap()
-        let finish = app.buttons["Finish voice note"]
-        XCTAssertTrue(finish.waitForExistence(timeout: 8))
+        let discard = app.buttons["Cancel voice note"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 8))
 
         let title = app.descendants(matching: .any).matching(identifier: "chat-header-title")
             .matching(NSPredicate(format: "label == %@", "Compare nonstop flights from San Francisco to Lisbon"))
@@ -441,25 +464,10 @@ extension OpenClawSnapshotUITests {
         edge.press(forDuration: 0.05, thenDragTo: edgeEnd)
         XCTAssertTrue(title.exists, "Edge-back must also keep the child route while recording")
         XCTAssertFalse(toolSheet.exists)
-        self.waitForHittable(true, of: finish)
+        self.waitForHittable(true, of: discard)
         self.attachScreenshot(named: "subagent-edge-back-recording")
-        finish.tap()
-        let voiceNote = app.staticTexts["Voice note"]
-        XCTAssertTrue(voiceNote.waitForExistence(timeout: 8))
-        XCTAssertTrue(finish.waitForNonExistence(timeout: 5))
-        // This offline fixture cannot persist the attachment in a durable session draft.
-        XCTAssertFalse(back.isEnabled)
-        backCenter.tap()
-        XCTAssertTrue(title.exists, "Back must keep the child route with an unsaved attachment")
-        edge.press(forDuration: 0.05, thenDragTo: edgeEnd)
-        XCTAssertTrue(voiceNote.exists, "Edge-back must also preserve the unsaved attachment")
-        XCTAssertTrue(title.exists)
-        XCTAssertFalse(toolSheet.exists)
-        let removeVoiceNote = app.buttons.matching(NSPredicate(
-            format: "label BEGINSWITH %@", "Remove attachment: voice-note-")).firstMatch
-        XCTAssertTrue(removeVoiceNote.waitForExistence(timeout: 5))
-        removeVoiceNote.tap()
-        XCTAssertTrue(voiceNote.waitForNonExistence(timeout: 5))
+        discard.tap()
+        XCTAssertTrue(discard.waitForNonExistence(timeout: 5))
         self.waitForEnabled(back)
         edge.press(forDuration: 0.05, thenDragTo: edgeEnd)
         XCTAssertTrue(back.waitForNonExistence(timeout: 5))

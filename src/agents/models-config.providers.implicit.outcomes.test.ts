@@ -12,10 +12,12 @@ import type { ProviderPlugin } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { planModelsJsonForTest } from "./models-config.plan.test-support.js";
 import {
   prepareImplicitProviderStaticCatalog,
   resolveImplicitProviders,
 } from "./models-config.providers.implicit.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "./plugin-model-catalog.js";
 import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
 
 const fixture = vi.hoisted(() => ({ providers: new Array<ProviderPlugin>() }));
@@ -133,6 +135,109 @@ it("does not offer audio-only credentials to chat catalog hooks", async () => {
     },
   );
 });
+
+it.each([
+  "unavailable",
+  "static-fallback",
+  "ready",
+  "auth-rejected",
+  "profile-unavailable",
+] as const)(
+  "keeps saved audio only during an unavailable same-route discovery (%s)",
+  async (status) => {
+    await withOpenClawTestState({ label: "catalog-audio-reopen" }, async (state) => {
+      const id = "fixture";
+      const baseUrl = "https://fixture.invalid/v1";
+      const api = "openai-completions" as const;
+      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id,
+            providers: [id],
+            modelCatalog: {
+              providers: { [id]: { baseUrl, api, models: [] } },
+              discovery: { [id]: "refreshable" },
+            },
+          },
+        ],
+      });
+      fixture.providers = [
+        plugin(
+          id,
+          "simple",
+          async () => {
+            if (status === "static-fallback") {
+              throw new Error("offline");
+            }
+            return {
+              providers: {},
+              outcomes: [
+                status === "profile-unavailable"
+                  ? { provider: id, status: "unavailable", profileId: "fixture:other" }
+                  : { provider: id, status },
+              ],
+            };
+          },
+          {
+            pluginId: id,
+            ...(status === "static-fallback"
+              ? {
+                  staticCatalog: {
+                    run: async () => ({
+                      provider: { baseUrl, api, models: [modelDefinition("voice")] },
+                    }),
+                  },
+                }
+              : {}),
+          },
+        ),
+      ];
+      const sparse = modelDefinition("voice");
+      Reflect.deleteProperty(sparse, "input");
+      const config = {
+        baseUrl,
+        api,
+        models: [
+          sparse,
+          modelDefinition("text", { input: ["text"] }),
+          { ...sparse, id: "moved", baseUrl: "https://other.invalid/v1" },
+        ],
+      };
+      const saved = {
+        baseUrl,
+        api,
+        models: config.models.map((m) => modelDefinition(m.id, { input: ["text", "audio"] })),
+      };
+      const result = await planModelsJsonForTest({
+        cfg: { models: { providers: { [id]: config } } },
+        agentDir: state.agentDir(),
+        env: state.env,
+        authStore: discovery().authStore,
+        pluginMetadataSnapshot,
+        providerDiscoveryProviderIds: [id],
+        pluginCatalogs: [
+          {
+            pluginId: id,
+            contents: JSON.stringify({
+              generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+              providers: { [id]: saved },
+            }),
+          },
+        ],
+      });
+      if (result.action !== "write") {
+        throw new Error("Expected a catalog plan");
+      }
+      const rows = JSON.parse(Object.values(result.pluginCatalogWrites ?? {})[0] ?? "{}").providers
+        .fixture.models;
+      expect(
+        rows
+          .filter((row: { input?: string[] }) => row.input?.includes("audio"))
+          .map((row: { id: string }) => row.id),
+      ).toEqual(status === "unavailable" || status === "static-fallback" ? ["voice"] : []);
+    });
+  },
+);
 
 it("refreshes the canonical hook for a manifest-only alias offline", async () => {
   await withOpenClawTestState({ label: "offline-catalog-alias" }, async (state) => {

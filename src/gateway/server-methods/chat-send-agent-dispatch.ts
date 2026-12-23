@@ -791,14 +791,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               entry: {
                 ts: Date.now(),
                 ok: !hasTerminalAgentError,
-                ...(admission.sourceRef.adapter.workerAssignment &&
-                  agentRunStarted &&
-                  !runtimeFailed &&
-                  !runtimeCancelled &&
-                  !hasTerminalAgentError &&
-                  !queuedFollowup.isSteered() && {
-                    workerResult: admission.sourceRef.adapter.workerAssignment,
-                  }),
                 payload: hasTerminalAgentError
                   ? {
                       runId: clientRunId,

@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
+import { SessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
 import {
   interruptSessionControllerEffects,
   runSessionMutation,
@@ -21,12 +22,18 @@ const worktrees = vi.hoisted(() => ({
   read: vi.fn(),
   acquire: vi.fn(),
   release: vi.fn(async () => {}),
+  resolve: vi.fn(),
 }));
 vi.mock("../../agents/worktrees/registry-read.js", () => ({
   readRegistryWorktree: worktrees.read,
 }));
 vi.mock("../../agents/worktrees/run-lease.js", () => ({
   acquireWorktreeRunLease: worktrees.acquire,
+}));
+
+vi.mock("../../agents/worktrees/session-lifecycle.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/worktrees/session-lifecycle.js")>()),
+  resolveSessionWorktree: worktrees.resolve,
 }));
 
 vi.doMock("../../skills/runtime/cron-snapshot.runtime.js", async (importOriginal) => ({
@@ -80,6 +87,7 @@ function run(
   key = sessionKey,
   workspace?: string,
   parent?: ReturnType<typeof bindSession>["entry"],
+  occurrence = TEST_SCHEDULED_OCCURRENCE,
 ) {
   return runCronIsolatedAgentTurn(
     makeIsolatedAgentParamsFixture({
@@ -90,14 +98,12 @@ function run(
         skills: { load: { watch: false } },
         ...(workspace ? { agents: { entries: { default: { workspace } } } } : {}),
       },
-      ...(parent
-        ? {
-            occurrence: {
-              ...TEST_SCHEDULED_OCCURRENCE,
-              childParent: { binding: { sessionKey, entry: parent }, assertCurrent() {} },
-            },
-          }
-        : {}),
+      occurrence: {
+        ...occurrence,
+        ...(parent
+          ? { childParent: { binding: { sessionKey, entry: parent }, assertCurrent() {} } }
+          : {}),
+      },
       job: makeIsolatedAgentJobFixture({
         sessionTarget,
         delivery: { mode: "none" },
@@ -111,6 +117,7 @@ setupRunCronIsolatedAgentTurnSuite({ fast: true });
 beforeEach(() => {
   worktrees.read.mockReset();
   worktrees.acquire.mockReset();
+  worktrees.resolve.mockReset().mockResolvedValue({});
   worktrees.release.mockClear();
   worktrees.acquire.mockResolvedValue({ release: worktrees.release });
   harness.ensureAgentWorkspaceMock.mockImplementation(async ({ dir }: { dir: string }) => ({
@@ -181,6 +188,32 @@ it("keeps an unbound node workspace off the same-named Gateway catalog", async (
   expect(request.workspaceDir).toBe(agent);
 });
 
+it.each([false, true])(
+  "refuses a requester without access before restoring the worktree (child: %s)",
+  async (child) => {
+    const { entry } = bindSession();
+    if (child) {
+      harness.resolveCronSessionMock.mockReturnValue(harness.makeCronSession());
+      harness.loadSessionEntryMock.mockReturnValue(undefined);
+    }
+    const pending = run(
+      child ? "isolated" : undefined,
+      undefined,
+      undefined,
+      child ? entry : undefined,
+      {
+        ...TEST_SCHEDULED_OCCURRENCE,
+        admitRequester: async () => {
+          throw new Error("requester access ended");
+        },
+      },
+    );
+    await expect(pending).rejects.toThrow("requester access ended");
+    expect(worktrees.resolve).not.toHaveBeenCalled();
+    expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  },
+);
+
 it("rejects a mismatched target before workspace preparation", async () => {
   bindSession(false);
   expect(await run("session:agent:default:another-dashboard")).toMatchObject({ status: "error" });
@@ -191,7 +224,10 @@ it("rejects a mismatched target before workspace preparation", async () => {
 it.each(["provisioning failure", "revoked lease"])("releases the lease on %s", async (failure) => {
   const { record } = bindSession();
   if (failure === "revoked lease") {
-    worktrees.read.mockResolvedValueOnce(record).mockResolvedValueOnce(undefined);
+    worktrees.read
+      .mockResolvedValueOnce(record)
+      .mockResolvedValueOnce(record)
+      .mockResolvedValueOnce(undefined);
   } else {
     harness.ensureAgentWorkspaceMock.mockRejectedValueOnce(new Error("workspace unavailable"));
   }
@@ -205,16 +241,37 @@ it.each(["provisioning failure", "revoked lease"])("releases the lease on %s", a
   expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
 });
 
-it("reports a retired binding as a session conflict", async () => {
+it("reports why a removed worktree could not be restored", async () => {
   const { record } = bindSession(true, path.join(tempDirs.make("cron-removed-"), "checkout"));
   worktrees.read.mockResolvedValue({ ...record, removedAt: 1 });
+  worktrees.resolve.mockRejectedValue(
+    new SessionWorkStartInvalidatedError("The worktree snapshot is invalid."),
+  );
+  await expect(run()).rejects.toThrow("The worktree snapshot is invalid.");
+  expect(worktrees.acquire).not.toHaveBeenCalled();
+  expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("tells the agent when its worktree was recreated: %s", async (recreated) => {
+  bindSession();
+  worktrees.resolve.mockResolvedValue({
+    notice: recreated ? "workspace was recreated" : undefined,
+  });
+  expect(await run()).toMatchObject({ status: "ok" });
+  const { prompt } = harness.runEmbeddedAgentMock.mock.calls[0]![0];
+  expect(prompt.includes("workspace was recreated")).toBe(recreated);
+  expect(prompt).toContain("read the saved report");
+});
+
+it("does not restore a worktree that another session owns", async () => {
+  const { record } = bindSession();
+  worktrees.read.mockResolvedValue({ ...record, ownerId: "agent:default:other", removedAt: 1 });
   expect(await run()).toMatchObject({
     status: "error",
     admissionDisposition: "session-conflict",
     error: "Bound automation worktree is missing, retired, or mismatched.",
   });
-  expect(worktrees.acquire).not.toHaveBeenCalled();
-  expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  expect(worktrees.resolve).not.toHaveBeenCalled();
 });
 
 it("keeps a deleted checkout a preparation failure for persistent hooks", async () => {
