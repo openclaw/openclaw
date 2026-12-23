@@ -59,7 +59,7 @@ export function RealtimeTalkConversation(props: {
                       : props.assistantName}
                   </span>{" "}
                   <span class="agent-chat__voice-turn-text">
-                    {entry().text}
+                    {entry().text.trim()}
                     {entry().isStreaming ? (
                       <span
                         class="agent-chat__voice-turn-stream"
