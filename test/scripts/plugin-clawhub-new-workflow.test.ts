@@ -337,6 +337,43 @@ esac
     expect(() =>
       requirePublishedBootstrap(run, sourceJobs, { ...env, RELEASE_PARENT: "31/2" }),
     ).toThrow("original failed");
+    const wait = "Wait for ClawHub publication checks";
+    const waitJobs = {
+      ...sourceJobs,
+      jobs: sourceJobs.jobs.map((sourceJob) =>
+        sourceJob.steps
+          ? {
+              ...sourceJob,
+              id: 45,
+              steps: [
+                publication,
+                { name: wait, conclusion: "failure" },
+                { name: "Verify exact ClawHub registry artifact bytes", conclusion: "skipped" },
+                { name: "Upload ClawHub bootstrap readback evidence", conclusion: "skipped" },
+              ],
+            }
+          : sourceJob,
+      ),
+    };
+    const readWait = (output: string) =>
+      requirePublishedBootstrap(run, waitJobs, { ...env, RELEASE_PLUGINS: "@openclaw/meta" }, () =>
+        ["##[endgroup]", ...output.split("\n"), "##[error]Process completed with exit code 1."]
+          .map((line) => `publish_bootstrap_plugins\t${wait}\t2026-12-23T13:19:09.3016240Z ${line}`)
+          .join("\n"),
+      );
+    const pending =
+      "ClawHub publication of @openclaw/meta@2026.7.1-beta.3 is still pending (last read: pending, attempt a123). Retry readback, not publication.";
+    expect(readWait(pending)).toBe("refs/heads/main");
+    expect(() => readWait("ClawHub published @openclaw/meta@2026.7.1-beta.3.")).toThrow(
+      "Missing pending",
+    );
+    expect(() => readWait(`${pending}\nClawHub publication failed for @openclaw/other.`)).toThrow(
+      "Unrecognized",
+    );
+    expect(() => readWait(pending.replace("meta", "other"))).toThrow("Unrecognized");
+    expect(() => readWait("ClawHub publication failed for @openclaw/meta.")).toThrow(
+      "Unrecognized",
+    );
     publication.conclusion = "failure";
     expect(() => requirePublishedBootstrap(run, sourceJobs, env)).toThrow("Publish exact");
   });

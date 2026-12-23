@@ -19,7 +19,58 @@ function unique(items, name, conclusion) {
   return matches[0];
 }
 
-export function requirePublishedBootstrap(run, jobs, env) {
+const waitStep = "Wait for ClawHub publication checks";
+
+function failedStepLog(jobId) {
+  if (!Number.isSafeInteger(jobId) || jobId <= 0) {
+    throw new Error("Invalid original publication job ID.");
+  }
+  return execFileSync(
+    "gh",
+    ["run", "view", "--repo", "openclaw/openclaw", "--job", String(jobId), "--log-failed"],
+    {
+      encoding: "utf8",
+      timeout: 60000,
+      maxBuffer: 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+}
+
+// GitHub records both rejection and pending timeout as failure. Only accept the
+// waiter's pending diagnostics, never a rejection, mixed failure or missing log.
+function requirePendingTimeout(log, env) {
+  const prefix = `publish_bootstrap_plugins\t${waitStep}\t`;
+  const lines = log
+    .split(/\r?\n/u)
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length).replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /u, ""));
+  const start = lines.indexOf("##[endgroup]");
+  const end = lines.indexOf("##[error]Process completed with exit code 1.");
+  const packages = new Set(
+    env.RELEASE_PLUGINS.split(",").map((name) => `${name.trim()}@${env.RELEASE_TAG.slice(1)}`),
+  );
+  let pending = false;
+  for (const line of lines.slice(start + 1, end)) {
+    const published = /^ClawHub published (\S+)\.$/u.exec(line);
+    if (published && packages.has(published[1])) {
+      continue;
+    }
+    const timeout =
+      /^ClawHub publication of (\S+) is still pending \(last read: pending, attempt [A-Za-z0-9_-]{1,200}\)\. Retry readback, not publication\.$/u.exec(
+        line,
+      );
+    if (!timeout || !packages.has(timeout[1])) {
+      throw new Error("Unrecognized ClawHub publication failure.");
+    }
+    pending = true;
+  }
+  if (start < 0 || end <= start || !pending) {
+    throw new Error("Missing pending timeout evidence.");
+  }
+}
+
+export function requirePublishedBootstrap(run, jobs, env, readLog = failedStepLog) {
   const title = `plugin-clawhub-new.yml [${env.RELEASE_TAG}] publish parent=${env.RELEASE_PARENT}`;
   if (
     String(run.id) !== env.READBACK_RUN_ID ||
@@ -47,9 +98,22 @@ export function requirePublishedBootstrap(run, jobs, env) {
   unique(jobs.jobs, "Validate immutable bootstrap handoff", "success");
   const publish = unique(jobs.jobs, "publish_bootstrap_plugins", "failure");
   unique(publish.steps, "Publish exact ClawHub bootstrap artifacts", "success");
-  unique(publish.steps, "Verify exact ClawHub registry artifact bytes", "failure");
+  const wait = publish.steps.find((step) => step.name === waitStep);
+  const timedOut = wait?.conclusion === "failure";
+  if (wait) {
+    unique(publish.steps, waitStep, timedOut ? "failure" : "success");
+  }
+  unique(
+    publish.steps,
+    "Verify exact ClawHub registry artifact bytes",
+    timedOut ? "skipped" : "failure",
+  );
   unique(publish.steps, "Upload ClawHub bootstrap readback evidence", "skipped");
-  return recoveryProducerRef(run.head_branch, run.head_sha, env.APPROVED_WORKFLOW_SHA);
+  const ref = recoveryProducerRef(run.head_branch, run.head_sha, env.APPROVED_WORKFLOW_SHA);
+  if (timedOut) {
+    requirePendingTimeout(readLog(publish.id), env);
+  }
+  return ref;
 }
 
 async function recover(env) {

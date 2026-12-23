@@ -65,8 +65,10 @@ ClawHub package.
   artifact only when the exact producer job succeeded. Final evidence must also
   preserve the locked ClawHub version, lock SHA-256, and npm integrity.
 
-If attempt 1 published every selected package but failed verifying registry bytes
-before uploading evidence, do not retry publication or configuration. Check the
+If attempt 1 submitted every selected package successfully but registry byte
+verification failed, do not retry publication or configuration. The same applies
+when the publication wait timed out with a logged pending status and verification
+was skipped. A rejected submission or missing timeout proof is not eligible. Check the
 original attested parent attempt first. Direct recovery requires `in_progress`
 with no conclusion or `completed` with `success` or `failure`. For a cancelled
 parent or any other state, do not dispatch. Give the release owner the original
