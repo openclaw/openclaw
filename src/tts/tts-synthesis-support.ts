@@ -334,7 +334,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         const merged = mergeProviderConfigWithPersona({
           providerConfig,
           persona,
-          providerId: candidateProvider.id,
+          provider: candidateProvider,
           isModelFallback,
         });
         if (
@@ -491,7 +491,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         latencyMs,
         persona: persona?.id,
         personaBinding:
-          resolvePersonaProviderConfig(persona, provider) != null
+          resolvePersonaProviderConfig(
+            persona,
+            params.providerRegistry.getSpeechProvider(provider, cfg) ?? { id: provider },
+          ) != null
             ? "applied"
             : persona
               ? "missing"

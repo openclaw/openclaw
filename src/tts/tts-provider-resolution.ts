@@ -126,17 +126,19 @@ function resolveConfiguredSpeechVoiceModelRefs(
 
 export function resolvePersonaProviderConfig(
   persona: ResolvedTtsPersona | undefined,
-  providerId: string,
+  provider: Pick<SpeechProviderPlugin, "id" | "aliases">,
 ): SpeechProviderConfig | undefined {
   if (!persona?.providers) {
     return undefined;
   }
-  const normalized = normalizeConfiguredSpeechProviderId(providerId) ?? providerId;
-  if (Object.hasOwn(persona.providers, normalized)) {
-    return persona.providers[normalized];
-  }
-  if (Object.hasOwn(persona.providers, providerId)) {
-    return persona.providers[providerId];
+  for (const providerId of [provider.id, ...(provider.aliases ?? [])]) {
+    const normalized = normalizeConfiguredSpeechProviderId(providerId) ?? providerId;
+    if (Object.hasOwn(persona.providers, normalized)) {
+      return persona.providers[normalized];
+    }
+    if (Object.hasOwn(persona.providers, providerId)) {
+      return persona.providers[providerId];
+    }
   }
   return undefined;
 }
@@ -144,7 +146,7 @@ export function resolvePersonaProviderConfig(
 export function mergeProviderConfigWithPersona(params: {
   providerConfig: SpeechProviderConfig;
   persona?: ResolvedTtsPersona;
-  providerId: string;
+  provider: SpeechProviderPlugin;
   isModelFallback?: boolean;
 }): {
   providerConfig: SpeechProviderConfig;
@@ -154,7 +156,7 @@ export function mergeProviderConfigWithPersona(params: {
   if (!params.persona) {
     return { providerConfig: params.providerConfig, personaBinding: "none" };
   }
-  const personaProviderConfig = resolvePersonaProviderConfig(params.persona, params.providerId);
+  const personaProviderConfig = resolvePersonaProviderConfig(params.persona, params.provider);
   if (!personaProviderConfig) {
     return { providerConfig: params.providerConfig, personaBinding: "missing" };
   }
