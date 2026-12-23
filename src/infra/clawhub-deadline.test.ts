@@ -221,7 +221,7 @@ describe("ClawHub response deadlines", () => {
   it("returns a sparse scan at 25 seconds and resumes only the unfinished page", async () => {
     const cursors: Array<string | null> = [];
     const pages = Array.from({ length: 4 }, () => ({
-      started: createDeferred<void>(),
+      started: createDeferred(),
       response: createDeferred<Response>(),
     }));
     const read = (cursor?: string) =>
@@ -278,9 +278,9 @@ describe("ClawHub response deadlines", () => {
   });
 
   it("keeps verified matches from a completed page when vocabulary verification hits the scan deadline", async () => {
-    const pageStarted = createDeferred<void>();
+    const pageStarted = createDeferred();
     const page = createDeferred<Response>();
-    const lookupStarted = createDeferred<void>();
+    const lookupStarted = createDeferred();
     const lookup = createDeferred<Response>();
     const match = {
       name: "reader",

@@ -440,10 +440,7 @@ function BuiltinCategoryChips(props: PluginCatalogResultsProps): JSX.Element {
       <For each={[["all", "pluginsPage.intentAll", "layoutGrid"], ...PROMOTED_SECTIONS] as const}>
         {([intent, label, icon]) => (
           <CatalogDiscoveryChip
-            active={
-              props.intent === intent &&
-              (intent !== "all" || (props.category === null && !props.capabilities))
-            }
+            active={props.intent === intent && (intent !== "all" || props.category === null)}
             onClick={() => props.onIntentChange(intent)}
             icon={<Icon name={icon} />}
           >

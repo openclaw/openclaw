@@ -102,7 +102,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
       "plugins.list": inventory([]),
       "plugins.catalog.browse": { items: [published] },
     });
-    await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
+    await page.goto(server.baseUrl + "plugins?capabilities=web-fetch");
     await page.getByRole("link", { name: "Page Reader", exact: true }).waitFor();
     await page.getByText("Installed", { exact: true }).last().waitFor();
     await page
@@ -111,7 +111,10 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         { exact: true },
       )
       .waitFor();
-    await captureScreenshot(page, "installed-release-after.png", "content");
+    expect(
+      await page.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    await captureScreenshot(page, "all-section-after.png", "content");
   });
 
   it("removes a linked web capability without losing the category", async () => {
