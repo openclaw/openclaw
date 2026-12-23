@@ -466,16 +466,23 @@ describe("memory index", () => {
         Array.from({ length: 18 }, (_, index) => [`note-${index}.md`, "Neutral"]),
       ),
       ...Object.fromEntries(
-        Array.from({ length: 200 }, (_, index) => [`draft-${index}.md`, "AI draft"]),
+        ["AI", "alpha"].flatMap((term, group) =>
+          Array.from({ length: 200 }, (_, index) => [
+            `draft-${group}-${index}.md`,
+            `${term} draft`,
+          ]),
+        ),
       ),
     });
     await manager.sync({ reason: "test" });
     const results = await manager.search("port", { maxResults: 1 });
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ path: "memory/body-aa.md", snippet: "Support" });
-    const fallback = await manager.search("AI port");
-    expect(fallback.map((entry) => entry.path)).toEqual(["memory/body-aa.md"]);
-    expect(fallback[0]?.score).toBeGreaterThanOrEqual(0.35);
+    for (const query of ["AI port", "alpha port"]) {
+      const fallback = await manager.search(query);
+      expect(fallback.map((entry) => entry.path)).toEqual(["memory/body-aa.md"]);
+      expect(fallback[0]?.score).toBeGreaterThanOrEqual(0.35);
+    }
     const relaxed = await manager.search("AI port", { minScore: 0, maxResults: 1 });
     expect(relaxed).toHaveLength(1);
     expect(relaxed[0]?.snippet).toBe("AI draft");

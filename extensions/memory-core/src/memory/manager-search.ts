@@ -428,7 +428,6 @@ export async function searchKeyword(
     : [];
   const preferWholeWords =
     params.boostFallbackRanking === true && params.ftsTokenizer === "trigram";
-  const matchExactPath = prepareExactPathMatcher(params.query);
   const prioritizeCoverage =
     params.matchAny === true &&
     params.boostFallbackRanking === true &&
@@ -523,7 +522,7 @@ export async function searchKeyword(
       }
       const retainedIds = new Set(rows.map((row) => row.id));
       for (const row of scoringRows) {
-        if (matchExactPath(row.path) > 0 && !retainedIds.has(row.id)) {
+        if (!retainedIds.has(row.id)) {
           rows.push(row);
         }
       }
