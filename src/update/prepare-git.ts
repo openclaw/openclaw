@@ -21,7 +21,6 @@ import {
 } from "../infra/update-runner-git-commands.js";
 import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
-import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { runsOnBun } from "./preflight.js";
 import { addGitCandidateWorktree } from "./target.js";
@@ -94,7 +93,6 @@ export async function prepareGit(params: {
     GIT_COMMIT: params.sha,
   };
   applyPathPrepend(env, [path.dirname(params.node)]);
-  const steps: UpdateStepResult[] = [];
   let reason = "preflight-node-runtime-incompatible";
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
@@ -125,9 +123,8 @@ export async function prepareGit(params: {
     runCommand,
     timeoutMs: remaining(),
     env,
-    stepIndex: steps.length,
+    stepIndex: 0,
     totalSteps: 1,
-    results: steps,
     progress: {
       onStepStart: async ({ name: stepName }) => {
         await params.onStep?.(stepName, "in_progress");
