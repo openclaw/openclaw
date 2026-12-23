@@ -51,7 +51,7 @@ type ApiFacadeModule = {
     sandboxed: boolean;
     hits: MemorySearchResult[];
     conversationRecall?: NonNullable<OpenClawPluginToolContext["conversationRecall"]>;
-    trustedAgentScope?: boolean;
+    trustedAgentScope?: boolean | "private";
   }) => Promise<MemorySearchResult[]>;
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE: string;
 };

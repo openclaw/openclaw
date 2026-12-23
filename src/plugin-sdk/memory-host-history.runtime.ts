@@ -83,7 +83,8 @@ export async function openMemoryHistoryReader(
   };
   const selected = async (sourcePath?: string, onExcluded?: (entry: Source) => void) => {
     assertCurrent();
-    if (!historyEnabled()) {
+    const settings = resolveMemorySearchSourceConfig(cfg, agentId);
+    if (!settings.enabled || !settings.sources.includes("sessions")) {
       return [];
     }
     const sources = (
@@ -105,7 +106,9 @@ export async function openMemoryHistoryReader(
       agentId,
       requesterSessionKey: undefined,
       sandboxed: false,
-      trustedAgentScope: context.authority.kind === "operator",
+      trustedAgentScope:
+        context.authority.kind === "operator" &&
+        (settings.searchSources.includes("sessions") ? true : "private"),
       hits: sources.map((entry) => ({
         path: pathOf(entry),
         source: "sessions" as const,

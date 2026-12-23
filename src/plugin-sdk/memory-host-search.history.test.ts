@@ -74,6 +74,23 @@ it("reads selected raw history without embedding secrets while honoring source s
     void profileCatalog;
     write(AUDIENCE_ROOT_KEY, { ...root, updatedAt: Date.now() });
     const sourcePath = sessionPathForSessionIdentity("main", root.sessionId);
+    const groupKey = "agent:main:discord:group:history-proof";
+    const group = {
+      ...root,
+      sessionId: randomUUID(),
+      lifecycleRevision: randomUUID(),
+      chatType: "group" as const,
+    };
+    write(groupKey, group);
+    const groupPath = sessionPathForSessionIdentity("main", group.sessionId);
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionId: group.sessionId, sessionKey: groupKey, storePath },
+      {
+        messages: [{ message: { role: "user", content: "The group board is violet." } }],
+        touchSessionEntry: true,
+        updateMode: "none",
+      },
+    );
     await persistSessionTranscriptTurn(
       { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
       {
@@ -150,11 +167,36 @@ it("reads selected raw history without embedding secrets while honoring source s
             lineCount: 1,
           });
           expect(lines).toEqual(["User: Keep the blue notebook."]);
+          if (search.sources.some((source) => source === "sessions")) {
+            expect(await reader.listSources()).toContain(groupPath);
+            const groupSource = await reader.open(groupPath);
+            const groupLines: string[] = [];
+            await groupSource!.read(async (page) => {
+              groupLines.push(...page.lines);
+            });
+            expect(groupLines).toEqual(["User: The group board is violet."]);
+          } else {
+            expect(await reader.listSources()).not.toContain(groupPath);
+            await expect(reader.open(groupPath)).rejects.toThrow("not visible");
+          }
         } else {
           await expect(reader.listSources()).resolves.toEqual([]);
           await expect(reader.open(sourcePath)).resolves.toBeNull();
         }
       }
+      write("agent:main:direct:group-alias", { ...group, chatType: "direct" });
+      const privateReader = await openHistoryReader({
+        cfg: {
+          ...cfg,
+          memory: { search: { sources: ["memory"], rememberAcrossConversations: true } },
+        },
+        agentId: "main",
+        context: childMemoryContext(audience),
+      });
+      using _ = { [Symbol.dispose]: () => privateReader.close() };
+      expect(await privateReader.listSources()).toContain(sourcePath);
+      expect(await privateReader.listSources()).not.toContain(groupPath);
+      await expect(privateReader.open(groupPath)).rejects.toThrow("not visible");
     } finally {
       setActiveDegradedSecretOwners([]);
     }

@@ -138,7 +138,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   sandboxed: boolean;
   hits: MemorySearchResult[];
   conversationRecall?: ConversationRecallContext;
-  trustedAgentScope?: boolean;
+  trustedAgentScope?: boolean | "private";
 }): Promise<MemorySearchResult[]> {
   if (!params.hits.some((hit) => hit.source === "sessions")) {
     return params.conversationRecall?.corpus === "sessions" ? [] : params.hits;
@@ -201,13 +201,18 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
 
   const conversationRecall = params.conversationRecall;
   const trustedAgentScope = Boolean(
-    params.trustedAgentScope && scopedAgentId && !params.requesterSessionKey && !conversationRecall,
+    (params.trustedAgentScope === true || params.trustedAgentScope === "private") &&
+    scopedAgentId &&
+    !params.requesterSessionKey &&
+    !conversationRecall,
   );
   if (!params.requesterSessionKey && !trustedAgentScope) {
     return conversationRecall?.corpus === "sessions"
       ? []
       : params.hits.filter((hit) => hit.source !== "sessions");
   }
+  const privateAgentId =
+    trustedAgentScope && params.trustedAgentScope === "private" ? scopedAgentId : undefined;
   const anchorSessionKey = conversationRecall?.anchorSessionKey.trim();
   const sessionKeys = new Set(archives.map((archive) => archive.sessionKey));
   if (anchorSessionKey) {
@@ -244,9 +249,11 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       sessionIds: [...sessionIds],
     },
   );
-  const recallAgentId = anchorSessionKey
-    ? resolveSessionAgentIdStrict({ sessionKey: anchorSessionKey, config: params.cfg })
-    : undefined;
+  const recallAgentId =
+    privateAgentId ??
+    (anchorSessionKey
+      ? resolveSessionAgentIdStrict({ sessionKey: anchorSessionKey, config: params.cfg })
+      : undefined);
   const anchorEntry = anchorSessionKey ? combinedSessionStore[anchorSessionKey] : undefined;
   let anchorResetCutoffPromise: Promise<SessionResetRecallCutoff> | undefined;
   const resolveAnchorResetCutoff = () => {
@@ -296,7 +303,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   }
 
   const isSessionKeyAllowed = (key: string, allowAnchorTranscript = false): boolean => {
-    if (!conversationRecall || !anchorSessionKey || !recallAgentId) {
+    if (!recallAgentId || (!privateAgentId && (!conversationRecall || !anchorSessionKey))) {
       const visibilityKey =
         scopedAgentId && isGlobalSessionKeyForSharedScope(params.cfg, key)
           ? `agent:${scopedAgentId}:global`
@@ -324,7 +331,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   };
 
   const areSessionKeysAllowed = (keys: string[], allowAnchorTranscript = false): boolean => {
-    if (!conversationRecall) {
+    if (!conversationRecall && !privateAgentId) {
       return keys.some((key) => isSessionKeyAllowed(key));
     }
     return (
@@ -350,7 +357,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       continue;
     }
     const archiveReason = readSessionArchiveReasonFromHitPath(hit.path);
-    if (conversationRecall && archiveReason === "deleted") {
+    if ((conversationRecall || privateAgentId) && archiveReason === "deleted") {
       continue;
     }
     const normalizedScopedAgentId = normalizeAgentIdForCompare(scopedAgentId);
@@ -395,7 +402,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     });
     if (keys.length === 0) {
       const agentWideVisibility = visibility === "agent" || visibility === "all";
-      if (sameAgentLiveOwnerId && agentWideVisibility && !conversationRecall) {
+      if (sameAgentLiveOwnerId && agentWideVisibility && !conversationRecall && !privateAgentId) {
         next.push(hit);
       }
       continue;
