@@ -317,14 +317,16 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
       ? readStringField(payload, "error")
       : undefined;
   const code = errorCode ?? readStringField(payload, "code");
+  // A proxy can reject different parameters on successive attempts. Keep
+  // the parameter on the same object as the selected message.
+  const message = readStringField(error, "message");
+  const param = readStringField(message === undefined ? payload : error, "param");
   return {
     httpCode,
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
-    message:
-      readStringField(error, "message") ??
-      readStringField(payload, "message") ??
-      readStringField(payload, "error"),
+    ...(param === undefined ? {} : { param }),
+    message: message ?? readStringField(payload, "message") ?? readStringField(payload, "error"),
     requestId: readStringField(payload, "request_id") ?? readStringField(payload, "requestId"),
   };
 }

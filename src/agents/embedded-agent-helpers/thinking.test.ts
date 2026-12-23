@@ -77,6 +77,22 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick("service_tier")).toBeUndefined();
   });
 
+  it("takes the rejected parameter and alternatives from the same proxy attempt", () => {
+    const rejection = (param: string, value: string) => ({
+      details: { error: { param, message: `Unsupported value. Supported values are: ${value}.` } },
+    });
+    const pick = (first: string, last: string) => {
+      const attempts = [rejection(first, "high"), rejection(last, "low")];
+      const error = { message: "All target providers failed.", attempts };
+      return pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error })}`,
+        attempted: new Set(["high"]),
+      });
+    };
+    expect(pick("reasoning_effort", "service_tier")).toBeUndefined();
+    expect(pick("service_tier", "reasoning_effort")).toBe("low");
+  });
+
   it.each([
     ["off", "high"],
     ["high", "low"],

@@ -25,10 +25,11 @@ export function pickFallbackThinkingLevel(params: {
   retryOnLevel?: ThinkLevel;
   canRetry?: (level: ThinkLevel) => boolean;
 }): ThinkLevel | undefined {
-  // A structured error can name the rejected parameter only in the envelope.
-  // Read the alternatives from the message so adjacent fields never become levels.
   const envelope = params.message?.trim() ?? "";
-  const raw = parseApiErrorInfo(envelope)?.message ?? envelope;
+  const error = parseApiErrorInfo(envelope);
+  // Never combine a previous rejection in a proxy envelope with the final
+  // attempt's alternatives. Plain-text errors carry both in the message.
+  const raw = error ? (error.message ?? "") : envelope;
   if (isUnsupportedReasoningEffortParameterError(raw)) {
     return undefined;
   }
@@ -36,7 +37,7 @@ export function pickFallbackThinkingLevel(params: {
   if (
     !requiresReasoning &&
     !/(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
-      envelope,
+      error?.param || raw,
     )
   ) {
     return undefined;
