@@ -106,7 +106,10 @@ it("refuses with named HOLD on EIO or invalid JSON when reading plan.json (never
   );
 
   const origReadFileSync = fs.readFileSync;
-  vi.spyOn(fs, "readFileSync").mockImplementation(((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+  vi.spyOn(fs, "readFileSync").mockImplementation(((
+    target: fs.PathOrFileDescriptor,
+    ...rest: unknown[]
+  ) => {
     if (typeof target === "string" && target === planPath) {
       const eio = Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
       throw eio;

@@ -173,12 +173,13 @@ it("refuses with named HOLD across checkRelease, preflightStateUpgrade, and upda
   const stateBefore = await fs.readFile(stateDb);
   const planBefore = await fs.readFile(planPath);
 
-  const checkResult = await checkRelease({ env, configPath });
+  const checkResult = await checkRelease();
   expect(checkResult).toMatchObject({
     ok: false,
     reason: expect.stringMatching(/HOLD:.*2026\.11\.10/u),
   });
 
+  const env = process.env;
   await expect(preflightStateUpgrade(env, {})).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
 
   const prefix = path.join(root, "install-prefix");
@@ -218,15 +219,16 @@ it.runIf(
       JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
     );
     const lockedEnv: NodeJS.ProcessEnv = {
-      ...env,
+      ...process.env,
       OPENCLAW_STATE_DIR: lockedStateDir,
     };
+    vi.stubEnv("OPENCLAW_STATE_DIR", lockedStateDir);
     const prefix = path.join(root, "install-prefix-eacces");
     await fs.mkdir(prefix, { recursive: true });
 
     await fs.chmod(lockedParent, 0o000);
     try {
-      expect(await checkRelease({ env: lockedEnv, configPath })).toMatchObject({
+      expect(await checkRelease()).toMatchObject({
         ok: false,
         reason: expect.stringMatching(/HOLD:.*Cannot inspect/u),
       });
@@ -282,7 +284,7 @@ it("refuses prepareUpdate, inspectUpdateAdmission, and updateMigrateCommand with
       runningRoot: root,
       runningVersion: "2026.12.1",
       channel: "stable",
-      env,
+      env: process.env,
     }),
   ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
 
