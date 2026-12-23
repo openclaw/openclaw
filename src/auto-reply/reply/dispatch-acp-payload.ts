@@ -8,6 +8,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
+import type { AcpSourceRange } from "../reply-payload.js";
 import { copyReplyPayloadMetadata, isReplyPayloadStatusNotice } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
@@ -86,16 +87,10 @@ export async function shouldTreatDeliveredTextAsVisible(params: {
   return visibilityOverride?.({ kind: params.kind, text: params.text }) ?? false;
 }
 
-type AcpTranscriptSource = {
-  sourceText: string;
-  sourceBoundaries: ReadonlySet<number>;
-};
-
 export function getAcpBlockTranscriptText(
   blocks: AcpBlockText[],
   pendingBlockSource: BlockReplySource | undefined,
   confirmedOnly = false,
-  source: AcpTranscriptSource = { sourceText: "", sourceBoundaries: new Set() },
 ) {
   const deliveredSources = new Set(
     blocks.filter((block) => block.delivered).map((block) => block.source),
@@ -120,34 +115,25 @@ export function getAcpBlockTranscriptText(
         : block.delivered
           ? block.payload.text
           : undefined;
-    return text ? [{ text, sourceStart: block.sourceStart }] : [];
+    return text ? [{ text, range: block.sourceRange }] : [];
   });
-  return joinAcpTranscriptFragments(fragments, source);
+  return joinAcpTranscriptFragments(fragments);
 }
 
-function joinAcpTranscriptFragments(
-  fragments: { text: string; sourceStart?: number }[],
-  { sourceText, sourceBoundaries }: AcpTranscriptSource,
-) {
+function joinAcpTranscriptFragments(fragments: { text: string; range?: AcpSourceRange }[]) {
   let joined = "";
   let previousEnd: number | undefined;
-  for (const [index, { text, sourceStart }] of fragments.entries()) {
-    const content = text.trim();
-    const start =
-      sourceStart !== undefined && sourceText.startsWith(content, sourceStart) ? sourceStart : -1;
-    const gap =
-      previousEnd !== undefined && start >= previousEnd
-        ? sourceText.slice(previousEnd, start)
-        : undefined;
-    const crossesBoundary = [...sourceBoundaries].some(
-      (boundary) => previousEnd !== undefined && boundary >= previousEnd && boundary <= start,
-    );
-    if (gap !== undefined && !gap.trim() && !crossesBoundary) {
-      joined = joined.trimEnd() + gap + content;
+  for (const [index, { text, range }] of fragments.entries()) {
+    const matched = range?.content === text.trim() ? range : undefined;
+    if (
+      matched?.separator !== undefined &&
+      previousEnd === matched.start - matched.separator.length
+    ) {
+      joined = joined.trimEnd() + matched.separator + matched.content;
     } else {
       joined += index ? `\n${text}` : text;
     }
-    previousEnd = start >= 0 ? start + content.length : undefined;
+    previousEnd = matched && matched.start + matched.content.length;
   }
   return joined;
 }

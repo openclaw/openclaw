@@ -77,8 +77,6 @@ export type AcpDispatchDeliveryCoordinator = Awaited<
   ReturnType<typeof createAcpDispatchDeliveryCoordinator>
 >;
 
-const ACP_MAX_SOURCE_CHARS = 24_000;
-
 export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDeliveryParams) {
   const directChannel = normalizeOptionalLowercaseString(params.ctx.Provider ?? params.ctx.Surface);
   const routedChannel = normalizeOptionalLowercaseString(params.originatingChannel);
@@ -106,10 +104,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     startedReplyLifecycle: false,
     blockTexts: [],
     accumulatedBlockTtsText: "",
-    sourceText: "",
-    sourceCursor: 0,
-    sourceBoundaries: new Set(),
-    claimedSourceContents: new Set(),
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
@@ -225,20 +219,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     }
   };
 
-  const claimSourceText = (text: string | undefined): number | undefined => {
-    const content = text?.trim();
-    const start = content ? state.sourceText.indexOf(content, state.sourceCursor) : -1;
-    if (!content || start < 0) {
-      return undefined;
-    }
-    state.sourceCursor = start + content.length;
-    const opensRepeatedBlock = [...state.claimedSourceContents].some(
-      (claimed) => claimed.length >= content.length && state.sourceText.startsWith(claimed, start),
-    );
-    state.claimedSourceContents.add(content);
-    return opensRepeatedBlock ? undefined : start;
-  };
-
   const deliver = async (
     kind: ReplyDispatchKind,
     payload: ReplyPayload,
@@ -285,9 +265,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           })
         : prepareReplyPayloadForDispatcher(params.dispatcher, kind, payload);
       if (prepared.kind === "suppress") {
-        if (kind === "block") {
-          claimSourceText(payload.text);
-        }
         if (prepared.reason === "channel_transform") {
           state.suppressionReason = prepared.reason;
           coverFinalBlockText(payload);
@@ -642,11 +619,12 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       }
       return delivered;
     };
+    const sourceRange = getReplyPayloadMetadata(payload)?.acpSourceRange;
     const recordBlock = (preparedPayload: ReplyPayload, transcriptText?: string): AcpBlockText => {
       const block: AcpBlockText = {
         payload: preparedPayload,
         transcriptText,
-        sourceStart: claimSourceText(transcriptText),
+        sourceRange,
         source: blockSource,
         needsFinalDelivery: Boolean(preparedPayload.text),
         deliver: (sendKind, skipTts) => sendPrepared(block.payload, block, skipTts, sendKind),
@@ -676,13 +654,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
   return {
     startReplyLifecycle: startReplyLifecycleOnce,
     deliver,
-    appendSourceText: (text: string) => {
-      const remaining = Math.max(0, ACP_MAX_SOURCE_CHARS - state.sourceText.length);
-      state.sourceText += text.slice(0, remaining);
-    },
-    markSourceBoundary: () => {
-      state.sourceBoundaries.add(state.sourceText.length);
-    },
     flushBlockText: async () => {
       if (params.abortSignal?.aborted) {
         return;
@@ -713,8 +684,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     },
     getAccumulatedBlockTtsText: () => state.accumulatedBlockTtsText,
     getAccumulatedTranscriptText: () =>
-      state.accumulatedFinalText ||
-      getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource, false, state),
+      state.accumulatedFinalText || getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource),
     resolveAccumulatedDeliveredTranscriptText: async () => {
       await Promise.all(state.pendingTranscriptOutcomes);
       await Promise.all(
@@ -722,7 +692,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       );
       return (
         state.accumulatedDeliveredFinalText ||
-        getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource, true, state)
+        getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource, true)
       );
     },
     settleVisibleText: settleDirectVisibleText,

@@ -739,12 +739,6 @@ export async function tryDispatchAcpReplyCore(
           auditStopReason = event.stopReason;
           auditResultStatus = event.status;
         }
-        if (event.type === "text_delta" && (event.stream ?? "output") === "output") {
-          delivery.appendSourceText(event.text);
-        }
-        if (event.type === "tool_call") {
-          delivery.markSourceBoundary();
-        }
         await projector.onEvent(event);
       },
     };

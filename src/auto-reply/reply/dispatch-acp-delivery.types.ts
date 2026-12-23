@@ -8,6 +8,7 @@ import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js
 import type { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../get-reply-options.types.js";
+import type { AcpSourceRange } from "../reply-payload.js";
 import type { FinalizedMsgContext, FinalizedRuntimeMsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
@@ -34,7 +35,7 @@ export type AcpBlockText = {
   payload: ReplyPayload;
   deliver: (kind: "block" | "final", skipTts?: boolean) => Promise<boolean>;
   transcriptText?: string;
-  sourceStart?: number;
+  sourceRange?: AcpSourceRange;
   source?: BlockReplySource;
   needsFinalDelivery: boolean;
   delivered?: "block" | "final";
@@ -44,10 +45,6 @@ export type AcpDispatchDeliveryState = {
   startedReplyLifecycle: boolean;
   blockTexts: AcpBlockText[];
   accumulatedBlockTtsText: string;
-  sourceText: string;
-  sourceCursor: number;
-  sourceBoundaries: Set<number>;
-  claimedSourceContents: Set<string>;
   accumulatedFinalText: string;
   accumulatedDeliveredFinalText: string;
   pendingTranscriptOutcomes: Promise<void>[];

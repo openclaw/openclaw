@@ -1597,6 +1597,37 @@ describe("tryDispatchAcpReplyCore", () => {
     expectTranscript({ finalText: `${before}\nNext.` });
   });
 
+  it.each([
+    {
+      name: "a block repeated and dropped by the pipeline",
+      events: ["Alpha. Beta. Gamma. ", "Alpha. Beta. Gamma. ", "Beta.\n\n", "Gamma."],
+      expected: "Alpha. Beta. Gamma.\nBeta.\n\nGamma.",
+    },
+    {
+      name: "a separator inserted for a hidden tool call",
+      events: ["Working", { toolCallId: "call-1" }, "already. ", "Done."],
+      expected: "Working already. Done.",
+    },
+  ])("places live ACP transcript blocks around $name", async ({ events, expected }) => {
+    managerMocks.runTurn.mockImplementation(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        for (const event of events) {
+          await onEvent(
+            typeof event === "string"
+              ? { type: "text_delta", text: event, tag: "agent_message_chunk" }
+              : { type: "tool_call", tag: "tool_call", text: "run", ...event },
+          );
+        }
+        await onEvent({ type: "done" });
+      },
+    );
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expectTranscript({ finalText: expected });
+  });
+
   it("keeps split code fences on separate transcript lines", async () => {
     mockVisibleTextTurn(fenced);
     const { dispatcher } = createDispatcher();

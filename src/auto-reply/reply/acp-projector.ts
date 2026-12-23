@@ -96,6 +96,8 @@ export function createAcpReplyProjector(params: {
   let lastVisibleOutputTail: string | undefined;
   let pendingHiddenBoundary = false;
   let bufferedText = "";
+  let projectedSource = "";
+  const toolBoundaries: number[] = [];
   let liveIdleTimer: NodeJS.Timeout | undefined;
   const pendingToolDeliveries: BufferedToolDelivery[] = [];
   const toolLifecycleById = new Map<string, ToolLifecycleState>();
@@ -105,11 +107,34 @@ export function createAcpReplyProjector(params: {
     liveIdleTimer = undefined;
   };
 
+  const resolveSourceRange = (
+    chunk: string,
+    { sourceStart, sourceEnd }: { sourceStart: number; sourceEnd: number },
+  ) => {
+    const source = projectedSource.slice(sourceStart, sourceEnd);
+    const content = chunk.trim();
+    if (!content || source.trim() !== content) {
+      return undefined;
+    }
+    const start = sourceStart + source.length - source.trimStart().length;
+    const preceding = projectedSource.slice(0, start);
+    const separator = preceding.slice(preceding.trimEnd().length);
+    const separatorStart = start - separator.length;
+    const crossesTool = toolBoundaries.some(
+      (boundary) => boundary >= separatorStart && boundary <= start,
+    );
+    return { content, start, ...(crossesTool ? {} : { separator }) };
+  };
+
   const drainChunker = () => {
     chunker.drain({
       force: true,
-      emit: (chunk) => {
-        blockReplyPipeline.enqueue({ text: chunk });
+      emit: (chunk, metadata) => {
+        const payload = { text: chunk };
+        const acpSourceRange = metadata && resolveSourceRange(chunk, metadata);
+        blockReplyPipeline.enqueue(
+          acpSourceRange ? setReplyPayloadMetadata(payload, { acpSourceRange }) : payload,
+        );
       },
     });
   };
@@ -302,6 +327,7 @@ export function createAcpReplyProjector(params: {
         const safeText = filterConversationContext(accepted);
         lastVisibleOutputTail = safeText.slice(-1) || lastVisibleOutputTail;
         bufferedText += safeText;
+        projectedSource += safeText;
         if (isLive) {
           if (
             bufferedText.length >= ACP_LIVE_HARD_FLUSH_CHARS ||
@@ -342,6 +368,7 @@ export function createAcpReplyProjector(params: {
     }
 
     if (event.type === "tool_call") {
+      toolBoundaries.push(projectedSource.length);
       if (!isAcpTagVisible(settings, event.tag)) {
         markHiddenToolBoundary(event);
         return;

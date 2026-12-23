@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, raceWithTimeoutResult } from "../../../test/helpers/promise.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
@@ -372,103 +373,28 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
   });
 
-  it("keeps the newline join across a marked source boundary", async () => {
+  it.each([
+    {
+      name: "keeps the authored separator between adjacent blocks",
+      start: 5,
+      expected: "One. Two.",
+    },
+    {
+      name: "keeps the newline join when text sits between blocks",
+      start: 12,
+      expected: "One.\nTwo.",
+    },
+  ])("$name", async ({ start, expected }) => {
     const coordinator = await createCoordinator();
-    coordinator.appendSourceText("Let me check.");
-    coordinator.markSourceBoundary();
-    coordinator.appendSourceText("Done.");
 
-    await coordinator.deliver("block", { text: "Let me check." }, { skipTts: true });
-    await coordinator.deliver("block", { text: "Done." }, { skipTts: true });
-
-    expect(coordinator.getAccumulatedTranscriptText()).toBe("Let me check.\nDone.");
-  });
-
-  it("does not restore an undelivered block from the runtime stream", async () => {
-    deliveryMocks.routeReply
-      .mockResolvedValueOnce({ ok: true, delivered: true, messageId: "first" })
-      .mockResolvedValueOnce({ ok: true, delivered: false, suppressed: true });
-    const coordinator = await createRoutedCoordinator();
-    coordinator.appendSourceText("One. Two. Three.");
-
-    for (const text of ["One. ", "Two. ", "Three."]) {
-      await coordinator.deliver("block", { text }, { skipTts: true });
+    for (const range of [
+      { content: "One.", start: 0, separator: "" },
+      { content: "Two.", start, separator: " " },
+    ]) {
+      const payload = setReplyPayloadMetadata({ text: range.content }, { acpSourceRange: range });
+      await coordinator.deliver("block", payload, { skipTts: true });
     }
 
-    await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe(
-      "One.\nThree.",
-    );
-  });
-
-  it("does not take a separator from inside an undelivered block", async () => {
-    deliveryMocks.routeReply
-      .mockResolvedValueOnce({ ok: true, delivered: true, messageId: "first" })
-      .mockResolvedValueOnce({ ok: true, delivered: false, suppressed: true });
-    const coordinator = await createRoutedCoordinator();
-    coordinator.appendSourceText("One. Three. Four. Three.");
-
-    for (const text of ["One. ", "Three. Four. ", "Three."]) {
-      await coordinator.deliver("block", { text }, { skipTts: true });
-    }
-
-    await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe(
-      "One.\nThree.",
-    );
-  });
-
-  it("does not take a separator from inside a block dropped as a duplicate", async () => {
-    const coordinator = await createCoordinator();
-    coordinator.appendSourceText("Repeat. Extra. Repeat. Extra. Repeat.");
-
-    await coordinator.deliver("block", { text: "Repeat. Extra. " }, { skipTts: true });
-    await coordinator.deliver("block", { text: "Repeat." }, { skipTts: true });
-
-    expect(coordinator.getAccumulatedTranscriptText()).toBe("Repeat. Extra.\nRepeat.");
-  });
-
-  it("keeps the position of a block that extends an earlier one", async () => {
-    const coordinator = await createCoordinator();
-    coordinator.appendSourceText("Check. Next. Check. Done. End.");
-
-    for (const text of ["Check. ", "Next. ", "Check. Done. ", "End."]) {
-      await coordinator.deliver("block", { text }, { skipTts: true });
-    }
-
-    expect(coordinator.getAccumulatedTranscriptText()).toBe("Check. Next. Check. Done. End.");
-  });
-
-  it("locates a block that spans a tool boundary", async () => {
-    const coordinator = await createCoordinator();
-    coordinator.appendSourceText("Working");
-    coordinator.markSourceBoundary();
-    coordinator.appendSourceText(" already. Done.");
-
-    await coordinator.deliver("block", { text: "Working already. " }, { skipTts: true });
-    await coordinator.deliver("block", { text: "Done." }, { skipTts: true });
-
-    expect(coordinator.getAccumulatedTranscriptText()).toBe("Working already. Done.");
-  });
-
-  it("stops capturing the runtime stream at the ACP output limit", async () => {
-    const coordinator = await createCoordinator();
-    coordinator.appendSourceText("x".repeat(23_999));
-    coordinator.appendSourceText("One. Two.");
-
-    await coordinator.deliver("block", { text: "One. " }, { skipTts: true });
-    await coordinator.deliver("block", { text: "Two." }, { skipTts: true });
-
-    expect(coordinator.getAccumulatedTranscriptText()).toBe("One.\nTwo.");
-  });
-
-  it("does not spend the capture limit on tool boundaries", async () => {
-    const coordinator = await createCoordinator();
-    coordinator.markSourceBoundary();
-    coordinator.appendSourceText("x".repeat(23_988));
-    coordinator.appendSourceText("Ready. Done.");
-
-    await coordinator.deliver("block", { text: "Ready. " }, { skipTts: true });
-    await coordinator.deliver("block", { text: "Done." }, { skipTts: true });
-
-    expect(coordinator.getAccumulatedTranscriptText()).toBe("Ready. Done.");
+    expect(coordinator.getAccumulatedTranscriptText()).toBe(expected);
   });
 });

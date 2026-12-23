@@ -288,4 +288,30 @@ describe("createAcpReplyProjector", () => {
       }
     }
   });
+
+  it.each([
+    {
+      deliveryMode: "live" as const,
+      expected: [
+        { kind: "block", text: "Alpha. Beta. " },
+        { kind: "block", text: "Beta.\n\n" },
+        { kind: "block", text: "Working done." },
+      ],
+    },
+    {
+      deliveryMode: "final_only" as const,
+      expected: [{ kind: "final", text: "Alpha. Beta. Alpha. Beta. Beta.\n\nWorking done." }],
+    },
+  ])("delivers unchanged blocks in $deliveryMode mode", async ({ deliveryMode, expected }) => {
+    const { deliveries, projector } = createStreamHarness(deliveryMode);
+
+    for (const text of ["Alpha. Beta. ", "Alpha. Beta. ", "Beta.\n\n", "Working"]) {
+      await emitText(projector, text);
+    }
+    await emitTool(projector);
+    await emitText(projector, " done.");
+    await projector.flush(true);
+
+    expect(deliveries).toEqual(expected);
+  });
 });
