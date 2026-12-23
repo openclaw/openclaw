@@ -149,9 +149,9 @@ function NoticeBody(props: { text: string }) {
           dir={detectTextDirection(props.text)}
         >
           <p>
-            {notice()[1]}
-            <SessionLink sessionKey={notice()[2]} label={t("tabs.chat")} />
-            {notice()[3]}
+            {notice[1]}
+            <SessionLink sessionKey={notice[2]} label={t("tabs.chat")} />
+            {notice[3]}
           </p>
         </div>
       )}
