@@ -330,10 +330,14 @@ export async function resolveClawHubRecommendations(
     const text = linkClawHubRecommendations(cards, params, notice);
     return { cards: [], text, notice: text };
   }
-  if (cards[0]?.kind === "skill") {
+  if (cards.length > 0) {
     const installed = cards
       .filter((card) => card.installed)
-      .map((card) => `${card.id} is already installed for ${params.agentId}.`);
+      .map((card) =>
+        card.kind === "skill"
+          ? `${card.skillRef} is already installed for ${params.agentId}.`
+          : `${packageReference(card) ?? "This plugin"} is already installed.`,
+      );
     const available = cards.filter((card) => !card.installed);
     const summary = [notice, ...installed].filter(Boolean).join("\n");
     notice = available.length ? linkClawHubRecommendations(available, params, summary) : summary;
@@ -381,15 +385,17 @@ function linkClawHubRecommendations(
       card.kind === "plugin"
         ? `/plugins/${pluginCatalogRouteSuffix(card.id)}`
         : `/skills/clawhub/${card.skillRef}?${new URLSearchParams({ agent: agentId })}`;
-    const where = location
-      ? `${location.origin}${location.basePath}${path}`
-      : card.kind === "plugin"
-        ? `open Plugins in the Control UI and find ${ref}`
-        : `open Skills for ${agentId} in the Control UI and find ${card.skillRef}`;
-    return `${ref}: ${where}`;
+    if (!location) {
+      return card.kind === "plugin"
+        ? `Open Plugins in the Control UI and find ${ref}.`
+        : `Open Skills for ${agentId} in the Control UI and find ${ref}.`;
+    }
+    return `${ref}: ${location.origin}${location.basePath}${path}`;
   });
   const instruction = disabled
     ? "The Control UI is disabled. An operator can review and run:"
-    : "Install from the Control UI:";
+    : location
+      ? "Install from the Control UI:"
+      : undefined;
   return [notice, instruction, ...links].filter(Boolean).join("\n");
 }

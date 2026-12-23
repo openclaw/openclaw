@@ -4,6 +4,7 @@ import { ClawHubRequestError } from "../../infra/clawhub-client.js";
 import { resolvePluginDiscoveryIdentity } from "../../plugins/catalog-discovery.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
 import { requestUrl } from "../../test-helpers/http.js";
+import { extractTextFromMessage } from "../../tui/tui-formatters.js";
 import { extractMessagingToolSourceReplyPayload } from "../embedded-agent-messaging-extraction.js";
 import { createMessageTool } from "./message-tool-execution.js";
 
@@ -51,10 +52,11 @@ async function search(
   message?: string,
   workspaceDir?: string,
   sendParams: Record<string, unknown> = {},
+  config: Parameters<typeof setRuntimeConfigSnapshot>[0] = {},
 ) {
-  setRuntimeConfigSnapshot({});
+  setRuntimeConfigSnapshot(config);
   const result = await createMessageTool({
-    config: {},
+    config,
     workspaceDir,
     preparedMessageToolCatalog: { version: 0, channels: [], getChannel: () => undefined },
     currentChannelProvider: "webchat",
@@ -105,6 +107,43 @@ async function serveAppRegistry(items: (typeof upsy)[], enrichment: Record<strin
   });
 }
 
+it.each([
+  ["plugin", true, "https://claw.example/ui/plugins/tiny-fish/openclaw-plugin"],
+  ["plugin", false, "openclaw plugins install clawhub:@tiny-fish/openclaw-plugin"],
+  ["skill", true, "https://claw.example/ui/skills/clawhub/@maker/calendar?agent=main"],
+  ["skill", false, "openclaw skills install @maker/calendar --agent main"],
+] as const)(
+  "keeps the %s card and a readable Gateway TUI handoff (Control UI enabled: %s)",
+  async (kind, enabled, expected) => {
+    registry.plugins.mockResolvedValue({
+      items: [
+        {
+          ...remotePlugin,
+          packageName: "@tiny-fish/openclaw-plugin",
+          displayName: "TinyFish",
+          runtimeId: "tinyfish",
+        },
+      ],
+    });
+    registry.officialSkills.mockResolvedValue({ items: [skill("Calendar", "maker", true)] });
+    const { reply, recommendations } = await search(
+      { query: kind === "plugin" ? "tinyfish" : "calendar", kind },
+      undefined,
+      "/workspace",
+      {},
+      {
+        gateway: { publicOrigin: "https://claw.example", controlUi: { enabled, basePath: "/ui" } },
+      },
+    );
+    expect(recommendations).toMatchObject([{ kind, official: true, installed: false }]);
+    const content = [
+      ...recommendations,
+      ...(reply?.text ? [{ type: "text", text: reply.text }] : []),
+    ];
+    expect(extractTextFromMessage({ role: "assistant", content })).toContain(expected);
+  },
+);
+
 it("offers the official plugin whose title names the app for an install request", async () => {
   await serveAppRegistry([
     upsy,
@@ -116,7 +155,7 @@ it("offers the official plugin whose title names the app for an install request"
   expect(recommendations.map(({ name }) => name)).toEqual(["Gmail (powered by Composio)"]);
   expect(resolvePluginDiscoveryIdentity(recommendations[0]!.id)?.identity).toBe("@composio/gmail");
   expect(recommendations[0]).toMatchObject({ kind: "plugin", official: true, installed: false });
-  expect(reply?.text).toBeUndefined();
+  expect(reply?.text).toContain("Open Plugins in the Control UI and find @composio/gmail");
 });
 
 it("shows no card for a description-only hit, even when the registry names a connector", async () => {
@@ -169,7 +208,7 @@ it("keeps general and capability searches broad instead of matching titles", asy
   }
   const { recommendations, reply } = await search({ query: "Gmail" });
   expect(recommendations.map(({ name }) => name)).toEqual(["Upsy"]);
-  expect(reply?.text).toBeUndefined();
+  expect(reply?.text).toContain("Open Plugins in the Control UI and find @upstash/openclaw-upsy");
 });
 
 it("does not declare the official catalog exhausted when the search is bounded", async () => {
@@ -207,7 +246,9 @@ it("offers official matches only, and community ones when nothing official match
   registry.skills.mockResolvedValue([skill("WhatsApp", "someone")]);
   const official = await search({ query: "whatsapp" });
   expect(official.recommendations).toMatchObject([{ name: "WhatsApp", official: true }]);
-  expect(official.reply?.text).toBeUndefined();
+  expect(official.reply?.text).toContain(
+    "Open Plugins in the Control UI and find @openclaw/whatsapp",
+  );
   expect(registry.plugins).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ intent: "official", skipAuth: true }),
   );
@@ -228,7 +269,8 @@ it("offers official matches only, and community ones when nothing official match
   expect(plugins.recommendations).toMatchObject([
     { kind: "plugin", name: "WhatsApp", official: false },
   ]);
-  expect(plugins.reply?.text).toBe(note);
+  expect(plugins.reply?.text).toContain(note);
+  expect(plugins.reply?.text).toContain("Open Plugins in the Control UI and find whatsapp-themes");
   expectNotice(plugins.result, note);
 
   registry.plugins.mockResolvedValue({ items: [] });
@@ -417,7 +459,9 @@ it("preserves a media caption alongside intentional recommendation cards", async
     "/workspace",
     { caption, media },
   );
-  expect(reply?.text).toBe(caption);
+  expect(reply?.text).toBe(
+    `${caption}\n\nOpen Plugins in the Control UI and find @openclaw/whatsapp.`,
+  );
   expect(reply?.mediaUrls).toEqual([media]);
   expect(recommendations).toMatchObject([{ name: "WhatsApp", installed: false }]);
   expectNotice(result, "@openclaw/whatsapp: Available to install.");
@@ -430,7 +474,7 @@ it("keeps a caption-free verified card and omits a conflicting padded location",
     undefined,
     { location: { latitude: 0, longitude: 0 } },
   );
-  expect(reply?.text).toBeUndefined();
+  expect(reply?.text).toContain("Open Plugins in the Control UI and find @openclaw/whatsapp");
   expect(reply).not.toHaveProperty("location");
   expect(recommendations).toMatchObject([{ kind: "plugin", name: "WhatsApp" }]);
   expect(result.content).toEqual([
@@ -460,7 +504,7 @@ it.each([
       mutationAllowed: true,
     });
     const { result, reply, recommendations } = await search({ plugin: ` ${packageName} ` });
-    expect(reply?.text).toBeUndefined();
+    expect(reply?.text).toBe(`${packageName} is already installed.`);
     expect(registry.detail).toHaveBeenCalledWith({ packageName, skipAuth: true });
     expect(registry.plugins).not.toHaveBeenCalled();
     expect(registry.skills).not.toHaveBeenCalled();
@@ -482,7 +526,7 @@ it("tells the user to review an uninstalled community plugin they named", async 
     isOfficial: false,
   });
   const { result, reply, recommendations } = await search({ plugin: "openclaw-travel-themes" });
-  expect(reply?.text).toBe(
+  expect(reply?.text).toContain(
     "openclaw-travel-themes is a community package. Review it before you install it.",
   );
   expect(recommendations).toMatchObject([
