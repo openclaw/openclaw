@@ -103,6 +103,7 @@ export function ReefFriends(props: {
     if (!chat) {
       return;
     }
+    const location = app.router.getState().location;
     const key =
       chat.shared || findUiSessionRow(app, chat.key, chat.agentId)
         ? chat.key
@@ -113,7 +114,10 @@ export function ReefFriends(props: {
           });
     if (!key) {
       setError(t("channels.reef.chatFailed"));
-    } else if (app.gateway.snapshot.client === props.client) {
+    } else if (
+      app.gateway.snapshot.client === props.client &&
+      app.router.getState().location === location
+    ) {
       openPreferredApplicationSession(app, key, chat.agentId);
     }
   }

@@ -15,7 +15,7 @@ import {
   sources,
 } from "./channels-page.test-support.ts";
 import { ChannelsPage } from "./channels-page.tsx";
-import { pairingSnapshot } from "./pairing.test-support.ts";
+import { pairingAccount, pairingSnapshot } from "./pairing.test-support.ts";
 
 const unmounts: Array<() => void> = [];
 
@@ -298,6 +298,36 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 });
 
 describe("ChannelsPage channel links", () => {
+  it("keeps a newer selection when a Reef chat finishes opening", async () => {
+    const key = "agent:main:reef:direct:mira";
+    const pending = createDeferred<string>();
+    const create = vi.fn(() => pending.promise);
+    const gateway = createGateway(["operator.admin", "operator.read"], {
+      "channels.pairing.list": () =>
+        pairingSnapshot({
+          accounts: [{ ...pairingAccount, channel: "reef", channelLabel: "Reef" }],
+          requests: [],
+        }),
+      "reef.friends.list": () => [{ peer: "mira", chat: { key, agentId: "main", shared: false } }],
+    });
+    const { context, router } = createContext(gateway);
+    Object.assign(context, {
+      sessions: { state: {}, create },
+      agents: { state: {} },
+      agentSelection: { set: vi.fn() },
+    });
+    Object.assign(gateway, { setSessionKey: vi.fn() });
+    await router.navigateLocation({ pathname: "/channels", search: "", hash: "" }, context);
+    const page = mountPage(context);
+    await waitForSolid(() => expect(page.textContent).toContain("Open chat"));
+    profileButton(page, "Open chat").click();
+    expect(create).toHaveBeenCalledOnce();
+    await router.navigateLocation({ pathname: "/dashboard", search: "", hash: "" }, context);
+    pending.resolve(key);
+    await settle();
+    expect(gateway.setSessionKey).not.toHaveBeenCalledWith(key);
+  });
+
   it("opens the detail a ?channel= link names, on arrival and while the page is open", async () => {
     const source = createContext(createGateway(["operator.admin", "operator.read"]));
     source.channels.state.channelsSnapshot = channelSnapshot({
