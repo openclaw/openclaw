@@ -323,7 +323,7 @@ it("runs a re-enabled reminder after the user timezone changes while it is pause
   expect(result.launches).toHaveLength(1);
 });
 
-it("keeps the old timezone's window for a reminder paused before it was due", () => {
+it("does not create a deferral for a paused one-shot on timezone changes", () => {
   const id = "paused-before-due-timezone";
   const due = Date.parse("2026-12-08T02:00:00Z");
   const pausedAt = due - 30 * minute;
@@ -346,15 +346,18 @@ it("keeps the old timezone's window for a reminder paused before it was due", ()
   };
   scheduler.start(pausedAt, { snapshot: inZone("UTC") });
   update({ enabled: false }, pausedAt, "UTC");
-  scheduler.refresh({
+  const refreshed = scheduler.refresh({
     nowMs: changedAt,
     monotonicMs: changedAt - pausedAt,
     snapshot: inZone("Asia/Tokyo"),
   });
+  expect(refreshed.jobs).toEqual([]);
+  expect(scheduler.job(id).state.admissionDeferred).toBeUndefined();
   update({ enabled: true }, resumedAt, "Asia/Tokyo");
   const startedAt = resumedAt + 2_000;
   const result = scheduler.tick(startedAt, startedAt - pausedAt);
   expect(result.launches).toHaveLength(1);
+  expect(result.launches[0]!.job.state.nextRunAtMs).toBe(due);
 });
 
 function observeWakes(channelName: string) {

@@ -157,6 +157,10 @@ it.each([
                 : null,
             });
             if (paused === "before-due") {
+              const stored = await loadCronJobsStore(storePath);
+              expect(
+                stored.jobs.find((storedJob) => storedJob.id === job.id)?.state.admissionDeferred,
+              ).toBeUndefined();
               cron.stop();
               await cron.waitForIdle();
               cron = new CronService(deps);
