@@ -342,8 +342,6 @@ describe("zai provider plugin", () => {
           direct,
         );
         const aliased = alias(undefined, { onPayload: raise });
-        expect(aliased).not.toHaveProperty("reasoning_effort");
-        expect(aliased).toHaveProperty("thinking.type", id === "glm-5.2" ? "disabled" : "enabled");
         const toggled = alias(undefined, {
           onPayload: (body) => {
             Object.assign(body as object, {
@@ -351,7 +349,15 @@ describe("zai provider plugin", () => {
             });
           },
         });
-        expect(toggled).toHaveProperty("thinking.type", id === "glm-5.2" ? "disabled" : "enabled");
+        for (const result of [aliased, toggled]) {
+          if (id === "glm-5.2") {
+            expect(result).not.toHaveProperty("reasoning_effort");
+            expect(result).toHaveProperty("thinking.type", "disabled");
+          } else {
+            expect(result).toHaveProperty("reasoning_effort", "low");
+            expect(result).not.toHaveProperty("thinking");
+          }
+        }
       }
     },
   );

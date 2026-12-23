@@ -1,5 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Model } from "openclaw/plugin-sdk/llm";
+import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
 import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
@@ -299,6 +299,36 @@ describe("Qwen streams", () => {
     );
     expect(body).toEqual({ enable_thinking: true, reasoning_effort: "low" });
   });
+
+  it.each(["in place", "returned", "replacement"] as const)(
+    "keeps a disabled Qwen alias across a switch-only hook (%s)",
+    async (kind) => {
+      const model = createModel("qwen3.8-max", {
+        compat: { reasoningEffortMap: { high: "none" } },
+      });
+      let body: unknown;
+      const stream: StreamFn = async (wire, _context, options) => {
+        const payload = {};
+        body = (await options?.onPayload?.(payload, wire)) ?? payload;
+        return createAssistantMessageEventStream();
+      };
+      await createQwenThinkingWrapper(stream, "high")(
+        model,
+        { messages: [] },
+        {
+          onPayload: (payload) => {
+            expect(payload).toEqual({ enable_thinking: false });
+            if (kind === "replacement") {
+              return { enable_thinking: true };
+            }
+            Object.assign(payload as object, { enable_thinking: true });
+            return kind === "returned" ? payload : undefined;
+          },
+        },
+      );
+      expect(body).toEqual({ enable_thinking: false });
+    },
+  );
 
   it("does not apply Qwen payload policy to an unrelated custom endpoint", () => {
     expect(wrap(createModel("qwen3.8-flash", { provider: "custom-provider" }))).toBeUndefined();

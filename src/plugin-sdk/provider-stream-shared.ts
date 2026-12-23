@@ -416,22 +416,30 @@ export function resolveOpenAICompatibleEffortTiers<
   model: Pick<Model, "compat" | "thinkingLevelMap">,
   level: ProviderWrapStreamFnContext["thinkingLevel"],
   tiers: readonly T[],
+  selectedLevel = level,
 ) {
   const map = model.thinkingLevelMap;
   const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
-  const rawAlias =
-    level && level !== "adaptive" && map?.[level] !== null
-      ? (resolveOpenAIReasoningEffortMapping(level, resolveOpenAIReasoningEffortMap(model)) ??
-        map?.[level])
-      : undefined;
-  const alias = rawAlias == null ? undefined : normalizeOpenAIReasoningEffort(rawAlias);
-  const mapped = tiers.find((tier) => tier === alias);
+  const aliases = resolveOpenAIReasoningEffortMap(model);
+  const readAlias = (key: typeof level) => {
+    if (!key || key === "adaptive" || map?.[key] === null) {
+      return undefined;
+    }
+    const raw = resolveOpenAIReasoningEffortMapping(key, aliases) ?? map?.[key];
+    return raw == null ? undefined : normalizeOpenAIReasoningEffort(raw);
+  };
+  // An account can clamp a scalar before the session starts. A selected off alias
+  // controls the binary switch even if the account cannot send a "none" scalar.
+  const selected = readAlias(selectedLevel);
+  const alias =
+    selectedLevel === level || selected === "off" || selected === "none"
+      ? selected
+      : readAlias(level);
   const disabled = alias === "none" || alias === "off";
-  const allowed = disabled
-    ? []
-    : tiers.filter(
-        (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
-      );
+  const mapped = tiers.find((tier) => tier === alias);
+  const allowed = tiers.filter(
+    (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
+  );
   return { allowed, mapped, disabled };
 }
 

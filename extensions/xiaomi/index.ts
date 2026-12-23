@@ -131,10 +131,12 @@ function wrapMiMoStream({
       return streamFn(model, context, options);
     }
     const level = options?.reasoning ?? thinkingLevel;
-    const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(model, level, [
-      "high",
-      "max",
-    ]);
+    const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(
+      model,
+      level,
+      ["high", "max"],
+      thinkingLevel,
+    );
     const enabled = !disabled && isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);

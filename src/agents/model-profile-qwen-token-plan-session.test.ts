@@ -75,6 +75,19 @@ it.each([
   ["xiaomi", "mimo-v2.6-pro", "max", {}, "max", "max", "max"],
   ["xiaomi-token-plan", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "max"],
   ["xiaomi", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "max", { max: "high" }],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "xhigh",
+    {},
+    "xhigh",
+    "high",
+    undefined,
+    { xhigh: "none" },
+    undefined,
+    "disabled",
+    ["high"],
+  ],
   ["xiaomi", "mimo-v2.5", "max", {}, "max", "max", "high", { max: "high" }],
   ["xiaomi-token-plan", "mimo-v2.5", "max", {}, "max", "max", "max", { xhigh: "high" }],
   ["xiaomi-token-plan", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "high", { xhigh: "high" }],
@@ -121,6 +134,7 @@ it.each([
     reasoningEffortMap?: Record<string, string>,
     thinkingLevels?: readonly string[],
     mode: "enabled" | "disabled" = effective === "off" ? "disabled" : "enabled",
+    supportedReasoningEfforts?: readonly string[],
   ) => {
     const plugin = requireRegisteredProvider(providers, providerId);
     const route = { provider: providerId, modelId: id };
@@ -131,7 +145,14 @@ it.each([
       baseUrl: "https://example.test/v1",
       reasoning: true,
       thinkingLevelMap,
-      compat: reasoningEffortMap ? { reasoningEffortMap } : undefined,
+      compat: reasoningEffortMap
+        ? {
+            reasoningEffortMap,
+            ...(supportedReasoningEfforts
+              ? { supportedReasoningEfforts: [...supportedReasoningEfforts] }
+              : {}),
+          }
+        : undefined,
     });
     const configured = thinkingLevels
       ? { ...row, compat: { ...row.compat, thinkingLevels: [...thinkingLevels] } }

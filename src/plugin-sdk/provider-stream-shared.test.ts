@@ -52,7 +52,15 @@ it("intersects declared aliases with every subset of account efforts", () => {
   for (const alias of ["none", "off", " NONE ", " oFF "]) {
     expect(
       resolveOpenAICompatibleEffortTiers({ thinkingLevelMap: { high: alias } }, "high", tiers),
-    ).toMatchObject({ allowed: [], disabled: true });
+    ).toMatchObject({ mapped: undefined, disabled: true });
+    expect(
+      resolveOpenAICompatibleEffortTiers(
+        { compat: { reasoningEffortMap: { max: alias }, supportedReasoningEfforts: ["high"] } },
+        "high",
+        tiers,
+        "max",
+      ),
+    ).toEqual({ mapped: undefined, disabled: true, allowed: ["high"] });
   }
 });
 

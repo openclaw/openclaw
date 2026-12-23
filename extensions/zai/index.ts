@@ -72,13 +72,14 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       ctx.thinkingLevel,
       tiers,
     );
-    const turnOff = disableThinking || (disabled && !resolveZaiReasoningEffort(ctx.modelId, "off"));
+    // A disabled alias follows the same mandatory minimum as an explicit off selection.
+    const target = disabled
+      ? resolveZaiReasoningEffort(ctx.modelId, "off")
+      : (mapped ?? reasoningEffort);
+    const turnOff = disableThinking || (disabled && !target);
     const effort =
-      reasoningEffort &&
-      (allowed.findLast(
-        (tier) => tiers.indexOf(tier) <= tiers.indexOf(mapped ?? reasoningEffort),
-      ) ??
-        allowed[0]);
+      target &&
+      (allowed.findLast((tier) => tiers.indexOf(tier) <= tiers.indexOf(target)) ?? allowed[0]);
     return streamWithPayloadPatch(
       streamFn,
       model,
@@ -110,6 +111,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         }
       },
       ({ reasoning_effort }) =>
+        disabled ||
         turnOff ||
         (reasoningEffort !== undefined &&
           (!effort ||

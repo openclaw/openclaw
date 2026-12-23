@@ -70,6 +70,7 @@ function resolveQwenThinking(
       model,
       level,
       contract.modelGeneration === "3.8" ? ["low", "medium", "xhigh"] : ["low", "high", "xhigh"],
+      thinkingLevel,
     );
     return { level: mapped ?? level, enabled: enabled && !disabled, format, allowed, disabled };
   }
@@ -376,11 +377,12 @@ export function createQwenThinkingWrapper(
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
       ({ reasoning_effort, thinking_budget }) =>
-        selection.allowed !== undefined &&
-        reasoning_effort !== undefined &&
-        (!selection.enabled ||
-          thinking_budget !== undefined ||
-          !selection.allowed.some((tier) => tier === reasoning_effort)),
+        selection.disabled === true ||
+        (selection.allowed !== undefined &&
+          reasoning_effort !== undefined &&
+          (!selection.enabled ||
+            thinking_budget !== undefined ||
+            !selection.allowed.some((tier) => tier === reasoning_effort))),
     );
   };
 }
