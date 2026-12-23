@@ -175,7 +175,7 @@ export function createMarkdownParser(
         pattern.lastIndex = pos;
         const match = pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0] ?? "";
         const github =
-          /^\/\/(?:www\.)?github\.com(?::\d+)?\/[\w-]+(?:\/[\w.-]+(?:\/(?:issues|pull)\/\d+|\/commit\/[\da-f]+)?)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/iu.exec(
+          /^\/\/(?:www\.)?github\.com(?::\d+)?\/[\w-]+(?:\/[\w.-]+(?:\/(?:issues|pull)\/\d+|\/commit\/[\da-f]+)?)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\uFF01-\uFF60])/iu.exec(
             match,
           );
         return github?.[0].length ?? match.length;
