@@ -106,57 +106,121 @@ struct ChatAssistantListCellTests {
         }
     }
 
+    /// The real chat view in a window, over a transport that serves `texts` as alternating turns.
     @MainActor
-    @Test func `a question arriving mid transcript keeps the reader's place`() async throws {
-        let messages = (0..<100).map { index in
-            AnyCodable([
-                "role": index.isMultiple(of: 2) ? "user" : "assistant",
-                "content": [["type": "text", "text": "Message \(index)"]],
-                "timestamp": Double(index + 1),
-            ] as [String: Any])
+    final class HostedChat {
+        let model: OpenClawChatViewModel
+        let host: UIViewController
+        let window: UIWindow
+        let list: UICollectionView
+
+        init(_ texts: [String]) async throws {
+            let messages = texts.enumerated().map { index, text in
+                AnyCodable([
+                    "role": index.isMultiple(of: 2) ? "user" : "assistant",
+                    "content": [["type": "text", "text": text]],
+                    "timestamp": Double(index + 1),
+                ] as [String: Any])
+            }
+            let model = OpenClawChatViewModel(sessionKey: "main", transport: HistoryTransport(messages: messages))
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let host = UIHostingController(rootView: OpenClawChatView(viewModel: model, loadsOnAppear: false))
+            window.rootViewController = host
+            window.isHidden = false
+            model.load()
+            try await #require(model.bootstrapTask).value
+            #expect(model.messages.count == messages.count)
+            let deadline = ContinuousClock.now + .seconds(15)
+            func transcript() -> UICollectionView? {
+                HostedChat.collections(in: host.view).first { $0.accessibilityIdentifier == "chat-native-transcript" }
+            }
+            repeat {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(50))
+            } while transcript().map({ $0.numberOfItems(inSection: 0) < messages.count }) ?? true &&
+                ContinuousClock.now < deadline
+            self.model = model
+            self.host = host
+            self.window = window
+            self.list = try #require(transcript())
         }
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: HistoryTransport(messages: messages))
-        defer { model.detachTransport() }
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        let host = UIHostingController(rootView: OpenClawChatView(viewModel: model, loadsOnAppear: false))
-        window.rootViewController = host
-        window.isHidden = false
-        defer { window.isHidden = true }
-        func collections() -> [UICollectionView] {
-            var views: [UIView] = [host.view], found: [UICollectionView] = []
+
+        static func collections(in root: UIView) -> [UICollectionView] {
+            var views = [root], found: [UICollectionView] = []
             while let view = views.popLast() {
                 if let list = view as? UICollectionView { found.append(list) }
                 views += view.subviews
             }
             return found
         }
-        func transcript() -> UICollectionView? {
-            collections().first { $0.accessibilityIdentifier == "chat-native-transcript" }
+
+        var collections: [UICollectionView] {
+            Self.collections(in: self.host.view)
         }
-        model.load()
-        try await #require(model.bootstrapTask).value
-        #expect(model.messages.count == messages.count)
-        let deadline = ContinuousClock.now + .seconds(15)
-        repeat {
-            host.view.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(50))
-        } while transcript().map({ $0.numberOfItems(inSection: 0) < messages.count }) ?? true &&
-            ContinuousClock.now < deadline
-        #expect(collections().map { $0.accessibilityIdentifier ?? "none" } == ["chat-native-transcript"])
-        let list = try #require(transcript())
+
+        /// The view's follow state, reached through a row marker's reading-position owner.
+        var follow: ChatScrollFollowState? {
+            var views: [UIView] = [self.list]
+            while let view = views.popLast() {
+                if let marker = view as? ChatReadingPosition.Marker, let follow = marker.owner?.follow { return follow }
+                views += view.subviews
+            }
+            return nil
+        }
+
+        /// A reader's drag, reported through the collection's delegate as UIKit does.
+        func drag(_ move: () -> Void) {
+            self.list.delegate?.scrollViewWillBeginDragging?(self.list)
+            move()
+            self.list.delegate?.scrollViewDidEndDragging?(self.list, willDecelerate: false)
+        }
+
+        func dragToEnd() {
+            self.drag {
+                for _ in 0..<10 {
+                    let list = self.list
+                    let end = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+                    list.contentOffset.y = end
+                    list.layoutIfNeeded()
+                }
+            }
+        }
+
+        func settle() async throws {
+            for _ in 0..<3 {
+                self.host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            self.host.view.layoutIfNeeded()
+        }
+
+        func finishReply(_ text: String) {
+            self.model.messages.append(testChatText(
+                role: "assistant", text: text, at: 1000, runID: "finished", phase: "final_answer"))
+            self.model.markTimelineChanged()
+        }
+
+        func close() {
+            self.model.detachTransport()
+            self.window.isHidden = true
+        }
+    }
+
+    @MainActor
+    @Test func `a question arriving mid transcript keeps the reader's place`() async throws {
+        let chat = try await HostedChat((0..<100).map { "Message \($0)" })
+        defer { chat.close() }
+        let list = chat.list
+        #expect(chat.collections.map { $0.accessibilityIdentifier ?? "none" } == ["chat-native-transcript"])
         let items = list.numberOfItems(inSection: 0)
         let middle = IndexPath(item: items / 2, section: 0)
-        list.delegate?.scrollViewWillBeginDragging?(list)
-        list.scrollToItem(at: middle, at: .top, animated: false)
-        list.delegate?.scrollViewDidEndDragging?(list, willDecelerate: false)
-        host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(50))
-        host.view.layoutIfNeeded()
+        chat.drag { list.scrollToItem(at: middle, at: .top, animated: false) }
+        try await chat.settle()
         let offset = list.contentOffset.y
         #expect(list.indexPathsForVisibleItems.contains(middle))
 
-        model.upsertQuestion(QuestionRecord(
+        chat.model.upsertQuestion(QuestionRecord(
             id: "ask",
             questions: [Question(
                 questionid: "choice",
@@ -169,16 +233,41 @@ struct ChatAssistantListCellTests {
             expiresatms: 4_000_000_000_000,
             status: .pending,
             answers: nil))
-        #expect(model.visibleQuestionCards.count == 1)
-        host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(50))
-        host.view.layoutIfNeeded()
+        #expect(chat.model.visibleQuestionCards.count == 1)
+        try await chat.settle()
 
-        #expect(transcript() === list)
+        #expect(chat.collections.first { $0.accessibilityIdentifier == "chat-native-transcript" } === list)
         #expect(list.window != nil)
         #expect(list.numberOfItems(inSection: 0) == items + 1)
         #expect(abs(list.contentOffset.y - offset) < 1)
         #expect(list.indexPathsForVisibleItems.contains(middle))
+    }
+
+    @MainActor
+    @Test func `the status bar takes a reader from the latest reply to the top and leaves them there`() async throws {
+        let chat = try await HostedChat((0..<100).map { "Message \($0)" })
+        defer { chat.close() }
+        let list = chat.list
+        let follow = try #require(chat.follow)
+        chat.drag { list.scrollToItem(at: IndexPath(item: 50, section: 0), at: .top, animated: false) }
+        try await chat.settle()
+        chat.dragToEnd()
+        try await chat.settle()
+        #expect(follow.followTarget == .latest)
+
+        // UIKit asks the delegate, animates to the top, then reports the end.
+        #expect(list.delegate?.scrollViewShouldScrollToTop?(list) ?? true)
+        list.contentOffset.y = -list.adjustedContentInset.top
+        try await chat.settle()
+        list.delegate?.scrollViewDidScrollToTop?(list)
+        try await chat.settle()
+        chat.finishReply("A newer reply")
+        try await chat.settle()
+
+        #expect(list.contentOffset.y < -list.adjustedContentInset.top + 1)
+        #expect(list.indexPathsForVisibleItems.contains(IndexPath(item: 0, section: 0)))
+        #expect(follow.followTarget == nil)
+        #expect(follow.hasNewerContentBelow)
     }
 
     @MainActor

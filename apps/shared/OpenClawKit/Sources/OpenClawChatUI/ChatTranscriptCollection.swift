@@ -229,6 +229,17 @@ struct ChatTranscriptCollection<Row: View, Status: View>: UIViewRepresentable {
             self.state?.phase(.idle)
         }
 
+        func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            if scrollView.contentOffset.y > -scrollView.adjustedContentInset.top {
+                self.state?.phase(.animating)
+            }
+            return true
+        }
+
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            self.state?.phase(.idle)
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !self.pendingGeometry else { return }
             self.pendingGeometry = true
