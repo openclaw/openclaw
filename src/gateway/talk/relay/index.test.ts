@@ -35,6 +35,7 @@ import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { expectObjectFields as expectRecordFields } from "../../../test-utils/mock-call-assertions.js";
 import { createChatRunState } from "../../server-chat-state.js";
 import { createRpcSourceForTest, claimRpcSourceForTest } from "../../test-helpers.rpc-source.js";
+import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { cleanupTalkConnection, prepareTalkConnectionClose } from "../session-registry.js";
 import { prepareTalkSessionTarget } from "../session-target.js";
 import {
@@ -1440,7 +1441,7 @@ describe("talk realtime gateway relay", () => {
       { talkEvent: { type: "tool.result", final: true, payload: { result: { ok: true } } } },
     ]);
     expect(event("clear")).toMatchObject({
-      talkEvent: { type: "turn.cancelled", payload: { reason: "barge-in" }, final: true },
+      talkEvent: { type: "output.audio.done", payload: { reason: "barge-in" }, final: true },
     });
     await stopped;
     expect(event("close")).toMatchObject({
@@ -1783,7 +1784,7 @@ describe("talk realtime gateway relay", () => {
     if (question) {
       consultCall(captured.request, "item-1", "call-1", question);
     } else {
-      void cancelTurn(session, ensureActiveRelayTurnId(session.relaySessionId), "barge-in");
+      void cancelTurn(session, ensureActiveRelayTurnId(session.relaySessionId), "user");
     }
     await vi.advanceTimersByTimeAsync(250);
     expect(eventPayloads(events, "toolCall").some(({ forced }) => forced === true)).toBe(false);
@@ -2008,7 +2009,7 @@ describe("talk realtime gateway relay", () => {
   });
 
   it.each([
-    { source: "turn", reason: "barge-in" },
+    { source: "turn", reason: "user" },
     { source: "session", reason: undefined },
     { source: "abort", reason: "relay-closed" },
     { source: "detach", reason: undefined },
@@ -2027,7 +2028,7 @@ describe("talk realtime gateway relay", () => {
     } = await createRunRelay({ close });
     if (source === "turn") {
       relaySessions.get(session.relaySessionId)?.harness.talk.startTurn({ turnId: "turn-1" });
-      void cancelTurn(session, "turn-1", "barge-in");
+      void cancelTurn(session, "turn-1", "user");
       expect(removeChatRun).toHaveBeenCalledWith("run-1", "run-1", "agent:main:main");
     } else if (source === "session" || source === "abort" || source === "detach") {
       void stopRelay({
@@ -2190,6 +2191,15 @@ describe("talk realtime gateway relay", () => {
       supportsToolResultContinuation: true,
     });
     const request = fixture.captured.request;
+    const relay = expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay");
+    expect(
+      resolveOwnedActiveTalkRunTarget({
+        clientConnId: "conn-1",
+        sessionTarget: relay.sessionTarget,
+        scope: { kind: "voice-session", voiceSessionId: relay.id },
+      })?.runId,
+      "fixture has a current Talk-owned source",
+    ).toBe("run-1");
     const segment = (itemId: string, progressText: string) =>
       emitAgentEvent({
         runId: "run-1",
@@ -2200,6 +2210,7 @@ describe("talk realtime gateway relay", () => {
     segment("before-input", "An untouched progress note");
     expect(sendUserMessage).not.toHaveBeenCalled();
     request?.onTranscript?.("user", "What is the requested number?", true);
+    expect(relay.runSpeech?.active, "spoken input activates only the owned run").toBe(true);
     segment("filler", "Checking the number");
     segment("answer", "forty-two");
     await nextEventLoopTurn();
@@ -2430,7 +2441,7 @@ describe("talk realtime gateway relay", () => {
     const firstInterim = submit({ phase: "first" }, { willContinue: true });
     const secondInterim = submit({ phase: "second" }, { willContinue: true });
     const final = submit({ answer: "stale" });
-    void cancel("barge-in");
+    void cancel("user");
     const cancellation = submit({ error: "aborted" });
 
     interimAccepted.resolve();
@@ -2460,7 +2471,7 @@ describe("talk realtime gateway relay", () => {
       const working = submit({ status: "working" }, { willContinue: true });
       const final = submit({ answer: "stale" });
 
-      const cancelled = cancel("barge-in");
+      const cancelled = cancel("user");
       try {
         expect(relaySessions.has(session.relaySessionId)).toBe(true);
         workingAccepted.resolve();
@@ -2536,7 +2547,7 @@ describe("talk realtime gateway relay", () => {
         .mockReturnValueOnce(rejectedFinal.promise)
         .mockReturnValueOnce(forced ? undefined : cancellationAccepted.promise);
       const staleFinal = fixture.submit({ answer: "stale" });
-      void fixture.cancel("barge-in");
+      void fixture.cancel("user");
       const cancellation = fixture.submit(
         forced ? { status: "working" } : { error: "aborted" },
         forced ? { willContinue: true } : undefined,
@@ -2577,7 +2588,7 @@ describe("talk realtime gateway relay", () => {
       );
       expect(eventsOf("toolResult")).toHaveLength(0);
       if (nextAction === "cancel") {
-        void cancel("barge-in");
+        void cancel("user");
         expect(abortController.signal.aborted).toBe(true);
       } else {
         expect(submit({ ok: true })).toBeUndefined();
@@ -2856,7 +2867,7 @@ describe("talk realtime gateway relay", () => {
             (entry.payload as { talkEvent?: { type?: string } }).talkEvent?.type === "turn.started",
         ).length;
       const final = mode === "queued final" ? fixture.submit({ answer: "stale" }) : undefined;
-      void fixture.cancel("barge-in");
+      void fixture.cancel("user");
       const count = started();
       if (mode === "late working") {
         consultCall(fixture.bridgeRequest, "late-native-item", "native-2", "Can you check this?");

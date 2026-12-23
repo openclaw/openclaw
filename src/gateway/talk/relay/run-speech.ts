@@ -1,7 +1,7 @@
 import { sanitizeUserFacingText } from "../../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
 import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { BoundedSerialQueue } from "../../../shared/bounded-serial-queue.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
+import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import {
@@ -13,7 +13,7 @@ import {
 } from "./state.js";
 
 type SpeechResponse = {
-  done: ReturnType<typeof createDeferredCore>;
+  done: Deferred<void>;
   timer?: ReturnType<typeof setTimeout>;
   muted: boolean;
   mark?: string;

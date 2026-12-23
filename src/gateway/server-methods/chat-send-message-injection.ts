@@ -640,7 +640,7 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     context.logGateway.warn(`failed to touch session after accepted steering: ${String(error)}`);
   });
   if (!context.chatRunState.hasAbortMarker(clientRunId)) {
-    if (finalization.status === "accepted" && !finalization.aborted) {
+    if (finalization.status === "accepted" && !finalization.aborted && params.target.runId) {
       await settleSteeredTalkConsult(clientRunId, params.target.runId);
     }
     setGatewayDedupeEntry({
