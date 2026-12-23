@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { findFenceSpanAt, parseFenceSpans } from "../../packages/markdown-core/src/fences.js";
 
 const PARAGRAPH_START = /^\s*$|\n[^\S\n]*\n$/;
 const PARAGRAPH_END = /^\s*$|^[^\S\n]*\n[^\S\n]*\n/;
@@ -25,10 +26,11 @@ function removeParagraphs(text: string, spoken: string): string {
   if (!spoken) {
     return text;
   }
+  const fences = parseFenceSpans(text);
   for (let at = text.indexOf(spoken); at >= 0; at = text.indexOf(spoken, at + 1)) {
     const before = text.slice(0, at);
     const after = text.slice(at + spoken.length);
-    if (PARAGRAPH_START.test(before) && PARAGRAPH_END.test(after)) {
+    if (PARAGRAPH_START.test(before) && PARAGRAPH_END.test(after) && !findFenceSpanAt(fences, at)) {
       return `${before.trim() && before}${after.replace(/^\s*\n/, "")}`.trimEnd();
     }
   }
