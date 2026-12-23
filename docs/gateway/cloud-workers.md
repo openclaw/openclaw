@@ -72,7 +72,7 @@ See the [cloud worker configuration reference](/gateway/config-cloud-workers) fo
 
 - An application that calls a model API itself needs its own credentials. On a dedicated Linux lease, [`openclaw crabbox run`](/gateway/secrets/secret-store-and-egress#model-credentials-for-crabbox-commands) lets it use a configured key without copying the key to the machine.
 - The `portal` tool is not available on a worker. Move the session to the Gateway to use a [portal](/gateway/portals).
-- The Gateway updates sessions recorded as `worker-turn` by older releases when it starts. If it leaves one unchanged, its log names the session and the next step; see [Older placements](/gateway/config-cloud-workers#older-placements).
+- The Gateway updates sessions recorded as `worker-turn` by older releases when it starts, or on the next message if the session no longer has a machine. If it leaves one with a machine unchanged at start, its log names the session and the next step; see [Older placements](/gateway/config-cloud-workers#older-placements).
 
 ### Make the Gateway reachable
 

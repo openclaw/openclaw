@@ -31,7 +31,12 @@ it.each([null, "retired-node"])(
       ...environmentBase,
       providerId: "crabbox",
       nodeDeviceId,
-      profileSnapshot: { ...environmentBase.profileSnapshot, machineClass: "large", os: "linux" },
+      profileSnapshot: {
+        ...environmentBase.profileSnapshot,
+        machineClass: "large",
+        os: "linux",
+        executionMode: "worker-turn",
+      },
     };
     const requirement = { requiredNodeCommands: [], consumesWorkerSlot: true };
     const resolveRequirement = vi.fn(async () => requirement);
@@ -43,10 +48,17 @@ it.each([null, "retired-node"])(
       dispatch,
       resolveDevicePlacementRequirement: resolveRequirement,
     });
-    await expect(redispatch(placement, dispatchOptions)).resolves.toBe(ACTIVE_PLACEMENT);
+    await expect(
+      redispatch({ ...placement, executionMode: "remote-exec" }, dispatchOptions),
+    ).resolves.toBe(ACTIVE_PLACEMENT);
     const request = dispatch.mock.calls[0]?.[0];
     expect(request).not.toHaveProperty("deviceId");
-    expect(request).toMatchObject({ machineClass: "large", os: "linux" });
+    expect(request).toMatchObject({
+      machineClass: "large",
+      os: "linux",
+      executionMode: "remote-exec",
+      inheritedProfile: { profileSnapshot: { executionMode: "remote-exec" } },
+    });
     if (nodeDeviceId) {
       expect(request?.devicePlacement).toEqual(requirement);
     } else {

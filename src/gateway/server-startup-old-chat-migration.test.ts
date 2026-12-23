@@ -12,7 +12,7 @@ import { startClaimedGateway } from "./test-helpers.listener.js";
 await import("./server-start.js");
 
 it(
-  "moves only old machine chats before the Gateway loads them, and local chats when they move",
+  "moves only old chats with a machine before the Gateway loads them, and local chats when they move",
   { timeout: 90_000 },
   async () => {
     await using state = await createStartupTestState("old-chat-migration", {
@@ -33,6 +33,9 @@ it(
       ) VALUES ('env-old', 'device', 'laptop',
         '{"provider":"device","settings":{},"executionMode":"worker-turn"}', 'op-old',
         'failed', 1, 2, 3),
+        ('env-live', 'device', 'laptop',
+        '{"provider":"device","settings":{},"executionMode":"worker-turn"}', 'op-live',
+        'failed', 1, 2, 3),
         ('env-unused', 'device', 'laptop',
         '{"provider":"device","settings":{},"executionMode":"worker-turn"}', 'op-unused',
         'failed', 1, 2, 3);
@@ -42,6 +45,8 @@ it(
         remote_workspace_dir, worker_bundle_hash, recovery_error, created_at_ms, updated_at_ms,
         state_changed_at_ms, terminal_at_ms
       ) VALUES
+        ('active', 'main', 'agent:main:active', 'worker-turn', 'active', 'env-live',
+          4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, NULL),
         ('reclaimed', 'main', 'agent:main:reclaimed', 'worker-turn', 'reclaimed', 'env-old',
           4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, 5),
         ('failed', 'main', 'agent:main:failed', NULL, 'failed', 'env-gone',
@@ -87,11 +92,13 @@ it(
       );
       expect(atLoad).toEqual([
         {
-          reclaimed: "remote-exec",
-          failed: "remote-exec",
+          active: "remote-exec",
+          reclaimed: "worker-turn",
+          failed: null,
           local: null,
           "local-old": "worker-turn",
-          "env-old": "remote-exec",
+          "env-live": "remote-exec",
+          "env-old": "worker-turn",
           "env-unused": "worker-turn",
         },
       ]);
@@ -107,7 +114,11 @@ it(
         expectedGeneration: 2,
         recoveryError: "move authority expired",
       });
-      expect(modes()).toMatchObject({ local: "remote-exec", "local-old": "remote-exec" });
+      expect(modes()).toMatchObject({ local: "remote-exec" });
+      expect(placementStore.get("local-old")).toMatchObject({
+        state: "failed",
+        executionMode: "remote-exec",
+      });
     } finally {
       await server?.close();
     }

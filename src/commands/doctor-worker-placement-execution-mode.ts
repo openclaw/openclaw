@@ -33,6 +33,7 @@ type MigrationConnection = Parameters<typeof jsonFirstStringValue>[0];
 
 const LEGACY_EXECUTION_MODE = "worker-turn";
 const UNSETTLED_ENVIRONMENT_STATES = ["requested", "provisioning"];
+const SKIPPED_AT_START = ["local", "reclaimed", "failed"] as const;
 
 type RemoteExecProviderResolver = (providerIds: readonly string[]) => Promise<ReadonlySet<string>>;
 
@@ -116,7 +117,7 @@ const migratablePlacement =
   (hasEnvironments: boolean, refusedOnly: boolean, providers?: readonly string[]) =>
   (eb: PlacementBuilder) =>
     eb.and([
-      ...(refusedOnly ? [eb("state", "<>", "local")] : []),
+      ...(refusedOnly ? [eb("state", "not in", SKIPPED_AT_START)] : []),
       eb("turn_claim_owner", "is", null),
       legacyPlacement(eb),
       eb.or([
@@ -207,8 +208,8 @@ async function inspectRows(env: NodeJS.ProcessEnv, refusedOnly = false): Promise
         kysely
           .selectFrom("worker_session_placements")
           .select("session_key")
-          .select((eb) => eb.not(migratablePlacement(hasEnvironments, true)(eb)).as("held"))
-          .where("state", "<>", "local")
+          .select((eb) => eb.not(migratablePlacement(hasEnvironments, refusedOnly)(eb)).as("held"))
+          .where("state", "not in", refusedOnly ? SKIPPED_AT_START : ["local"])
           .where(legacyPlacement),
       ).rows;
       if (refusedOnly && refused.length === 0) {

@@ -315,7 +315,7 @@ describe("Doctor worker placement execution mode migration", () => {
     const atStart = () =>
       migrateWorkerPlacementExecutionMode(state.env, { config: {}, refusedOnly: true });
     expect(await atStart()).toEqual({ changes: [], warnings: [] });
-    seed("old", "reclaimed", "worker-turn");
+    seed("old", "active", "worker-turn");
     expect(await atStart()).toEqual({
       changes: [
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
@@ -613,7 +613,7 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(rows()).toEqual(after);
   });
 
-  it("loads provider plugins at Gateway start only for refused chats, and a broken one holds back only its own", async () => {
+  it("loads provider plugins at Gateway start only for chats that still have a machine, and a broken one holds back only its own", async () => {
     useNoBundledPlugins();
     try {
       const loads = path.join(state.stateDir, "plugin-loads");
@@ -637,6 +637,7 @@ describe("Doctor worker placement execution mode migration", () => {
         return plugin;
       });
       seed("local", "local", null);
+      seed("finished", "reclaimed", "worker-turn", undefined, "env-healthy");
       const start = () =>
         migrateWorkerPlacementExecutionMode(state.env, {
           config: {
@@ -651,9 +652,9 @@ describe("Doctor worker placement execution mode migration", () => {
       expect(await start()).toEqual({ changes: [], warnings: [] });
       expect(fs.existsSync(loads)).toBe(false);
 
-      seed("broken", "reclaimed", "worker-turn", undefined, "env-broken");
-      seed("healthy", "reclaimed", "worker-turn", undefined, "env-healthy");
-      seed("device", "reclaimed", "worker-turn");
+      seed("broken", "active", "worker-turn", undefined, "env-broken");
+      seed("healthy", "active", "worker-turn", undefined, "env-healthy");
+      seed("device", "active", "worker-turn");
       const result = await start();
       expect(fs.readFileSync(loads, "utf8").trim().split(" ").toSorted()).toEqual([
         "broken",
@@ -666,6 +667,7 @@ describe("Doctor worker placement execution mode migration", () => {
       ]);
       expect(modes()).toEqual({
         local: null,
+        finished: "worker-turn",
         broken: "worker-turn",
         healthy: "remote-exec",
         device: "remote-exec",

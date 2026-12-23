@@ -693,7 +693,8 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         `INSERT INTO ${schema}.worker_environments (
           environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
           state, created_at_ms, updated_at_ms, state_changed_at_ms
-        ) VALUES ('env-old', 'device', 'laptop', $1, 'op-old', 'failed', 1, 2, 3)`,
+        ) VALUES ('env-old', 'device', 'laptop', $1, 'op-old', 'failed', 1, 2, 3),
+          ('env-live', 'device', 'laptop', $1, 'op-live', 'failed', 1, 2, 3)`,
         [JSON.stringify({ provider: "device", settings: {}, executionMode: "worker-turn" })],
       );
       await queryRows(
@@ -703,6 +704,8 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           remote_workspace_dir, worker_bundle_hash, recovery_error, created_at_ms, updated_at_ms,
           state_changed_at_ms, terminal_at_ms
         ) VALUES
+          ('active', 'main', 'agent:main:active', 'worker-turn', 'active', 'env-live',
+            4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, NULL),
           ('reclaimed', 'main', 'agent:main:reclaimed', 'worker-turn', 'reclaimed', 'env-old',
             4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, 5),
           ('failed', 'main', 'agent:main:failed', NULL, 'failed', 'env-gone',
@@ -727,10 +730,12 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
             [],
           ),
         ).toEqual([
-          { id: "env-old", mode: "remote-exec" },
-          { id: "failed", mode: "remote-exec" },
+          { id: "active", mode: "remote-exec" },
+          { id: "env-live", mode: "remote-exec" },
+          { id: "env-old", mode: "worker-turn" },
+          { id: "failed", mode: null },
           { id: "local", mode: null },
-          { id: "reclaimed", mode: "remote-exec" },
+          { id: "reclaimed", mode: "worker-turn" },
         ]);
       } finally {
         await gateway.close({ reason: "PostgreSQL old chat test complete" });
