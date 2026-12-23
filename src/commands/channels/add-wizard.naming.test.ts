@@ -16,7 +16,8 @@ const channels = {
   },
 };
 
-vi.mock("../../flows/channel-setup.js", () => ({
+vi.mock("../../flows/channel-setup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../flows/channel-setup.js")>()),
   createChannelSetupHooks: () => ({ onPostWriteHook: vi.fn(), runPostWriteHooks: vi.fn() }),
   setupChannels: async (
     cfg: OpenClawConfig,
@@ -55,11 +56,13 @@ vi.mock("../../flows/channel-setup.js", () => ({
     return cfg;
   },
 }));
-vi.mock("../../channels/read-only-account-inspect.js", () => ({
+vi.mock("../../channels/read-only-account-inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../channels/read-only-account-inspect.js")>()),
   inspectReadOnlyChannelAccount: async ({ cfg }: { cfg: OpenClawConfig }) =>
     inspector.owner === "bundled" ? { name: cfg.channels?.telegram?.name } : null,
 }));
-vi.mock("./plugin-config-persistence.js", () => ({
+vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-config-persistence.js")>()),
   persistChannelPluginConfig: async ({ cfg }: { cfg: OpenClawConfig }) => {
     persisted.push(cfg);
     return { path: "/tmp/openclaw.json" };
