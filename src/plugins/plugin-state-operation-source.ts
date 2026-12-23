@@ -7,8 +7,6 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import {
   isTypeScriptPackageEntry,
-  isPackedTypeScriptEntry,
-  pluginStateOperationStem,
   PUBLIC_SURFACE_SOURCE_EXTENSIONS,
 } from "./package-entrypoints.js";
 import { relativePluginPathInsideRootSync } from "./path-safety.js";
@@ -36,7 +34,6 @@ export function bindPluginStateOperationModuleSource(params: {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles({ origin, rootDir: params.rootDir });
   const sourceFamily = isTypeScriptPackageEntry(params.source);
   const rootDir = path.resolve(params.rootDir);
-  const packedTypeScript = isPackedTypeScriptEntry(params.source);
   const familyRelative = sourceFamily
     ? ""
     : relativePluginPathInsideRootSync(rootDir, path.dirname(path.resolve(params.source)));
@@ -45,8 +42,7 @@ export function bindPluginStateOperationModuleSource(params: {
   }
   const familyDirectory = path.join(rootDir, familyRelative);
   const extensions = PUBLIC_SURFACE_SOURCE_EXTENSIONS.filter(
-    (extension) =>
-      isTypeScriptPackageEntry(`module${extension}`) === (sourceFamily || packedTypeScript),
+    (extension) => isTypeScriptPackageEntry(`module${extension}`) === sourceFamily,
   );
   const modules = new Map<string, PluginStateOperationModule>();
   sources.set(instance, {
@@ -57,8 +53,8 @@ export function bindPluginStateOperationModuleSource(params: {
       if (existing) {
         return existing;
       }
-      const stem = pluginStateOperationStem(moduleName);
-      if (!stem) {
+      const match = /^([a-z0-9][a-z0-9.-]*-operation-api)\.[cm]?[jt]s$/u.exec(moduleName);
+      if (!match) {
         throw new Error("Plugin state operations require a top-level operation-api filename");
       }
       const requestedExtension = path.extname(moduleName);
@@ -69,8 +65,7 @@ export function bindPluginStateOperationModuleSource(params: {
         ...extensions.filter((extension) => extension !== requestedExtension),
       ];
       for (const extension of candidates) {
-        const output = packedTypeScript ? extension.replace(/ts$/u, "js") : extension;
-        const selected = path.join(familyDirectory, `${stem}${output}`);
+        const selected = path.join(familyDirectory, `${match[1]}${extension}`);
         if (!artifact.hasSource(selected)) {
           continue;
         }

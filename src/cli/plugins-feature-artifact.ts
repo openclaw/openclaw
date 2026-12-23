@@ -16,9 +16,7 @@ import {
   validatePackageExtensionEntriesForInstall,
 } from "../plugins/package-entry-resolution.js";
 import {
-  isPackedTypeScriptEntry,
   isTypeScriptPackageEntry,
-  PACKED_TYPESCRIPT_ENTRY_SUFFIX,
   pluginStateOperationFiles,
   pluginStateOperationStem,
   resolveOperationDirectory,
@@ -153,29 +151,37 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         outdir = `dist/operations-${n}`;
       }
     }
-    const entryKey = (key: string, file: string) =>
-      hasOperations && (isTypeScriptPackageEntry(file) || isPackedTypeScriptEntry(file))
-        ? `${key}${PACKED_TYPESCRIPT_ENTRY_SUFFIX}`
-        : key;
-    const indexKey = entryKey("index", entry);
-    const setupKey = setupEntry && entryKey(separateSetup ? "setup/setup" : "setup", setupEntry);
-    const entryPoints: Record<string, string> = { [indexKey]: entry };
-    if (setupKey && setupEntry) {
+    const setupKey = separateSetup ? "setup/setup" : "setup";
+    const entryPoints: Record<string, string> = { index: entry };
+    if (setupEntry) {
       entryPoints[setupKey] = setupEntry;
     }
     const groups = new Map<string, Record<string, string>>();
     const commonJsScopes = new Set<string>();
-    const addOperations = async ({ directory, files }: typeof backend, outputDirectory: string) => {
+    const addOperations = async (
+      { directory, files, typescript }: typeof backend,
+      outputDirectory: string,
+    ) => {
       if (
         files.some(({ name }) => /\.[jt]s$/u.test(name)) &&
         (await readPackageScope(source, path.relative(rootDir, directory) || ".")).type !== "module"
       ) {
         commonJsScopes.add(outputDirectory);
       }
+      const sources = new Map<string, string>();
       for (const { name } of files) {
         const stem = pluginStateOperationStem(name);
         if (!stem) {
           continue;
+        }
+        if (typescript) {
+          const previous = sources.get(stem);
+          if (previous) {
+            throwExpectedCliError(
+              `Cannot preserve TypeScript operation selection between ${previous} and ${name}. Build the plugin and pack its compiled JavaScript output instead.`,
+            );
+          }
+          sources.set(stem, name);
         }
         const extension = path.extname(name).replace(/ts$/u, "js");
         const format =
@@ -208,8 +214,8 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         : {}),
       openclaw: {
         ...openclaw,
-        extensions: [`./${outdir}/${indexKey}${backendExtension}`],
-        ...(setupKey ? { setupEntry: `./${outdir}/${setupKey}${backendExtension}` } : {}),
+        extensions: [`./${outdir}/index${backendExtension}`],
+        ...(setupEntry ? { setupEntry: `./${outdir}/${setupKey}${backendExtension}` } : {}),
       },
     };
     await destination.create("package.json", `${JSON.stringify(packedPackage, null, 2)}\n`);
