@@ -3,7 +3,7 @@ const NON_ASCII_SLUG_CHARS = /[^a-z0-9-]+/g;
 const COLLAPSE_HYPHENS = /-+/g;
 const TRIM_HYPHENS = /^-+|-+$/g;
 
-function asciiSlug(slug: string): string {
+export function asciiSlug(slug: string): string {
   return slug
     .replace(NON_ASCII_SLUG_CHARS, "-")
     .replace(COLLAPSE_HYPHENS, "-")
@@ -11,19 +11,19 @@ function asciiSlug(slug: string): string {
 }
 
 type SlugNode = { slug: string };
-const slugIndexes = new WeakMap<readonly SlugNode[], Map<string, SlugNode>>();
+const slugIndexes = new WeakMap<readonly SlugNode[], Map<string, number>>();
 
-function indexBySlug(nodes: readonly SlugNode[]): Map<string, SlugNode> {
+function indexBySlug(nodes: readonly SlugNode[]): Map<string, number> {
   const cached = slugIndexes.get(nodes);
   if (cached) {
     return cached;
   }
-  const index = new Map<string, SlugNode>();
+  const index = new Map<string, number>();
   for (const toKey of [asciiSlug, (slug: string) => slug.normalize("NFC")]) {
-    for (const node of nodes) {
+    for (const [i, node] of nodes.entries()) {
       const key = toKey(node.slug);
       if (!index.has(key)) {
-        index.set(key, node);
+        index.set(key, i);
       }
     }
   }
@@ -31,12 +31,16 @@ function indexBySlug(nodes: readonly SlugNode[]): Map<string, SlugNode> {
   return index;
 }
 
+export function slugIndex(nodes: readonly SlugNode[], segment: string): number | undefined {
+  return indexBySlug(nodes).get(segment.toLowerCase().normalize("NFC"));
+}
+
 export function findBySlug<T extends SlugNode>(
   nodes: readonly T[],
   segment: string,
 ): T | undefined {
-  // SAFETY: the index for this array only holds its own nodes.
-  return indexBySlug(nodes).get(segment.toLowerCase().normalize("NFC")) as T | undefined;
+  const index = slugIndex(nodes, segment);
+  return index === undefined ? undefined : nodes[index];
 }
 
 export function addressOf(nodes: readonly SlugNode[], node: SlugNode): string | undefined {

@@ -15,21 +15,21 @@ import {
   WILDCARD_RECURSIVE,
   WILDCARD_SINGLE,
   evaluatePredicate,
+  formatOcPath,
   isOrdinalSeg,
   isPositionalSeg,
   isPredicateSeg,
   isUnionSeg,
   parseArrayIndexSegment,
-  parseOrdinalSeg,
   parsePredicateSeg,
   parseUnionSeg,
   quoteSeg,
-  resolvePositionalSeg,
   splitOcPathSlots,
   splitRespectingBrackets,
   unquoteSeg,
 } from "./oc-path.js";
-import { addressOf, findBySlug } from "./slug.js";
+import { mdItemIndex } from "./resolve.js";
+import { addressOf, asciiSlug, findBySlug } from "./slug.js";
 import type { OcAst, OcMatch } from "./universal.js";
 import { resolveOcPath } from "./universal.js";
 import { derefYamlNode, resolveYamlPositionalSegment } from "./yaml/resolve.js";
@@ -59,16 +59,25 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
   const flatPaths = ast.kind === "jsonc" || ast.kind === "yaml";
   const onMatch: OnMatch = (slotSubs) => {
     const path = repackSlotSubs(pattern, slotSubs, ast.kind);
+    const block =
+      ast.kind === "md" && path.section !== undefined && path.section !== "[frontmatter]"
+        ? findBySlug(ast.blocks, unquoteSeg(path.section))
+        : undefined;
+    const index =
+      block && path.item !== undefined ? mdItemIndex(block.items, path.item) : undefined;
     const key = JSON.stringify(
       flatPaths
         ? slotSubs.map(({ value }) => unquoteSeg(value))
         : ast.kind === "jsonl"
           ? [path.section, splitOcPathSlots(path.item, path.field).map(unquoteSeg)]
-          : [path.section, path.item, path.field],
+          : [path.section, index ?? path.item, path.field],
     );
     if (!seen.has(key)) {
-      seen.add(key);
-      concretePaths.push(path);
+      const address = ast.kind === "md" && block ? reusableMdPath(ast, block, path, index) : path;
+      if (address) {
+        seen.add(key);
+        concretePaths.push(address);
+      }
     }
   };
   const context: WalkContext = { onMatch, visited: new WeakMap(), kind: ast.kind };
@@ -576,6 +585,50 @@ function walkMdItemField(
   }
 }
 
+function fitsPath(path: OcPath): boolean {
+  try {
+    formatOcPath(path);
+    return true;
+  } catch (error) {
+    if (error instanceof OcPathError && error.code === "OC_PATH_TOO_LONG") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function reusableMdPath(
+  ast: MdAst,
+  block: AstBlock,
+  path: OcPath,
+  index: number | undefined,
+): OcPath | undefined {
+  if (fitsPath(path)) {
+    return path;
+  }
+  const legacy = asciiSlug(block.slug);
+  const compact =
+    findBySlug(ast.blocks, legacy) === block ? { ...path, section: quoteSeg(legacy) } : path;
+  if (compact !== path && fitsPath(compact)) {
+    return compact;
+  }
+  if (index !== undefined) {
+    const ordinal = { ...compact, item: `#${index}` };
+    if (fitsPath(ordinal)) {
+      return ordinal;
+    }
+    const item = block.items[index];
+    if (item) {
+      const alias = asciiSlug(item.slug);
+      const fallback = { ...compact, item: quoteSeg(alias) };
+      if (findBySlug(block.items, alias) === item && fitsPath(fallback)) {
+        return fallback;
+      }
+    }
+  }
+  return undefined;
+}
+
 function blockSlugCounts(items: readonly AstItem[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of items) {
@@ -625,46 +678,21 @@ const mdOps: WalkOps<MdLevel> = {
           };
     }
     if (level.kind === "block") {
-      if (isOrdinalSeg(key)) {
-        const n = parseOrdinalSeg(key);
-        if (n === null || n < 0 || n >= level.block.items.length) {
-          return null;
-        }
-        return {
-          keySub: key,
-          child: {
-            kind: "item",
-            item: expectDefined(level.block.items[n], "validated Markdown ordinal is in bounds"),
-          },
-        };
+      const items = level.block.items;
+      const index = mdItemIndex(items, key);
+      const item = index === undefined ? undefined : items[index];
+      if (item) {
+        const keySub =
+          isOrdinalSeg(key) || isPositionalSeg(key)
+            ? key
+            : quoteSeg(addressOf(items, item) ?? unquoteSeg(key));
+        return { keySub, child: { kind: "item", item } };
       }
-      const target = unquoteSeg(key).toLowerCase();
-      const item = findBySlug(level.block.items, target);
-      return item === undefined
-        ? null
-        : {
-            keySub: quoteSeg(addressOf(level.block.items, item) ?? target),
-            child: { kind: "item", item },
-          };
     }
     return null;
   },
   positional(level, seg) {
-    if (level.kind !== "block") {
-      return null;
-    }
-    const concrete = resolvePositionalSeg(seg, {
-      indexable: true,
-      size: level.block.items.length,
-    });
-    if (concrete === null) {
-      return null;
-    }
-    const item = expectDefined(
-      level.block.items[Number(concrete)],
-      "resolved Markdown position is in bounds",
-    );
-    return { keySub: seg, child: { kind: "item", item } };
+    return level.kind === "block" ? mdOps.lookup(level, seg) : null;
   },
   *predicate(level, pred) {
     yield* mdOps.enumerate(level, (child) =>

@@ -477,6 +477,51 @@ describe("findOcPaths — Markdown", () => {
     }
   });
 
+  it("lists each Markdown item once across slugs and ordinals", () => {
+    const ast = parseMd("## Tools\n- 客服: Anna\n- 会计: Ben\n");
+    for (const selector of ["{*,#0}", "{#0,*}", "{*,#1}"]) {
+      expect(leafValues(find(ast, `oc://notes.md/tools/${selector}/*`))).toEqual(["Anna", "Ben"]);
+    }
+  });
+
+  it("keeps expanded paths reusable within the byte limit", () => {
+    const heading = "客".repeat(1360);
+    const raw = `## ${heading}\n- name: Anna\n## Tools\n- name: Ben\n`;
+    const ast = parseMd(raw);
+    const out = find(ast, "oc://notes.md/*/*/name");
+    expect(formattedPaths(out)).toEqual([
+      'oc://notes.md/""/name/name',
+      "oc://notes.md/tools/name/name",
+    ]);
+    expect(leafValues(out)).toEqual(["Anna", "Ben"]);
+    expect(setOcPath(ast, parseOcPath('oc://notes.md/""/name/name'), "Carl").raw).toBe(
+      raw.replace("Anna", "Carl"),
+    );
+  });
+
+  it("never redirects an oversized Unicode section to a claimed alias", () => {
+    const ast = parseMd(
+      "## 客服\n- name: Anna\n## " + "计".repeat(1400) + "\n- name: Ben\n## Tools\n- name: Cy\n",
+    );
+    expect(leafValues(find(ast, "oc://notes.md/*/*/name"))).toEqual(["Anna", "Cy"]);
+  });
+
+  it("falls back to an ordinal when repeating an item key exceeds the byte limit", () => {
+    const key = "会".repeat(700);
+    const ast = parseMd("## Tools\n- " + key + ": Ben\n");
+    const out = find(ast, "oc://notes.md/tools/*/*");
+    expect(out.map(({ path }) => path.item)).toEqual(["#0"]);
+    expect(leafValues(out)).toEqual(["Ben"]);
+  });
+
+  it("keeps a released item alias at the byte limit", () => {
+    const key = "a" + "计".repeat(1359);
+    const ast = parseMd("## T\n- " + key + ": Ben\n");
+    const out = find(ast, "oc://notes.md/t/*/*");
+    expect(formattedPaths(out)).toEqual(["oc://notes.md/t/a/" + key]);
+    expect(leafValues(out)).toEqual(["Ben"]);
+  });
+
   it("uses ordinals to distinguish duplicate slugs", () => {
     const out = find(md, 'oc://AGENTS.md/{tools,"tools"}/*/foo');
     expect(out.map(({ path }) => path.item)).toEqual(["#0", "#1"]);
