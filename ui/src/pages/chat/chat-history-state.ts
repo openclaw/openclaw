@@ -69,7 +69,6 @@ type ChatHistoryLoadState =
     } & ChatHistoryLoadRequest)
   | {
       phase: "committed";
-      recallInvalidated?: true;
       sessions: ChatHistorySessions;
       client: GatewayBrowserClient;
       connectionEpoch: number;
@@ -90,6 +89,7 @@ export type ChatRefreshSendTarget = {
 };
 
 type ChatHistoryPaneRequests = {
+  recallInvalidated?: true;
   delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
   windowReset?: { isCurrent: () => boolean };
   historyVersion: number;
@@ -256,6 +256,11 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
+    const previousId = getAcceptedPaneHistory(state, false)?.sessionId;
+    if (previousId && load.sessionId !== undefined && previousId !== load.sessionId) {
+      delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
+    }
+    delete requests.recallInvalidated;
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
@@ -324,10 +329,7 @@ export function ownsChatInputHistory(state: ChatState): boolean {
 }
 
 export function invalidateChatInputHistory(state: ChatState, replaceTranscript = true) {
-  const history = getAcceptedPaneHistory(state, false);
-  if (history) {
-    history.recallInvalidated = true;
-  }
+  chatHistoryRequests(state).recallInvalidated = true;
   if (replaceTranscript) {
     delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
   }
@@ -337,7 +339,7 @@ export function invalidateChatInputHistory(state: ChatState, replaceTranscript =
 export function canRecallChatInput(state: ChatState): boolean {
   const requests = chatHistoryRequests(state);
   return (
-    !requests.acceptedHistory?.recallInvalidated &&
+    !requests.recallInvalidated &&
     !requests.windowReset?.isCurrent() &&
     !pendingChatBranchChange(state) &&
     (!state.chatLoading || Boolean(getAcceptedChatHistorySessionId(state)))

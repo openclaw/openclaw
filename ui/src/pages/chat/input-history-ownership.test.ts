@@ -22,12 +22,17 @@ const clipped = (id: string, timestamp: number) => ({
 const full = "A complete repeated instruction.";
 const restored = { ok: true, message: { role: "user", content: full } };
 
-async function loadedComposer() {
+async function loadedComposer(source: "cached" | "accepted" = "accepted") {
   const page = { sessionId: "current", messages: [nativeHistoryMessage(1)] };
   const request = vi.fn().mockResolvedValue(page);
   const { state } = createNativeShowEarlierPane(request);
   const load = () => loadChatHistory(state, { deferBranches: true });
-  await load();
+  if (source === "cached") {
+    state.currentSessionId = page.sessionId;
+    state.chatMessages = page.messages;
+  } else {
+    await load();
+  }
   state.handleChatDraftChange("Ask @Sam", [{ profileId: "sam", start: 4, end: 8 }]);
   return { state, request, load };
 }
@@ -47,28 +52,41 @@ it("recalls visible prompts during a refresh but not while opening another chat"
   await opening;
 });
 
-it("keeps previous prompts out until a notified branch switch succeeds", async () => {
+it.each(["accepted", "cached"] as const)(
+  "keeps %s prompts out until a notified branch switch succeeds",
+  async (source) => {
+    const { state, request, load } = await loadedComposer(source);
+    recordNonTranscriptInputHistory(state, "Old version prompt");
+    request
+      .mockRejectedValueOnce(new Error("History unavailable"))
+      .mockResolvedValueOnce({ sessionId: "current", messages: [nativeHistoryMessage(3)] });
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("Old version prompt");
+    handlePageGatewayEvent(state, {
+      type: "event",
+      event: "sessions.changed",
+      payload: { sessionKey: state.sessionKey, reason: "branch-switch" },
+    });
+    expect(state.chatLoading).toBe(true);
+    expect(state.handleChatInputHistoryKey(up)).toBe(false);
+    expect(state.chatMessage).toBe("Ask @Sam");
+    expect(await load()).toBeUndefined();
+    expect(state.chatLoading).toBe(false);
+    expect(state.handleChatInputHistoryKey(up)).toBe(false);
+    await load();
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("message 3");
+  },
+);
+
+it("does not recall local prompts after the Gateway confirms the chat is gone", async () => {
   const { state, request, load } = await loadedComposer();
   recordNonTranscriptInputHistory(state, "Old version prompt");
-  request
-    .mockRejectedValueOnce(new Error("History unavailable"))
-    .mockResolvedValueOnce({ sessionId: "current", messages: [nativeHistoryMessage(3)] });
-  expect(state.handleChatInputHistoryKey(up)).toBe(true);
-  expect(state.chatMessage).toBe("Old version prompt");
-  handlePageGatewayEvent(state, {
-    type: "event",
-    event: "sessions.changed",
-    payload: { sessionKey: state.sessionKey, reason: "branch-switch" },
-  });
-  expect(state.chatLoading).toBe(true);
-  expect(state.handleChatInputHistoryKey(up)).toBe(false);
-  expect(state.chatMessage).toBe("Ask @Sam");
-  expect(await load()).toBeUndefined();
-  expect(state.chatLoading).toBe(false);
-  expect(state.handleChatInputHistoryKey(up)).toBe(false);
+  request.mockResolvedValueOnce({ messages: [] });
   await load();
-  expect(state.handleChatInputHistoryKey(up)).toBe(true);
-  expect(state.chatMessage).toBe("message 3");
+  expect(state.currentSessionId).toBeNull();
+  expect(await state.handleChatInputHistoryKey(up)).toBe(false);
+  expect(state.chatMessage).toBe("Ask @Sam");
 });
 
 it.each(["branch switch", "window reset"])("rejects delayed recall during a %s", async (reason) => {

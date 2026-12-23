@@ -328,11 +328,7 @@ export async function hydrateChatHistory(
       }
     }
     const nextSessionId = historySessionId(response);
-    if (
-      requests.windowReset?.isCurrent() ||
-      (!isHistoryCursor(response) && response.windowReset) ||
-      (nextSessionId && nextSessionId !== state.currentSessionId && ownsChatInputHistory(state))
-    ) {
+    if (requests.windowReset?.isCurrent() || (!isHistoryCursor(response) && response.windowReset)) {
       invalidateChatInputHistory(state);
     } else if (!nextSessionId || nextSessionId !== state.chatInputRecall?.sessionId) {
       state.resetChatInputHistoryNavigation?.();
