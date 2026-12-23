@@ -56,7 +56,9 @@ describe("web fetch runtime", () => {
     expect(logWarn).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("No provider was selected"),
     );
-    for (const entry of entries) expect(entry.createTool).not.toHaveBeenCalled();
+    for (const entry of entries) {
+      expect(entry.createTool).not.toHaveBeenCalled();
+    }
   });
   it("retries a missing credential without interpreting keyless support as a legacy choice", () => {
     const keyless = { ...provider("keyless", 1, false), requiresCredential: false };

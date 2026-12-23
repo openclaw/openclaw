@@ -48,19 +48,22 @@ describe("legacy credential-ordered fetch provider migration", () => {
     async (keys, expected) => {
       const result = await preserveLegacyWebFetchProvider(legacy, keys);
       expect(result.config.tools?.web?.fetch?.provider).toBe(expected);
-      if (!expected) expect(result.config).toBe(legacy);
+      if (!expected) {
+        expect(result.config).toBe(legacy);
+      }
     },
   );
 
   it("does not replay plugin priorities or invent a previous winner when several providers were eligible", async () => {
     const first = entry("firecrawl", 50),
       second = entry("tinyfish", 60);
-    for (const provider of [first, second])
+    for (const provider of [first, second]) {
       Object.defineProperty(provider, "autoDetectOrder", {
         get() {
           throw new Error("ignored fetch priority was read");
         },
       });
+    }
     resolveProviders.mockResolvedValue([second, first]);
     const result = await preserveLegacyWebFetchProvider(legacy, {
       FIRECRAWL: "first",
