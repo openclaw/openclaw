@@ -13,7 +13,6 @@ import {
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import type { ToolSearchConfig } from "../tool-search-protocol.js";
-import { getInProcessGatewayToolContext } from "../tools/in-process-gateway.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
@@ -83,6 +82,7 @@ export function resolveSessionToolPolicyDigest(
   advertisedLimits?:
     | { codeModeExecBudget: CodeModeExecBudget }
     | { toolSearchDefaultLimit: number; toolSearchInclude?: ToolSearchConfig["include"] },
+  orchestrator = false,
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
@@ -107,9 +107,7 @@ export function resolveSessionToolPolicyDigest(
             },
           ]
         : []),
-      ...(getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId
-        ? ["session-orchestrator"]
-        : []),
+      ...(orchestrator ? ["session-orchestrator"] : []),
       ...(advertisedLimits ? [advertisedLimits] : []),
     ]),
   );
