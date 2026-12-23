@@ -11,7 +11,6 @@ import {
   formatDayLabel,
   formatFullDate,
   formatTotalCost,
-  unpricedCostLabel,
 } from "./metrics.ts";
 import { type ProviderSeries, UNASSIGNED_SERIES_COLOR } from "./provider-series.ts";
 import type { CostDailyEntry, UsageProps, UsageTotals } from "./types.ts";
@@ -333,15 +332,11 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
     const total = isTokenMode ? totals.totalTokens || 1 : totals.totalCost || 0;
     const categories = USAGE_TOKEN_CATEGORIES.map(({ key, className, labelKey }) => {
       const value = isTokenMode ? totals[key] : totals[`${key}Cost`] || 0;
-      const unpriced =
-        !isTokenMode && totals[key] > 0
-          ? unpricedCostLabel(totals.totalCost, totals.missingCostEntries)
-          : undefined;
       return {
         className,
         labelKey,
         percentage: total === 0 ? 0 : (value / total) * 100,
-        formatted: isTokenMode ? formatUsageTokens(value) : (unpriced ?? formatAnalysisCost(value)),
+        formatted: isTokenMode ? formatUsageTokens(value) : formatAnalysisCost(value),
       };
     });
 
@@ -350,7 +345,14 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
   return (
     <div class="cost-breakdown cost-breakdown-compact">
       <div class="cost-breakdown-header">
-        {state().isTokenMode ? t("usage.breakdown.tokensByType") : t("usage.breakdown.costByType")}
+        {t(
+          state().isTokenMode
+            ? "usage.breakdown.tokensByType"
+            : state().totals.missingCostEntries > 0
+              ? // Coverage is per entry, so a single type cannot be called unpriced.
+                "usage.breakdown.knownCostByType"
+              : "usage.breakdown.costByType",
+        )}
       </div>
       <div class="cost-breakdown-bar">
         <For each={state().categories}>
