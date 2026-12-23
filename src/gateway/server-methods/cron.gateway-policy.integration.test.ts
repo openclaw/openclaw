@@ -1433,7 +1433,7 @@ it.each([
 ] as const)(
   "enforces stored requester ownership for a personal %s %s (%s)",
   async (surface, mutation, ownerKind) => {
-    await withSharedOwner(async ({ cron, source, invoke, call, readJobs }) => {
+    await withSharedOwner(async ({ cron, source, invoke, call, readJobs, stateDir, context }) => {
       const sameRecordedConversation = ownerKind === "accountless own conversation";
       const callerSessionKey = sameRecordedConversation
         ? "agent:main:discord:work:direct:owner"
@@ -1462,6 +1462,20 @@ it.each([
       expect(before.scheduledToolPolicy).toBeUndefined();
       const other = profileWriter("other");
       const profileId = expectDefined(other.authenticatedUserProfile, "other profile").profileId;
+      const operatorAuthority = sameRecordedConversation
+        ? (
+            await recoveryFixture(stateDir, profileId, {
+              config: context.getRuntimeConfig(),
+              context,
+              scopes: ["operator.write"],
+              sessionKey: callerSessionKey,
+            })
+          ).sourceAuthority
+        : createTestOperatorAuthority({
+            scopes: ["operator.write"],
+            profileId,
+            canonicalIdentity: { profileId },
+          });
       const schedule = { kind: "every", everyMs: 120_000 } as const;
       const request = async (method: string, params: Record<string, unknown>) => {
         if (surface === "direct") {
@@ -1481,11 +1495,7 @@ it.each([
         const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
         client.internal = {
           ...client.internal,
-          operatorRunAuthority: createTestOperatorAuthority({
-            scopes: ["operator.write"],
-            profileId,
-            canonicalIdentity: { profileId },
-          }),
+          operatorRunAuthority: operatorAuthority,
         };
         try {
           return await runWithCronCreatorAuthorityCapability(scope, async () => {
