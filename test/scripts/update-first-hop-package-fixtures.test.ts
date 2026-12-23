@@ -318,12 +318,56 @@ it("packs distinct self-update targets without changing the candidate artifact",
   expect(fs.readFileSync(candidate)).toEqual(original);
 });
 
-it.skipIf(process.platform === "win32")("routes recorded sources", () => {
+const sealedWorkers = [
+  "dist/managed-handoff-runtime.mjs",
+  "dist/package-update-activation-recovery.mjs",
+  "dist/managed-handoff-postgres-bridge.worker.mjs",
+];
+
+it("keeps worker-free targets unchanged and rejects partial retirement or stale inventories", async () => {
+  const root = tempDirs.make("openclaw-worker-free-");
+  const candidate = makePackageFixture({ root: path.join(root, "package") });
+  const pack = () =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          "scripts/e2e/lib/update-first-hop-package-fixtures.mjs",
+          "worker-free-tarball",
+          archive(root),
+          path.join(root, "output.tgz"),
+        ],
+        { encoding: "utf8", stdio: "pipe" },
+      ),
+    );
+  await writePackageDistInventory(candidate);
+  expect(pack().members.changes).toEqual([]);
+  fs.unlinkSync(path.join(root, "output.tgz"));
+  writeFiles(candidate, { [sealedWorkers[0]!]: "export {};" });
+  expect(pack).toThrow("partial sealed worker set");
+  writeFiles(candidate, Object.fromEntries(sealedWorkers.map((file) => [file, "export {};\n"])));
+  expect(pack).toThrow("sealed worker inventory mismatch");
+  await writePackageDistInventory(candidate);
+  const output = path.join(root, "output.tgz");
+  const inventory = "dist/postinstall-inventory.json";
+  const original: string[] = readJson(path.join(candidate, inventory));
+  pack();
+  expect(JSON.parse(member(output, inventory).toString())).toEqual(
+    original.filter((file) => !sealedWorkers.includes(file)),
+  );
+  const unpacked = path.join(root, "unpacked");
+  fs.mkdirSync(unpacked);
+  tar("-xzf", output, "-C", unpacked);
+  expect(await inventoryErrors(path.join(unpacked, "package"))).toEqual([]);
+});
+
+it.skipIf(process.platform === "win32")("routes recorded sources", async () => {
   const root = fs.realpathSync(tempDirs.make("openclaw-first-hop-docker-"));
   const bin = path.join(root, "bin");
   const registry = path.join(root, "registry");
   const dockerArgs = path.join(root, "docker-args.json");
-  makePackageFixture({ root: path.join(root, "package") });
+  const candidate = makePackageFixture({ root: path.join(root, "package") });
+  writeFiles(candidate, Object.fromEntries(sealedWorkers.map((file) => [file, "export {};\n"])));
   const sourceTarballs: Record<string, string> = {};
   const versions = [...sourceVersions, "2026.9.4", "2026.9.5"];
   const releases = versions.map((version, index) => {
@@ -342,6 +386,7 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
     return { version, integrity, chunks: [recordedChunk(legacyChunks[index]!)] };
   });
   writeJson(path.join(root, "package/dist/update-compat-inventory.json"), { releases });
+  await writePackageDistInventory(candidate);
   const tarball = archive(root, path.join(root, "candidate.tgz"));
   writeJson(path.join(registry, "prepublish-plugin-registry.json"), {
     candidateVersion: "2026.8.1",
@@ -374,7 +419,7 @@ if (process.argv[2] === "run") {
     if (!mount) return undefined;
     const archive = mount.split(":")[0];
     const sha256 = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
-    const entries = name === "negative" ? execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n") : undefined;
+    const entries = execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n");
     return { sha256, entries };
   };
   fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source,
@@ -423,6 +468,10 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   const invocations = readJsonLines<string[]>(dockerArgs);
   expect(invocations).toHaveLength(versions.length);
   const firstFixture = readJson(path.join(root, "artifacts/first-hop-fixture.json"));
+  const workerFixture = readJson(path.join(root, "artifacts/worker-free-fixture.json"));
+  expect(workerFixture.sourceSha256).toBe(sha256(fs.readFileSync(tarball)));
+  expect(workerFixture.targetSha256).toBe(firstFixture.sourceSha256);
+  expect(workerFixture.removedSealedWorkers).toEqual(sealedWorkers);
   const secondFixture = readJson(path.join(root, "artifacts/second-hop-fixture.json"));
   expect(secondFixture).toMatchObject({
     sourceSha256: firstFixture.targetSha256,
@@ -457,6 +506,13 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
       secondFixture.targetSha256,
       sha256(fs.readFileSync(tarball)),
     ]);
+    for (const role of roles) {
+      for (const worker of sealedWorkers) {
+        expect(artifact[role].entries.includes(`package/${worker}`), `${role}: ${worker}`).toBe(
+          role === "original",
+        );
+      }
+    }
     for (const bridge of legacyChunks) {
       expect(artifact.negative.entries.includes(`package/dist/${bridge}`)).toBe(
         bridge !== artifact.source.expectedMissingChunk,
