@@ -1,7 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import type {
-  ErrorShape,
-  SessionsPatchParams,
+import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+  type SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
 import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
@@ -35,6 +38,7 @@ import {
   resolveCanonicalGatewaySessionStoreKey,
   resolveCanonicalSessionEntryFromStoreKeys,
 } from "../session-utils.js";
+import { workerCapacityErrorShape } from "../worker-overload-error.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
@@ -85,11 +89,10 @@ const { resolveSessionUnreadAck, validateSessionUnreadAck } = sessionUnreadAck;
 
 type ArchiveTransition = Awaited<ReturnType<typeof prepareSessionPatchArchiveTransition>>;
 
-async function readArchiveDeliveryBlockers(targets: PreparedPatchTarget[]) {
+async function readArchiveDeliveryBlockers(
+  targets: PreparedPatchTarget[],
+): Promise<Result<Set<PreparedPatchTarget>, ErrorShape>> {
   const guarded = targets.filter((target) => target.archivePreparation?.drain.idleArchive);
-  if (!guarded.length) {
-    return undefined;
-  }
   const blocked = new Set(
     guarded.filter(
       (target) =>
@@ -100,6 +103,9 @@ async function readArchiveDeliveryBlockers(targets: PreparedPatchTarget[]) {
         ) || hasPendingGeneratedMediaTaskForSessionKey(target.canonicalKey, target.targetAgentId),
     ),
   );
+  if (!guarded.length) {
+    return ok(blocked);
+  }
   try {
     const keys = (target: PreparedPatchTarget) => [
       target.canonicalKey,
@@ -107,16 +113,33 @@ async function readArchiveDeliveryBlockers(targets: PreparedPatchTarget[]) {
     ];
     const pending = await readPendingSessionDeliveryKeys(
       captureOpenClawStateWorkerContext(),
-      guarded.flatMap(keys),
+      guarded.flatMap((target) => {
+        const idle = expectDefined(
+          target.archivePreparation?.drain.idleArchive,
+          "idle archive guard",
+        );
+        return keys(target).map((sessionKey) => ({
+          sessionKey,
+          sessionId: idle.sessionId,
+          lifecycleRevision: idle.lifecycleRevision ?? null,
+        }));
+      }),
     );
     for (const target of guarded) {
       if (pending.has(null) || keys(target).some((key) => pending.has(key))) {
         blocked.add(target);
       }
     }
-    return blocked;
-  } catch {
-    return undefined;
+    return ok(blocked);
+  } catch (error) {
+    return err(
+      workerCapacityErrorShape(error, "sessions.patch") ??
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "Cannot check pending deliveries. Leave this chat open and retry when the delivery queue is available.",
+          { retryable: true },
+        ),
+    );
   }
 }
 
@@ -325,12 +348,14 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
               if (
                 first.fullPatch.requireIdle &&
                 (idle?.sessionKey !== first.canonicalKey ||
-                  !deliveryBlockers ||
-                  deliveryBlockers.has(first))
+                  !deliveryBlockers.ok ||
+                  deliveryBlockers.value.has(first))
               ) {
                 outcomes[first.index] = {
                   ok: false,
-                  error: unexpectedPatchError(first.key, new Error(IDLE_ARCHIVE_BUSY)),
+                  error: deliveryBlockers.ok
+                    ? unexpectedPatchError(first.key, new Error(IDLE_ARCHIVE_BUSY))
+                    : deliveryBlockers.error,
                 };
                 return;
               }

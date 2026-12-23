@@ -324,11 +324,11 @@ export async function loadPendingSessionDelivery(
 
 export async function readPendingSessionDeliveryKeys(
   context: OpenClawStateWorkerContext,
-  keys: readonly string[],
+  targets: SessionDeliveryWorkerOperations["sessionDelivery.pendingKeys"]["input"],
 ) {
   const pending = await executeSessionDelivery(context, {
     type: "sessionDelivery.pendingKeys",
-    input: [...keys],
+    input: targets,
   });
   context.admission.assertCurrent();
   return new Set(pending);

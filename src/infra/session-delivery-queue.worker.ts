@@ -1,3 +1,5 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { computeBackoff } from "../../packages/retry/src/index.js";
 import type { subagentCompletionDeliveryOperations } from "../agents/subagents/completion/subagent-completion-admission.worker.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
@@ -27,6 +29,7 @@ import {
   SESSION_DELIVERY_QUEUE_NAME,
   type QueuedSessionDelivery,
   type SessionDeliveryCandidateMedia,
+  type SessionDeliveryRequesterBinding,
 } from "./session-delivery-queue.records.js";
 
 function readSessionDelivery(
@@ -269,15 +272,55 @@ export const sessionDeliveryOperations = {
   },
   "sessionDelivery.load": (input: { id: string }, { open }) =>
     readSessionDelivery(open(), input.id),
-  "sessionDelivery.pendingKeys": (keys: string[], { open }) => {
+  "sessionDelivery.pendingKeys": (
+    targets: Pick<
+      SessionDeliveryRequesterBinding,
+      "sessionKey" | "sessionId" | "lifecycleRevision"
+    >[],
+    { open },
+  ) => {
     const database = open();
+    const owners = new Map<string, typeof targets>();
+    for (const target of targets) {
+      const group = owners.get(target.sessionKey) ?? [];
+      group.push(target);
+      owners.set(target.sessionKey, group);
+    }
     const pending = deliveryQueueEntriesQuery(database, [SESSION_DELIVERY_QUEUE_NAME], "pending")
       .clearSelect()
-      .select("session_key");
-    return executeSqliteQuerySync(
+      .select(["session_key", "entry_json"]);
+    const { rows } = executeSqliteQuerySync(
       database.db,
-      pending.where("session_key", "in", keys).union(pending.where("session_key", "is", null)),
-    ).rows.map((row) => row.session_key);
+      pending
+        .where("session_key", "in", [...owners.keys()])
+        .unionAll(pending.where("session_key", "is", null)),
+    );
+    return rows.flatMap(({ session_key: key, entry_json: json }) => {
+      const entry = safeParseJsonRecord(json);
+      if (key && entry?.kind === "mediaCandidate") {
+        if (entry.disposition === "superseded") {
+          return [];
+        }
+        const binding = asOptionalRecord(entry.requesterBinding);
+        if (
+          entry.disposition === "review_pending" &&
+          binding?.sessionKey === key &&
+          typeof binding.sessionId === "string" &&
+          binding.sessionId &&
+          (binding.lifecycleRevision === null || typeof binding.lifecycleRevision === "string") &&
+          owners
+            .get(key)
+            ?.every(
+              (owner) =>
+                owner.sessionId !== binding.sessionId ||
+                owner.lifecycleRevision !== binding.lifecycleRevision,
+            )
+        ) {
+          return [];
+        }
+      }
+      return [key];
+    });
   },
   "sessionDelivery.list": (_input: undefined, { open }) => {
     const database = open();

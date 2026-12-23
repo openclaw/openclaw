@@ -13,9 +13,13 @@ import { ModelAccountConnectAuthorityError } from "../model-account-connect-erro
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
 import { workerCapacityErrorShape } from "../worker-overload-error.js";
 import { SessionModelCatalogUnavailableError } from "./session-model-catalog-wait.js";
+import { SessionLifecycleDrainError } from "./sessions-lifecycle-drain.js";
 import { sessionLog } from "./sessions-shared.js";
 
 export function unexpectedPatchError(key: string, error: unknown): ErrorShape {
+  if (error instanceof SessionLifecycleDrainError) {
+    return error.error;
+  }
   const capacity = workerCapacityErrorShape(error, "sessions.patch");
   if (capacity) {
     return capacity;
