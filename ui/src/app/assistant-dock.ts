@@ -1,9 +1,9 @@
+import type { ChatWorkContext } from "../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ChatSelectionAnnotation } from "../lib/chat/chat-types.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
-import type { ChatWorkContext } from "../pages/chat/chat-work-context.ts";
 
 type SessionParams = Parameters<NonNullable<ControlUiHost["dock"]>["openSession"]>[0];
 

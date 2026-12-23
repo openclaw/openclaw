@@ -328,6 +328,7 @@ suite.define(() => {
       await sheet.getByRole("button", { name: "Home", exact: true }).click();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
       expect(await sheet.isVisible()).toBe(false);
+      await page.setViewportSize(tablet.viewport);
       await page.goBack();
       await card.waitFor();
     });
@@ -419,7 +420,8 @@ suite.define(() => {
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, "global"));
-      await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Keep in Main");
+      const draft = page.getByRole("textbox", { name: "Chat composer", exact: true });
+      await draft.fill("Keep in Main");
       await evaluateControlUiContext(page, (app) => {
         app.assistantDock.openSession(
           {
@@ -438,6 +440,15 @@ suite.define(() => {
       expect(await evaluateControlUiContext(page, (app) => app.assistantDock.openSessionKey)).toBe(
         "global",
       );
+      await evaluateControlUiContext(page, (app) => {
+        const latest = {};
+        app.assistantDock.openSession(
+          { sessionKey: "agent:research:main", agentId: "research", label: "Roster" },
+          latest,
+        );
+        app.assistantDock.close(latest);
+      });
+      await expect.poll(() => draft.inputValue()).toBe("Keep in Main");
     });
   });
 

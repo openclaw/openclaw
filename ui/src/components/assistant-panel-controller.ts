@@ -19,6 +19,7 @@ import {
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
   resolveUiDefaultAgentId,
+  uiConversationMatches,
 } from "../lib/sessions/session-key.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
@@ -356,7 +357,7 @@ export function createAssistantPanel(
   }
 
   function suppressed(): boolean {
-    if (opensAsPage(destination) || currentVisit()) {
+    if (currentVisit() || (typeof destination === "string" && opensAsPage(destination))) {
       return true;
     }
     if (destination === "custodian") {
@@ -372,22 +373,13 @@ export function createAssistantPanel(
   }
 
   function showingTargetSession(panelDestination: AssistantDestination): boolean {
-    const page = resolveUiConversationIdentity(
+    const target = typeof panelDestination === "string" ? homeTarget() : panelDestination.params;
+    return uiConversationMatches(
       homeDefaults,
       props.pageSessionKey,
+      target.sessionKey,
+      target.agentId,
       props.pageAgentId,
-    );
-    const target =
-      typeof panelDestination === "string"
-        ? homeTarget()
-        : resolveUiConversationIdentity(
-            homeDefaults,
-            panelDestination.params.sessionKey,
-            panelDestination.params.agentId,
-          );
-    return (
-      page.sessionKey === target.sessionKey &&
-      normalizeAgentId(page.agentId) === normalizeAgentId(target.agentId)
     );
   }
 
@@ -432,8 +424,13 @@ export function createAssistantPanel(
     const page = currentVisit();
     if (
       page &&
-      params.agentId === page.params.agentId &&
-      params.sessionKey === page.params.sessionKey
+      uiConversationMatches(
+        homeDefaults,
+        page.params.sessionKey,
+        params.sessionKey,
+        params.agentId,
+        page.params.agentId,
+      )
     ) {
       page.activation = activation;
       if (plugin.params.context) {
