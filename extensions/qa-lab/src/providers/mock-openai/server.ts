@@ -26,7 +26,7 @@ import {
   buildAssistantText,
   buildImageGenerationCompletionReply,
   buildImageInspectionReply,
-  readForkedContextCompletion,
+  readForkedContextTurn,
   isCanonicalCompactionRetryWriteResult,
   QA_COMPACTION_RETRY_FINAL_MARKER,
 } from "./mock-openai-assistant-text.js";
@@ -1696,24 +1696,22 @@ async function buildResponsesPayload(
   if (forkTask && /^Report the visible code from the requester transcript\./i.test(forkTask.task)) {
     return buildAssistantEvents(buildAssistantText(input, body));
   }
-  const forkCompletion = readForkedContextCompletion(input);
-  if (
-    /forked subagent context qa check/i.test(splitMockConversationContext(prompt).current) ||
-    forkCompletion
-  ) {
-    if (forkCompletion) {
+  const fork = readForkedContextTurn(input, prompt);
+  if (fork.kickoff || fork.completion) {
+    if (fork.completion) {
       // Completion must be delivered by the parent, not synthesized from its
       // kickoff or spawn receipt. Never replay the inherited spawn instruction.
       if (completedToolName === "message") {
         return buildAssistantEvents("NO_REPLY");
       }
-      return canCallMessage
+      // Internal child-settlement turns return final text through the requester route.
+      return canCallMessage && !fork.internal
         ? buildToolCallEventsWithArgs("message", {
             action: "send",
-            message: forkCompletion,
+            message: fork.completion,
             final: true,
           })
-        : buildAssistantEvents(forkCompletion);
+        : buildAssistantEvents(fork.completion);
     }
     if (!hasCompletedToolOutput && canCallSessionsSpawn) {
       return buildToolCallEventsWithArgs("sessions_spawn", {

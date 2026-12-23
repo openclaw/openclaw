@@ -111,7 +111,16 @@ export function isCanonicalCompactionRetryWriteResult(toolOutput: string): boole
   );
 }
 
-export function readForkedContextCompletion(input: ResponsesInputItem[]) {
+export function readForkedContextTurn(input: ResponsesInputItem[], prompt: string) {
+  const current = splitMockConversationContext(prompt).current;
+  return {
+    kickoff: /forked subagent context qa check/i.test(current),
+    internal: current.includes("[Subagent Context] Child completion delivery is internal;"),
+    completion: readForkedContextCompletion(input),
+  };
+}
+
+function readForkedContextCompletion(input: ResponsesInputItem[]) {
   const completion = readMockSubagentCompletion(input, "qa-fork-context");
   if (!completion) {
     return undefined;
@@ -356,11 +365,11 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       ? `FORKED-CONTEXT-CHILD: ${inheritedCode}`
       : "FORKED-CONTEXT-MISSING-HISTORY";
   }
-  const forkCompletion = readForkedContextCompletion(input);
-  if (forkCompletion) {
-    return forkCompletion;
+  const fork = readForkedContextTurn(input, prompt);
+  if (fork.completion) {
+    return fork.completion;
   }
-  if (/forked subagent context qa check/i.test(splitMockConversationContext(prompt).current)) {
+  if (fork.kickoff) {
     return "Waiting for the forked child to recover the visible code.";
   }
   if (toolOutput && /worked, failed, blocked|worked\/failed\/blocked|follow-up/i.test(prompt)) {

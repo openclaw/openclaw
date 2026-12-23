@@ -262,16 +262,23 @@ export function extractMockSubagentContext(input: ResponsesInputItem[]) {
     return undefined;
   }
   const { current, history } = splitMockConversationContext(turn.text);
+  // The task is authored text between the internal preamble and kickoff.
+  const unwrapped = current
+    .replace(
+      /^(?:\[\[OPENCLAW_INTERNAL_CONTEXT_(?:BEGIN|END)\]\]|<<<(?:BEGIN|END)_OPENCLAW_INTERNAL_CONTEXT>>>)$/gm,
+      "",
+    )
+    .trimEnd();
   const task =
     /\[Subagent Context\] You are running as a subagent\b[\s\S]*?\[Subagent Task\]\s+([\s\S]*?)\s+Begin\. Execute the assigned task to completion\.$/.exec(
-      current,
+      unwrapped,
     )?.[1];
   if (!task) {
     return undefined;
   }
   const inheritedUserTexts = extractUserTurnTexts(input.slice(0, turn.index));
   for (const match of history.matchAll(
-    /(?:^|\n\n)\[user\]\n([\s\S]*?)(?=\n\n\[[a-zA-Z]+\]\n|$)/g,
+    /(?:^|\n\n)\[user(?: sender=\{[^\n]*\})?\]\n([\s\S]*?)(?=\n\n\[[a-zA-Z]+(?: sender=\{[^\n]*\})?\]\n|$)/g,
   )) {
     if (match[1]) {
       inheritedUserTexts.push(match[1]);
