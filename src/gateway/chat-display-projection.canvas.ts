@@ -98,7 +98,7 @@ function projectOperationReceipt(
   } else if (name === "message") {
     const fact = readRecord(receipt.messageDelivery);
     const channel = channelSendStatus(receipt);
-    if (status === "suppressed" || status === "delivery_queued") {
+    if (status === "suppressed" || status === "delivery_queued" || status === "blocked") {
       retained.status = status;
     }
     if (channel) {
@@ -145,7 +145,8 @@ function projectOperationReceipt(
       status !== "no_reply" &&
       status !== "accepted" &&
       status !== "queued" &&
-      status !== "forbidden"
+      status !== "forbidden" &&
+      status !== "blocked"
     ) {
       return;
     }
@@ -156,6 +157,7 @@ function projectOperationReceipt(
       status === "queued" ||
       status === "suppressed" ||
       status === "unknown" ||
+      status === "blocked" ||
       (name === "conversations_turn" && (status === "replied" || status === "timeout")))
   ) {
     retained.status = status;

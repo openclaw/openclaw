@@ -687,6 +687,9 @@ it.each([
 
 it.each([
   ["sessions_send", { status: "ok" }],
+  ["sessions_send", { status: "blocked" }],
+  ["conversations_send", { status: "blocked" }],
+  ["message", { status: "blocked" }],
   ["sessions_send", { status: "error", middlewareError: true }],
   ["sessions_send", { status: "error", targetDisposition: "not_accepted" }],
   ["sessions_send", { status: "error", sentBeforeError: true, targetDisposition: "queued" }],
