@@ -31,16 +31,18 @@ a `requestId` and returns it in the receipt. To recover across calls if the repl
 is lost, supply a fresh lowercase UUID up front and reuse it with the same input.
 
 - To correct a claim from a saved document, read the source page with
-  `knowledge_record` and `includeEvidence: true`. Send
+  `knowledge_record` and `includeEvidence: true`. If the citation has a `source`
+  ID, send it with the supporting lines in
   `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
-  Use the new evidence's `source` ID and the lines that support the change.
-  Knowledge looks up the file, hash and attribution. Include `attribution` on a
+  Otherwise copy the full citation into `evidence`, including `path` and `sha256`.
+  Omit `excerpt`, `excerptTruncated`, and `verified`. Include `attribution` on a
   citation if the passage credits a different speaker. Supply the claim’s
   `attribution` if the citations lack a common one. The title defaults to the claim
-  text. Knowledge keeps `claim_kind`, `assertion_origin` and `entities` by default.
+  text. Knowledge keeps `claim_kind` and `assertion_origin` by default.
   Set `assertion_origin` if the basis changes, for example when a document
   confirms an earlier inference. Include `due_at` for a deadline.
-  With full file citations, include `entities` to retain subject links.
+  Compact citations keep subject links. With full citations, include `entities`
+  to retain them.
 
 - For a claim date change, send
   `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge keeps the other fields and

@@ -45,11 +45,13 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   To recover across calls after an interruption, supply a fresh UUID up front
   and reuse it with identical input. The operation supersedes the original and
   publishes the replacement together.
-  - For a saved document, cite the supporting lines from `knowledge_record`
-    with `includeEvidence: true`. Use
+  - Read the saved document with `knowledge_record` and `includeEvidence: true`.
+    If the citation has a `source` ID, cite the supporting lines with
     `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
+    This keeps subject links. Otherwise copy the full citation without
+    `excerpt`, `excerptTruncated` or `verified` and include `entities` to keep links.
     Keep a passage’s own `attribution` if it differs from the document’s.
-    The claim kind, assertion origin and subject links carry over by default.
+    The claim kind and assertion origin carry over by default.
     Include other fields the new claim needs, such as `due_at` for a deadline.
   - For a plain statement from the current user, use
     `{kind: "claim", userExcerpt: "..."}` with up to 500 verbatim characters.
@@ -60,8 +62,6 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
     This keeps the text and citations.
   - For other changes, use the same kind's create fields without inner fences.
     To reuse authored text, start at `offset: 0` and follow `nextOffset`.
-    For full citations, omit `excerpt`, `excerptTruncated` and `verified`.
-    Include `entities` to keep a claim's subject links with full citations.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with
   the existing claim as `by` and the earlier claims' fences in `superseded`
   instead of correcting, which would write a duplicate of the replacement. The

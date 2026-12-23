@@ -394,7 +394,7 @@ export const CorrectToolInput = Type.Object(
       {
         additionalProperties: true,
         description:
-          'For a saved source use {kind:"claim",body,evidence:[{source,start_line,end_line}]}. Include due_at for a deadline. For the current user’s exact words use {kind:"claim",userExcerpt}. For an event date alone use {kind:"claim",occurred_at}. Relationships take their create fields without write fences.',
+          'With a source ID use {kind:"claim",body,evidence:[{source,start_line,end_line}]}. Otherwise use full citations. Include due_at for deadlines. Use {kind:"claim",userExcerpt} for the current user’s exact words or {kind:"claim",occurred_at} for event dates alone. Relationships use create fields without fences.',
       },
     ),
   },
@@ -416,8 +416,7 @@ export const CorrectAgentInput = Type.Object(
     correctionRef: Type.Optional(
       Type.String({
         ...CorrectionRef,
-        description:
-          "Copy the entire correctionRef from one active knowledge_grep hit. It includes all target fields.",
+        description: "Copy the entire correctionRef from one active knowledge_grep hit.",
       }),
     ),
   },
