@@ -240,8 +240,6 @@ async function createStoredJob(
     context,
     before,
     read,
-    runtimeAuthority,
-    readRuntimeAuthority: async () => (await read())[0]!.runtimeAuthority,
     update: (identity: AgentRuntimeIdentity) => updateWithGrantFor("cron.update", identity),
     updateWithGrantFor,
   };
@@ -511,9 +509,10 @@ describe("requester continuation persisted automation management", () => {
           owner: fixture.before[0]!.owner,
           schedule: { kind: "every", everyMs: 3_600_000 },
           payload: { kind: "agentTurn", message: "Reviewed health check" },
+          runtimeAuthorityRecoveryRequired: true,
         },
       ]);
-      expect(await fixture.readRuntimeAuthority()).toEqual(fixture.runtimeAuthority);
+      expect((await fixture.read())[0]!.runtimeAuthority).toBeUndefined();
     } else {
       expect(error).toMatchObject({
         code: "INVALID_REQUEST",
