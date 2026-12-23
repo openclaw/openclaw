@@ -456,13 +456,51 @@ describe("findOcPaths — Markdown", () => {
     const names = ["R\u00e9sum\u00e9", "Re\u0301sume\u0301"];
     const sections = parseMd(names.map((name, i) => `## ${name}\n- name: ${i}\n`).join("\n"));
     const foundSections = find(sections, "oc://notes.md/*/*/name");
-    expect(foundSections.map(({ path }) => path.section)).toEqual(["r\u00e9sum\u00e9", "re-sume"]);
+    expect(foundSections.map(({ path }) => path.section)).toEqual([
+      "r\u00e9sum\u00e9",
+      "re\u0301sume\u0301",
+    ]);
     expect(leafValues(foundSections)).toEqual(["0", "1"]);
 
     const items = parseMd(`## Tools\n${names.map((name, i) => `- ${name}: ${i}\n`).join("")}`);
     const foundItems = find(items, "oc://notes.md/tools/*/*");
-    expect(foundItems.map(({ path }) => path.item)).toEqual(["r\u00e9sum\u00e9", "re-sume"]);
+    expect(foundItems.map(({ path }) => path.item)).toEqual([
+      "r\u00e9sum\u00e9",
+      "re\u0301sume\u0301",
+    ]);
     expect(leafValues(foundItems)).toEqual(["0", "1"]);
+  });
+
+  it.each([false, true])("edits only the exact Unicode spelling (reversed: %s)", (reversed) => {
+    const headings = ["## Résumé\n- name: Anna\n", "## Re\u0301sume\u0301\n- name: Ben\n"];
+    const raw = (reversed ? headings.reverse() : headings).join("\n");
+    const ast = parseMd(raw);
+    const set = (section: string) =>
+      setOcPath(ast, parseOcPath("oc://notes.md/" + section + "/name/name"), "Carl").raw;
+    expect(set("re\u0301sume\u0301")).toBe(raw.replace("Ben", "Carl"));
+    expect(set("résumé")).toBe(raw.replace("Anna", "Carl"));
+    expect(set("re-sume")).toBe(raw.replace("Ben", "Carl"));
+    expect(set("r-sum")).toBe(raw.replace("Anna", "Carl"));
+    expect(resolveOcPath(ast, parseOcPath("oc://notes.md/résume\u0301/name/name"))).toBeNull();
+  });
+
+  it("formats only resolved recursive Markdown targets", () => {
+    const ast = parseMd("## Tools\n- __OPENCLAW_REDACTED__: example\n");
+    expect(formattedPaths(find(ast, "oc://notes.md/tools/**"))).toEqual([
+      "oc://notes.md/tools",
+      "oc://notes.md/tools/openclaw-redacted",
+    ]);
+    expect(() => find(ast, "oc://notes.md/tools/*/*")).toThrow(/sentinel literal/);
+  });
+
+  it("uses an unambiguous NFC item slug when its ordinal exceeds the byte limit", () => {
+    const section = "a".repeat(4074);
+    const raw =
+      "## " + section + "\n- 客服: Anna\n" + "- test: ignored\n".repeat(9) + "- α\u0301: Ben\n";
+    const ast = parseMd(raw);
+    const address = "oc://notes.md/" + section + "/ά/α\u0301";
+    expect(formattedPaths(find(ast, "oc://notes.md/*/*/α\u0301"))).toEqual([address]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
   });
 
   it("prints one address for a target matched by its old and new address", () => {

@@ -11,28 +11,41 @@ export function asciiSlug(slug: string): string {
 }
 
 type SlugNode = { slug: string };
-const slugIndexes = new WeakMap<readonly SlugNode[], Map<string, number>>();
+type SlugIndex = {
+  exact: Map<string, number>;
+  normalized: Map<string, number | undefined>;
+};
+const slugIndexes = new WeakMap<readonly SlugNode[], SlugIndex>();
 
-function indexBySlug(nodes: readonly SlugNode[]): Map<string, number> {
+function indexBySlug(nodes: readonly SlugNode[]): SlugIndex {
   const cached = slugIndexes.get(nodes);
   if (cached) {
     return cached;
   }
-  const index = new Map<string, number>();
-  for (const toKey of [asciiSlug, (slug: string) => slug.normalize("NFC")]) {
-    for (const [i, node] of nodes.entries()) {
-      const key = toKey(node.slug);
-      if (!index.has(key)) {
-        index.set(key, i);
-      }
+  const exact = new Map<string, number>();
+  const normalized = new Map<string, number | undefined>();
+  for (const [i, node] of nodes.entries()) {
+    const alias = asciiSlug(node.slug);
+    if (!exact.has(alias)) {
+      exact.set(alias, i);
     }
   }
+  for (const [i, { slug }] of nodes.entries()) {
+    if (!exact.has(slug)) {
+      exact.set(slug, i);
+    }
+    const key = slug.normalize("NFC");
+    normalized.set(key, normalized.has(key) ? undefined : i);
+  }
+  const index = { exact, normalized };
   slugIndexes.set(nodes, index);
   return index;
 }
 
 export function slugIndex(nodes: readonly SlugNode[], segment: string): number | undefined {
-  return indexBySlug(nodes).get(segment.toLowerCase().normalize("NFC"));
+  const { exact, normalized } = indexBySlug(nodes);
+  const key = segment.toLowerCase();
+  return exact.get(key) ?? normalized.get(key.normalize("NFC"));
 }
 
 export function findBySlug<T extends SlugNode>(

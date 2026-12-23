@@ -54,7 +54,7 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
     return m === null ? [] : [{ path: pattern, match: m }];
   }
 
-  const concretePaths: OcPath[] = [];
+  const out: OcPathMatch[] = [];
   const seen = new Set<string>();
   const flatPaths = ast.kind === "jsonc" || ast.kind === "yaml";
   const onMatch: OnMatch = (slotSubs) => {
@@ -72,12 +72,17 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
           ? [path.section, splitOcPathSlots(path.item, path.field).map(unquoteSeg)]
           : [path.section, index ?? path.item, path.field],
     );
-    if (!seen.has(key)) {
-      const address = ast.kind === "md" && block ? reusableMdPath(ast, block, path, index) : path;
-      if (address) {
-        seen.add(key);
-        concretePaths.push(address);
-      }
+    if (seen.has(key)) {
+      return;
+    }
+    const match = resolveOcPath(ast, path);
+    if (!match) {
+      return;
+    }
+    const address = ast.kind === "md" && block ? reusableMdPath(ast, block, path, index) : path;
+    if (address) {
+      seen.add(key);
+      out.push({ path: address, match });
     }
   };
   const context: WalkContext = { onMatch, visited: new WeakMap(), kind: ast.kind };
@@ -105,13 +110,6 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
       break;
   }
 
-  const out: OcPathMatch[] = [];
-  for (const concrete of concretePaths) {
-    const m = resolveOcPath(ast, concrete);
-    if (m !== null) {
-      out.push({ path: concrete, match: m });
-    }
-  }
   return out;
 }
 
@@ -597,6 +595,23 @@ function fitsPath(path: OcPath): boolean {
   }
 }
 
+function shorterMdSegment<T extends AstBlock | AstItem>(
+  nodes: readonly T[],
+  node: T,
+  original: string,
+): string | undefined {
+  for (const slug of [asciiSlug(node.slug), node.slug.normalize("NFC")]) {
+    const segment = quoteSeg(slug);
+    if (
+      Buffer.byteLength(segment) < Buffer.byteLength(original) &&
+      findBySlug(nodes, slug) === node
+    ) {
+      return segment;
+    }
+  }
+  return undefined;
+}
+
 function reusableMdPath(
   ast: MdAst,
   block: AstBlock,
@@ -606,12 +621,8 @@ function reusableMdPath(
   if (fitsPath(path)) {
     return path;
   }
-  const shorter = [asciiSlug(block.slug), block.slug.normalize("NFC")].find(
-    (slug) =>
-      Buffer.byteLength(quoteSeg(slug)) < Buffer.byteLength(path.section ?? "") &&
-      findBySlug(ast.blocks, slug) === block,
-  );
-  const compact = shorter === undefined ? path : { ...path, section: quoteSeg(shorter) };
+  const shorter = shorterMdSegment(ast.blocks, block, path.section ?? "");
+  const compact = shorter === undefined ? path : { ...path, section: shorter };
   if (compact !== path && fitsPath(compact)) {
     return compact;
   }
@@ -622,10 +633,12 @@ function reusableMdPath(
     }
     const item = block.items[index];
     if (item) {
-      const alias = asciiSlug(item.slug);
-      const fallback = { ...compact, item: quoteSeg(alias) };
-      if (findBySlug(block.items, alias) === item && fitsPath(fallback)) {
-        return fallback;
+      const segment = shorterMdSegment(block.items, item, ordinal.item);
+      if (segment !== undefined) {
+        const fallback = { ...compact, item: segment };
+        if (fitsPath(fallback)) {
+          return fallback;
+        }
       }
     }
   }
