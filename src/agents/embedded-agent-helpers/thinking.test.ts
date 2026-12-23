@@ -237,6 +237,45 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick("low")).toBeUndefined();
   });
 
+  it("retries logical off when Responses encodes it as none", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        model: {
+          api: "openai-responses",
+          id: "example",
+          provider: "example",
+          reasoning: true,
+          compat: { supportedReasoningEfforts: ["none", "high"] },
+        },
+        message: "Unsupported reasoning_effort. Supported values are: off.",
+        attempted: new Set(["persistent"]),
+        canRetry: (level) => level === "high" || level === "off",
+      }),
+    ).toBe("off");
+  });
+
+  it.each([
+    ["minimal", "high", "xhigh"],
+    ["extra-high", "high", "minimal"],
+    ["extra-high", "minimal", undefined],
+  ] as const)("prefers a literal %s over an alias after %s", (minimal, attempted, expected) => {
+    expect(
+      pickFallbackThinkingLevel({
+        model: {
+          api: "openai-completions",
+          provider: "example",
+          id: "scalar",
+          reasoning: true,
+          thinkingLevelMap: { minimal },
+          compat: { supportedReasoningEfforts: [minimal, "high", "xhigh"] },
+        },
+        message: "Unsupported reasoning_effort. Supported values are: extra-high.",
+        attempted: new Set([attempted]),
+        canRetry: (level) => level === "minimal" || level === "xhigh" || level === "high",
+      }),
+    ).toBe(expected);
+  });
+
   it("keeps together scalar effort names distinct from switch aliases", () => {
     const model = {
       api: "openai-completions",

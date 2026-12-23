@@ -86,21 +86,8 @@ export function pickFallbackThinkingLevel(params: {
       api === "openai-completions" ? projectOpenAICompletionsEffort(model, value) : value,
     );
   };
-  // A provider may call an effort "on". Only the encoder knows whether that
-  // means low, another level, or a distinct identifier on this endpoint.
-  const advertised = new Set(
-    supported.map((value) => {
-      if (model && !binary) {
-        return normalizeOpenAIReasoningEffort(value);
-      }
-      const level = normalizeThinkLevel(value);
-      // A switch accepts the existing aliases for "on" even when the
-      // account's available enabled level has a different name.
-      return binary && level === "low" && value.toLowerCase() !== "low" ? "on" : (level ?? value);
-    }),
-  );
   const attempted = new Set(Array.from(params.attempted, wireEffort));
-  if (!requiresReasoning && !advertised.size) {
+  if (!requiresReasoning && !supported.length) {
     return /not supported/i.test(raw) &&
       !attempted.has(wireEffort("off")) &&
       params.canRetry?.("off") !== false
@@ -110,6 +97,29 @@ export function pickFallbackThinkingLevel(params: {
   const candidates = ALL_THINKING_LEVELS.filter(
     (level) => isProviderThinkLevel(level) && params.canRetry?.(level) !== false,
   ).map((level) => ({ level, effort: wireEffort(level) }));
+  const advertised = new Set(
+    supported.map((value) => {
+      const level = normalizeThinkLevel(value);
+      if (!model || binary) {
+        return binary && level === "low" && value.toLowerCase() !== "low" ? "on" : (level ?? value);
+      }
+      // A scalar provider may name an effort "extra-high" or "on". Match
+      // literal identifiers first and reserve switch aliases for switches.
+      const exact = normalizeOpenAIReasoningEffort(value);
+      if (
+        attempted.has(exact) ||
+        candidates.some(({ effort }) => effort === exact) ||
+        /^(?:on|enabled?)$/iu.test(value)
+      ) {
+        return exact;
+      }
+      // Responses can advertise logical off while accepting only "none".
+      if (exact === "off" && candidates.some((c) => c.level === "off" && c.effort === "none")) {
+        return "none";
+      }
+      return level && level !== "off" ? level : exact;
+    }),
+  );
   if (!requiresReasoning) {
     // Keep provider order and prefer the named level over equivalent aliases.
     for (const entry of advertised) {
