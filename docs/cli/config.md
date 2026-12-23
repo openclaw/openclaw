@@ -378,7 +378,7 @@ After a write, the CLI says what happens next:
 | `The Gateway is restarting to apply it.`            | An older Gateway saved it and is restarting.                      |
 | `No change`                                         | The value was already set.                                        |
 
-When the saved Gateway port changes, `Restart the gateway to apply.` is followed by an `openclaw gateway install --force --port <port>` command with the new port (the default one after `config unset`) and any `--profile` or `--container` you use. Run it instead if OpenClaw installed this Gateway as a service; the service keeps its old port until you reinstall it. Run it with the same environment variables as the `config` command, or it can rewrite a different service.
+When you set, change or remove `gateway.port`, `Restart the gateway to apply.` is followed by an `openclaw gateway install --force --port <port>` command with the new port (the default one after `config unset`) and any `--profile` or `--container` you use. Run it instead if OpenClaw installed this Gateway as a service; the service keeps the port it was installed with until you reinstall it. If it already uses the new port, you can skip this. Run it with the same environment variables as the `config` command, or it can rewrite a different service.
 
 `OPENCLAW_GATEWAY_PORT` overrides the saved port, and `--profile dev` sets it to `19001` when it is unset. If it differs from the new port, the message also tells you to change it:
 

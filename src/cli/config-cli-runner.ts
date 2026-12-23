@@ -586,9 +586,7 @@ export async function runConfigOperations(params: {
   let hint = committedHint ?? "No gateway restart needed.";
   if (!committedHint && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
-    const portEnv = { OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE };
-    const port = resolveGatewayPort(nextConfig, portEnv);
-    const portChanged = port !== resolveGatewayPort(currentConfig, portEnv);
+    const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
     if (
       portChanged ||
       plan.restartGateway ||
@@ -596,6 +594,9 @@ export async function runConfigOperations(params: {
     ) {
       hint = "Restart the gateway to apply.";
       if (portChanged) {
+        const port = resolveGatewayPort(nextConfig, {
+          OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+        });
         const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
         hint += ` If this Gateway runs as a service installed by OpenClaw, run \`${command}\` instead, with the same environment variables as this config command.`;
         const activePort = resolveGatewayPort(nextConfig);
