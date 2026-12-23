@@ -19,6 +19,26 @@ const clipped = (id: string, timestamp: number) => ({
 const full = "A complete repeated instruction.";
 const restored = { ok: true, message: { role: "user", content: full } };
 
+it("recalls visible prompts during a refresh but not while opening another chat", async () => {
+  const { state } = createNativeShowEarlierPane(
+    vi.fn(async () => ({ sessionId: "current", messages: [nativeHistoryMessage(1)] })),
+  );
+  const load = () => loadChatHistory(state, { deferBranches: true });
+  await load();
+  state.handleChatDraftChange("My draft");
+  const refresh = load();
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("message 1");
+  expect(state.handleChatInputHistoryKey(down)).toBe(true);
+  expect(state.chatMessage).toBe("My draft");
+  await refresh;
+  state.sessionKey = "agent:main:other";
+  const opening = load();
+  expect(state.handleChatInputHistoryKey(up)).toBe(false);
+  expect(state.chatMessage).toBe("My draft");
+  await opening;
+});
+
 it("keeps in-flight older recall when real hydration refreshes the same recent window", async () => {
   const older = Promise.withResolvers<unknown>();
   const recent = {

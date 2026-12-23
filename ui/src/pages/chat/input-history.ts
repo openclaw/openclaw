@@ -183,6 +183,7 @@ export function handleChatInputHistoryKey(
   state: ChatInputHistoryState,
   input: ChatInputHistoryKeyInput,
   read?: (round: ChatInputRecall, index: number) => Promise<boolean> | null,
+  canRecallWhileLoading?: () => boolean,
 ): boolean | Promise<boolean> {
   const recall = activeChatInputRecall(state);
   if (recall !== state.chatInputRecall) {
@@ -195,7 +196,7 @@ export function handleChatInputHistoryKey(
     recall.pending = undefined;
   }
   if (
-    state.chatLoading ||
+    (state.chatLoading && !canRecallWhileLoading?.()) ||
     input.modified ||
     input.selectionStart !== input.selectionEnd ||
     (input.selectionStart !== 0 && (up || input.selectionEnd !== state.chatMessage.length)) ||
