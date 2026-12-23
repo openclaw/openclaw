@@ -42,10 +42,6 @@ function containedPath(root, relative) {
   return result;
 }
 
-// Published backups embed committed trajectory sidecars in the snapshot, not the
-// source database. Derive those rows from the fixture, never from the restore.
-// The standalone trusted harness runs without the product TS module graph.
-// Mirror runtime-log.ts's committed prefix and embedTrajectoryLogsInSnapshot.
 function trajectoryRows(database, file, stored) {
   const directory = `${file}.trajectories`;
   if (!fs.existsSync(directory)) {
@@ -55,12 +51,12 @@ function trajectoryRows(database, file, stored) {
   const utf8 = database.prepare("PRAGMA encoding").get().encoding === "UTF-8";
   const replaced = new Set();
   const rows = [];
-  for (const name of fs.readdirSync(directory)) {
-    if (!/^[a-f0-9]{64}\.log$/.test(name)) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const { name } = entry;
+    if (!entry.isFile() || !/^[a-f0-9]{64}\.log$/.test(name)) {
       continue;
     }
     const log = path.join(directory, name);
-    assert(fs.lstatSync(log).isFile(), "invalid trajectory file");
     const bytes = fs.readFileSync(log, "latin1");
     const end = bytes.lastIndexOf("\n");
     assert(end > 0, "incomplete trajectory fixture");
