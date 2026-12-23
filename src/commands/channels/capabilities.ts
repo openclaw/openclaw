@@ -20,7 +20,10 @@ import type {
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
-import { formatUnknownChannelMessage } from "../../cli/error-format.js";
+import {
+  formatChannelPluginNotInstalledMessage,
+  formatUnknownChannelMessage,
+} from "../../cli/error-format.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
 import { getCliPluginInvocationResources } from "../../cli/runtime-cleanup-scope.js";
@@ -181,7 +184,12 @@ export async function channelsCapabilitiesCommand(
       agentId: opts.agent,
       rawChannel,
       allowInstall: true,
+      json: opts.json === true,
     });
+    if (resolved.catalogEntry && !resolved.plugin) {
+      const message = formatChannelPluginNotInstalledMessage({ id: resolved.catalogEntry.id });
+      throw new ExpectedCliError({ message, humanOutput: danger(message), machineOutput: message });
+    }
     if (resolved.configChanged) {
       await persistChannelPluginConfig({
         cfg: resolved.cfg,

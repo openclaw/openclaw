@@ -490,6 +490,8 @@ targets:
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatComposerPanelControllerTests.swift
         group: Tests
+      - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatModelFavoritesTests.swift
+        group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatMediaImagePreviewTests.swift
