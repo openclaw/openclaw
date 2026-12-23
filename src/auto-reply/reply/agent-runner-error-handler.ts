@@ -43,7 +43,6 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
-import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -324,7 +323,7 @@ export async function handleAgentExecutionError(params: {
     error: message,
   });
   const execSlotRefused =
-    isExecCompletionInputProvenance(run.inputProvenance) &&
+    run.internalEventExecution?.execCompletion === true &&
     isFailoverError(err) &&
     err.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE;
   if (!params.nativeWorkStarted && (execSlotRefused || isAgentHarnessThreadBusyRefusal(err))) {

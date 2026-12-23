@@ -816,10 +816,9 @@ export function enqueueSessionEventForHost(
         internalEventExecution: {
           ...interactionExecution,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
-          execSourceRunId:
-            options.source === "exec" && options.execResultStored !== undefined
-              ? options.sourceRunId
-              : undefined,
+          ...(options.source === "exec" && options.execResultStored !== undefined
+            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            : {}),
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
