@@ -19,6 +19,7 @@ import {
   captureSessionTarget,
   isSessionMutationActive,
 } from "../../sessions/session-controller.lifecycle.js";
+import { resolvePendingInputEndCause } from "../../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
@@ -96,6 +97,7 @@ it("preempts a running turn and cancels two queued follow-ups before /new resets
     },
   );
   await runStarted.promise;
+  const waiting: AbortSignal[] = [];
   for (const prompt of ["first waiting follow-up", "second waiting follow-up"]) {
     const queued = createQueueTestRun(
       { prompt },
@@ -116,6 +118,7 @@ it("preempts a running turn and cancels two queued follow-ups before /new resets
         false,
       ),
     ).toBe(true);
+    waiting.push(queued.controllerInput!.abortSignal);
   }
   expect(getFollowupQueueDepth(sessionKey)).toBe(2);
   const initialization = resetSession(storePath, sessionKey, "user-rollover-admission");
@@ -126,6 +129,10 @@ it("preempts a running turn and cancels two queued follow-ups before /new resets
     expect(runInterrupted).toBe(true);
     expect(result).toMatchObject({ sessionId, resetTriggered: true });
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
+    expect(waiting.map((signal) => resolvePendingInputEndCause(signal))).toEqual([
+      "reset",
+      "reset",
+    ]);
     expect(await fs.stat(transcriptPath).catch(() => null)).not.toBeNull();
   } finally {
     clearSessionQueues([sessionKey, sessionId], "reset");

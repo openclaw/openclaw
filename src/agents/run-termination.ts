@@ -119,6 +119,10 @@ export function isAgentRunDirectAbortReason(value: unknown): boolean {
   return hasAgentRunAbortCode(value, AGENT_RUN_DIRECT_ABORT_ERROR_CODE);
 }
 
+export function isAgentRunResetAbortReason(value: unknown): boolean {
+  return isAgentRunDirectAbortReason(value) && asOptionalRecord(value)?.abortCause === "reset";
+}
+
 export function isUserInitiatedAgentRunAbortReason(value: unknown): boolean {
   return isAgentRunDirectAbortReason(value) && asOptionalRecord(value)?.userInitiated === true;
 }
