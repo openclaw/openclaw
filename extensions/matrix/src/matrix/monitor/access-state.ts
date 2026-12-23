@@ -77,11 +77,12 @@ export async function resolveMatrixMonitorAccessState(params: {
   });
   const accountId = params.accountId ?? "default";
   const eventKind = params.eventKind ?? "message";
+  let storeAllowFrom: Promise<string[]> | undefined;
   const ingress = getMatrixRuntime().channel.inbound.ingress.createResolver({
     channelId: "matrix",
     accountId,
     identity: matrixIngressIdentity,
-    readStoreAllowFrom: params.readStoreAllowFrom,
+    readStoreAllowFrom: () => (storeAllowFrom ??= params.readStoreAllowFrom()),
   });
   const resolveMessageIngress = async (
     contextBinding?: ChannelIngressContextBinding,
