@@ -22,6 +22,7 @@ import {
 } from "../../infra/agent-events.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   getRpcSourceIdentity,
@@ -34,6 +35,7 @@ import {
 import { buildAbortedAgentPayload } from "../agent-turn/agent-dedupe.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
+import { selectForegroundChatRun } from "../chat-inflight-snapshot.runtime.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { resolveSessionForRun } from "../server-session-key.js";
@@ -375,6 +377,15 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) => matchesGateway(ref.input))
         : [],
     );
+    const stopRunId =
+      requestedRunId ??
+      (p.userInitiated &&
+      !p.clearQueued &&
+      [...preAbortRuns.values()].some((ref) =>
+        getBackgroundSessionOperation(ref.input.claim?.operation),
+      )
+        ? selectForegroundChatRun(preAbortRuns, client)?.runId
+        : undefined);
     const dedupeKeyForRun = (runId: string) =>
       `${preAbortRuns.get(runId)?.adapter.kind === "agent" ? "agent" : "chat"}:${runId}`;
     const preAbortDedupe = new Map(
@@ -411,7 +422,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     const yieldedRunId =
       typeof sessionEntry?.lifecycleRunId === "string" ? sessionEntry.lifecycleRunId : undefined;
     const nativeYieldedCandidate =
-      !requestedRunId &&
+      !stopRunId &&
       yieldedRunId &&
       !preAbortRuns.has(yieldedRunId) &&
       sessionEntry?.status === undefined &&
@@ -438,7 +449,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       }
       if (
         stopSucceeded &&
-        !requestedRunId &&
+        !stopRunId &&
         persistedSessionId &&
         (p.clearQueued === true || canonicalKey === "global")
       ) {
@@ -481,7 +492,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     const dormant = captureDormantSubagentStop({
       sessionKey: canonicalKey,
       agentId: targetAgentId,
-      runId: requestedRunId,
+      runId: stopRunId,
     });
     if (dormant) {
       timing?.mark("dormant");
@@ -495,11 +506,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           requiredSessionId,
           session: loadedSession ? { ok: true, value: loadedSession } : undefined,
           defaultAgentId: stableTargetOwner,
-          runId: requestedRunId,
+          runId: stopRunId,
           stopReason: "rpc",
           diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
-          stopSource: requestedRunId ? "client-run" : "client-session",
+          stopSource: stopRunId ? "client-run" : "client-session",
           hookContext: stopHookContext,
           assertCurrent: assertAbortCurrent,
         },
@@ -526,7 +537,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           ...options,
           params: {
             sessionKey: abortSessionKey,
-            runId: requestedRunId,
+            runId: stopRunId,
             agentId: targetAgentId,
             ...(p.userInitiated ? { userInitiated: true } : {}),
           },
@@ -586,8 +597,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         undefined,
       ),
       {
-        ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
-        ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
+        ...(!stopRunId ? { cascadeDescendants: true as const } : {}),
+        ...(!stopRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
         markPhase: (phase) => timing?.mark(phase),

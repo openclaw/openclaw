@@ -220,52 +220,8 @@ describe("chat pane Stop intent", () => {
     expect(state.chatStream).toBe("Answer in progress");
   });
 
-  it("stops the displayed request even before the browser learns about a move", () => {
-    const { session, callbacks, reconnect, request } = createStopFixture();
-    reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
-    callbacks().onAbort?.();
-    expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
-      sessionKey: session.key,
-      runId: "original-run",
-      userInitiated: true,
-    });
-  });
-
-  it.each([
-    ["button", "single"],
-    ["slash", "single"],
-    ["button", "queued"],
-    ["slash", "queued"],
-    ["button", "missing"],
-    ["slash", "missing"],
-  ] as const)("targets the foreground before history loads (%s, %s IDs)", async (via, ids) => {
-    const { state, session, callbacks, reconnect, request } = createStopFixture();
-    reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
-    state.chatRunId = null;
-    const refresh = ids !== "single";
-    if (refresh) {
-      session.activeRunIds =
-        ids === "queued" ? ["earlier-queued-id", "original-run", "queued-id"] : undefined;
-      state.refreshCurrentChat = async () => {
-        state.chatRunId = "original-run";
-      };
-    }
-    if (via === "button") {
-      callbacks().onAbort?.();
-      await waitForSolid(() => expect(request).toHaveBeenCalled());
-    } else {
-      await state.handleSendChat("/stop");
-    }
-    expect(request).toHaveBeenCalledExactlyOnceWith(refresh ? "chat.abort" : "sessions.abort", {
-      [refresh ? "sessionKey" : "key"]: session.key,
-      runId: "original-run",
-      userInitiated: true,
-    });
-  });
-
-  it.each(["original-run", null])("keeps session Stop on older Gateways (run %s)", (runId) => {
+  it("stops the session like /stop even with a local run and keeps the draft", async () => {
     const fixture = createStopFixture();
-    fixture.state.chatRunId = runId;
     fixture.callbacks().onAbort?.();
     expect(fixture.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
       key: fixture.session.key,

@@ -4,6 +4,7 @@ import {
   getRpcSourceStartedAt,
   resolveRpcSourceSessionProgressState,
   listRpcSourceEntriesForTarget,
+  type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { canShowChatBackgroundAction } from "./server-methods/chat-abort-authorization.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -28,12 +29,21 @@ export function selectInFlightRun(
     aliases: [params.requestedSessionKey],
     agentId: params.agentId ?? params.defaultAgentId,
   });
+  return selectForegroundChatRun(
+    listRpcSourceEntriesForTarget(chat).filter(([, entry]) => matchesGateway(entry.input)),
+    params.client,
+  );
+}
+
+export function selectForegroundChatRun(
+  entries: Iterable<readonly [string, RpcSourceRef]>,
+  client?: GatewayClient | null,
+) {
   let best:
     | { runId: string; startedAtMs: number | undefined; canMoveToBackground?: true }
     | undefined;
-  for (const [runId, entry] of listRpcSourceEntriesForTarget(chat)) {
+  for (const [runId, entry] of entries) {
     if (
-      !matchesGateway(entry.input) ||
       getBackgroundSessionOperation(entry.input.claim?.operation) ||
       !resolveRpcSourceSessionProgressState(entry) ||
       entry.input.phase === "waiting" ||
@@ -52,8 +62,7 @@ export function selectInFlightRun(
       best = {
         runId,
         startedAtMs,
-        ...(canMoveChatRunToBackground(entry) &&
-        canShowChatBackgroundAction(entry, params.client ?? null)
+        ...(canMoveChatRunToBackground(entry) && canShowChatBackgroundAction(entry, client ?? null)
           ? { canMoveToBackground: true }
           : {}),
       };

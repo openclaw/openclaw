@@ -20,7 +20,6 @@ import {
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
@@ -163,7 +162,6 @@ type ChatAbortRunState = ChatAbortTargetState & {
   chatRunError?: ChatRunError | null;
   chatQueue?: readonly ChatQueueItem[];
   lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
-  pendingChatHistory?: () => Promise<unknown> | undefined;
   refreshCurrentChat?: () => Promise<void>;
 };
 
@@ -363,32 +361,8 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
   if (!client || !state.connected) {
     return false;
   }
-  let captured = intent ?? currentChatAbortIntent(state, client);
-  const session =
-    !captured.runId && isGatewayMethodAdvertised(state, "chat.background")
-      ? chatAbortTargetSession(state, captured)
-      : undefined;
-  const ids = session?.activeRunIds;
-  const soleRunId = ids?.length === 1 ? ids[0] : undefined;
-  if (session && !soleRunId && isSessionRunStateActive(session)) {
-    await (state.pendingChatHistory?.() ?? state.refreshCurrentChat?.());
-    const runId = state.chatRunId;
-    if (
-      !state.connected ||
-      !runId ||
-      (ids?.length && !ids.includes(runId)) ||
-      !ownsChatAbortIntent(state, { ...captured, runId }) ||
-      chatAbortTargetSession(state, captured)?.sessionId !== captured.sessionId
-    ) {
-      return false;
-    }
-    captured = { ...captured, runId };
-  }
-  const target = soleRunId
-    ? { ...captured, runId: soleRunId, sessionAbortable: true }
-    : scope && !session
-      ? { ...captured, runId: null }
-      : captured;
+  const captured = intent ?? currentChatAbortIntent(state, client);
+  const target = scope ? { ...captured, runId: null } : captured;
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   return settleChatAbortResponse(state, captured, result, stopTiming);

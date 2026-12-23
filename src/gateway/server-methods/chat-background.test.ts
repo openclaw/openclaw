@@ -20,7 +20,7 @@ import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-suppo
 import { emitSessionsChanged } from "./session-change-event.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 
-it("moves only the requested live turn and stops it without stopping the next turn", () =>
+it("keeps Stop on the foreground turn until the moved turn is explicitly targeted", () =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await captureRuntimeConfigAsyncReader()();
     const scope = await seedHistorySession("background", {
@@ -147,16 +147,26 @@ it("moves only the requested live turn and stops it without stopping the next tu
       expect(legacy).not.toHaveProperty("backgroundRuns");
       owner.connect.caps = ["chat-history-background-runs"];
       expect(await delta()).toMatchObject({ kind: "delta", backgroundRuns: [{ runId, label }] });
-      const next = await registerActiveRpcSourceForTest("next", { kind: "chat-send" }, target);
+      const next = await registerActiveRpcSourceForTest(
+        "next",
+        { kind: "chat-send", requester: { connectionId: owner.connId } },
+        target,
+      );
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual(moved);
       expect(handle.moveToBackground).toHaveBeenCalledTimes(2);
+      const stopped = await chatRpc(context, owner, "sessions.abort", {
+        key: scope.sessionKey,
+        userInitiated: true,
+      });
+      expect(stopped[1]).toMatchObject({ abortedRunId: "next" });
+      expect(next.input.abortSignal.aborted).toBe(true);
+      expect(first.input.abortSignal.aborted).toBe(false);
       expect(await chatRpc(context, owner, "chat.abort", params)).toMatchObject([
         true,
         { aborted: true, runIds: [runId] },
       ]);
       expect(first.input.abortSignal.aborted).toBe(true);
       expect(abort).toHaveBeenCalledOnce();
-      expect(next.input.abortSignal.aborted).toBe(false);
     } finally {
       await events.dispose();
       detachActiveEmbeddedRun(scope.sessionId, handle);

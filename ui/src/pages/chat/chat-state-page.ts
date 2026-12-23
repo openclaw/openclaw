@@ -281,10 +281,6 @@ export function createPageState(
     context.connectionBootstrap.prioritizeReconnect(client, { host: state, runId });
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
-  state.pendingChatHistory = () => {
-    const load = chatHistoryRequests(state).historyLoad;
-    return load.phase === "in-flight" ? load.promise : undefined;
-  };
   state.refreshCurrentChat = () =>
     refreshPageChat(state, {
       historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
