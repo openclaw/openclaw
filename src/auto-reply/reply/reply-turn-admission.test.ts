@@ -1,7 +1,10 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import { compareSessionProviderReview } from "../../config/sessions/provider-review-store.js";
 import {
   deleteSessionEntryLifecycle,
@@ -186,16 +189,18 @@ it("skips an aborted reply waiting behind a lifecycle mutation", async () => {
   await release();
   await expect(admission.promise).resolves.toEqual({ status: "skipped", reason: "aborted" });
 });
-it.for(["user", "restart", "reset"] as const)(
-  "adopts a reservation and preserves the %s interruption",
-  async (cause, { signal }) => {
-    const restart = cause !== "user";
-    const reason =
-      cause === "reset"
-        ? Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" })
-        : restart
-          ? createAgentRunRestartAbortError()
-          : undefined;
+it.for([
+  { cause: "user", reason: undefined, restart: false },
+  { cause: "restart", reason: createAgentRunRestartAbortError(), restart: true },
+  {
+    cause: "reset",
+    reason: Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+    restart: true,
+  },
+  { cause: "direct-reset", reason: createAgentRunDirectAbortError("reset"), restart: false },
+])(
+  "adopts a reservation and preserves the $cause interruption",
+  async ({ cause, reason, restart }, { signal }) => {
     const storePath = store();
     const reservation = operation({ sessionKey: sourceKey, sessionId: "source-session" });
     expect(owned(await adopt(storePath, reservation))).toBe(reservation);
@@ -219,7 +224,7 @@ it.for(["user", "restart", "reset"] as const)(
         kind: "aborted",
         code: restart ? "aborted_for_restart" : "aborted_by_user",
       });
-      if (cause === "reset") {
+      if (cause === "reset" || cause === "direct-reset") {
         expect(resolvePendingInputEndCause(reservation.abortSignal)).toBe("reset");
       }
       expect(mutationRan).toBe(false);

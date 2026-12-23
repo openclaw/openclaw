@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { isAgentRunResetAbortReason } from "../../agents/run-termination.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { dispatchInboundMessageWithProjectedDispatcher } from "../../auto-reply/dispatch.js";
 import type {
@@ -23,6 +24,7 @@ import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-repl
 import { readMessageWorkContext } from "../../chat/work-context.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
+import { reserveAgentTerminalEvent } from "../../infra/agent-events.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -37,8 +39,10 @@ import { trackSessionControllerSourceWork } from "../../sessions/session-control
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
+  getRpcSourceLifecycleGeneration,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
@@ -713,11 +717,43 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             emitFirstAssistantServerTiming,
             session,
           };
+          const owner = injectionDisposition.runState.agentTurnOwner;
+          const fallbackCancellation =
+            runtimeCancelled &&
+            !agentRunStarted &&
+            !replyDispatchRun &&
+            replyDispatch.deliveredReplies.length === 0;
+          if (
+            fallbackCancellation &&
+            owner &&
+            isAgentRunResetAbortReason(owner.abortSignal.reason) &&
+            getOperationBackendRunIds(owner)?.has(clientRunId) &&
+            isRpcSourceRegistered(activeRunAbort.entry) &&
+            !activeRunAbort.entry.adapter.terminalOutcomeObserved &&
+            !context.chatRunState.hasAbortMarker(clientRunId)
+          ) {
+            reserveAgentTerminalEvent({
+              runId: clientRunId,
+              lifecycleGeneration: getRpcSourceLifecycleGeneration(activeRunAbort.entry),
+              sessionKey,
+              sessionId: owner.sessionId,
+              agentId,
+            }).publish({
+              phase: "end",
+              status: "cancelled",
+              aborted: true,
+              stopReason: "aborted",
+              endedAt: Date.now(),
+            });
+          }
+          const nativeCancellation =
+            fallbackCancellation && activeRunAbort.entry.adapter.terminalOutcomeObserved === true;
           let finalizedSourceReply = false;
           let sideReply: ReplyPayload | undefined;
           if (
             !progressRefresh &&
             (!agentRunStarted || replyDispatchRun || hasOnlyFinalWarnings) &&
+            !nativeCancellation &&
             !hasReturnedAgentError &&
             !context.chatRunState.hasAbortMarker(clientRunId)
           ) {
