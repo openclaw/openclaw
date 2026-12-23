@@ -101,9 +101,10 @@ Doctor can't handle the history.
 
 1. Use the same account and profile as the running service. If you're updating
    from a local package, put that package in an empty folder as `openclaw.tgz`
-   and run the commands there.
+   and run the commands there. For Git, prepare a separate checkout at the
+   commit shown by the update and run `pnpm install --frozen-lockfile` there.
 2. Run `openclaw gateway stop`. Keep OpenClaw stopped until the import finishes.
-3. Run the printed `npm exec` command. Doctor saves a verified copy of each old chat
+3. Run the printed import command. Doctor saves a verified copy of each old chat
    file and index in `before-import` inside each affected sessions folder. It
    checks the imported messages before archiving the originals.
 4. If you run out of space, free space elsewhere. If the import stops, repeat
