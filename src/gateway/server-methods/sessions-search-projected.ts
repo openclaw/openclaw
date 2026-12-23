@@ -88,7 +88,11 @@ export async function searchProjectedSessionTranscripts(params: {
     };
   };
   const limit = params.limit ?? 10;
-  const sameSelection = (previous: ReturnType<typeof select>, current: ReturnType<typeof select>) =>
+  const sameSelection = (
+    previous: ReturnType<typeof select>,
+    current: ReturnType<typeof select>,
+    related: SelectionRow[] | undefined,
+  ) =>
     previous.revision === current.revision &&
     previous.stores.size === current.stores.size &&
     [...previous.stores].every(([path, store]) => {
@@ -101,7 +105,7 @@ export async function searchProjectedSessionTranscripts(params: {
           const currentRow = next.rows.get(key);
           return (
             currentRow?.generation === row.generation &&
-            (!relatedChats || currentRow.entry === row.entry)
+            (!related?.includes(row) || currentRow.entry === row.entry)
           );
         })
       );
@@ -154,6 +158,7 @@ export async function searchProjectedSessionTranscripts(params: {
               Array.from(store.rows.values()),
             ),
             limit,
+            params.client?.connectionSignal,
             async (rows) => {
               if (
                 getSessionRowProjection(params.context) !== projection ||
@@ -198,7 +203,7 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       params.onPhase?.("select");
       const current = select(deviceFilter);
-      if (!sameSelection(selected, current)) {
+      if (!sameSelection(selected, current, related)) {
         continue;
       }
       const hits = matchingHits(current, pages);
@@ -248,7 +253,7 @@ export async function searchProjectedSessionTranscripts(params: {
             return false;
           }
           const refreshed = select(deviceFilter);
-          if (!sameSelection(selected, refreshed)) {
+          if (!sameSelection(selected, refreshed, related)) {
             return false;
           }
           if (relatedChats && !localEmbeddingsEnabled(params.context.getRuntimeConfig())) {

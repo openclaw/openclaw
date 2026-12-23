@@ -388,7 +388,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           if (!embeddings) {
             return undefined;
           }
-          const scopedSignal = (signal?: AbortSignal) => {
+          const admission = (signal?: AbortSignal) => {
             const owner = currentRegistry();
             const lifetime = capturePluginRegistryLifecycleSignal(
               owner,
@@ -398,17 +398,18 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             if (!lifetime) {
               throw inactiveRuntime();
             }
-            return signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+            return {
+              signal: signal ? AbortSignal.any([signal, lifetime]) : lifetime,
+              assertCurrent: assertRuntimeCurrent,
+            };
           };
           return {
             search: (input) =>
               runWithCurrentPluginScope(() =>
-                embeddings.search({ ...input, signal: scopedSignal(input.signal) }),
+                embeddings.search({ ...input, ...admission(input.signal) }),
               ),
             embed: (text, options) =>
-              runWithCurrentPluginScope(() =>
-                embeddings.embed(text, { signal: scopedSignal(options?.signal) }),
-              ),
+              runWithCurrentPluginScope(() => embeddings.embed(text, admission(options?.signal))),
           } satisfies NonNullable<PluginRuntime["embeddings"]>;
         }
         if (prop === "decisions") {

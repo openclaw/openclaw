@@ -154,7 +154,7 @@ export class CommandPaletteState {
   private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
   private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
   private sessionSearchRead: { promise: Promise<void> } | undefined;
-  private sessionSearchFailed = false;
+  private sessionSearchError: "palette.searchFailed" | "palette.relatedFailed" | null = null;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
   private sessionSearchTruncation: "more" | "none-recent" | null = null;
@@ -442,7 +442,7 @@ export class CommandPaletteState {
     this.invalidateSessionSearch();
     this.sessionItems = [];
     this.sessionSearchRead = undefined;
-    this.sessionSearchFailed = false;
+    this.sessionSearchError = null;
     this.sessionSearchPartial = false;
     this.sessionSearchIndexing = false;
     this.sessionSearchTruncation = null;
@@ -633,7 +633,8 @@ export class CommandPaletteState {
     if (activeSearchTiming) {
       this.activeSearchTiming = { requestId, handle: activeSearchTiming };
     }
-    this.sessionSearchFailed = false;
+    this.sessionSearchError = null;
+    let findingRelated = false;
     let searchOutcome: "ok" | "error" | "timeout" = "ok";
     const scope = gatewayPresentationScope(gateway);
     const isCurrent = () =>
@@ -757,6 +758,7 @@ export class CommandPaletteState {
       ) {
         const archived = await reads.archived;
         if (isCurrent() && archived && !archived.sessions.length && !this.sessionItems.length) {
+          findingRelated = true;
           const related = await readLatest("related", () =>
             searchVisibleSessionTranscripts({
               client,
@@ -772,7 +774,7 @@ export class CommandPaletteState {
       }
     } catch (error) {
       if (isCurrent()) {
-        this.sessionSearchFailed = true;
+        this.sessionSearchError = findingRelated ? "palette.relatedFailed" : "palette.searchFailed";
         searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
       }
     } finally {
@@ -911,7 +913,7 @@ export class CommandPaletteState {
       catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
       skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
       pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
-      sessionSearchFailed: this.sessionSearchFailed,
+      sessionSearchError: this.sessionSearchError && t(this.sessionSearchError),
       sessionSearchPartial: this.sessionSearchPartial,
       sessionSearchIndexing: this.sessionSearchIndexing,
       sessionSearchTruncation: this.sessionSearchTruncation,

@@ -8,8 +8,10 @@ export async function findRelatedChats(
   query: string,
   rows: SelectionRow[],
   limit: number,
+  connection: AbortSignal | undefined,
   readOpenings: (missing: SelectionRow[]) => Promise<Map<SelectionRow, string>>,
 ) {
+  const work = getAsyncWorkSignal();
   let eligible: SelectionRow[] = [];
   const result = await localEmbeddings.search({
     query,
@@ -26,7 +28,7 @@ export async function findRelatedChats(
     },
     limit: Math.min(limit, 5),
     minScore: 0.3244,
-    signal: getAsyncWorkSignal(),
+    signal: work && connection ? AbortSignal.any([work, connection]) : (work ?? connection),
   });
   if (!result) {
     throw new Error("Related chat search is unavailable");

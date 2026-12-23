@@ -571,7 +571,7 @@ describe("CommandPalette search", () => {
         ? exact
         : { ...exact, count: 0, sessions: [] };
     await searchPalette(palette, "missing model");
-    expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
+    expect(palette.textContent).toContain("Related chats are unavailable right now.");
     await searchPalette(palette, "leaky fixture");
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();

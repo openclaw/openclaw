@@ -1,5 +1,5 @@
-import { ChildProcess, fork } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +12,10 @@ import { emitSessionIdentityMutation } from "../sessions/session-lifecycle-event
 import * as blink from "./blink.js";
 import { localEmbeddings } from "./local.js";
 
+const fork = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
-  fork: vi.fn(),
+  fork,
 }));
 
 test("concurrent loaders recover an interrupted download and only publish verified bytes", async () => {
@@ -56,16 +57,16 @@ test("reuses vectors after idle exit and drops them on deletion and switch-off",
   const batches: string[][] = [];
   vi.useFakeTimers();
   vi.spyOn(blink, "prepareModel").mockResolvedValue("model");
-  vi.mocked(fork).mockImplementation(() => {
-    const child = Object.assign(new ChildProcess(), { connected: true });
-    child.send = (texts) => {
-      if (!Array.isArray(texts)) {
-        throw new Error("Expected a text batch");
-      }
-      batches.push(texts);
-      return child.emit("message", { vectors: texts.map(() => Float32Array.of(1)) });
-    };
-    return child;
+  fork.mockImplementation(() => {
+    const child = new EventEmitter();
+    return Object.assign(child, {
+      connected: true,
+      kill: vi.fn(),
+      send(texts: string[]) {
+        batches.push(texts);
+        return child.emit("message", { vectors: texts.map(() => Float32Array.of(1)) });
+      },
+    });
   });
   const enable = () =>
     setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { localEmbeddings: true } } } });

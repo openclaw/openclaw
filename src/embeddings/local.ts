@@ -31,9 +31,11 @@ export type LocalEmbeddings = {
 type Batch = { model: string; vectors: Float32Array[] };
 type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
 
-type SearchInput = Omit<Search, "documents"> & {
-  documents: Search["documents"] | (() => Promise<Search["documents"]>);
-};
+type Admission = { signal?: AbortSignal; assertCurrent?: () => void };
+type SearchInput = Omit<Search, "documents" | "signal"> &
+  Admission & {
+    documents: Search["documents"] | (() => Promise<Search["documents"]>);
+  };
 type Prepare = () => EmbeddingRequest | Promise<EmbeddingRequest>;
 
 export function localEmbeddingsEnabled(config: OpenClawConfig | null = getRuntimeConfigSnapshot()) {
@@ -166,7 +168,7 @@ function createHost() {
     }
     return { hits: hits.toSorted((a, b) => b.score - a.score).slice(0, limit) };
   }
-  async function run(prepare: Prepare, caller?: AbortSignal) {
+  async function run(prepare: Prepare, { signal: caller, assertCurrent }: Admission) {
     if (queue.pendingCount >= 4 || performance.now() < retryAt) {
       return null;
     }
@@ -185,6 +187,7 @@ function createHost() {
       if (signal.aborted || !localEmbeddingsEnabled()) {
         return null;
       }
+      assertCurrent?.();
       const request = await prepare();
       return send(request, epoch, signal).catch(() => failed(epoch));
     }
@@ -197,18 +200,18 @@ function createHost() {
   return { run, stop };
 }
 
-function requestEmbeddings(prepare: Prepare, signal?: AbortSignal) {
-  if (!localEmbeddingsEnabled() || signal?.aborted) {
+function requestEmbeddings(prepare: Prepare, admission: Admission = {}) {
+  if (!localEmbeddingsEnabled() || admission.signal?.aborted) {
     return null;
   }
   const host = resolveGlobalSingleton(Symbol.for("openclaw.localEmbeddings"), createHost, (value) =>
     value.stop(),
   );
-  return host.run(prepare, signal);
+  return host.run(prepare, admission);
 }
 
 export const localEmbeddings = {
-  async search({ query, documents, limit, minScore, signal }: SearchInput) {
+  async search({ query, documents, limit, minScore, ...admission }: SearchInput) {
     if (
       (typeof documents !== "function" && !documents.length) ||
       !query.trim() ||
@@ -224,12 +227,12 @@ export const localEmbeddings = {
         limit,
         minScore,
       }),
-      signal,
+      admission,
     );
     return result && "hits" in result ? result : null;
   },
-  async embed(text, options) {
-    const result = await requestEmbeddings(() => ({ text }), options?.signal);
+  async embed(text, options?: Admission) {
+    const result = await requestEmbeddings(() => ({ text }), options);
     return result && "vector" in result ? result : null;
   },
 } satisfies LocalEmbeddings;
