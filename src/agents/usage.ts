@@ -331,6 +331,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
+    ...(raw.cost?.status === "unavailable" ? { costStatus: raw.cost.status } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }

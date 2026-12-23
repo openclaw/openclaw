@@ -122,6 +122,7 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
   let outputTokens = entry?.outputTokens;
   let cacheUsage: SessionTranscriptUsageSnapshot | undefined = entry;
   let usageReport = entry?.usageReport;
+  let costStatus = entry?.costStatus;
   const freshTotalTokens = resolveFreshSessionTotalTokens(entry);
   const allowTranscriptContextUsage =
     entry?.totalTokensFresh !== false && freshTotalTokens === undefined;
@@ -165,16 +166,16 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
         }
       }
       if (entry?.usageReport?.state !== "available") {
-        if (!inputTokens) {
-          inputTokens = logUsage.input;
-        }
-        if (!outputTokens) {
-          outputTokens = logUsage.output;
+        if (!inputTokens || !outputTokens) {
+          costStatus ??= args.transcriptUsage.costStatus;
+          inputTokens ||= logUsage.input;
+          outputTokens ||= logUsage.output;
         }
         // Reads, writes and measured input form one sample. A committed zero
         // must not be replaced with a positive count from an older transcript.
         if (entry?.cacheRead === undefined && entry?.cacheWrite === undefined) {
           cacheUsage = args.transcriptUsage;
+          costStatus ??= cacheUsage.costStatus;
         }
       }
     }
@@ -183,6 +184,7 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
   if (usageReport?.state === "unavailable") {
     inputTokens = outputTokens = undefined;
     cacheUsage = undefined;
+    costStatus = "unavailable";
   }
 
   return {
@@ -200,10 +202,8 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     cacheInput: cacheUsage?.inputTokens,
     cacheUnmeasuredInput: cacheUsage?.cacheUnmeasuredInput,
     usageReport,
+    costStatus,
     totalTokens,
-    estimatedCostUsd:
-      usageReport?.state === "unavailable"
-        ? undefined
-        : asNonNegativeFiniteNumber(entry?.estimatedCostUsd),
+    estimatedCostUsd: costStatus ? undefined : asNonNegativeFiniteNumber(entry?.estimatedCostUsd),
   };
 }

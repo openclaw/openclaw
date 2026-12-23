@@ -78,6 +78,10 @@ If a response is interrupted before the provider reports usage, its tokens and c
 
 Context usage is the size of the latest request, not the total for the run. A run with many tool calls can use far more tokens than its context size.
 
+Native ACP turns use the token counts reported for the request and any retry.
+If the agent reports only context occupancy or a session total, Usage marks the
+turn as unpriced. An explicit request total of zero still counts as zero.
+
 ## Cost estimation (when shown)
 
 If the provider reports a billed amount, OpenClaw shows that. Otherwise it estimates cost from the model's price:

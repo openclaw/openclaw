@@ -1202,7 +1202,7 @@ it("reports the message tool's delivery facts in the attempt result", async () =
 });
 
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
-  it.each(["recorded", "unavailable", "stalled"] as const)(
+  it.each(["recorded", "zero", "unrelated", "unavailable", "stalled"] as const)(
     "commits one completed reply and fires agent_end once (usage %s)",
     async (usage) => {
       const onAttemptTimeout = vi.fn();
@@ -1223,9 +1223,18 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
           });
           await onOutputEvent?.({ type: "text_delta", text: "Completed reply" });
           const status = vi.mocked(runtime.getStatus);
-          if (usage === "recorded") {
+          if (usage === "recorded" || usage === "zero" || usage === "unrelated") {
             status.mockResolvedValueOnce({
-              usage: { perRequest: { [turn.requestId]: { totalTokens: 12 } } },
+              lastRequestId: usage === "unrelated" ? "other" : turn.requestId,
+              models: { currentModelId: "served", availableModelIds: ["served"] },
+              usage: {
+                cumulative: { totalTokens: 900 },
+                cost: { amount: 4, currency: "USD" },
+                perRequest:
+                  usage === "unrelated"
+                    ? { other: { totalTokens: 400 } }
+                    : { [turn.requestId]: { totalTokens: usage === "zero" ? 0 : 12 } },
+              },
             });
           } else if (usage === "stalled") {
             status.mockImplementationOnce(async ({ signal }) => {
@@ -1245,19 +1254,34 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
         },
       );
       const result = await runAttempt(
-        makeInput(usage === "stalled" ? { timeoutMs: 800, onAttemptTimeout } : {}),
+        makeInput({
+          provider: "acp-fixture",
+          ...(usage === "stalled" ? { timeoutMs: 800, onAttemptTimeout } : {}),
+        }),
         runtime,
       );
       expect(onAttemptTimeout).not.toHaveBeenCalled();
       expect(result.terminal).toEqual({ kind: "ok" });
+      const model = usage === "recorded" || usage === "zero" ? "served" : "test-model";
+      expect(result.runtimeModelSelection).toEqual({ provider: "acp-fixture", model });
       expect(result.currentAttemptAssistant).toMatchObject({
+        model,
         stopReason: "stop",
         content: [{ type: "text", text: "Completed reply" }],
-        usage: { totalTokens: usage === "recorded" ? 12 : 0 },
+        usage: { totalTokens: usage === "recorded" ? 12 : 0, cost: { total: 0 } },
       });
+      expect(result.currentAttemptAssistant?.usage.cost?.status).toBe(
+        usage === "zero" ? undefined : "unavailable",
+      );
+      if (usage === "zero") {
+        expect(result.attemptUsage?.usageReport).toEqual({ state: "available" });
+        expect(result.currentAttemptAssistant?.usage.usageReport).toEqual({ state: "available" });
+      }
       expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
         expect.objectContaining({
           role: "assistant",
+          provider: "openclaw",
+          usage: expect.objectContaining({ usageReport: { state: "unavailable" } }),
           content: [expect.objectContaining({ type: "toolCall", id: "completed-tool" })],
         }),
         expect.objectContaining({
@@ -3635,6 +3659,13 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       total: 13,
       coverage: { cacheRead: 0 },
     },
+    {
+      name: "with only the retry metered",
+      ...silent,
+      ...noRead,
+      original: undefined,
+      total: 7,
+    },
   ])(
     "retries a backend error that follows a silent reply $name",
     async ({ first, reply, original, retry, total, coverage }) => {
@@ -3663,12 +3694,14 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
         usage: {
           perRequest: Object.fromEntries(
-            requestIds.map((id, index) => [
-              id,
-              index === 0
-                ? { inputTokens: 5, outputTokens: 1, ...original }
-                : { inputTokens: 6, outputTokens: 1, ...retry },
-            ]),
+            requestIds
+              .map((id, index) => [
+                id,
+                index === 0
+                  ? { inputTokens: 5, outputTokens: 1, ...original }
+                  : { inputTokens: 6, outputTokens: 1, ...retry },
+              ])
+              .slice(original ? 0 : 1),
           ),
         },
       }));
@@ -3682,10 +3715,16 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(result.terminal).toEqual({ kind: "ok" });
       expect(prompts).toEqual([expect.any(String), "continue"]);
       expect(result.assistantTexts).toEqual([reply]);
-      expect(result.attemptUsage).toMatchObject({ input: 11, output: 2, total, ...coverage });
+      const counters = original ? { input: 11, output: 2 } : { input: 6, output: 1 };
+      expect(result.attemptUsage).toMatchObject({ ...counters, total, ...coverage });
+      expect(result.attemptUsage?.costStatus).toBe(original ? undefined : "unavailable");
       expect(result.currentAttemptAssistant).toMatchObject({
-        usage: { input: 11, output: 2, totalTokens: total, ...coverage },
+        idempotencyKey: `${requestIds[0]}:acp:assistant`,
+        usage: { ...counters, totalTokens: total, ...coverage },
       });
+      expect(result.currentAttemptAssistant?.usage.cost?.status).toBe(
+        original ? undefined : "unavailable",
+      );
       if (!("cacheTelemetry" in coverage)) {
         expect(result.attemptUsage).not.toHaveProperty("cacheTelemetry");
         expect(result.currentAttemptAssistant).not.toHaveProperty("usage.cacheTelemetry");

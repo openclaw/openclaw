@@ -27,6 +27,7 @@ export type SessionTranscriptUsageSnapshot = {
   totalTokens?: number;
   totalTokensFresh?: boolean;
   costUsd?: number;
+  costStatus?: "unavailable";
 };
 
 type TranscriptUsageSource = "sqlite" | "artifact";
@@ -79,6 +80,7 @@ function extractTranscriptUsageSnapshot(
   }
   return {
     ...(usage?.usageReport ? { usageReport: usage.usageReport } : {}),
+    ...(usage?.costStatus === "unavailable" ? { costStatus: usage.costStatus } : {}),
     ...(!isTranscriptArtifact && modelProvider ? { modelProvider } : {}),
     ...(!isTranscriptArtifact && model ? { model } : {}),
     ...(typeof normalizedUsage.input === "number" ? { inputTokens: normalizedUsage.input } : {}),
@@ -163,6 +165,7 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
       return;
     }
     sawUsage = true;
+    aggregate.costStatus ??= snapshot.costStatus;
     if (aggregate.usageReport?.state !== "unavailable" && snapshot.usageReport) {
       aggregate.usageReport = snapshot.usageReport;
     }
@@ -197,7 +200,7 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
     }
     for (const field of summedFields) {
       const value = totals[field];
-      if (typeof value === "number") {
+      if (typeof value === "number" && !(field === "costUsd" && aggregate.costStatus)) {
         aggregate[field] = value;
       }
     }

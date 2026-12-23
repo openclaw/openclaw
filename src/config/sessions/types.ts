@@ -415,6 +415,7 @@ type SessionEntryCore = SessionEntryProvenance &
     totalTokensFresh?: boolean;
     totalTokensVersion?: 1 | typeof SESSION_TOTAL_TOKENS_VERSION;
     estimatedCostUsd?: number;
+    costStatus?: "unavailable";
     cacheRead?: number;
     cacheWrite?: number;
     /** Input and cache writes from calls without a cache read measurement. */

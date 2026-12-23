@@ -332,6 +332,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
     cacheWrite,
     cacheUnmeasuredInput,
     usageReport,
+    costStatus,
     totalTokens,
     estimatedCostUsd,
   } = args.preparedUsage ?? resolveStatusMessageUsage(args);
@@ -563,9 +564,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
     config: args.config,
     state: entry,
   });
-  const cost =
-    usageReport?.state === "unavailable" ? undefined : (estimatedCostUsd ?? args.estimatedCostUsd);
-  const costLabel = formatUsd(cost);
+  const costLabel = costStatus ? undefined : formatUsd(estimatedCostUsd ?? args.estimatedCostUsd);
 
   const modelNote = args.channelModelSelected ? " · channel override" : "";
   const configuredDefaultModelLabel = normalizeOptionalString(args.configuredDefaultModelLabel);

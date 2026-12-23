@@ -691,7 +691,11 @@ export function presentSessionRow(
   }
   row.estimatedCostUsd =
     source.estimatedCostUsd ??
-    asNonNegativeFiniteNumber(source.lightweight ? undefined : usage?.estimatedCostUsd);
+    asNonNegativeFiniteNumber(
+      source.lightweight || entry?.costStatus === "unavailable"
+        ? undefined
+        : usage?.estimatedCostUsd,
+    );
   let children = options.childActivity;
   if (!children) {
     const keys: string[] = [];

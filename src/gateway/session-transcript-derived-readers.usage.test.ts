@@ -76,6 +76,21 @@ it.each(["sqlite", "artifact"] as const)(
   },
 );
 
+it.each(["sqlite", "artifact"] as const)(
+  "keeps reported tokens but not a partial price in %s history",
+  (source) => {
+    const answer = { ...zeroAssistant, usage: { input: 20, output: 4, cost: { total: 0.01 } } };
+    const partial = {
+      ...answer,
+      usage: { input: 6, output: 1, cost: { total: 0, status: "unavailable" } },
+    };
+    const snapshot = aggregateSessionTranscriptUsage([partial, answer], source);
+    expect(snapshot).toMatchObject({ inputTokens: 26, outputTokens: 5, costStatus: "unavailable" });
+    expect(snapshot?.costUsd).toBeUndefined();
+    expect(aggregateSessionTranscriptUsage([answer], source)?.costUsd).toBe(0.01);
+  },
+);
+
 it.each([321, 0, undefined])(
   "reads persisted compaction context %s without changing cumulative billing",
   (tokensAfter) =>

@@ -939,6 +939,7 @@ export async function buildStatusReplyParts(
         cacheRead: preparedUsage.cacheRead,
         cacheWrite: preparedUsage.cacheWrite,
         usageReport: preparedUsage.usageReport,
+        costStatus: preparedUsage.costStatus,
       },
       prepareCost: () =>
         resolveModelCostConfig({
