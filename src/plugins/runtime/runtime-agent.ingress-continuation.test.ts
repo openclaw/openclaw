@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { resolveSessionKeyForRequestCore } from "../../agents/command/session.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import {
@@ -15,6 +17,7 @@ import {
   tryBeginGatewayRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { withPluginRuntimePluginScope } from "./gateway-request-scope.js";
 import { createRuntimeAgent } from "./runtime-agent.js";
@@ -32,11 +35,11 @@ describe("plugin runtime ingress admission", () => {
   });
 
   it("keeps each private memory import in one conversation with fresh attempts", async () => {
-    const run = (pluginId: string, sessionKey?: string, requestId?: string) =>
+    const run = (pluginId: string, sessionKey?: string, requestId?: string, agentId = "main") =>
       withPluginRuntimePluginScope({ pluginId, pluginOrigin: "bundled" }, () =>
         createRuntimeAgent().runCommandFromIngress(
           {
-            agentId: "main",
+            agentId,
             sessionKey,
             deliver: false,
             allowModelOverride: false,
@@ -80,9 +83,27 @@ describe("plugin runtime ingress admission", () => {
     const requestId = "00000000-0000-4000-8000-000000000001";
     await run("knowledge", undefined, requestId);
     await run("knowledge", undefined, requestId);
+    await run("knowledge", undefined, requestId, "ops");
     const attempts = agentCommandFromGatewayIngress.mock.calls.slice(1);
-    expect(attempts.map(([opts]) => opts.sessionId)).toEqual([requestId, requestId]);
-    expect(new Set(attempts.map(([opts]) => opts.runId)).size).toBe(2);
+    expect(attempts[0]![0].sessionId).toBe(attempts[1]![0].sessionId);
+    expect(new Set(attempts.map(([opts]) => opts.runId)).size).toBe(3);
+    await withOpenClawTestState({ label: "memory-import-shared-store" }, async (state) => {
+      const storePath = state.statePath("shared.sqlite");
+      const cfg = { agents: { entries: { main: {}, ops: {} } }, session: { store: storePath } };
+      const mainId = attempts[0]![0].sessionId!;
+      const opsId = attempts[2]![0].sessionId!;
+      await sessionAccessor.replaceSessionEntry(
+        { agentId: "main", sessionKey: `agent:main:explicit:${mainId}`, storePath },
+        { sessionId: mainId, updatedAt: Date.now() },
+      );
+      await expect(
+        resolveSessionKeyForRequestCore({ cfg, agentId: "ops", sessionId: opsId }),
+      ).resolves.toMatchObject({
+        agentId: "ops",
+        sessionKey: `agent:ops:explicit:${opsId}`,
+        storePath,
+      });
+    });
   });
 
   it("runs a bridge consult that arrives after its starting request ended", async () => {

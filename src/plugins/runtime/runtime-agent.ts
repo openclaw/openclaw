@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveAgentDir,
@@ -56,6 +56,7 @@ import {
   runWithGatewayDetachedWorkContinuation,
   tryBeginGatewayIndependentRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -398,7 +399,17 @@ export function createRuntimeAgent(
                         : opts.senderIsOwner === true,
                     ...(memoryImport
                       ? {
-                          sessionId: memoryImport.requestId ?? randomUUID(),
+                          sessionId: memoryImport.requestId
+                            ? createHash("sha256")
+                                .update(
+                                  JSON.stringify([
+                                    "knowledge-memory-import",
+                                    normalizeAgentId(opts.agentId),
+                                    memoryImport.requestId,
+                                  ]),
+                                )
+                                .digest("hex")
+                            : randomUUID(),
                           runId: randomUUID(),
                           operatorDirectRoot: true,
                           inputProvenance: {
