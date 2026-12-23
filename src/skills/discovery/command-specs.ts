@@ -333,6 +333,7 @@ function assembleWorkspaceSkillCommandSpecs(
             description,
             modelVisible: false,
             promptTemplate,
+            bundleFormat: record.bundleFormat,
             sourceFilePath: filePath,
           });
         }

@@ -412,6 +412,30 @@ describe("handleInlineActions", () => {
     expect(prepareSkillCommandsForWorkspaceMock).toHaveBeenCalledTimes(lazy ? 1 : 0);
   });
 
+  it.each(["claude", "cursor"] as const)(
+    "preserves the %s bundle format when rewriting inline commands",
+    async (bundleFormat) => {
+      const skillCommands: SkillCommandSpec[] = [
+        {
+          name: "charge",
+          skillName: "charge",
+          description: "Charge",
+          promptTemplate: "Charge $1.00",
+          bundleFormat,
+        },
+      ];
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const body of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        const ctx = commandCtx(body);
+        await runTestInlineActions({ ctx, overrides: { skillCommands } });
+        expect(ctx.Body).toBe(expected);
+      }
+    },
+  );
+
   it("keeps unauthorized explicit skill references as plain text", async () => {
     const body = "Please use $office_hours to build me a deployment plan";
     const ctx = commandCtx(body, {

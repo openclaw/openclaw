@@ -147,7 +147,7 @@ describe("skill commands", () => {
   });
 
   it("expands positional bundle arguments once and preserves the original argument string", () => {
-    const command = makeCommand("diffdocs");
+    const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
     const promptTemplate = "Compare $ARGUMENTS[0] against $ARGUMENTS[1].";
     expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate }]).body).toBe(
       "Compare old.md against new.md.",
