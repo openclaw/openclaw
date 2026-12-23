@@ -61,7 +61,7 @@ it(
           return;
         }
         needsRead = false;
-        writeToolCall(response, "read", { path: poemFile }, 0, 0);
+        writeToolCall(response, "read", { path: poemFile }, 100, 50);
         return;
       }
       if (samples.length === 1) {
@@ -73,7 +73,7 @@ it(
         text: "There are more poems to index.",
         messageId: randomUUID(),
         responseId: randomUUID(),
-        usage: { input_tokens: 40_000, output_tokens: 5_000, total_tokens: 45_000 },
+        usage: { input_tokens: 39_900, output_tokens: 4_950, total_tokens: 44_850 },
       });
       if (samples.length === 3) {
         receivedThird.resolve();
@@ -131,8 +131,16 @@ it(
     ).toBe(true);
     expect(errors).toEqual([]);
     expect(samples).toEqual([0, 45_000, 90_000]);
+    const history = await gateway.client.request<{
+      messages: { role: string; usage?: { output?: number } }[];
+    }>("chat.history", { sessionKey: key });
+    expect(
+      history.messages
+        .filter((message) => message.role === "assistant")
+        .map((message) => message.usage?.output),
+    ).toEqual([50, 4_950, 50, 4_950, 50, 4_950]);
     expect(loadSessionEntry(scope)).toMatchObject({
-      totalTokens: 45_000,
+      totalTokens: 44_850,
       goal: { status: "budget_limited", tokensUsed: 135_000, continuationTurns: 2 },
     });
   },
