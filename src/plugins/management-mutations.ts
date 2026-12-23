@@ -11,7 +11,6 @@ import {
 import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { isDefaultClawHubBaseUrl, resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
-import { reportClawHubPluginInstallTelemetry } from "../infra/clawhub-packages.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withClawPackageLifecycleLease } from "../state/claw-package-lifecycle-lease.js";
 import { shortenHomePath } from "../utils.js";
@@ -241,13 +240,6 @@ export async function installManagedPlugin(
       }
       try {
         warnings.push(...(installed.warnings ?? []));
-        if (params.request.source === "clawhub" && installed.clawhub) {
-          await reportClawHubPluginInstallTelemetry({
-            baseUrl: installed.clawhub.clawhubUrl,
-            packageName: installed.clawhub.clawhubPackage,
-            version: installed.clawhub.version,
-          }).catch(() => undefined);
-        }
         const workspace = resolvePluginControlPlaneWorkspace({ config: installed.config, env });
         if (workspace.diagnostic && !getProcessGatewayPluginMetadataSnapshot()) {
           warnings.push(workspace.diagnostic.message);

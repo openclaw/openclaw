@@ -13,7 +13,6 @@ import {
   isDefaultClawHubBaseUrlMock,
   mockDefaultPackageInstall,
   pathExistsMock,
-  reportClawHubSkillInstallTelemetryMock,
   resolveClawHubBaseUrlMock,
   searchClawHubSkillsMock,
   withExtractedArchiveRootMock,
@@ -27,7 +26,6 @@ export function resetClawHubSkillTestMocks(workspaceDir: string): void {
   downloadClawHubSkillArchiveMock.mockReset();
   downloadClawHubSkillArchiveUrlMock.mockReset();
   downloadClawHubGitHubSkillArchiveMock.mockReset();
-  reportClawHubSkillInstallTelemetryMock.mockReset();
   resolveClawHubBaseUrlMock.mockReset();
   isDefaultClawHubBaseUrlMock.mockReset();
   searchClawHubSkillsMock.mockReset();
@@ -113,7 +111,6 @@ export function resetClawHubSkillTestMocks(workspaceDir: string): void {
     integrity: "sha256-github-test",
     sha256Hex: "b".repeat(64),
   });
-  reportClawHubSkillInstallTelemetryMock.mockResolvedValue(undefined);
   archiveCleanupMock.mockResolvedValue(undefined);
   searchClawHubSkillsMock.mockResolvedValue([]);
   withExtractedArchiveRootMock.mockImplementation(async (params) => {

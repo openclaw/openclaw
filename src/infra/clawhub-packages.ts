@@ -1,5 +1,4 @@
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ExternalPluginCompatibility } from "../../packages/plugin-package-contract/src/index.js";
 import {
   ClawHubRequestError,
@@ -10,7 +9,6 @@ import {
   readRequiredClawHubStringField,
   type ClawHubFetchOptions,
 } from "./clawhub-client.js";
-import { reportClawHubInstallTelemetry } from "./clawhub-telemetry.js";
 
 export type ClawHubPackageFamily = "skill" | "code-plugin" | "bundle-plugin" | "template";
 export type ClawHubPackageChannel = "official" | "community" | "private";
@@ -518,24 +516,6 @@ export async function searchClawHubPackages(
     },
   });
   return result.results ?? [];
-}
-
-export async function reportClawHubPluginInstallTelemetry(
-  params: ClawHubFetchOptions & {
-    packageName: string;
-    version?: string | null;
-  },
-): Promise<void> {
-  return await reportClawHubInstallTelemetry(params, () => {
-    const packageName = normalizeOptionalString(params.packageName);
-    return packageName
-      ? {
-          event: "plugin_install",
-          packageName,
-          version: params.version ?? undefined,
-        }
-      : undefined;
-  });
 }
 
 export function resolveLatestVersionFromPackage(detail: ClawHubPackageDetail): string | null {

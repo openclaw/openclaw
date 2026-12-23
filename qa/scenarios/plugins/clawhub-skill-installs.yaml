@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - The CLI resolves a ClawHub skill install descriptor.
     - The GitHub-backed skill archive is downloaded and installed into the state directory.
-    - Install telemetry reports the installed skill slug and version.
+    - The signed-in install sends no completion report to ClawHub.
   docsRefs:
     - contributing/help/testing.md
   codeRefs:

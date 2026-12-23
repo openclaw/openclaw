@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  reportClawHubPluginInstallTelemetry,
   fetchClawHubPackageArtifact,
   fetchClawHubPackageSecurity,
   resolveLatestVersionFromPackage,
@@ -13,7 +12,6 @@ import {
   fetchClawHubSkillInstallResolution,
   fetchClawHubSkillSecurityVerdicts,
   fetchClawHubSkillVerification,
-  reportClawHubSkillInstallTelemetry,
   searchClawHubSkills,
 } from "./clawhub-skills.js";
 import {
@@ -40,7 +38,6 @@ function expectRoute(url: URL, pathname: string, params: Record<string, string>)
   expect(url.pathname).toBe(pathname);
   expect(Object.fromEntries(url.searchParams)).toEqual(params);
 }
-const telemetryRequest = () => captureResponse(new Response(null, { status: 200 }));
 const trendingWeather = {
   slug: "weather",
   displayName: "Weather",
@@ -85,8 +82,6 @@ describe("clawhub skills", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env.CLAWHUB_TOKEN;
-    delete process.env.CLAWHUB_DISABLE_TELEMETRY;
-    delete process.env.CLAWDHUB_DISABLE_TELEMETRY;
   });
 
   it("rejects skill icons outside the configured hosted-icon route", async () => {
@@ -254,63 +249,6 @@ describe("clawhub skills", () => {
     );
     jsonRequest({});
     await expect(fetchClawHubSkillCatalog({ query: "email" })).rejects.toThrow("Malformed ClawHub");
-  });
-
-  it.each([
-    ["   ", 0],
-    ["false", 1],
-  ] as const)(
-    "applies primary telemetry setting %j before legacy opt-out",
-    async (primary, calls) => {
-      process.env.CLAWHUB_DISABLE_TELEMETRY = primary;
-      process.env.CLAWDHUB_DISABLE_TELEMETRY = "true";
-      const { fetch } = telemetryRequest();
-      await reportClawHubSkillInstallTelemetry({ token: "test-token", slug: "calendar" });
-      expect(fetch).toHaveBeenCalledTimes(calls);
-    },
-  );
-
-  it("sends canonical plugin install telemetry", async () => {
-    const request = telemetryRequest();
-
-    const plugin = { packageName: "@openclaw/voice-call", version: "2026.7.23" };
-    await reportClawHubPluginInstallTelemetry({ token: "test-token", ...plugin });
-    expect(request.body()).toEqual({ event: "plugin_install", ...plugin });
-  });
-
-  it("reports install telemetry only with a credential for its registry", async () => {
-    process.env.CLAWHUB_TOKEN = "test-auth-token";
-    const { fetch } = telemetryRequest();
-    const recorded = { baseUrl: "https://recorded.example", slug: "calendar" };
-
-    await reportClawHubSkillInstallTelemetry(recorded);
-    expect(fetch).not.toHaveBeenCalled();
-    await reportClawHubSkillInstallTelemetry({ slug: "calendar" });
-    await reportClawHubSkillInstallTelemetry({ ...recorded, token: "explicit-test-token" });
-    expect(
-      fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization")),
-    ).toEqual(["Bearer test-auth-token", "Bearer explicit-test-token"]);
-  });
-
-  it("preserves skills-sh references in install telemetry", async () => {
-    const request = telemetryRequest();
-
-    const skill = {
-      slug: "weather",
-      version: "a".repeat(40),
-      trustState: "not-scanned-by-clawhub" as const,
-    };
-    const reference = "skills-sh:openclaw/skills/weather";
-    await reportClawHubSkillInstallTelemetry({
-      token: "test-token",
-      ...skill,
-      requestedReference: reference,
-    });
-    expect(request.body()).toMatchObject({
-      event: "install",
-      ...skill,
-      reference,
-    });
   });
 
   it("sends owner-qualified skill detail lookups as slug plus ownerHandle", async () => {

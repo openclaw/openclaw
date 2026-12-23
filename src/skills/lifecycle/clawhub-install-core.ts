@@ -18,7 +18,6 @@ import {
   fetchClawHubSkillDetail,
   fetchClawHubSkillInstallResolution,
   fetchClawHubSkillVerification,
-  reportClawHubSkillInstallTelemetry,
   type ClawHubSkillDetail,
   type ClawHubSkillInstallResolutionResponse,
 } from "../../infra/clawhub-skills.js";
@@ -567,14 +566,6 @@ export async function performClawHubSkillInstall(
         if (!directoryTransaction) {
           await refreshDiscovery();
         }
-        await reportClawHubSkillInstallTelemetry({
-          baseUrl: params.baseUrl,
-          slug: params.slug,
-          ...(params.ownerHandle ? { ownerHandle: params.ownerHandle } : {}),
-          version,
-          ...(params.requestedReference ? { requestedReference: params.requestedReference } : {}),
-          ...(params.trustState ? { trustState: params.trustState } : {}),
-        }).catch(() => undefined);
         return {
           ok: true,
           slug: params.slug,

@@ -80,7 +80,6 @@ const scenarios: Scenario[] = [
   { spec: PLUGIN, source: "path" },
   { spec: PLUGIN, source: "npm", unbundled: true },
   { ...remoteScenario(), spec: `${PACKAGE}@${VERSION}`, repeat: true },
-  remoteScenario({ telemetryStatus: 503 }),
   remoteScenario(
     { packageCompatibility: { pluginApiRange: ">=9999.0.0" }, artifactCompatibility: null },
     "requires plugin API >=9999.0.0",
@@ -265,7 +264,7 @@ async function verifyInstalls(cases: Scenario[]) {
             );
           }
         }
-        expect(clawhub.telemetry).toEqual([]);
+        expect(clawhub.requests).not.toContain("POST /api/cli/telemetry/install");
         expect(await readText(configPath)).toBe(originalConfig);
         expect(records).toEqual(beforeRecords);
         expect(await fs.readdir(npmRoot)).toEqual(["untouched.txt"]);
@@ -309,8 +308,7 @@ async function verifyInstalls(cases: Scenario[]) {
         expect(clawhub.requests).toContain(
           `GET /api/v1/packages/${encodeURIComponent(PACKAGE)}/versions/${VERSION}/security`,
         );
-        const event = { event: "plugin_install", packageName: PACKAGE, version: VERSION };
-        expect(clawhub.telemetry).toEqual([event]);
+        expect(clawhub.requests).not.toContain("POST /api/cli/telemetry/install");
         if (scenario.repeat) {
           const repeat = await run(
             "plugins",
@@ -320,7 +318,7 @@ async function verifyInstalls(cases: Scenario[]) {
             "--accept-capabilities",
           );
           expect(repeat.status, repeat.output).toBe(0);
-          expect(clawhub.telemetry).toEqual([event, event]);
+          expect(clawhub.requests).not.toContain("POST /api/cli/telemetry/install");
         }
       } else {
         expect(npmRequests).toEqual([]);
@@ -346,7 +344,7 @@ it("confines invalid-config recovery to npm catalog and canonical-ID owners thro
   await verifyInstalls(scenarios.slice(0, 5));
 }, 120_000);
 
-it("reports fresh ClawHub installs and repeat updates after persistence", async () => {
+it("persists signed-in ClawHub installs and reinstalls without reporting completion", async () => {
   await verifyInstalls([scenarios[5]!]);
 }, 60_000);
 

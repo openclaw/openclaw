@@ -120,7 +120,6 @@ vi.mock("../../infra/clawhub-packages.js", async (original) => ({
   fetchClawHubPackageDetail: pluginIo.detail,
   fetchClawHubPackageArtifact: pluginIo.artifact,
   fetchClawHubPackageSecurity: pluginIo.security,
-  reportClawHubPluginInstallTelemetry: vi.fn(async () => {}),
 }));
 vi.mock("../../infra/clawhub-artifacts.js", async (original) => ({
   ...(await original<typeof import("../../infra/clawhub-artifacts.js")>()),

@@ -73,7 +73,11 @@ afterEach(() => vi.restoreAllMocks());
 it.each([false, true])(
   "attributes searches and retries only unrecorded requests: telemetry disabled=%s",
   async (disabled) => {
-    await withEnvAsync({ CLAWHUB_DISABLE_TELEMETRY: String(disabled) }, async () => {
+    const env = {
+      CLAWHUB_DISABLE_TELEMETRY: disabled ? " " : "false",
+      CLAWDHUB_DISABLE_TELEMETRY: "true",
+    };
+    await withEnvAsync(env, async () => {
       const fetchImpl = vi
         .fn(async (_input: string | URL | Request) =>
           jsonResponse({ results: [{ score: 9, package: remotePlugin }] }),
