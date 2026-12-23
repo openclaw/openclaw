@@ -247,6 +247,14 @@ export function runReefOutboundOperation(
           })
         : [];
     let resumed = candidates[0];
+    if (
+      resumed &&
+      !input.resumeReview &&
+      resumed.value.approved === undefined &&
+      now >= resumed.createdAt + REEF_ENVELOPE_MAX_AGE_SECONDS * 1000
+    ) {
+      return { kind: "review-expired" };
+    }
     if (delivery !== undefined) {
       if (!input.resumeReview && resumed?.value.approved && !resumed.value.recipient) {
         const saved = ReefOutboundDeliverySchema.parse(delivery);

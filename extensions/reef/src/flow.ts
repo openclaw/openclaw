@@ -171,9 +171,10 @@ export class ReefMessageFlow {
     if (record.approved !== undefined) {
       return undefined;
     }
+    const peer = parseHandleEpoch(review.to).handle;
     let dispatched = false;
     try {
-      await this.dispatch(parseHandleEpoch(review.to).handle, review, {
+      await this.dispatch(peer, review, {
         assertCurrent: assertOwnerCurrent,
         onPlatformSendDispatch: async () => {
           dispatched = true;
@@ -184,10 +185,15 @@ export class ReefMessageFlow {
       assertOwnerCurrent?.();
       this.options.authoritySignal?.throwIfAborted();
       if (dispatched) {
+        if (error instanceof ReefRelayError && !isRetryableReefRelayFailure(error)) {
+          const delivery = await this.options.trust.readOutboundDelivery(peer, review.id);
+          await delivery?.discard();
+          throw new ReefReviewSendError(
+            "Not sent. Reef rejected the message. Check your friendship before sending again.",
+          );
+        }
         throw new ReefReviewSendError(
-          error instanceof ReefRelayError && !isRetryableReefRelayFailure(error)
-            ? "Not sent. Reef rejected the message."
-            : "Reef couldn’t confirm the send. Check with your friend before sending again.",
+          "Reef couldn’t confirm the send. Check with your friend before sending again.",
         );
       }
       if (

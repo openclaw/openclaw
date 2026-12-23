@@ -938,6 +938,9 @@ async function drainQueuedEntry(
       if (stopped) {
         return "stopped";
       }
+      if (reconnecting) {
+        opts.order?.defer(entry);
+      }
       opts.log.info(
         `Delivery entry ${entry.id} deferred until ${reviewing ? "review completes" : "the channel connects"}`,
       );
@@ -1202,7 +1205,7 @@ async function processQueuedRecovery(
     stateContext,
     internalDeliver,
   );
-  if (result === "deferred" || result === "retry") {
+  if (result === "retry") {
     opts.order?.defer(entry);
   }
   if (result === "deferred" && context.kind === "startup") {

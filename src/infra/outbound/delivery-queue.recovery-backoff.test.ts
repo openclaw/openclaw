@@ -59,9 +59,10 @@ describe("outbound delivery recovery retry backoff", () => {
     },
   );
 
-  it("keeps the last attempt for a real failure through review and reconnect", async () => {
+  it("lets later approvals settle while preserving the last attempt through review and reconnect", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const now = Date.now();
+    vi.setSystemTime(now - 1);
     const stateDir = tmpDir();
     const id = await enqueueDelivery(
       {
@@ -80,6 +81,16 @@ describe("outbound delivery recovery retry backoff", () => {
       lastError: "first failure",
     });
     const [before] = await loadPendingDeliveries(stateDir);
+    vi.setSystemTime(now);
+    await enqueueDelivery(
+      {
+        channel: "demo-channel-a",
+        to: "+1",
+        payloads: [{ text: "approved first" }],
+        preparedMessageId: "approved",
+      },
+      stateDir,
+    );
     const offline = new PlatformMessageNotDispatchedError("offline", {
       cause: undefined,
       retryable: "when_connected",
@@ -93,24 +104,25 @@ describe("outbound delivery recovery retry backoff", () => {
           retryable: "after_review",
         }),
       )
+      .mockResolvedValueOnce([])
       .mockRejectedValueOnce(offline)
       .mockRejectedValueOnce(new AggregateError([offline, refused]));
     const recover = () =>
       recoverPendingDeliveries({ deliver, log: createRecoveryLog(), cfg: {}, stateDir });
 
-    await expect(recover()).resolves.toMatchObject({ deferredBackoff: 1 });
+    await expect(recover()).resolves.toMatchObject({ recovered: 1, deferredBackoff: 1 });
     expect(await loadPendingDeliveries(stateDir)).toEqual([
       { ...before, availableAt: now + 30_000 },
     ]);
     vi.setSystemTime(now + 30_000);
     expect(await recover()).toMatchObject({ failed: 0, recovered: 0, deferredBackoff: 1 });
-    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver).toHaveBeenCalledTimes(3);
     expect(await loadPendingDeliveries(stateDir)).toEqual([
       { ...before, availableAt: now + 30_000, connectionRetryAt: now + 60_000 },
     ]);
     vi.setSystemTime(now + 59_999);
     expect(await recover()).toMatchObject({ deferredBackoff: 1 });
-    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver).toHaveBeenCalledTimes(3);
     vi.setSystemTime(now + 60_000);
     expect(await recover()).toMatchObject({ failed: 1 });
     const [failed] = await loadPendingDeliveries(stateDir);

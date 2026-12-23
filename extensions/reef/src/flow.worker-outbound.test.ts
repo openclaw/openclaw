@@ -381,10 +381,10 @@ describe("Reef worker outbound composition", () => {
     expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
   });
 
-  it("refuses a queued saved-ID retry after the receipt clears the approved delivery", async () => {
+  it("stops retrying a reviewed turn when the relay refuses the message", async () => {
     const { id, digest } = await requestReview();
-    await flow.decideReview(digest, true);
-    expect(await (await trusted.readOutboundDelivery("alice", id))!.consume()).toBe("consumed");
+    fetcher.mockResolvedValueOnce(Response.json({ error: "not_friends" }, { status: 403 }));
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("Reef rejected");
     await expect(send(id)).rejects.toSatisfy(isPermanentReefOutboundRejection);
     const changed = makeFlow();
     changed.options.config = { ...cfg, guard: { ...cfg.guard!, policyVersion: "v2" } };
