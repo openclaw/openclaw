@@ -539,34 +539,28 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ## Stop and abort
 
-- **Stop** or `/stop` ends your current reply and its [sub-agents](/tools/subagents#stopping). Check `/subagents list` if any remain.
+- **Stop** or `/stop` ends your reply and its [sub-agents](/tools/subagents#stopping). Check `/subagents list` if any remain.
 - Your draft stays. Choose **Resume** or **Clear paused** for queued messages.
 - You can stop only your work, from any device. Plain `stop` sends a message.
-
-### Run in background
-
-Choose **Run in background** above the composer to keep chatting. The answer returns here. **Stop** beside a request cancels it, even after reload. If only background requests remain, `/stop` cancels all of yours.
+- **Run in background** frees the composer. Results return here. **Stop** beside a request cancels it. With no foreground reply, `/stop` cancels all your background requests.
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits until the reply ends.
-- **Steer** gives the agent your message after its current step.
-
-Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
-working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn.
+**Queue** waits for the reply. **Steer** delivers your message after the current step.
+Set the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**.
+Steer, edit or reorder queued messages above the composer. **Can send** guests always queue.
 
 <a id="send-and-history-semantics" />
 
 ## Delivery and Gateway API
 
-- A dimmed message has not reached the agent yet. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- Dimmed messages haven’t reached the agent. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.
 - `chat.inject` appends an assistant note and broadcasts a `chat` event without an agent run or channel delivery.
-- `chat.abort` with `{ sessionKey }` (no `runId`) aborts authorized active runs for the session, including queued runs and active channel replies, and cancels their children.
-- Aborted partial assistant text is persisted with abort metadata when buffered output exists.
+- `chat.abort` targets one `runId`. With only `sessionKey`, it stops all authorized runs, including queued work, channel replies and their children.
+- Stopped replies retain any buffered text and abort metadata.
 
 ## Run transcripts
 

@@ -4,6 +4,7 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
@@ -421,10 +422,7 @@ export function chatBackgroundRuns(state: ChatState) {
 }
 
 export function chatStopScope(state: ChatState): "session" | undefined {
-  const history = getAcceptedPaneHistory(state, false);
-  return state.chatRunId &&
-    history?.sessionId === state.currentSessionId &&
-    history?.backgroundRuns?.length
+  return state.chatRunId && isGatewayMethodAdvertised(state, "chat.background")
     ? undefined
     : "session";
 }

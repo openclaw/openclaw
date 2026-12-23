@@ -810,33 +810,18 @@ async function resumeRestartStore(
         }
         const { entry, marker, parked, skip, childResume } = resumed;
         if (resumed.backgroundShell) {
-          const runs = pendingShellRuns(entry.pendingShellCalls);
-          let interruptedBackground = false;
-          for (const run of runs.toReversed()) {
-            if (
-              !run.background &&
-              (!interruptedBackground ||
-                run.notice ||
-                !marker ||
-                !restartResumeMarkerMatchesRun(marker, run.runId))
-            ) {
+          for (const run of pendingShellRuns(entry.pendingShellCalls)) {
+            if (!run.background) {
               continue;
             }
-            const count = await recordInterruptedShellNotice({
+            await recordInterruptedShellNotice({
               target: { ...target, agentId, sessionKey },
               entry,
               marker: entry.resumeAfterRestart,
               chatRunId: run.runId,
               assertCurrent: assertRecoveryCurrent,
-              text: run.background
-                ? "A restart interrupted the background command. Check its result before trying again."
-                : "A restart interrupted the current command. Check its result before trying again.",
+              text: "A restart interrupted the background command. Check its result before trying again.",
             });
-            if (count && !run.background) {
-              summary.record(agentId, sessionKey, "interrupted", count);
-              return;
-            }
-            interruptedBackground ||= count > 0;
           }
         }
         if (!marker) {

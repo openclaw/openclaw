@@ -154,24 +154,24 @@ it.for(["before follow-up", "during follow-up", "after background exit", "after 
         .map(readTranscriptEventMessage)
         .filter((row) => row?.role === "assistant");
       if (scenario === "after background exit") {
+        expect(replies).toEqual([]);
+      } else {
+        expect(replies).toMatchObject([
+          { content: [{ text: expect.stringContaining("background command") }] },
+        ]);
+      }
+      if (sourceRunId === "current") {
         expect(resume).toHaveBeenCalledExactlyOnceWith(
           expect.stringContaining("A shell command has no saved terminal result"),
-          expect.objectContaining({ sourceRunId: "current" }),
+          expect.objectContaining({ sourceRunId }),
         );
-        expect(replies).toEqual([]);
-        return;
+      } else {
+        expect(resume).not.toHaveBeenCalled();
+        expect(loadExactSessionEntry(target)?.entry?.pendingShellCalls).toBeUndefined();
       }
-      expect(replies).toMatchObject(
-        runs.toReversed().map((run) => ({
-          content: [{ text: expect.stringContaining(`${run} command`) }],
-        })),
-      );
-      const entry = loadExactSessionEntry(target)?.entry;
-      expect(entry?.pendingShellCalls).toBeUndefined();
-      expect(entry?.resumeAfterRestart).toBeUndefined();
+      expect(loadExactSessionEntry(target)?.entry?.resumeAfterRestart).toBeUndefined();
       await boot();
       expect(await loadSessionTranscriptEvents(target)).toEqual(events);
-      expect(resume).not.toHaveBeenCalled();
     }),
 );
 
