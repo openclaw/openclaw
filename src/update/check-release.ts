@@ -4,6 +4,7 @@ import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automa
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
+  containsConfigIncludeDirective,
   normalizeConfigIoDeps,
   parseConfigJson5,
   readConfigFileIfPresent,
@@ -133,14 +134,16 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         if (
           raw &&
           shouldCheckLegacyWebFetchProvider(config, stateAppVersion) &&
-          (resolveIsConfigReadOnly(env) || configRepairMountRefusal(configPath))
+          (containsConfigIncludeDirective(parsed.parsed) ||
+            resolveIsConfigReadOnly(env) ||
+            configRepairMountRefusal(configPath))
         ) {
           const { preserveLegacyWebFetchProvider } = await import("./legacy-web-fetch-provider.js");
           const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion ?? null);
           const provider = repair.config.tools?.web?.fetch?.provider;
           if (repair.changes.length && provider) {
             return refuse(
-              `The fetch fallback cannot be saved to this read-only or single-file-mounted config. In the authoritative config, set tools.web.fetch.provider to ${JSON.stringify(provider)} before retrying the update. Nothing live was changed.`,
+              `The fetch fallback cannot be saved automatically in this config. In the authoritative config, set tools.web.fetch.provider to ${JSON.stringify(provider)} before retrying the update. Nothing live was changed.`,
             );
           }
         }

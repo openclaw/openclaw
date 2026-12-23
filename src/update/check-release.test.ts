@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
@@ -84,7 +84,7 @@ it.each([
 
 it.runIf(process.platform === "linux")(
   "refuses a repair that would replace a mounted config",
-  async ({ onTestFinished }) => {
+  async () => {
     await fs.writeFile(
       configPath,
       JSON.stringify({ agents: { defaults: { heartbeat: { every: "4h" } } } }),
@@ -98,41 +98,54 @@ it.runIf(process.platform === "linux")(
   },
 );
 
-it("keeps the current release serving until a read-only config preserves the verified fetch slot", async ({
-  onTestFinished,
-}) => {
-  vi.stubEnv("OPENCLAW_CONFIG_READONLY", "1");
-  const providers = vi
-    .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
-    .mockResolvedValue([
-      createWebFetchTestProvider({
-        id: "reader",
-        pluginId: "reader",
-        credentialPath: "plugins.entries.reader.config.webFetch.apiKey",
-        getConfiguredCredentialValue: () => "fixture",
-      }),
-    ]);
-  onTestFinished(() => providers.mockRestore());
-  const config = {
-    meta: { lastTouchedVersion: "2026.12.18" },
-    tools: { web: { fetch: { maxChars: 4321 } } },
-  };
-  const original = JSON.stringify(config);
-  await fs.writeFile(configPath, original);
-  expect(await checkRelease()).toMatchObject({
-    ok: false,
-    reason: expect.stringMatching(/authoritative config.*tools.web.fetch.provider.*reader/),
-  });
-  expect(await fs.readFile(configPath, "utf8")).toBe(original);
-  await fs.writeFile(
-    configPath,
-    JSON.stringify({
+it.each(["read-only", "include"])(
+  "keeps the current release serving until the %s config preserves the verified fetch slot",
+  async (source) => {
+    vi.stubEnv("OPENCLAW_CONFIG_READONLY", source === "read-only" ? "1" : undefined);
+    const providers = vi
+      .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+      .mockResolvedValue([
+        createWebFetchTestProvider({
+          id: "reader",
+          pluginId: "reader",
+          credentialPath: "plugins.entries.reader.config.webFetch.apiKey",
+          getConfiguredCredentialValue: () => "fixture",
+        }),
+      ]);
+    onTestFinished(() => providers.mockRestore());
+    const config = {
+      meta: { lastTouchedVersion: "2026.12.18" },
+      tools: { web: { fetch: { maxChars: 4321 } } },
+    };
+    const leaf = path.join(root, "fetch-settings.json");
+    const includeRoot = {
       ...config,
-      tools: { web: { fetch: { ...config.tools.web.fetch, provider: "reader" } } },
-    }),
-  );
-  expect(await checkRelease()).toMatchObject({ ok: true });
-});
+      tools: { web: { fetch: { $include: "./fetch-settings.json" } } },
+    };
+    const original = JSON.stringify(source === "include" ? includeRoot : config);
+    const leafBytes = JSON.stringify(config.tools.web.fetch);
+    await fs.writeFile(configPath, original);
+    if (source === "include") {
+      await fs.writeFile(leaf, leafBytes);
+    }
+    expect(await checkRelease()).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/authoritative config.*tools.web.fetch.provider.*reader/),
+    });
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    const selected = { ...config.tools.web.fetch, provider: "reader" };
+    if (source === "include") {
+      expect(await fs.readFile(leaf, "utf8")).toBe(leafBytes);
+      await fs.writeFile(leaf, JSON.stringify(selected));
+    } else {
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ ...config, tools: { web: { fetch: selected } } }),
+      );
+    }
+    expect(await checkRelease()).toMatchObject({ ok: true });
+  },
+);
 
 it("accepts a config whose agents section has no entries, like every other config reader", async () => {
   await fs.writeFile(

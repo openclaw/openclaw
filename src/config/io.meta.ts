@@ -73,7 +73,7 @@ export function projectWebhookMigrationIncludeWrite(
 function stampWebFetchProviderMigration(cfg: OpenClawConfig, previous: unknown): OpenClawConfig {
   const prev = asNullableRecord(previous) ?? {};
   if (
-    getConfigValueAtPath(prev, ["meta", "lastTouchedVersion"]) !== undefined &&
+    previous !== null &&
     getConfigValueAtPath(prev, ["meta", "migrations", "webFetchProvider"]) !== true &&
     !normalizeLowercaseStringOrEmpty(
       getConfigValueAtPath(prev, ["tools", "web", "fetch", "provider"]),

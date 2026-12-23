@@ -4,7 +4,6 @@ import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js
 import {
   describeAmbiguousLegacyFetchProviders,
   describeUncheckedLegacyFetchProviders,
-  isLegacyWebFetchRepairCandidate,
   legacyWebFetchCredentials,
   shouldCheckLegacyWebFetchProvider,
 } from "../web-fetch/provider-selection.js";
@@ -17,19 +16,15 @@ export async function preserveLegacyWebFetchProvider(
   const unchanged = { config, changes: [] };
   const web = config.tools?.web;
   const fetch = web?.fetch;
-  if (!isLegacyWebFetchRepairCandidate(config)) {
-    return unchanged;
-  }
-  let priorWriter = stateAppVersion;
-  if (
-    priorWriter === undefined &&
-    config.meta?.lastTouchedVersion === undefined &&
-    config.wizard?.lastRunVersion === undefined
-  ) {
+  let eligible = shouldCheckLegacyWebFetchProvider(config, stateAppVersion);
+  if (eligible === undefined) {
     const { readExistingStateWriterVersion } = await import("../state/existing-state-writer.js");
-    priorWriter = await readExistingStateWriterVersion(env);
+    eligible = shouldCheckLegacyWebFetchProvider(
+      config,
+      (await readExistingStateWriterVersion(env)) ?? null,
+    );
   }
-  if (!shouldCheckLegacyWebFetchProvider(config, priorWriter)) {
+  if (!eligible) {
     return unchanged;
   }
   const { resolvePluginWebFetchProvidersAsync } =

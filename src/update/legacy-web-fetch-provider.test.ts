@@ -9,6 +9,10 @@ import { VERSION } from "../version.js";
 import { preserveLegacyWebFetchProvider } from "./legacy-web-fetch-provider.js";
 
 const resolveProviders = vi.hoisted(() => vi.fn<() => Promise<PluginWebFetchProviderEntry[]>>());
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.12.26",
+}));
 vi.mock("../plugins/web-fetch-providers.runtime.js", () => ({
   resolvePluginWebFetchProvidersAsync: resolveProviders,
 }));
@@ -190,6 +194,21 @@ describe("legacy credential-ordered fetch provider migration", () => {
       expect(resolveProviders).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps an existing unstamped profile eligible after another setting advances its config version", async () => {
+    const before = { agents: { defaults: { model: "example/fixture" } } };
+    const edited = stampConfigWriteMetadata(
+      { ...before, tools: { web: { fetch: { maxChars: 7654 } } } },
+      VERSION,
+      before,
+    );
+    expect(edited.meta?.lastTouchedVersion).toBe(VERSION);
+    expect(edited.meta?.migrations?.webFetchProvider).toBeUndefined();
+    expect(
+      (await preserveLegacyWebFetchProvider(edited, env, "2026.12.18")).config.tools?.web?.fetch,
+    ).toEqual({ maxChars: 7654, provider: "early" });
+    expect((await preserveLegacyWebFetchProvider(edited, env, VERSION)).config).toBe(edited);
+  });
 
   it("does not mistake an unstamped new install's current state writer for an upgrade", async () => {
     expect((await preserveLegacyWebFetchProvider({}, env, VERSION)).changes).toEqual([]);
