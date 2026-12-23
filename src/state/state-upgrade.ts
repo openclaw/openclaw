@@ -295,6 +295,12 @@ export async function upgradeStateDirectory(params: {
             includeTarget,
           );
       if (readOnly || mountRefusal) {
+        const pinned = configRepair?.config.tools?.web?.fetch?.provider;
+        if (pinned && !snapshot.sourceConfig.tools?.web?.fetch?.provider?.trim()) {
+          const { describeLegacyWebFetchSourceEdit } =
+            await import("../update/legacy-web-fetch-provider.js");
+          log.warn(`config migration: ${describeLegacyWebFetchSourceEdit(pinned)}`);
+        }
         log.warn(
           `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,
         );

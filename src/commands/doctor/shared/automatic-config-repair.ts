@@ -34,7 +34,10 @@ import {
 } from "../../../plugins/doctor-contract-registry.js";
 import { dedupeByKey } from "../../../shared/dedupe-by-key.js";
 import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
-import { preserveLegacyWebFetchProvider } from "../../../update/legacy-web-fetch-provider.js";
+import {
+  inspectLegacyWebFetchSourceEdit,
+  preserveLegacyWebFetchProvider,
+} from "../../../update/legacy-web-fetch-provider.js";
 import { tryProjectRetiredHeartbeatConfig } from "../../doctor-heartbeat-legacy.js";
 import {
   prepareDoctorConfigReferenceSource,
@@ -112,6 +115,16 @@ async function planConfigRepair(
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (!canPlanAutomaticConfigRepair(snapshot)) {
+    if (pluginContracts && onAdvisory && snapshot.valid && snapshot.includedPaths?.length) {
+      const sourceEdit = await inspectLegacyWebFetchSourceEdit(
+        snapshot.sourceConfig,
+        env,
+        stateAppVersion,
+      );
+      if (sourceEdit) {
+        onAdvisory(sourceEdit);
+      }
+    }
     return null;
   }
   const deferredPluginMigrations = getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig);

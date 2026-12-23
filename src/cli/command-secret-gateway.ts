@@ -23,6 +23,7 @@ import {
   type UnresolvedCommandSecretAssignment,
 } from "../secrets/command-config.js";
 import { getPath, setPathExistingStrict } from "../secrets/path-utils.js";
+import { UnsupportedGatewaySecretResolutionError } from "../secrets/resolve-errors.js";
 import { resolveSecretRefValue } from "../secrets/resolve.js";
 import { collectConfigAssignments } from "../secrets/runtime-config-collectors.js";
 import { createResolverContext } from "../secrets/runtime-shared.js";
@@ -534,7 +535,7 @@ export async function resolveCommandSecretRefsViaGateway(
       localFailure = `Local resolution also failed (${formatErrorMessage(error)}).`;
     }
     if (forcedActiveCompatFailure) {
-      throw new Error(
+      throw new UnsupportedGatewaySecretResolutionError(
         `${params.commandName}: active gateway does not support command-scoped secret resolution (${formatErrorMessage(err)}). Update the gateway or run this command where the configured SecretRefs can be resolved locally.`,
         { cause: err },
       );
@@ -547,7 +548,7 @@ export async function resolveCommandSecretRefsViaGateway(
         unsupportedMessage.includes("method not found") ||
         unsupportedMessage.includes("invalid request"))
     ) {
-      throw new Error(
+      throw new UnsupportedGatewaySecretResolutionError(
         `${params.commandName}: active gateway does not support secrets.resolve (${formatErrorMessage(err)}). Update the gateway or run without SecretRefs.`,
         { cause: err },
       );

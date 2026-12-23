@@ -307,7 +307,7 @@ merge a nested value such as voice settings.
     Declare your provider IDs in `contracts.webFetchProviders` and
     `contracts.webSearchProviders`. At runtime, only `tools.web.fetch.provider`
     selects a fetch fallback. A readable direct response does not call your provider.
-    New fetch providers must omit `autoDetectOrder`. For providers that used it in credential-ordered releases, keep the original number for upgrade migration only. Web search auto-detection is independent.
+    New fetch providers must omit `autoDetectOrder`. For providers that used it in credential-ordered releases, retain the original number for upgrade migration only. If the plugin updates first and removes it, an older installation with only that provider's key cannot preserve its fallback automatically. The current plugin ID does not establish which rank a prior package version declared. Web search auto-detection is independent.
 
     During web fetch fallback, `context.sourceMaxChars` is the most
     extracted text the host needs. Return it unwrapped in `text` and set

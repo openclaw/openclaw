@@ -91,6 +91,20 @@ function legacyFetchCredential(
   return authored ? ref : undefined;
 }
 
+export function describeLegacyWebFetchSourceEdit(provider: string): string {
+  return `The fetch fallback cannot be saved automatically. In the authoritative config, set tools.web.fetch.provider to ${JSON.stringify(provider)} to preserve it. Without that selection, web fetch will not use the plugin.`;
+}
+
+export async function inspectLegacyWebFetchSourceEdit(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  stateAppVersion?: string | null,
+): Promise<string | undefined> {
+  const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion);
+  const provider = repair.config.tools?.web?.fetch?.provider;
+  return provider && repair.changes.length ? describeLegacyWebFetchSourceEdit(provider) : undefined;
+}
+
 export async function preserveLegacyWebFetchProvider(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,

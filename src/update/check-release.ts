@@ -28,7 +28,7 @@ import { withArtifactPreservingStateReads } from "../state/artifact-preserving-s
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 import {
-  preserveLegacyWebFetchProvider,
+  inspectLegacyWebFetchSourceEdit,
   shouldCheckLegacyWebFetchProvider,
 } from "./legacy-web-fetch-provider.js";
 
@@ -141,12 +141,13 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
             resolveIsConfigReadOnly(env) ||
             configRepairMountRefusal(configPath))
         ) {
-          const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion ?? null);
-          const provider = repair.config.tools?.web?.fetch?.provider;
-          if (repair.changes.length && provider) {
-            return refuse(
-              `The fetch fallback cannot be saved automatically in this config. In the authoritative config, set tools.web.fetch.provider to ${JSON.stringify(provider)} before retrying the update. Nothing live was changed.`,
-            );
+          const sourceEdit = await inspectLegacyWebFetchSourceEdit(
+            config,
+            env,
+            stateAppVersion ?? null,
+          );
+          if (sourceEdit) {
+            return refuse(sourceEdit);
           }
         }
         const report = buildPluginRegistrySnapshotReport({

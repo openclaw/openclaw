@@ -125,6 +125,41 @@ it("pins the old winner on first Gateway start and keeps it after a credential i
   });
 });
 
+it("names the authoritative fetch edit on ordinary startup with an included legacy config", async () => {
+  await withOpenClawTestState({ label: "boot-include-fetch" }, async (state) => {
+    const root = JSON.stringify({
+      meta: { lastTouchedVersion: "2026.12.18" },
+      gateway: { mode: "local" },
+      tools: { web: { fetch: { $include: "fetch-settings.json" } } },
+    });
+    const leaf = path.join(path.dirname(state.configPath), "fetch-settings.json");
+    const leafBytes = JSON.stringify({ maxChars: 4321 });
+    fs.writeFileSync(leaf, leafBytes);
+    fs.writeFileSync(state.configPath, root);
+    vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue([
+      createWebFetchTestProvider({
+        id: "reader",
+        pluginId: "reader",
+        autoDetectOrder: 50,
+        credentialPath: "",
+        getConfiguredCredentialValue: () => "fixture",
+      }),
+    ]);
+    const warn = vi.fn();
+    await withUpgradeLock(state.env, async (lock) => {
+      const result = await lock.run(() =>
+        upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
+      );
+      expect(result.status).not.toBe("refused");
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/authoritative config.*tools.web.fetch.provider.*reader/),
+    );
+    expect(fs.readFileSync(state.configPath, "utf8")).toBe(root);
+    expect(fs.readFileSync(leaf, "utf8")).toBe(leafBytes);
+  });
+});
+
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {
     await state.writeConfig({

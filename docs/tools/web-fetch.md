@@ -78,7 +78,7 @@ When upgrading from OpenClaw 2026.12.18 or earlier, Gateway startup saves the fe
 
 Upgrade and Doctor do not run executable secret providers to make this decision. If an executable credential could decide the winner, OpenClaw leaves the slot unchanged and names that provider; it does not silently select a lower-ranked service.
 
-If your config uses `$include`, is read-only, or is mounted as a single file, a managed update stops before switching releases when that fallback needs to be saved. Set `tools.web.fetch.provider` in the file or managed config source that owns your fetch settings, then retry the update. For an externally managed image, make the same change before replacing it.
+If your config uses `$include`, is read-only, or is mounted as a single file, a managed update stops before switching releases when that fallback needs to be saved. Set `tools.web.fetch.provider` in the file or managed config source that owns your fetch settings, then retry the update. For an externally managed image, make the same change before replacing it. If you start the new Gateway without that edit, startup names the setting and provider in its warning; the valid config stays untouched, and fetch stays direct-only until you select a fallback.
 
 ## Config
 
