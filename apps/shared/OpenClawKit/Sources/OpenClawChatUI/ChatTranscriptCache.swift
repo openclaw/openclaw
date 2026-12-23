@@ -66,7 +66,6 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     public static let maxQueuedAttachmentBytes = 50_000_000
     public static let outboxCommandMaxAge: TimeInterval = 48 * 60 * 60
     public static let outboxExpiredError = "expired"
-    public static let outboxWithdrawnError = "withdrawn"
     public static let outboxUnconfirmedError = "delivery_unconfirmed"
     /// A tap can authorize another attempt, not a new message or proof the first one failed.
     static let outboxExplicitUnconfirmedRetry = "delivery_unconfirmed_retry"
@@ -98,8 +97,6 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
             return String(localized: "Session settings changed. Review and retry this message.")
         case self.outboxExpiredError:
             return String(localized: "Queued for more than 48 hours")
-        case self.outboxWithdrawnError:
-            return String(localized: "Taken out of the queue")
         default:
             break
         }
@@ -755,30 +752,6 @@ extension OpenClawChatSQLiteTranscriptCache {
             status: .failed,
             retryCount: retryCount,
             lastError: lastError)
-    }
-
-    public func markWithdrawnCommandFailed(
-        id: String,
-        attemptVersion: Int,
-        lastError: String) async -> OpenClawChatOutboxUpdateResult
-    {
-        guard !self.isRetired else { return .unavailable }
-        let gatewayID = self.gatewayID
-        do {
-            let updated = try await databases.stateQueue.write { db in
-                try db.execute(
-                    sql: """
-                    UPDATE outbox_commands SET status = 'failed', last_error = ?
-                    WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
-                      AND status IN ('sending', 'awaiting_confirmation')
-                    """,
-                    arguments: [lastError, gatewayID, id, attemptVersion])
-                return db.changesCount > 0
-            }
-            return updated ? .updated : .missing
-        } catch {
-            return .unavailable
-        }
     }
 
     public func markCommandRetriedIfPresent(

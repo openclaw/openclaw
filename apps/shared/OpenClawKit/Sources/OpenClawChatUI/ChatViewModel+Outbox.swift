@@ -386,47 +386,27 @@ extension OpenClawChatViewModel {
         self.healthOK && self.outboxStatesByMessageID[messageID] == .confirming && self.messageQueue.holds(messageID)
     }
 
-    /// Delete, or Edit with `toComposer`, for a waiting message the Gateway holds. Nothing changes until the
-    /// Gateway confirms it dropped the input. Delete then retires the row; Edit turns it into a local unsent message
-    /// and takes the ordinary Edit path, so a full draft or a switched chat leaves it unsent with Edit still there.
-    public func withdrawQueuedMessage(_ messageID: UUID, toComposer: Bool) {
+    /// Delete for a waiting message the Gateway holds. Nothing changes until the Gateway confirms it dropped the
+    /// input; then the row retires as a confirmed cancellation.
+    public func withdrawQueuedMessage(_ messageID: UUID) {
         guard self.canWithdrawQueuedMessage(messageID), let outbox,
               let commandID = self.outboxCommandIDsByMessageID[messageID] else { return }
         let sessionKey = self.sessionKey
-        let key = self.composerDraftKey
-        Task { [weak self] in
+        self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
             guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }),
-                  let self else { return }
+                  let self else { return .unavailable }
             let withdrawn: Bool
             do {
                 withdrawn = try await self.transport.withdrawPendingInput(sessionKey: sessionKey, runId: commandID)
             } catch {
-                self.errorText = toComposer
-                    ? String(localized: "Couldn’t edit the message. Try again.")
-                    : String(localized: "Couldn’t delete the message. Try again.")
-                return
+                self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                return .unavailable
             }
             guard withdrawn else {
-                self.errorText = toComposer
-                    ? String(localized: "Too late to edit: this message already left the queue.")
-                    : String(localized: "Too late to delete: this message already left the queue.")
-                return
+                self.errorText = String(localized: "Too late to delete: this message already left the queue.")
+                return .unavailable
             }
-            guard toComposer else {
-                self.removeOutboxMessage(messageID, commandID: commandID) {
-                    await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
-                }
-                return
-            }
-            let reason = OpenClawChatSQLiteTranscriptCache.outboxWithdrawnError
-            guard await outbox.markWithdrawnCommandFailed(
-                id: commandID, attemptVersion: command.attemptVersion, lastError: reason) == .updated
-            else { return }
-            var failed = command
-            failed.status = .failed
-            failed.lastError = reason
-            self.mapOutboxCommand(failed, to: messageID)
-            if self.composerDraftKey == key { self.editOutboxMessage(messageID) }
+            return await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
         }
     }
 

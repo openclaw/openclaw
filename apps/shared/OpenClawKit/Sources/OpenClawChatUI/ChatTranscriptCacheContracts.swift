@@ -278,12 +278,6 @@ public protocol OpenClawChatCommandOutbox: Sendable {
         attemptVersion: Int,
         retryCount: Int,
         lastError: String?) async -> OpenClawChatOutboxUpdateResult
-    /// The Gateway withdrew this attempt before its turn: the row becomes a local failure that can be edited,
-    /// discarded or sent again.
-    func markWithdrawnCommandFailed(
-        id: String,
-        attemptVersion: Int,
-        lastError: String) async -> OpenClawChatOutboxUpdateResult
     /// Captures the persisted scope state before bootstrap history can advance its tip.
     func branchState(for scope: OpenClawChatOutboxScope) async -> OpenClawChatOutboxBranchState?
     /// Installs the cross-view-model transcript-mutation barrier only when no
@@ -374,14 +368,6 @@ extension OpenClawChatCommandOutbox {
         attemptVersion _: Int,
         retryCount _: Int,
         lastError _: String?) async -> OpenClawChatOutboxUpdateResult
-    {
-        .unavailable
-    }
-
-    public func markWithdrawnCommandFailed(
-        id _: String,
-        attemptVersion _: Int,
-        lastError _: String) async -> OpenClawChatOutboxUpdateResult
     {
         .unavailable
     }

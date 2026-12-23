@@ -161,7 +161,7 @@ struct ChatMessageQueueViewModelTests {
         #endif
     }
 
-    @Test func `a waiting message the Gateway holds leaves only when the Gateway withdraws it`() async throws {
+    @Test func `a waiting message the Gateway holds is deleted only when the Gateway withdraws it`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -189,21 +189,18 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.outboxState(for: message.id) == .confirming)
         #expect(model.canWithdrawQueuedMessage(message.id))
 
-        model.withdrawQueuedMessage(message.id, toComposer: true)
+        model.withdrawQueuedMessage(message.id)
         await waitForObservedState { model.errorText != nil }
-        #expect(model.errorText == String(localized: "Too late to edit: this message already left the queue."))
+        #expect(model.errorText == String(localized: "Too late to delete: this message already left the queue."))
         #expect(model.messageQueue.holds(message.id))
-        #expect(model.input.isEmpty)
 
         model.errorText = nil
         await transport.state.update { $0.withdrawsPendingInput = true }
-        model.withdrawQueuedMessage(message.id, toComposer: true)
+        model.withdrawQueuedMessage(message.id)
         await waitForObservedState { !model.messages.contains { $0.id == message.id } }
-        #expect(model.input == "Then draft the announcement.")
         #expect(model.messageQueue == .empty)
         #expect(await transport.state.withdrawnRunIDs.count == 2)
         #expect(await store.loadCommands().isEmpty)
-        #expect(await store.loadComposerDraft(key: "agent:main:main")?.text == "Then draft the announcement.")
     }
 
     @Test func `a steer send never waits in the queue`() async throws {

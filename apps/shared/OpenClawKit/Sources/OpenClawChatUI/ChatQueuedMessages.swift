@@ -344,8 +344,8 @@ struct ChatQueuedMessagesList: View {
     }
 }
 
-/// The long-press menu the message had in the transcript: Edit and Delete while it still waits. A message the
-/// Gateway already holds leaves through the Gateway instead.
+/// The long-press menu the message had in the transcript: Edit and Delete while it is still on the device. A message
+/// the Gateway already holds can only be deleted, through the Gateway.
 private struct ChatQueuedMessageMenu: ViewModifier {
     let viewModel: OpenClawChatViewModel
     let messageID: UUID
@@ -354,16 +354,8 @@ private struct ChatQueuedMessageMenu: ViewModifier {
     func body(content: Content) -> some View {
         if self.viewModel.canWithdrawQueuedMessage(self.messageID) {
             content.chatActionContextMenu {
-                if self.viewModel.composerDraftKey != nil, self.viewModel.replyTarget == nil {
-                    Button {
-                        self.viewModel.withdrawQueuedMessage(self.messageID, toComposer: true)
-                        self.onEdit()
-                    } label: {
-                        chatActionLabel("Edit", systemImage: "pencil")
-                    }
-                }
                 Button(role: .destructive) {
-                    self.viewModel.withdrawQueuedMessage(self.messageID, toComposer: false)
+                    self.viewModel.withdrawQueuedMessage(self.messageID)
                 } label: {
                     chatActionLabel("Delete", systemImage: "trash")
                 }
