@@ -247,9 +247,19 @@ it.each([
     pending: true,
   },
   {
-    name: "a model without a Gateway mode",
+    name: "first answers and a model without a Gateway mode",
     exists: true,
-    sourceConfig: { agents: { defaults: { model: "openai/gpt-5.5" } } },
+    sourceConfig: {
+      wizard: { securityAcknowledgedAt: "2026-12-23T00:00:00.000Z" },
+      agents: { defaults: { model: "openai/gpt-5.5" } },
+    },
+    status: undefined,
+    pending: false,
+  },
+  {
+    name: "a CLI-only config that never started onboarding",
+    exists: true,
+    sourceConfig: { agents: { defaults: { workspace: "/tmp/work" } } },
     status: undefined,
     pending: false,
   },
@@ -280,6 +290,22 @@ it.each([
   const call = expectDefined(runtime.log.mock.calls[0], "status output");
   expect(JSON.parse(call[0])).toEqual({ pending: testCase.pending });
   expectNoCalls(setup, wizard, systemAgent, runtime.error, runtime.exit);
+});
+
+it("fails the setup status for an invalid config", async () => {
+  config.mockResolvedValue({
+    exists: true,
+    valid: false,
+    path: "/tmp/openclaw.json",
+    sourceConfig: { gateway: { mode: "invalid" } },
+    issues: [{ path: "gateway.mode", message: "Invalid input" }],
+  });
+  await runCli("--status");
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "Invalid config at /tmp/openclaw.json:\n- gateway.mode: Invalid input",
+  );
+  expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  expectNoCalls(setup, wizard, systemAgent, runtime.log);
 });
 
 describe("setup routing", () => {

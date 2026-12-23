@@ -24,14 +24,23 @@ const MODERN_ONBOARD_OPTION_KEYS = new Set([
 async function isLocalSetupPending(): Promise<boolean> {
   const { readConfigFileSnapshot } = await import("../../config/config.js");
   const snapshot = await readConfigFileSnapshot({ observe: false });
+  if (!snapshot.valid) {
+    const invalidConfig = await import("../../config/io.invalid-config.js");
+    throw invalidConfig.isConfigReadFailure(snapshot)
+      ? invalidConfig.createConfigReadError(snapshot)
+      : invalidConfig.createInvalidConfigError(
+          snapshot.path,
+          invalidConfig.formatInvalidConfigDetails(snapshot.issues),
+        );
+  }
   if (await shouldStartLocalOnboarding(snapshot)) {
     return true;
   }
   const config = snapshot.sourceConfig;
-  if (!snapshot.valid || config.gateway?.mode !== undefined) {
+  // Doctor adds defaults to the first answers, but never a Gateway mode or a model.
+  if (!config.wizard?.securityAcknowledgedAt || config.gateway?.mode !== undefined) {
     return false;
   }
-  // Doctor adds defaults to an interrupted setup, but never a Gateway mode or a model.
   const { listAgentIds, resolveAgentEffectiveModelPrimary } =
     await import("../../agents/agent-scope.js");
   return !listAgentIds(config).some((id) => resolveAgentEffectiveModelPrimary(config, id));
