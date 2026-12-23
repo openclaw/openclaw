@@ -132,8 +132,10 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
       : "Control UI builds cannot use require.resolve.";
     throwExpectedCliError(`${reason} ${recovery}`);
   }
-  const outputPaths = new Set(
-    Object.keys(outputs).map((file) => resolve(options.absWorkingDir, file)),
+  const outputPaths = new Map(
+    Object.entries(outputs).map(
+      ([file, output]) => [resolve(options.absWorkingDir, file), output.exports] as const,
+    ),
   );
   if (
     imports.some((item) =>
@@ -152,9 +154,9 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   for (const file of result.outputFiles) {
     if (
       file.path.endsWith(".js") &&
-      hasUnbundledReference(
+      hasUnbundledDynamicImport(
         parse(file.text, { ecmaVersion: "latest", sourceType: "module" }),
-        backend,
+        backend ? (stem) => outputPaths.get(resolve(dirname(file.path), `${stem}.js`)) : undefined,
         (specifier) =>
           (backend && isPluginBundleHostImport(specifier)) ||
           ((specifier.startsWith("./") || specifier.startsWith("../")) &&
@@ -169,9 +171,27 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   return result.outputFiles.toSorted((left, right) => left.path.localeCompare(right.path));
 }
 
-function hasUnbundledReference(
+function literalProperty(node: unknown, name: string): string | undefined {
+  if (!isRecord(node) || !Array.isArray(node.properties)) {
+    return undefined;
+  }
+  for (const property of node.properties) {
+    if (
+      isRecord(property) &&
+      isRecord(property.key) &&
+      (property.key.value === name || (!property.computed && property.key.name === name)) &&
+      isRecord(property.value) &&
+      typeof property.value.value === "string"
+    ) {
+      return property.value.value;
+    }
+  }
+  return undefined;
+}
+
+function hasUnbundledDynamicImport(
   node: unknown,
-  backend: boolean,
+  operationExports: ((stem: string) => string[] | undefined) | undefined,
   isBundled: (specifier: string) => boolean,
 ): boolean {
   const pending: unknown[] = [node];
@@ -181,20 +201,29 @@ function hasUnbundledReference(
       continue;
     }
     if (
-      backend &&
-      current.type === "Property" &&
-      isRecord(current.key) &&
-      ((!current.computed && current.key.name === "moduleName") ||
-        current.key.value === "moduleName") &&
-      isRecord(current.value) &&
-      typeof current.value.value === "string"
+      operationExports &&
+      current.type === "CallExpression" &&
+      isRecord(current.callee) &&
+      isRecord(current.callee.property) &&
+      current.callee.property.name === "createOperation" &&
+      Array.isArray(current.arguments)
     ) {
-      const name = current.value.value;
-      const stem = pluginStateOperationStem(name);
-      if (stem && !isBundled(`./${stem}.js`)) {
-        throwExpectedCliError(
-          `Missing plugin state operation module ${name}. Build it beside the backend entry before packing.`,
-        );
+      const handler = current.arguments[1];
+      const name = literalProperty(handler, "moduleName");
+      const stem = name && pluginStateOperationStem(name);
+      if (stem) {
+        const names = operationExports(stem);
+        if (!names) {
+          throwExpectedCliError(
+            `Missing plugin state operation module ${name}. Put TypeScript operations at the package root or JavaScript beside the compiled backend entry.`,
+          );
+        }
+        const handlerName = literalProperty(handler, "exportName");
+        if (handlerName && !names.includes(handlerName)) {
+          throwExpectedCliError(
+            `Packed plugin state operation module ${name} does not export ${handlerName}. Use a named ESM export.`,
+          );
+        }
       }
     }
     if (current.type === "ImportExpression") {
