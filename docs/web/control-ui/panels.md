@@ -9,7 +9,9 @@ title: "Panels and docks"
 sidebarTitle: "Panels and docks"
 ---
 
-Panels open beside the current page instead of replacing it.
+On a narrow tablet in portrait mode, open **Home**, **Ask OpenClaw**, or a plugin
+conversation from chat to see it full screen. Use **Back** to return to your draft.
+Tools such as **Files** and **Review** still open below the chat.
 
 ## Chat side panel
 
@@ -67,9 +69,6 @@ suggestion. Click it to ask OpenClaw for a diagnosis, or dismiss it.
 Select **Home** in the sidebar footer, or in the toolbar when the sidebar is
 collapsed. The selected agent's main conversation opens beside your current page.
 Select the agent's name to open the full chat page.
-
-On a narrow tablet, selecting **Home** from a chat opens the main conversation
-full screen. Select another chat to see it at full width.
 
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
   360 to 480 pixels. On phones it opens as a full-width sheet.

@@ -8,6 +8,7 @@ import {
   CUSTODIAN_PANEL_TOGGLE_EVENT,
   HOME_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
@@ -58,7 +59,10 @@ const custodianScenario: ControlUiMockGatewayScenario = {
       action: "none",
     },
     "openclaw.chat.history": {
-      turns: [{ role: "assistant", text: "Channel repaired.", at: 1_700_000_101_000 }],
+      turns: [
+        { role: "user", text: "Check the channel", at: 1_700_000_100_000 },
+        { role: "assistant", text: "Channel repaired.", at: 1_700_000_101_000 },
+      ],
     },
   },
 };
@@ -272,11 +276,62 @@ suite.define(() => {
         expect(await sheet.getAttribute("class")).toContain("assistant-panel--right");
       }
       await page.setViewportSize({ width: 820, height: 1090 });
+      await expect.poll(width).toBeUndefined();
+      await page.setViewportSize({ width: 820, height: 560 });
+      await expect.poll(width).toBe(360);
       await sheet.getByRole("button", { name: "Home", exact: true }).click();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
       expect(await sheet.isVisible()).toBe(false);
     });
   });
+
+  it.each(["Ask OpenClaw", "plugin"])(
+    "opens %s full width on a tablet and keeps both drafts through Back",
+    async (target) => {
+      await suite.withPage(
+        { ...contextOptions, viewport: { width: 820, height: 1090 } },
+        async ({ page }) => {
+          const sessionKey = "agent:main:card";
+          await installMockGateway(page, {
+            ...custodianScenario,
+            sessions: [
+              ...(custodianScenario.sessions ?? []),
+              { key: sessionKey, label: "Card", kind: "direct", updatedAt: Date.now() },
+            ],
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
+          const draft = page.locator(".agent-chat__composer-combobox textarea:visible");
+          await draft.fill("Keep the original schedule");
+          if (target === "plugin") {
+            await evaluateControlUiContext(
+              page,
+              (context, key) =>
+                context.assistantDock.openSession(
+                  { sessionKey: key, agentId: "main", label: "Card", context: { page: "board" } },
+                  {},
+                ),
+              sessionKey,
+            );
+            await page.locator(".chat-attachment-thumb:visible", { hasText: "Card" }).waitFor();
+          } else {
+            await page.evaluate(
+              (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+              CUSTODIAN_PANEL_TOGGLE_EVENT,
+            );
+          }
+          const other =
+            target === "plugin" ? draft : page.locator(".custodian-surface textarea:visible");
+          await other.fill("Check the time");
+          expect(await page.locator(".assistant-panel").isVisible()).toBe(false);
+          await page.goBack();
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+          await expect.poll(() => draft.inputValue()).toBe("Keep the original schedule");
+          await page.goForward();
+          await expect.poll(() => other.inputValue()).toBe("Check the time");
+        },
+      );
+    },
+  );
 
   it("keeps tablet chats full width and restores the desktop sidebar and phone sheets", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
