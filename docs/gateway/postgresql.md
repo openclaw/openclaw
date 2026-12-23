@@ -579,7 +579,7 @@ channel("openclaw.database.statement").subscribe((event) => {
 
 Statement and request events include `engine`, `threadId`, `outcome` (`"ok"` or `"error"`) and `durationMs`. Statement events add `sql` without its values.
 
-During setup, the Gateway labels unnamed store sessions `openclaw:<family>:<pid>` in `pg_stat_activity` and logs that include `%a`. Names from the connection string, `PGAPPNAME`, PostgreSQL or a session pooler take precedence.
+During setup, the Gateway labels unnamed store sessions `openclaw:<family>:<pid>` in `pg_stat_activity` and logs that include `%a`. Older ported stores without a family in their schema name show `other`. Names from the connection string, `PGAPPNAME`, PostgreSQL or a session pooler take precedence.
 
 ## Roll back to SQLite
 

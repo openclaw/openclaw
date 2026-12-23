@@ -48,7 +48,8 @@ const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
 
-function applicationName(family?: string) {
+function applicationName(namespace: string) {
+  const family = /^[a-z_][a-z0-9_]{0,26}_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace)?.[1];
   const store = listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === family);
   return `openclaw:${store?.id ?? "other"}:${process.pid}`;
 }
@@ -132,7 +133,6 @@ function createStatementCache(client: pg.Client) {
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
   let schema = data.schema;
-  let currentFamily: string | undefined;
   let generatedName: string | null = null;
   const control = new Int32Array(signal);
   let client: pg.Client;
@@ -152,7 +152,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     Atomics.notify(control, 0);
   }
 
-  async function configureSchema(namespace: string, family: string | undefined, initial = false) {
+  async function configureSchema(namespace: string, initial = false) {
     const settings = {
       text:
         "SELECT set_config('search_path', $1, false), " +
@@ -164,7 +164,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       values: [
         `"${namespace.replaceAll('"', '""')}"`,
         initial ? "" : generatedName,
-        applicationName(family),
+        applicationName(namespace),
         ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
       ],
       query_timeout: TRANSPORT_TIMEOUT_MS,
@@ -178,11 +178,10 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await client.query(readOnly);
     }
     generatedName = result.rows[0]?.generated_name ?? null;
-    currentFamily = family;
     schema = namespace;
   }
 
-  async function connect(namespace: string, family?: string) {
+  async function connect(namespace: string) {
     if (client) {
       await client.end().catch(() => {});
     }
@@ -205,23 +204,18 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       connectionError = error;
     });
     await client.connect();
-    await configureSchema(namespace, family, true);
+    await configureSchema(namespace, true);
   }
 
-  async function useSchema(
-    namespace: string,
-    reconnectIfIdle: boolean,
-    validateIfIdle: boolean,
-    family?: string,
-  ) {
+  async function useSchema(namespace: string, reconnectIfIdle: boolean, validateIfIdle: boolean) {
     if (connectionError) {
       if (!reconnectIfIdle || client.getTransactionStatus() !== "I") {
         throw connectionError;
       }
-      await connect(namespace, family);
+      await connect(namespace);
       return;
     }
-    const switching = schema !== namespace || currentFamily !== family;
+    const switching = schema !== namespace;
     if (!switching && !validateIfIdle) {
       return;
     }
@@ -230,13 +224,13 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     try {
       if (switching) {
-        await configureSchema(namespace, family);
+        await configureSchema(namespace);
       } else {
         const validation = { text: "SELECT 1", query_timeout: TRANSPORT_TIMEOUT_MS };
         await client.query(validation);
       }
     } catch {
-      await connect(namespace, family);
+      await connect(namespace);
     }
   }
 
@@ -272,7 +266,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         : undefined;
     try {
       if (request.operation === "connect") {
-        await connect(request.schema, request.family);
+        await connect(request.schema);
         reply = {
           id: request.id,
           result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
@@ -297,7 +291,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           request.schema,
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
-          request.family,
         );
         if (request.lock) {
           await lockPostgresGeneration(client, schema);
@@ -317,7 +310,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           request.schema,
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
-          request.family,
         );
         const results = await query(request.sql, request.parameters);
         const result: QueryResult = Array.isArray(results) ? results.at(-1)! : results;

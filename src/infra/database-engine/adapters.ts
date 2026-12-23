@@ -51,7 +51,6 @@ export const databaseEngineAdapters: {
           {
             reuse: store.reusePostgresConnection,
             readOnly: store.input.readOnly,
-            family: store.schema.id,
             lockTimeoutMs: POSTGRES_LOCK_TIMEOUT_MS,
             statementTimeoutMs: POSTGRES_STATEMENT_TIMEOUT_MS,
           },

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import { postgresStoreNamespace } from "../database-engine/postgres-schema.js";
 import {
   readSqliteDatabasePendingScopedWriteToken as pendingToken,
   readSqliteDatabaseScopedWriteToken as token,
@@ -357,6 +358,8 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
 
+  const namespace = (family: string) => postgresStoreNamespace("test_agent", family, randomUUID());
+
   it("renames only unnamed connections when reusing a backend across stores", async () => {
     const stateName = `openclaw:state:${process.pid}`;
     const initial = await admin.query<{ application_name: string }>("SHOW application_name");
@@ -370,32 +373,36 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       }
       const operator = configured ?? inherited;
       const options = { reuse: true, statementTimeoutMs: 54_321 + index };
-      const state = open(dsn.href, schema, { ...options, family: "state" });
+      const state = open(dsn.href, namespace("state"), options);
       const backend = pid(state);
       expect(name(state)).toBe(operator || stateName);
       close(state);
-      const agent = open(dsn.href, "public", { ...options, family: "agent" });
-      expect(pid(agent)).toBe(backend);
-      expect(name(agent)).toBe(operator || `openclaw:agent:${process.pid}`);
-      close(agent);
-      const other = open(dsn.href, "public", { ...options, family: "x".repeat(64) });
-      expect(pid(other)).toBe(backend);
-      expect(name(other)).toBe(operator || `openclaw:other:${process.pid}`);
-      close(other);
+      for (const [target, family] of [
+        [namespace("agent"), "agent"],
+        [namespace("team-reports"), "team-reports"],
+        [namespace("unknown"), "other"],
+        ["public", "other"],
+      ] as const) {
+        const db = open(dsn.href, target, options);
+        expect(pid(db)).toBe(backend);
+        expect(name(db)).toBe(operator || `openclaw:${family}:${process.pid}`);
+        close(db);
+      }
     }
   });
 
   it("does not reclaim a custom name that matches the next store", () => {
     const options = { reuse: true, statementTimeoutMs: 54_324 };
-    const state = open(connection!, schema, { ...options, family: "state" });
+    const original = namespace("state");
+    const state = open(connection!, original, options);
     const backend = pid(state);
     const custom = `openclaw:agent:${process.pid}`;
     run(() => state.prepare("SELECT set_config('application_name', ?, false)").get(custom));
     close(state);
-    const agent = open(connection!, "public", { ...options, family: "agent" });
+    const agent = open(connection!, namespace("agent"), options);
     expect(pid(agent)).toBe(backend);
     close(agent);
-    const reopened = open(connection!, schema, { ...options, family: "state" });
+    const reopened = open(connection!, original, options);
     expect(pid(reopened)).toBe(backend);
     expect(get(reopened, "SHOW application_name")).toEqual({ application_name: custom });
   });

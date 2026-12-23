@@ -28,13 +28,12 @@ export type PostgresErrorData = {
   column?: string;
 };
 export type BridgeCommand =
-  | { operation: "connect"; schema: string; family?: string }
+  | { operation: "connect"; schema: string }
   | { operation: "close" }
   | { operation: "release" }
   | {
       operation: "recovery-generation";
       schema: string;
-      family?: string;
       storeId: string;
       lock: boolean;
       reconnectIfIdle?: boolean;
@@ -43,7 +42,6 @@ export type BridgeCommand =
   | {
       operation: "query";
       schema: string;
-      family?: string;
       sql: string;
       parameters: readonly SQLInputValue[];
       reconnectIfIdle?: boolean;
