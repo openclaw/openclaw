@@ -126,8 +126,6 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   const chat = chatRef({ agentId: "main", storePath, sessionKey: key });
   const entry = { sessionId: "original", lifecycleRevision: "initial", updatedAt: 1 };
   replaceSessionEntrySync(chat, entry);
-  // The first transcript lease of a database starts its read worker. Keep that out of the timed wait.
-  (await acquireTranscriptLease(chat, entry)).release();
   const recipients = mode === "room event" ? [primary] : [older, primary];
   const sources = recipients.map((deliver) =>
     createQueueTestRun(
@@ -156,6 +154,8 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     clearFollowupQueue(key, "reset");
     await stateDir.cleanup();
   });
+  // The first transcript lease of a database starts its read worker. Keep that out of the timed wait.
+  (await acquireTranscriptLease(chat, entry)).release();
   state.admit.mockImplementationOnce(async ({ queued }) => {
     const operation = createReplyOperation({
       sessionId: entry.sessionId,
