@@ -7,7 +7,12 @@ import {
   proveOwnership,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
-import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import {
+  prepareUserProfileCatalog,
+  readResidentUserProfileRevision,
+  retainUserProfileMutationPublication,
+} from "../../state/user-profile-list.js";
 import {
   linkCanonicalOpenClawIdUserProfile,
   readOpenClawIdLinkedProfile,
@@ -213,26 +218,35 @@ it("saves nothing when the admin is demoted while Discovery confirms", async ({ 
   }
 });
 
-it("saves nothing when the OpenClaw ID is linked to someone else while Discovery confirms", async ({
-  state,
-}) => {
-  const { service, call, signIn, prepare } = await start(state.stateDir);
-  try {
-    const commit = await prepare(await signIn());
-    const other = await ensureCanonicalUserProfileForEmail("other@example.test");
-    onConfirm = async () => {
-      await linkCanonicalOpenClawIdUserProfile({
-        profileId: other.id,
-        accountId: sub,
-        email: null,
-      });
-    };
-    expect(await call(commit)).toMatchObject({ ok: false, code: "linked_elsewhere" });
-    expect(await readStoredClaw()).toBeUndefined();
-  } finally {
-    await service.stop();
-  }
-});
+it.for(["committed", "pending", "uncertain"] as const)(
+  "saves nothing when a %s write may have linked the OpenClaw ID to someone else",
+  async (outcome, { state }) => {
+    const { service, call, signIn, prepare } = await start(state.stateDir);
+    try {
+      const commit = await prepare(await signIn());
+      const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+      onConfirm = async () => {
+        if (outcome === "committed") {
+          const link = { profileId: other.id, accountId: sub, email: null };
+          await linkCanonicalOpenClawIdUserProfile(link);
+          return;
+        }
+        const { identity, databasePath } = captureOpenClawStateWorkerContext().admission;
+        const row = readResidentUserProfileRevision(other.id, databasePath);
+        const write = retainUserProfileMutationPublication(identity, [[other.id, row]]);
+        onTestFinished(write.release);
+        if (outcome === "uncertain") {
+          write.invalidate();
+          write.release();
+        }
+      };
+      expect(await call(commit)).toMatchObject({ ok: false, code: "profile_links_changed" });
+      expect(await readStoredClaw()).toBeUndefined();
+    } finally {
+      await service.stop();
+    }
+  },
+);
 
 it("cancels after the sign-in expired and the admin signed in again", async ({ state }) => {
   const { service, call, signIn } = await start(state.stateDir);

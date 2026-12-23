@@ -3,10 +3,7 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { Ed25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isEd25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
-import {
-  captureResidentUserProfileAccess,
-  readResidentOpenClawIdProfileId,
-} from "../../state/user-profile-list.js";
+import { captureResidentProfileLinks } from "../../state/user-profile-list.js";
 import { VERSION } from "../../version.js";
 import {
   createOpenClawIdSignIn,
@@ -220,19 +217,6 @@ async function verifySetupAccount(
   return held.account;
 }
 
-/** Throws if the account or profile gained a conflicting link since `verifySetupAccount`. */
-function assertSetupAccount(profileId: string, accountId: string) {
-  const holder = readResidentOpenClawIdProfileId(accountId);
-  if (holder === undefined) {
-    const linked = captureResidentUserProfileAccess(profileId).readCurrentFacts();
-    if (linked.openclawIdAccountIds?.length) {
-      throw new OpenClawIdSetupError("profile_linked");
-    }
-  } else if (holder !== profileId) {
-    throw new OpenClawIdSetupError("linked_elsewhere");
-  }
-}
-
 async function handleSetup(
   opts: GatewayRequestHandlerOptions,
   service: OpenClawIdService,
@@ -262,16 +246,18 @@ async function handleSetup(
           flow.signedIn(connection, held.account);
         }
       } else {
+        const linksUnchanged = captureResidentProfileLinks();
         const account = await verifySetupAccount(opts, setup, params.idToken);
         if ("ok" in account) {
           fail(account.code);
           refuse(opts, account);
           return;
         }
-        const { profileId } = setup;
-        if (profileId) {
-          assertAccount = () => assertSetupAccount(profileId, account.sub);
-        }
+        assertAccount = () => {
+          if (!linksUnchanged()) {
+            throw new OpenClawIdSetupError("profile_links_changed");
+          }
+        };
         setup.assertCurrent();
         flow.signedIn(connection, account);
       }

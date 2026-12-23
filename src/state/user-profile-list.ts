@@ -158,18 +158,22 @@ export function captureResidentUserProfileAccess(
   };
 }
 
-/** The profile this OpenClaw ID account is linked to right now, following merges. */
-export function readResidentOpenClawIdProfileId(
-  accountId: string,
-  options: OpenClawStateDatabaseOptions = {},
-): string | undefined {
+/** Reports whether every profile link is still as captured. Pending or uncertain writes count as changes. */
+export function captureResidentProfileLinks(options: OpenClawStateDatabaseOptions = {}) {
+  const pathname = profileCatalogPath(options);
   const rows = requireResidentProfileCatalog(options);
-  for (const row of rows.values()) {
-    if (row.openclawIdAccountIds?.includes(accountId)) {
-      return resolveCatalogProfile(rows, row.id)?.id;
-    }
-  }
-  return undefined;
+  const revision = profileSharingRevisions.get(rows);
+  return () => {
+    const catalog = profileCatalogs.get(pathname);
+    return (
+      catalog?.valid === true &&
+      catalog.rows === rows &&
+      profileSharingRevisions.get(rows) === revision &&
+      ![...profileMutationPublications].some(
+        (pending) => pending.identity.key === catalog.identity.key,
+      )
+    );
+  };
 }
 
 export function readUserProfileSharingRevision(pathname: string): object | undefined {
