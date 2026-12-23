@@ -18,6 +18,17 @@ export type PluginMutationAction = "install" | "enable" | "disable" | "uninstall
 
 export type InspectedClawHubRelease = { owner: PluginCatalogItem; plugin: PluginCatalogItem };
 
+export function installedClawHubFamily(
+  owner: PluginCatalogItem,
+  catalog?: PluginDiscoveryDetailResult | null,
+  inspection?: PluginsInspectResult | null,
+) {
+  const fromClawHub = inspection
+    ? inspection.plugin.id === owner.id && inspection.source?.kind === "clawhub"
+    : Boolean(owner.clawhubPackage);
+  return owner.clawhubFamily ?? (fromClawHub ? catalog?.plugin.catalog.family : undefined);
+}
+
 export function inspectedClawHubRelease(
   owner: PluginCatalogItem,
   inspection: PluginsInspectResult,

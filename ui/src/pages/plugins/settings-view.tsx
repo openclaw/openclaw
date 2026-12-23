@@ -46,6 +46,7 @@ import {
 } from "./plugin-row-message.tsx";
 import type { PluginDetailRead } from "./plugins-detail-reads.ts";
 import {
+  installedClawHubFamily,
   presentedInstalledPlugin,
   type InspectedClawHubRelease,
   type PluginMutationAction,
@@ -353,10 +354,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const installedCatalogFallback = () =>
-    catalog()?.plugin.catalog.family === "bundle-plugin" &&
-    (props.inspection
-      ? props.inspection.source?.kind === "clawhub"
-      : Boolean(plugin().clawhubPackage))
+    installedClawHubFamily(plugin(), catalog(), props.inspection) === "bundle-plugin"
       ? undefined
       : catalog();
   const detailDescription = () =>

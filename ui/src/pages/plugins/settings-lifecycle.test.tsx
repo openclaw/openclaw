@@ -107,6 +107,36 @@ it.each(["exact", "stale", "missing"])(
   },
 );
 
+it.each([
+  ["bundle-plugin", "code-plugin", false],
+  ["code-plugin", "bundle-plugin", true],
+] as const)(
+  "uses installed %s provenance for presentation when ClawHub lists %s",
+  (clawhubFamily, listingFamily, showsListing) => {
+    const plugin = createPlugin({
+      origin: "global",
+      clawhubFamily,
+      clawhubPackage: "@example/workboard",
+      description: undefined,
+    });
+    const catalog = createDiscoveryDetail(plugin);
+    const imageUrl = "https://images.example.org/current.png";
+    Object.assign(catalog.plugin.catalog, {
+      family: listingFamily,
+      summary: "Current package summary",
+      imageUrl,
+    });
+    const { container } = mount({
+      result: createResult(plugin),
+      inspection: null,
+      catalog,
+      catalogIconUrls: { [imageUrl]: "/current.png" },
+    });
+    expect(container.textContent?.includes("Current package summary")).toBe(showsListing);
+    expect(Boolean(container.querySelector('img[src="/current.png"]'))).toBe(showsListing);
+  },
+);
+
 it("keeps the missing connection notice when a single app has a separate ID", async () => {
   const restoreDialog = installDialogPolyfill();
   const abort = new AbortController();

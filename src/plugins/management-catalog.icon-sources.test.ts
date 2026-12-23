@@ -89,7 +89,7 @@ it("retains the installed file and offers only the recorded release for a legacy
     packageName,
     legacyRelease: { baseUrl, packageName, version, integrity, pinned: false },
   };
-  expect(await sources(legacy)).toEqual([file, remote]);
+  expect(await sources(legacy)).toEqual([{ ...remote, file }]);
   expect(await sources(legacy, { file: false })).toEqual([remote]);
   expect(await sources(legacy, { file: false, version: "2.0.0" })).toEqual([]);
   expect(
@@ -126,4 +126,13 @@ it("preserves native package lookup and does not apply ClawHub branding to a pat
     await sources({ ...receipt, clawhubFamily: "code-plugin" }, { format: "openclaw" }),
   ).toEqual([file, { kind: "clawhub", baseUrl, packageName }]);
   expect(await sources({ ...receipt, source: "path" })).toEqual([file]);
+});
+
+it("requests only publisher artwork for a cached iconless bundle", async () => {
+  expect(
+    await sources(
+      { ...receipt, clawhubReleasePresentation: { packageName, version, displayName: "Maps" } },
+      { file: false },
+    ),
+  ).toEqual([{ kind: "clawhub", baseUrl, packageName, publisherOnly: true }]);
 });

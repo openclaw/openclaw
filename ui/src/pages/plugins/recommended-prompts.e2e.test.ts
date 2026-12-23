@@ -378,6 +378,68 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it.each(["native-only", "installed release"] as const)(
+    "uses the installed bundle family after its listing becomes native: %s",
+    async (example) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const plugin = {
+        ...installed,
+        clawhubFamily: "bundle-plugin" as const,
+        recommendedPrompts: undefined,
+      };
+      const nativeListing = (version: string, examples: string[]) => {
+        const release = publishedRelease(version, examples);
+        return {
+          ...release,
+          plugin: {
+            ...release.plugin,
+            catalog: { ...release.plugin.catalog, family: "code-plugin" },
+          },
+        };
+      };
+      const valid = example === "installed release";
+      const latest = nativeListing("2.0.0", [prompts[0]]);
+      const pinned = { id: plugin.catalogId, version: plugin.version };
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(plugin),
+          "plugins.list": inventory([plugin]),
+          "plugins.inspect": {
+            ...calendarInspection,
+            plugin,
+            overview: valid ? { recommendedPrompts: [prompts[1]] } : {},
+          },
+          "plugins.catalog.get": {
+            cases: [
+              {
+                match: pinned,
+                response: valid ? nativeListing(plugin.version, [prompts[1]]) : latest,
+              },
+              { match: { id: plugin.catalogId }, response: latest },
+            ],
+          },
+        },
+      });
+      try {
+        await page.goto(new URL(tryPath(valid ? prompts[1] : prompts[0]), server.baseUrl).href);
+        await gateway.waitForRequest("plugins.catalog.get", { match: pinned });
+        if (valid) {
+          await expectUnsent(page, gateway, prompts[1]);
+        } else {
+          await page
+            .getByRole("switch", { name: "Calendar Plus", checked: true, exact: true })
+            .waitFor();
+          await settleLaunch(page);
+          expect(await recommendation(page).count()).toBe(0);
+          expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        }
+      } finally {
+        await context.close();
+      }
+    },
+  );
   it.each(["catalog-only prompt", "wrong release"] as const)(
     "rejects a stale desktop link (%s) and launches the displayed installed prompt instead",
     async (stale) => {

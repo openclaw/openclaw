@@ -1,12 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   parsePluginInstallRecordMap,
   serializePluginInstallRecordMap,
 } from "../config/plugin-install-record-map.js";
+import * as client from "../infra/clawhub-client.js";
 import { buildClawHubPluginInstallRecordFields } from "./clawhub-install-records.js";
 import {
   parseClawHubReleasePresentation,
   readInstalledClawHubPresentation,
+  recoverInstalledClawHubRelease,
 } from "./clawhub-release-presentation.js";
 
 const packageName = "@partner/maps";
@@ -192,4 +194,59 @@ describe("exact-release bundle presentation", () => {
     });
     expect(result).toBeUndefined();
   });
+});
+
+it("follows version cursors past newer native releases and validates the historical bundle digest", async () => {
+  const digest = "a".repeat(64);
+  const lookup = {
+    baseUrl: registry,
+    packageName,
+    version: "1.2.3",
+    pinned: false,
+    installedAt: "2026-01-02T00:00:00Z",
+    integrity: digest,
+  };
+  const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ path, search }) => {
+    if (path?.endsWith("/versions")) {
+      return { items: [{ version: "1.2.5", createdAt: 1 }], nextCursor: null };
+    }
+    const v = search?.version;
+    if (!v) {
+      return {
+        package: { ...pkg, family: "code-plugin" },
+        version: { version: "3.0.0" },
+        versions: {
+          items: Array.from({ length: 10 }, (_, i) => ({
+            version: `2.0.${i}`,
+            createdAt: Date.parse("2026-02-01"),
+          })),
+          nextCursor: "older",
+        },
+      };
+    }
+    return {
+      package: pkg,
+      version: {
+        version: v,
+        sha256hash: v === "1.2.5" ? digest : "b".repeat(64),
+        pluginManifestSummary: summary,
+      },
+    };
+  });
+  try {
+    expect(await recoverInstalledClawHubRelease(lookup)).toMatchObject({
+      version: "1.2.5",
+      displayName: "Release title",
+    });
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/api/v1/packages/%40partner%2Fmaps/versions",
+        search: expect.objectContaining({ cursor: "older" }),
+        skipAuth: true,
+      }),
+    );
+    expect(read).toHaveBeenCalledTimes(4);
+  } finally {
+    read.mockRestore();
+  }
 });

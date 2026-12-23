@@ -239,7 +239,12 @@ describe("managed plugin inspection", () => {
         cachedCatalogOnly: true,
         officialCatalog: { entries: [] },
       });
-      expect(list.plugins[0]).toMatchObject({ id, hasIcon: true, version });
+      expect(list.plugins[0]).toMatchObject({
+        id,
+        hasIcon: true,
+        version,
+        clawhubFamily: "bundle-plugin",
+      });
       expect(list.plugins[0]?.recommendedPrompts).toBeUndefined();
       expect(request.mock.calls.every(([params]) => !params.search?.version)).toBe(true);
       const prepare = () =>

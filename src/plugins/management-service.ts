@@ -316,6 +316,11 @@ export const listManagedPlugins = withManagedPluginCache(
       if (discoveryClawHubPackage) {
         plugin.clawhubPackage = discoveryClawHubPackage;
       }
+      if (installRecord?.source === "clawhub" && record.origin !== "bundled") {
+        plugin.clawhubFamily = presentation.clawhubBundle
+          ? "bundle-plugin"
+          : installRecord.clawhubFamily;
+      }
       const releaseTarget = params.prepareReleaseFor;
       if (
         presentation.legacyRelease &&
@@ -362,7 +367,9 @@ export const listManagedPlugins = withManagedPluginCache(
           Boolean(
             resolvePluginIconSource({ metadata, pluginId: record.pluginId }) ||
             (presentation.clawhubBundle
-              ? presentation.releaseIconUrl || presentation.legacyRelease
+              ? presentation.releaseIconUrl ||
+                presentation.legacyRelease ||
+                (installRecord?.clawhubUrl && installRecord.clawhubReleasePresentation)
               : remoteIcon),
           ),
         );

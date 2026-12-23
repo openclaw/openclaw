@@ -241,6 +241,7 @@ export const PluginCatalogEntrySchema = closedObject({
   name: NonEmptyString,
   packageName: Type.Optional(NonEmptyString),
   clawhubPackage: Type.Optional(NonEmptyString),
+  clawhubFamily: Type.Optional(stringLiteralUnion(["code-plugin", "bundle-plugin"])),
   catalogId: Type.Optional(NonEmptyString),
   description: Type.Optional(Type.String()),
   recommendedPrompts: Type.Optional(RecommendedPromptsSchema),

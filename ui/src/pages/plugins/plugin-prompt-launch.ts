@@ -19,6 +19,7 @@ import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
 import type { createPluginsConsent } from "./plugins-consent.ts";
 import {
   installRequestForDiscoveryDetail,
+  installedClawHubFamily,
   inspectedClawHubRelease,
   presentedInstalledPlugin,
   type createPluginsPageState,
@@ -55,10 +56,6 @@ export function createPluginPromptLaunch(host: {
     linked: boolean;
     confirmation: AbortController | null;
   } | null = null;
-  const isClawHubBundle = (
-    catalog: PluginDiscoveryDetailResult | null | undefined,
-    installed?: PluginCatalogItem,
-  ) => catalog?.plugin.catalog.family === "bundle-plugin" && Boolean(installed?.clawhubPackage);
   const matchesInstalledRelease = (
     catalog: PluginDiscoveryDetailResult,
     installed: PluginCatalogItem,
@@ -95,7 +92,9 @@ export function createPluginPromptLaunch(host: {
     const prompts = installed
       ? (installed.recommendedPrompts ??
         localPrompts ??
-        (isClawHubBundle(catalog, installed) ? undefined : catalog?.detail.recommendedPrompts))
+        (installedClawHubFamily(installed, catalog) === "bundle-plugin"
+          ? undefined
+          : catalog?.detail.recommendedPrompts))
       : host.state.result && !host.state.detail && !catalog?.plugin.local.installed
         ? catalog?.detail.recommendedPrompts
         : undefined;
@@ -346,10 +345,10 @@ export function createPluginPromptLaunch(host: {
         if (owner?.catalogId && owner.catalogId !== catalogId) {
           return;
         }
-        const installedBundle = owner && isClawHubBundle(catalog, owner);
+        const installedBundle = owner && installedClawHubFamily(owner, catalog) === "bundle-plugin";
         installed = owner;
         if (installedBundle) {
-          if (owner.clawhubPackage !== catalog.detail.packageName) {
+          if (!owner.clawhubPackage || owner.clawhubPackage !== catalog.detail.packageName) {
             return;
           }
           if (owner.recommendedPrompts === undefined) {
@@ -383,8 +382,8 @@ export function createPluginPromptLaunch(host: {
         }
         if (
           installedBundle &&
-          (!isClawHubBundle(catalog, installed) ||
-            !installed ||
+          (!installed ||
+            installedClawHubFamily(installed, catalog) !== "bundle-plugin" ||
             !matchesInstalledRelease(catalog, installed))
         ) {
           return;

@@ -294,15 +294,24 @@ async function loadPluginIcon(
     } else {
       try {
         if (source.legacyRelease) {
-          let packageIcon: string | undefined;
-          const release = await recoverInstalledClawHubRelease(source.legacyRelease, (url) => {
-            packageIcon = url;
-          });
-          const iconUrl = release?.iconUrl ?? packageIcon;
-          if (iconUrl) {
-            const image = await loadCatalogIcon({ iconUrl, requireHttps: true });
-            if (image) {
-              return image;
+          const artwork: { packageIcon?: string; publisherIcon?: string } = {};
+          const release = await recoverInstalledClawHubRelease(source.legacyRelease, artwork);
+          if (release?.iconUrl) {
+            const icon = await loadCatalogIcon({ iconUrl: release.iconUrl, requireHttps: true });
+            if (icon) {
+              return icon;
+            }
+          }
+          const file = source.file && (await loadPackageIcon(source.file));
+          if (file) {
+            return file;
+          }
+          for (const iconUrl of [artwork.packageIcon, artwork.publisherIcon]) {
+            if (iconUrl) {
+              const image = await loadCatalogIcon({ iconUrl, requireHttps: true });
+              if (image) {
+                return image;
+              }
             }
           }
           continue;
@@ -324,7 +333,9 @@ async function loadPluginIcon(
         if (owner != null && !isRecord(owner)) {
           throw new Error("Malformed ClawHub plugin icon response: expected an owner object.");
         }
-        const packageIcon = readClawHubStringField(value.package, "icon", "plugin icon");
+        const packageIcon = source.publisherOnly
+          ? undefined
+          : readClawHubStringField(value.package, "icon", "plugin icon");
         const image = owner ? readClawHubStringField(owner, "image", "plugin owner") : undefined;
         const urls = [packageIcon, image].flatMap((url) =>
           url ? [resolveClawHubImageUrl(url, source.baseUrl) ?? url] : [],
@@ -477,7 +488,8 @@ export async function handlePluginIconHttpRequest(
       Array.isArray(pluginIcon) &&
       pluginIcon.some(
         (source) =>
-          source.kind === "clawhub-release" || (source.kind === "clawhub" && source.legacyRelease),
+          source.kind === "clawhub-release" ||
+          (source.kind === "clawhub" && (source.legacyRelease || source.publisherOnly)),
       )
         ? "private, no-cache"
         : undefined,

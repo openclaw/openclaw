@@ -87,6 +87,8 @@ export type ManagedPluginClawHubIconSource = {
   baseUrl: string;
   packageName: string;
   legacyRelease?: ClawHubReleaseLookup;
+  file?: ManagedPluginIconSource;
+  publisherOnly?: boolean;
 };
 
 type ManagedPluginIconCandidate =
@@ -165,26 +167,45 @@ export async function resolvePluginIconSources(params: {
   if (isInstalledClawHubBundle(installed)) {
     const legacy = resolveLegacyInstalledClawHubRelease(installed);
     if (legacy) {
-      const prepared = preparedRelease(legacy);
-      if (prepared?.iconUrl) {
+      const preparedIcon = preparedRelease(legacy)?.iconUrl;
+      if (preparedIcon) {
         return [
           {
             kind: "clawhub-release",
             installRecordHash: record.installRecordHash ?? hashJson(installRecord),
-            iconUrl: prepared.iconUrl,
+            iconUrl: preparedIcon,
             file,
+          },
+          {
+            kind: "clawhub",
+            baseUrl: legacy.baseUrl,
+            packageName: legacy.packageName,
+            publisherOnly: true,
           },
         ];
       }
-      sources.push({
-        kind: "clawhub",
-        baseUrl: legacy.baseUrl,
-        packageName: legacy.packageName,
-        legacyRelease: legacy,
-      });
-      return sources;
+      return [
+        {
+          kind: "clawhub",
+          baseUrl: legacy.baseUrl,
+          packageName: legacy.packageName,
+          legacyRelease: legacy,
+          file,
+        },
+      ];
     }
-    const iconUrl = readInstalledClawHubPresentation(installed)?.iconUrl;
+    const release = readInstalledClawHubPresentation(installed);
+    if (release && !release.iconUrl && !file && installRecord?.clawhubUrl) {
+      return [
+        {
+          kind: "clawhub",
+          baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
+          packageName: release.packageName,
+          publisherOnly: true,
+        },
+      ];
+    }
+    const iconUrl = release?.iconUrl;
     return iconUrl || file
       ? [
           {

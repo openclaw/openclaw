@@ -186,6 +186,45 @@ describe("ClawHub branding through the public icon route", () => {
     expectPublicMetadataRequest();
   });
 
+  it.each(["release", "local", "publisher"] as const)(
+    "uses %s artwork in legacy priority order",
+    async (expected) => {
+      const digest = "a".repeat(64);
+      const legacyRelease = {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity: digest,
+        pinned: true,
+      };
+      const releaseUrl = `${source.baseUrl}/api/v1/skill-icons/${"b".repeat(64)}`;
+      mocks.resolveIconSource.mockResolvedValue([
+        { ...source, legacyRelease, file: expected === "publisher" ? undefined : localSource },
+      ]);
+      mocks.fetchMetadata.mockResolvedValue(
+        Response.json({
+          package: {
+            name: packageName,
+            family: "bundle-plugin",
+            latestVersion: "2.0.0",
+            icon: packageUrl,
+          },
+          version: {
+            version: "1.0.0",
+            sha256hash: digest,
+            icon: expected === "release" ? releaseUrl : undefined,
+          },
+          owner: { image: publisherUrl },
+        }),
+      );
+      expect((await request()).status).toBe(200);
+      expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
+      expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
+        expected === "local" ? [] : [expected === "release" ? releaseUrl : publisherUrl],
+      );
+    },
+  );
+
   it("keeps package art for the current files-only ZIP without trusting release-specific art", async () => {
     mocks.resolveIconSource.mockResolvedValue([
       {
@@ -297,4 +336,13 @@ describe("ClawHub branding through the public icon route", () => {
       }
     },
   );
+});
+
+it("does not borrow newer package art for an installed release without artwork", async () => {
+  mocks.resolveIconSource.mockResolvedValue([{ ...source, publisherOnly: true }]);
+  expect((await request()).status).toBe(200);
+  expectPublicMetadataRequest();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    publisherUrl,
+  ]);
 });
