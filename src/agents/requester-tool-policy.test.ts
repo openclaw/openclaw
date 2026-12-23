@@ -225,28 +225,40 @@ describe("resolveRequesterToolPolicies", () => {
   );
 
   it.each([
-    { name: "the sender's own role limits", senderIsOwner: false, extra: [], turn: false },
-    { name: "an additional exec deny", senderIsOwner: false, extra: ["exec"], turn: true },
-    { name: "a guest's limits on an owner turn", senderIsOwner: true, extra: [], turn: true },
-  ])("classifies a completion that returns $name", async ({ senderIsOwner, extra, turn }) => {
+    { name: "the sender's own role limits", owner: false, scope: "conversation", native: true },
+    { name: "an additional exec deny", owner: false, extra: ["exec"], scope: "turn" },
+    { name: "a guest's limits on an owner turn", owner: true, scope: "turn" },
+    {
+      name: "role limits under a configured session_project deny",
+      owner: false,
+      tools: { deny: ["session_project"] },
+      scope: "conversation",
+    },
+  ])("classifies a completion that returns $name", async (test) => {
+    const { owner, extra = [], tools, scope, native = false } = test;
     const parent = "agent:main:main";
     const child = "agent:main:subagent:role-limits";
     const inheritedToolDeny = [...GATEWAY_OWNER_ONLY_CORE_TOOLS, "session_project", ...extra];
     await writeChild(child, { spawnedBy: parent, inheritedToolDeny });
     const completion = await withPreparedSessionCapabilityRead(() =>
-      resolvePluginHarnessToolPolicies({
-        config: config({}),
-        agentId: "main",
-        sessionKey: parent,
-        preparedSessionEntry: null,
-        provider: "openai",
-        senderIsOwner,
-        ...completionHandoffFacts(child, parent),
-      }),
+      resolvePluginHarnessToolPolicies(
+        {
+          config: config({ tools }),
+          agentId: "main",
+          sessionKey: parent,
+          preparedSessionEntry: null,
+          provider: "openai",
+          senderIsOwner: owner,
+          ...completionHandoffFacts(child, parent),
+        },
+        GATEWAY_OWNER_ONLY_CORE_TOOLS,
+      ),
     );
-    expect(completion.toolPolicyScope).toBe(turn ? "turn" : "conversation");
-    expect(isToolAllowedByPolicies("gateway", completion.runtimePolicies)).toBe(false);
-    expect(isToolAllowedByPolicies("exec", completion.runtimePolicies)).toBe(!extra.length);
+    expect(completion.toolPolicyScope).toBe(scope);
+    expect(completion.toolPolicyRestricted).toBe(!native);
+    for (const name of inheritedToolDeny) {
+      expect(isToolAllowedByPolicies(name, completion.runtimePolicies), name).toBe(false);
+    }
   });
 
   it("keeps a captured allowlist isolated when it cannot show MCP or app limits", async () => {

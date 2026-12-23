@@ -7,13 +7,8 @@ import {
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
-import {
-  resolveGatewayOwnerOnlyToolDenylist,
-  resolveOperatorScopedToolDenylist,
-} from "../../security/dangerous-tools.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { isKnownCoreToolId } from "../core-tool-facts.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import { preparePluginHarnessToolPolicies } from "./execution-environment.js";
 
@@ -212,22 +207,6 @@ describe("Codex subagent native tool policy", () => {
     expect(config["features.tool_suggest"]).toBe(false);
     expect(config["features.recommended_plugins"]).toBe(false);
     expect(config).not.toHaveProperty(["agents.enabled"]);
-  });
-
-  it("preserves native tools for every core tool the sender role denies", async () => {
-    const deny = [
-      ...resolveGatewayOwnerOnlyToolDenylist(false),
-      ...resolveOperatorScopedToolDenylist(false, undefined),
-    ].filter(isKnownCoreToolId);
-    const policy = await prepare({
-      sessionKey: "agent:main:main",
-      sessionId: "policy-sender-role",
-      config: { tools: { deny } },
-    });
-    expect(policy.toolPolicyRestricted).toBe(false);
-    for (const tool of deny) {
-      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
-    }
   });
 
   it("enforces web_search and ask_user denies natively without disabling native coding tools", async () => {

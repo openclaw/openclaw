@@ -100,7 +100,6 @@ export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "suggest_task",
   "dismiss_task",
   "session_status",
-  "session_project",
   "progress_card",
   "ask_user",
   "skill_workshop",

@@ -725,6 +725,10 @@ export function resolvePluginHarnessToolPolicies(
     policy.runtimeToolPolicyForInheritance,
     requestedToolPolicy,
   ];
+  const addedInheritedPolicy =
+    policy.requesterPolicySource === "completion-handoff"
+      ? withoutSenderRoleDenies(policy.inheritedToolPolicy, params.senderIsOwner)
+      : policy.inheritedToolPolicy;
   const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
   const profilePolicies = [
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
@@ -748,12 +752,8 @@ export function resolvePluginHarnessToolPolicies(
           profilePolicies.some(toolPolicyRestrictsTools)),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
-      policy,
+      policy: { ...policy, inheritedToolPolicy: addedInheritedPolicy },
       senderScopedGroupPolicy,
-      senderRoleDeny: [
-        ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
-        ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
-      ],
     }),
     sessionEventSteerEligible:
       !systemAgentOnlyAllowlist &&
@@ -789,9 +789,29 @@ export function resolvePluginHarnessToolPolicies(
       nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
         true ||
       explicitPolicies.some((explicitPolicy) =>
-        toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
+        toolPolicyRestrictsHarnessNativeTools(
+          explicitPolicy === policy.inheritedToolPolicy ? addedInheritedPolicy : explicitPolicy,
+          safeDenyToolNameSet,
+        ),
       ),
     requesterIsSubagent: policy.subagentPolicy !== undefined,
+  };
+}
+
+function withoutSenderRoleDenies<T extends { deny?: string[] }>(
+  policy: T | undefined,
+  senderIsOwner: boolean | undefined,
+): T | undefined {
+  if (!policy?.deny) {
+    return policy;
+  }
+  const roleDenies = new Set([
+    ...resolveGatewayOwnerOnlyToolDenylist(senderIsOwner),
+    ...resolveOperatorScopedToolDenylist(senderIsOwner, undefined),
+  ]);
+  return {
+    ...policy,
+    deny: policy.deny.filter((name) => !roleDenies.has(normalizeToolPolicyName(name))),
   };
 }
 
