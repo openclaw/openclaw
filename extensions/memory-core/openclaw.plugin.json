@@ -20,8 +20,6 @@
   "categories": [
     "memory"
   ],
-  "homepage": "https://openai.com/api/",
-  "termsOfServiceUrl": "https://openai.com/policies/services-agreement/",
   "doctorContract": {
     "stateMigrations": [
       {

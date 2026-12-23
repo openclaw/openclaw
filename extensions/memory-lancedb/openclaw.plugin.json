@@ -16,8 +16,6 @@
   },
   "name": "Memory LanceDB",
   "description": "OpenClaw LanceDB-backed long-term memory plugin with auto-recall, auto-capture, and vector search.",
-  "homepage": "https://openai.com/api/",
-  "termsOfServiceUrl": "https://openai.com/policies/services-agreement/",
   "cliCommands": [
     {
       "name": "ltm",
