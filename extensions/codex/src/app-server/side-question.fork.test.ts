@@ -271,6 +271,10 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
       requirements: { featureRequirements: { shell_tool: true } },
       error: "required feature shell_tool",
     },
+    {
+      requirements: { featureRequirements: { sleep_tool: true } },
+      error: "required feature sleep_tool",
+    },
     { requirements: { featureRequirements: { hooks: true } }, error: "required feature hooks" },
     {
       requirements: { managedHooks: { UserPromptSubmit: [{}] } },

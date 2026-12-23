@@ -131,7 +131,7 @@ A session on a CLI backend's subscription login (for example `claude-cli`) forks
 
 ### Tool-free forks
 
-`api.runtime.subagent.forkSession({ sessionKey, message, signal?, timeoutMs? })` asks a question against a session's conversation and returns `{ text, usage? }` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `costUsd`). The timeout defaults to 30 seconds. On the Codex harness it needs the native hook relay, or it fails closed. Forks share the `agents.defaults.subagents.maxConcurrent` cap with `subagent.complete`.
+`api.runtime.subagent.forkSession({ sessionKey, message, signal?, timeoutMs? })` asks a question against a session's conversation and returns `{ text, usage? }` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `costUsd`). The timeout defaults to 30 seconds. On the Codex harness the fork runs with Codex's native tools, hooks, and MCP servers turned off, so it also works in sessions whose tool policy limits native tools. It needs a parent turn that this Gateway already ran, and it is refused when the session runs in a sandbox or on a node, or when managed Codex requirements prevent turning those features off. Forks share the `agents.defaults.subagents.maxConcurrent` cap with `subagent.complete`.
 
 ### Forked turns with plugin tools
 

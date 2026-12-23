@@ -188,7 +188,7 @@ export class CodexSideQuestionFork {
       );
       await assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         this.client,
-        { restrictedToolSurface: true },
+        { restrictedToolSurface: true, additionalDeniedFeatures: ["sleep_tool"] },
         signal,
       );
     } catch (error) {
@@ -211,6 +211,8 @@ export class CodexSideQuestionFork {
           ...Object.keys(parentMcpServers ?? {}),
           ...inheritedMcpServerNames,
         ]),
+        // Restricted chats keep this tool; only a tool-free fork turns it off.
+        { "features.sleep_tool": false },
       ),
     };
     return {

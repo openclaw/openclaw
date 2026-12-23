@@ -103,7 +103,6 @@ export const CODEX_RING_ZERO_RESTRICTED_FEATURES: ReadonlySet<string> = new Set(
   "request_permissions_tool",
   "skill_search",
   "shell_tool",
-  "sleep_tool",
   "standalone_web_search",
   "token_budget",
   "unified_exec",
