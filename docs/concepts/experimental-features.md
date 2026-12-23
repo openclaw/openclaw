@@ -264,7 +264,7 @@ If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` remo
 
 ### Join a v2 claw
 
-1. Open the invitation link in the browser you want to use and sign in with the invited OpenClaw ID.
+1. Open the invitation link in the browser you want to use and continue with the invited OpenClaw ID. If you're already signed in, check the account shown before you continue.
 2. Compare both groups of four characters with the owner.
 3. Wait for the owner to check your account and role in **People → Remote access** and approve. An invitation or sign-in alone gives no access.
 

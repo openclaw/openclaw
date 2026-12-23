@@ -1,9 +1,12 @@
 import { createApiRegistry, createNodeLlmRuntime, type Context, type Model } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { assert, beforeAll, expect, it, vi } from "vitest";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import type { StreamFn } from "../../src/agents/runtime/index.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
@@ -80,7 +83,7 @@ function select(
   });
 }
 
-function initial(
+function attemptLevel(
   candidate: Model,
   modelId: string,
   preparedModelProfile: PreparedCandidateModelProfile | undefined,
@@ -91,14 +94,16 @@ function initial(
     .mockImplementation((params, options) =>
       originalThinkingResolver(params, { ...options, registry }),
     );
-  const level = resolveInitialThinkLevel({
-    provider: candidate.provider,
-    modelId,
-    model: candidate,
-    agentRuntime: "openclaw",
-    preparedModelProfile,
-    requested,
-  });
+  const level = resolveAttemptThinkLevel(
+    prepareThinkingAttemptFixture({
+      provider: candidate.provider,
+      modelId,
+      model: candidate,
+      agentRuntime: "openclaw",
+      preparedModelProfile,
+      requested,
+    }),
+  );
   if (requested === undefined) {
     expect(binding).toHaveBeenCalled();
   }
@@ -243,14 +248,12 @@ it.each(hooks.flatMap((hook) => routes.map((route) => ({ hook, route }))))(
       supported: requested !== "off",
       ...(requested === undefined ? { requestedProfileDefault: true } : {}),
     });
-    const oldInitial = initial(candidate, modelId, undefined, requested);
-    const newInitial = initial(candidate, modelId, prepared, requested);
-    expect(newInitial).toBe(oldInitial);
-    expect(newInitial).toBe(requested ?? "low");
-    const normalized = select(candidate, modelId, prepared, newInitial).level;
-    expect(normalized).toBe("low");
-    assert(normalized === "low");
-    await request(hook, candidate, modelId, requested, normalized);
+    const unpreparedLevel = attemptLevel(candidate, modelId, undefined, requested);
+    const preparedLevel = attemptLevel(candidate, modelId, prepared, requested);
+    expect(preparedLevel).toBe(unpreparedLevel);
+    expect(preparedLevel).toBe("low");
+    assert(preparedLevel === "low");
+    await request(hook, candidate, modelId, requested, preparedLevel);
   },
 );
 
@@ -267,7 +270,7 @@ it.each(["off", "high"] as const)("ignores an incompatible %s profile default", 
     level,
   });
   expect(select(candidate, candidate.id, prepared)).toEqual(expectedThinking("low", "low", true));
-  expect(initial(candidate, candidate.id, prepared)).toBe("low");
+  expect(attemptLevel(candidate, candidate.id, prepared)).toBe("low");
 });
 
 it.each(["kimi-k2.7-code:gpt-5.4", "kimi-k2.7-code/gpt-5"])(

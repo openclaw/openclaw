@@ -1,14 +1,16 @@
 .plugin-metadata__middle {
+  content-visibility: auto;
   display: flex;
-  min-width: 0;
-  white-space: nowrap;
+  width: fit-content;
+  max-width: 100%;
+  height: 1lh;
+  overflow: hidden;
+  white-space: pre;
 }
 
-.plugin-metadata__middle > span:first-child {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.plugin-metadata__middle::before {
+  white-space: normal;
+  content: attr(data-text) / "";
 }
 
 .plugin-metadata__middle > span:last-child {

@@ -34,8 +34,7 @@ approve its own action.
 
 ## Where it applies
 
-Approvals are checked on the machine that runs the command: the Gateway host, or the node host (the macOS app or a
-headless node).
+The host running the command checks approvals: the Gateway or a node (the macOS app or a headless node).
 
 ### Trust model
 

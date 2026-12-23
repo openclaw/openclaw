@@ -248,6 +248,16 @@ it.each(["Error", "GatewayClientRequestError"])("shows Gateway refusal reasons: 
   ]);
 });
 
+it("keeps an agents add owner refusal on one terminal line and preserves its JSON message", () => {
+  const message = 'Invalid --workspace: "file\nname"';
+  const error = Object.assign(new Error(message), {
+    name: "LocalStateOwnerError",
+    code: "OWNER_REFUSED",
+  });
+  expect(failure(error, ["agents", "add"])).toEqual(['Invalid --workspace: "file\\nname"']);
+  expect(formatCliJsonFailure(error).error.message).toBe(message);
+});
+
 it("emits expected guidance only when not already written even with debug output", () => {
   const options = {
     message: "bad input",

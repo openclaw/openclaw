@@ -10,7 +10,10 @@ import {
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
-import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
+import {
+  readJoinedSubagentReplyText,
+  resolveSubagentCompletionResultText,
+} from "../completion/subagent-completion-result.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
@@ -66,12 +69,15 @@ export async function readSubagentRunAnnounceResultUsing(
   };
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
+  const joinedResult = readJoinedSubagentReplyText(child.completion);
   if (
     !capturedResult ||
+    joinedResult ||
     terminalReply?.disposition !== "visible" ||
     child.execution.outcome?.status !== "ok"
   ) {
-    return { text: capturedResult, isCurrent };
+    const unverified = capturedResult && (!terminalReply || joinedResult);
+    return { text: capturedResult, ...(unverified ? { turnTainted: true } : {}), isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
     return { text: capturedResult, isCurrent };
