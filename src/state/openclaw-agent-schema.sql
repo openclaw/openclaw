@@ -474,7 +474,6 @@ CREATE TABLE IF NOT EXISTS transcript_events (
   navigation_last_type TEXT,
   navigation_last_custom_type TEXT,
   navigation_valid INTEGER NOT NULL DEFAULT 1,
-  owner_lineage_id TEXT,
   PRIMARY KEY (session_id, seq),
   FOREIGN KEY (session_id) REFERENCES "session_windows"(session_id) ON DELETE CASCADE,
   CHECK (
@@ -1197,5 +1196,13 @@ CREATE TABLE IF NOT EXISTS agent_interrupted_obligation_dimensions (
   ),
   PRIMARY KEY (entry_id, dimension),
   FOREIGN KEY (entry_id) REFERENCES agent_interrupted_obligations(entry_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS transcript_event_owner_lineage (
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  PRIMARY KEY (session_id, seq),
+  FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE
 ) STRICT;
 -- END CONTINUATION LINEAGE AGENT

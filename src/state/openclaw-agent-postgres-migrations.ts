@@ -509,7 +509,6 @@ export function createAgentPostgresMigrations(
         postgresTextSearchVersion: 3,
       },
       sql: `ALTER TABLE session_nodes ADD COLUMN owner_lineage_id text COLLATE "C";
-        ALTER TABLE transcript_events ADD COLUMN owner_lineage_id text COLLATE "C";
         ${agentContinuationLineagePostgresSql(agentPostgresSql)}
         UPDATE schema_meta SET schema_version = ${AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',

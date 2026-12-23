@@ -299,6 +299,10 @@
       "identities": []
     },
     {
+      "name": "transcript_event_owner_lineage",
+      "identities": []
+    },
+    {
       "name": "transcript_events",
       "identities": []
     },
@@ -543,41 +547,41 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        35091,
-        35274
+        35066,
+        35249
       ]
     },
     {
       "name": "standing_intents_fts_after_delete",
       "table": "standing_intents",
       "range": [
-        32221,
-        32468
+        32196,
+        32443
       ]
     },
     {
       "name": "standing_intents_fts_after_insert",
       "table": "standing_intents",
       "range": [
-        32004,
-        32219
+        31979,
+        32194
       ]
     },
     {
       "name": "standing_intents_fts_after_update",
       "table": "standing_intents",
       "range": [
-        32470,
-        32846
+        32445,
+        32821
       ]
     }
   ],
   "preData": [
     0,
-    39667
+    39831
   ],
   "postData": [
-    39667,
-    58448
+    39831,
+    58803
   ]
 }

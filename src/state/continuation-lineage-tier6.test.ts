@@ -20,6 +20,7 @@ import {
   commitSessionTransitionJournal,
 } from "./continuation-lineage-adoption.js";
 import { enqueueTransferredNotSentEntries } from "./continuation-settlement-boot.js";
+import { migrateAgentContinuationLineageInTransaction } from "./openclaw-agent-continuation-lineage-schema.js";
 import { closeOpenClawAgentDatabasesForTest } from "./openclaw-agent-db-lifecycle.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
@@ -27,6 +28,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "./openclaw-agent-db.js";
+import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -52,6 +54,36 @@ afterEach(() => {
 });
 
 describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and ambiguous-store refusal", () => {
+  it("T6_v49_to_v50_keeps_the_transcript_table_and_adds_the_lineage_table", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("PRAGMA foreign_keys = ON;");
+      db.exec(getOpenClawAgentMigrationSchema(49));
+      const tableSql = () =>
+        db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'transcript_events'").get()?.sql;
+      const events = () => db.prepare("SELECT * FROM transcript_events ORDER BY seq").all();
+      const tags = () => db.prepare("SELECT * FROM transcript_event_owner_lineage").all();
+      db.exec(`INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at)
+          VALUES ('agent:main:s', 's', '{}', 1);
+        INSERT INTO session_windows(session_id, session_key, created_at, updated_at)
+          VALUES ('s', 'agent:main:s', 1, 1);
+        INSERT INTO transcript_events(session_id, seq, event_json, created_at)
+          VALUES ('s', 0, '{"id":"kept"}', 1), ('s', 1, '{"id":"also kept"}', 2);`);
+      const before = { sql: tableSql(), rows: events() };
+      expect(before.rows).toHaveLength(2);
+
+      migrateAgentContinuationLineageInTransaction(db);
+
+      expect({ sql: tableSql(), rows: events() }).toEqual(before);
+      expect(tags()).toEqual([]);
+      db.exec("INSERT INTO transcript_event_owner_lineage VALUES ('s', 1, 'lin-A');");
+      db.exec("DELETE FROM transcript_events WHERE session_id = 's' AND seq = 1;");
+      expect(tags()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("T6_multi_hop_same_owner_lineage_and_convergent_payload_transfer", () => {
     const stateDir = makeTempDir("oc-tier6-lineage-");
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };

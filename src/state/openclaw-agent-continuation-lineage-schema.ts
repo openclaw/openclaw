@@ -21,6 +21,7 @@ export const AGENT_CONTINUATION_LINEAGE_TABLES = [
   "agent_effect_operation_entries",
   "agent_interrupted_obligations",
   "agent_interrupted_obligation_dimensions",
+  "transcript_event_owner_lineage",
 ] as const;
 
 function agentContinuationLineageSchemaSql(schema: string = OPENCLAW_AGENT_SCHEMA_SQL): string {
@@ -51,18 +52,11 @@ export function withoutAgentContinuationLineageSchema(schema: string): string {
     const afterEnd = end + END_MARKER.length;
     out = out.slice(0, start) + out.slice(out.startsWith("\n", afterEnd) ? afterEnd + 1 : afterEnd);
   }
-  out = out
-    .replace(/,\n {2}owner_lineage_id TEXT\n\) STRICT;/g, "\n) STRICT;")
-    .replace(
-      "  navigation_valid INTEGER NOT NULL DEFAULT 1,\n  owner_lineage_id TEXT,\n  PRIMARY KEY (session_id, seq),",
-      "  navigation_valid INTEGER NOT NULL DEFAULT 1,\n  PRIMARY KEY (session_id, seq),",
-    );
-  return out;
+  return out.replace(/,\n {2}owner_lineage_id TEXT\n\) STRICT;/g, "\n) STRICT;");
 }
 
 export function migrateAgentContinuationLineageInTransaction(db: DatabaseSync): void {
   ensureColumn(db, "session_nodes", "owner_lineage_id TEXT");
-  ensureColumn(db, "transcript_events", "owner_lineage_id TEXT");
   db.exec(agentContinuationLineageSchemaSql());
 }
 

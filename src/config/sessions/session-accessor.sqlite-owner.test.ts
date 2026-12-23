@@ -317,7 +317,7 @@ describe("SQLite session owner assignment", () => {
       ).owner_lineage_id;
       expect(linA).toBeTruthy();
 
-      // Control 1: Ordinary history row (outside continuation turn context) has owner_lineage_id = NULL
+      // Control 1: Ordinary history row (outside continuation turn context) has no lineage row
       runOpenClawAgentWriteTransaction(
         (database) => {
           appendTranscriptEventsInTransaction(
@@ -390,7 +390,9 @@ describe("SQLite session owner assignment", () => {
       );
       const rowsUnderA = dbA.db
         .prepare(
-          `SELECT event_json, owner_lineage_id FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`,
+          `SELECT event_json, owner_lineage_id
+           FROM transcript_events LEFT JOIN transcript_event_owner_lineage USING (session_id, seq)
+           WHERE session_id = ? ORDER BY seq ASC`,
         )
         .all("sess-handover-iso") as Array<{
         event_json: string | null;

@@ -8,7 +8,7 @@ const CONTINUATION_NAMES =
   /owner_lineage_id|obligation_state|session_transition_journal|agent_(?:delivery_leases|staged_delivery_inputs|fenced_turns|delivery_adoptions|turn_effect_inventory|pending_blocked_actions|effect_|interrupted_obligation)|session_owner_|delivery_adoption_receipts|continuation_payload_transfers/u;
 
 function step(schema: typeof agentEngineSchema | typeof stateEngineSchema, version: number) {
-  const migration = schema.postgresMigrations.find((entry) => entry.version === version);
+  const migration = schema.postgresMigrations?.find((entry) => entry.version === version);
   if (!migration) {
     throw new Error(`missing PostgreSQL migration ${version}`);
   }
@@ -45,10 +45,16 @@ describe("PostgreSQL history before continuation lineage", () => {
     const declared = agentEngineSchema.postgres
       .match(/ALTER TABLE "[^"]+" ADD FOREIGN KEY[^;]*;/gu)
       ?.filter((statement) => CONTINUATION_NAMES.test(statement));
-    expect(declared).toHaveLength(4);
+    expect(declared).toHaveLength(5);
     for (const statement of declared ?? []) {
       expect(sql).toContain(statement);
     }
+  });
+
+  it("agent v50 leaves the transcript table alone", () => {
+    const { sql } = step(agentEngineSchema, 50);
+    expect(sql).toContain('CREATE TABLE "transcript_event_owner_lineage"');
+    expect(sql).not.toMatch(/(?:ALTER|UPDATE)\s+(?:TABLE\s+)?"?transcript_events"?\s/u);
   });
 
   it("state v43 skips custody records on a store that never created them", () => {

@@ -102,8 +102,6 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
   "created_at",
 ] as const;
 
-const TRANSCRIPT_INSERT_COLUMNS = [...TRANSCRIPT_PAYLOAD_COLUMNS, "owner_lineage_id"] as const;
-
 function eventBelongsToContinuationTurnRun(
   eventJson: string,
   parsedEvent: unknown,
@@ -161,8 +159,34 @@ function readActiveContinuationTurnLineageContext(
 
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
-    getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
+    getNodeSqliteKysely<
+      Pick<
+        DB,
+        "transcript_events" | "transcript_event_identities" | "transcript_event_owner_lineage"
+      >
+    >(database);
   const continuationTurn = readActiveContinuationTurnLineageContext(database, sessionId);
+  let insertLineage: ReturnType<typeof prepareLineageInsert> | undefined;
+  const prepareLineageInsert = () =>
+    prepareSqliteQuerySync<{ seq: number; ownerLineageId: string }>(database, (parameter) =>
+      kysely.insertInto("transcript_event_owner_lineage").values({
+        session_id: sessionId,
+        seq: parameter((row) => row.seq),
+        owner_lineage_id: parameter((row) => row.ownerLineageId),
+      }),
+    );
+  const insertOwnerLineage = (rows: readonly TranscriptEventInsertRow[]): void => {
+    if (!continuationTurn) {
+      return;
+    }
+    const { ownerLineageId, turnRunId } = continuationTurn;
+    for (const row of rows) {
+      if (eventBelongsToContinuationTurnRun(row.eventJson, row.parsedEvent, turnRunId)) {
+        insertLineage ??= prepareLineageInsert();
+        insertLineage({ seq: row.seq, ownerLineageId });
+      }
+    }
+  };
   const prepare = (row: TranscriptEventInsertRow): PreparedTranscriptPayload => {
     const prepared = row.preparedPayload;
     return prepared?.eventJson === row.eventJson &&
@@ -175,11 +199,6 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     session_id: sessionId,
     seq: row.seq,
     ...prepare(row).payload,
-    owner_lineage_id:
-      continuationTurn &&
-      eventBelongsToContinuationTurnRun(row.eventJson, row.parsedEvent, continuationTurn.turnRunId)
-        ? continuationTurn.ownerLineageId
-        : null,
     created_at: row.createdAt,
   });
   type StoredRow = ReturnType<typeof prepareRow>;
@@ -195,8 +214,6 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     message_idempotency_key: string | null;
     created_at: number;
   };
-  const insertColumns =
-    continuationTurn !== null ? TRANSCRIPT_INSERT_COLUMNS : TRANSCRIPT_PAYLOAD_COLUMNS;
   const createBatchInsert = (count: number, identityCount = 0) =>
     prepareSqliteQuerySync<BatchRows>(database, (parameter) => {
       const events = kysely.insertInto("transcript_events").values(
@@ -216,9 +233,6 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
             (chunk) => chunk.events[index]!.navigation_last_custom_type,
           ),
           navigation_valid: parameter((chunk) => chunk.events[index]!.navigation_valid),
-          ...(continuationTurn !== null
-            ? { owner_lineage_id: parameter((chunk) => chunk.events[index]!.owner_lineage_id) }
-            : {}),
           created_at: parameter((chunk) => chunk.events[index]!.created_at),
         })),
       );
@@ -269,13 +283,15 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
   const batchInserts = new Map<number, ReturnType<typeof createBatchInsert>>();
   const batch = (rows: readonly TranscriptEventInsertRow[]) => {
     for (let offset = 0; offset < rows.length; offset += TRANSCRIPT_INSERT_BATCH_SIZE) {
-      const prepared = rows.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE).map(prepareRow);
+      const events = rows.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE);
+      const prepared = events.map(prepareRow);
       let insert = batchInserts.get(prepared.length);
       if (!insert) {
         insert = createBatchInsert(prepared.length);
         batchInserts.set(prepared.length, insert);
       }
       insert({ events: prepared, identities: [] });
+      insertOwnerLineage(events);
     }
   };
   const identityBatchInserts = new Map<string, ReturnType<typeof createBatchInsert>>();
@@ -298,6 +314,7 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
             identityBatchInserts.set(key, insert);
           }
           insert({ events: events.map(prepareRow), identities: selected });
+          insertOwnerLineage(events);
         }
       }
     : undefined;
@@ -307,10 +324,14 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     prepareSqliteQueryTakeFirstSync<SingleRow, { seq: number }>(database, (parameter) => {
       const event = kysely
         .insertInto("transcript_events")
-        .columns(insertColumns)
+        .columns(TRANSCRIPT_PAYLOAD_COLUMNS)
         .expression(
           kysely
-            .selectNoFrom(insertColumns.map((column) => parameter((row) => row[column]).as(column)))
+            .selectNoFrom(
+              TRANSCRIPT_PAYLOAD_COLUMNS.map((column) =>
+                parameter((row) => row[column]).as(column),
+              ),
+            )
             .$if(checkEventId, (query) =>
               query.where((eb) =>
                 eb.not(
@@ -377,7 +398,12 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
           insert = createSingleInsert(checkEventId, true);
           fusedInserts.set(checkEventId, insert);
         }
-        return insert({ ...prepareRow(row), eventId: row.eventId, identity }) !== undefined;
+        const inserted =
+          insert({ ...prepareRow(row), eventId: row.eventId, identity }) !== undefined;
+        if (inserted) {
+          insertOwnerLineage([row]);
+        }
+        return inserted;
       }
     : undefined;
   return Object.assign(
@@ -387,7 +413,11 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
         return true;
       }
       insertIdentity ??= createSingleInsert(true, false);
-      return insertIdentity({ ...prepareRow(row), eventId: row.eventId }) !== undefined;
+      const inserted = insertIdentity({ ...prepareRow(row), eventId: row.eventId }) !== undefined;
+      if (inserted) {
+        insertOwnerLineage([row]);
+      }
+      return inserted;
     },
     { batch, withIdentity, batchWithIdentities, prepare },
   );

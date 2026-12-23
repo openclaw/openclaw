@@ -222,10 +222,16 @@ export function prepareTranscriptEventReadQuery(
     .where("session_id", "=", sessionId)
     .$if(currentOwnerLineageId !== null, (query) =>
       query.where((eb) =>
-        eb.or([
-          eb("owner_lineage_id", "is", null),
-          eb("owner_lineage_id", "=", currentOwnerLineageId),
-        ]),
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("transcript_event_owner_lineage as lineage")
+              .select("lineage.seq")
+              .whereRef("lineage.session_id", "=", "transcript_events.session_id")
+              .whereRef("lineage.seq", "=", "transcript_events.seq")
+              .where("lineage.owner_lineage_id", "!=", currentOwnerLineageId!),
+          ),
+        ),
       ),
     )
     .$if(options.afterEventSeq !== undefined, (query) =>
