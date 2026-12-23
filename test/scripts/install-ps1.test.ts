@@ -195,28 +195,34 @@ Resolve-GitCheckoutPath -RepoDir $alias`,
   expect(linked).toBe(physical.toLowerCase());
 });
 runWithPowerShell.each([
-  { policy: "Restricted", hasScript: true, shown: true },
-  { policy: "AllSigned", hasScript: true, shown: true },
-  { policy: "RemoteSigned", hasScript: true, shown: false },
-  { policy: "Restricted", hasScript: false, shown: false },
+  { name: "Restricted", policy: "Restricted", shown: true },
+  { name: "AllSigned", policy: "AllSigned", shown: true },
+  { name: "RemoteSigned", policy: "RemoteSigned", shown: false },
+  { name: "no script", files: ["openclaw.cmd"], shown: false },
+  { name: "no CMD launcher", files: ["openclaw.ps1"], shown: false },
+  { name: "alias to the CMD launcher", alias: "openclaw.cmd", shown: false },
+  { name: "alias to the script", alias: "openclaw.ps1", shown: true },
+  { name: "function", setup: "function openclaw { }", shown: false },
 ])(
-  "points to openclaw.cmd only when PowerShell blocks openclaw.ps1: $policy, script $hasScript",
-  ({ policy, hasScript, shown }) => {
+  "points to openclaw.cmd only when 'openclaw' runs a script the policy may block: $name",
+  ({ policy = "Restricted", files = ["openclaw.ps1", "openclaw.cmd"], alias, setup, shown }) => {
     const bin = harness.createTempDir("openclaw-install-policy-");
-    if (hasScript) {
-      writeFileSync(join(bin, "openclaw.ps1"), "");
+    for (const file of files) {
+      writeFileSync(join(bin, file), "", { mode: 0o755 });
     }
+    const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
     const result = runPowerShell([
       "-Command",
       `$ErrorActionPreference = 'Stop'
 function Get-ExecutionPolicy { '${policy}' }
 function Write-ExecutionPolicyHint {
 ${body("Write-ExecutionPolicyHint")}}
-$env:PATH = '${bin.replaceAll("'", "''")}'
+$env:PATH = ${quote(bin)}
+${alias ? `Set-Alias openclaw ${quote(join(bin, alias))}` : (setup ?? "")}
 Write-ExecutionPolicyHint`,
     ]);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout.includes("Use openclaw.cmd instead")).toBe(shown);
+    expect(result.stdout.includes("use openclaw.cmd instead")).toBe(shown);
   },
 );
 it("prints the openclaw.cmd note after the final install message", () => {

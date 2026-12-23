@@ -1187,17 +1187,23 @@ function Get-OpenClawCommandPath {
 }
 
 function Write-ExecutionPolicyHint {
-    # npm also installs openclaw.ps1, which PowerShell picks over openclaw.cmd.
-    if (-not (Get-Command openclaw.ps1 -ErrorAction SilentlyContinue)) {
+    $command = Get-Command openclaw -ErrorAction SilentlyContinue
+    if ($command -and $command.CommandType -eq "Alias") {
+        $command = $command.ResolvedCommand
+    }
+    if (-not $command -or $command.CommandType -ne "ExternalScript") {
         return
     }
     if ((Get-ExecutionPolicy) -notin @("Restricted", "AllSigned")) {
         return
     }
+    if (-not (Get-Command openclaw.cmd -ErrorAction SilentlyContinue)) {
+        return
+    }
 
     Write-Host ""
-    Write-Host "[!] PowerShell blocks scripts on this PC, so 'openclaw' will not run here." -ForegroundColor Yellow
-    Write-Host "Use openclaw.cmd instead, for example: openclaw.cmd dashboard" -ForegroundColor Cyan
+    Write-Host "[!] Your PowerShell execution policy may block 'openclaw'." -ForegroundColor Yellow
+    Write-Host "If it does, use openclaw.cmd instead, for example: openclaw.cmd dashboard" -ForegroundColor Cyan
 }
 
 function Invoke-OpenClawCommand {
