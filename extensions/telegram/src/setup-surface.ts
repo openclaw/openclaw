@@ -193,12 +193,17 @@ export const telegramSetupWizard: ChannelSetupWizard = {
           if (!token || readAll === undefined || readAll === current) {
             return;
           }
-          const saved = inspectTelegramAccount({ cfg: savedCfg, accountId });
+          let owner: string | undefined;
+          for (const id of listTelegramAccountIds(savedCfg)) {
+            if ((await resolveSavedToken(savedCfg, id)) === token) {
+              owner = id;
+              break;
+            }
+          }
           if (
             !savedCfg.channels?.telegram ||
-            !saved.enabled ||
-            !saved.configured ||
-            (await resolveSavedToken(savedCfg, accountId)) !== token
+            owner !== accountId ||
+            !inspectTelegramAccount({ cfg: savedCfg, accountId }).enabled
           ) {
             runtime.log(
               `Telegram privacy mode was not changed: ${botName} is not the active bot in the saved config.`,

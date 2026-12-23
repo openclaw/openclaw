@@ -203,6 +203,17 @@ describe("Telegram setup", () => {
           },
         },
       });
+      const { botToken } = cfg.channels?.telegram ?? {};
+      await hook?.run({
+        cfg: {
+          ...cfg,
+          channels: {
+            telegram: { accounts: { alerts: { botToken }, default: { botToken } } },
+          },
+        },
+        runtime: createRuntimeSpies(),
+      });
+      expect(setTelegramReadsAllGroupMessages).not.toHaveBeenCalled();
       await hook?.run({ cfg, runtime: createRuntimeSpies() });
       expect(setTelegramReadsAllGroupMessages).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ token: "stored-secret", readAll: false }),
