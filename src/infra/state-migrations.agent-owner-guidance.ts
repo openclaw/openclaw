@@ -59,7 +59,7 @@ export function formatAgentDatabaseRecoveryCommandHint(
     return undefined;
   }
   const command = formatAgentDatabaseRecoveryCommand(agentId, options.env);
-  return `Recover this agent database with "${command}" after backing it up.`;
+  return `Stop the Gateway and back up this agent database together with its SQLite sidecars (-wal, -journal). Recover this agent database with "${command}".`;
 }
 
 export function formatAgentDatabaseOwnershipRepairHint(pathname: string): string {

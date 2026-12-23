@@ -748,7 +748,12 @@ it.each(["corrupt", "empty"] as const)(
     );
     const refusalError = refusal as DoctorStateMigrationRefusalError;
     const receipt = refusalError.stepReceipts.find((step) => step.id === "session-entry-state");
-    expect(receipt?.notices).toEqual([expect.stringContaining("Recover this agent database with")]);
+    expect(receipt?.notices).toEqual([
+      expect.stringContaining(
+        "Stop the Gateway and back up this agent database together with its SQLite sidecars (-wal, -journal).",
+      ),
+    ]);
+    expect(receipt?.notices?.[0]).toContain("Recover this agent database with");
     expect(receipt?.notices?.join("\n")).not.toContain(pathname);
     expect(refusalError.failureFacts[0]?.message).toContain(
       kind === "empty" ? "Session metadata unavailable" : "not a database",
