@@ -1014,7 +1014,10 @@ describe("canonical in-place migration", () => {
           size: settledAgent.size,
         });
         expect(
-          fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
+          fs
+            .readdirSync(path.dirname(agentPath))
+            .filter((name) => name.includes(".pre-"))
+            .toSorted(),
         ).toEqual([path.basename(agentPreimage), path.basename(obsolete)].toSorted());
         expect(cleanup).toHaveLength(1);
         await cleanup[0]!(new AbortController().signal);
