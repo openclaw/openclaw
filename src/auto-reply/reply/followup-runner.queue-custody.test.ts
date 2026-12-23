@@ -15,6 +15,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -125,6 +126,8 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   const chat = chatRef({ agentId: "main", storePath, sessionKey: key });
   const entry = { sessionId: "original", lifecycleRevision: "initial", updatedAt: 1 };
   replaceSessionEntrySync(chat, entry);
+  // The first transcript lease of a database starts its read worker. Keep that out of the timed wait.
+  (await acquireTranscriptLease(chat, entry)).release();
   const recipients = mode === "room event" ? [primary] : [older, primary];
   const sources = recipients.map((deliver) =>
     createQueueTestRun(
