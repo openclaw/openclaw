@@ -11,6 +11,7 @@ export type MemoryKeywordWorkerQuery = {
     snippetMaxChars: number;
     sourceFilter: MemorySourceFilter;
     boostFallbackRanking?: boolean;
+    preferWholeWords?: boolean;
     matchAny?: boolean;
   };
   path: {

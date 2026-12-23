@@ -94,6 +94,28 @@ itWithTrigramFts("preserves strict whole-word selection with short CJK terms", a
   expect(results.map((entry) => entry.id)).toEqual(["whole"]);
 });
 
+itWithTrigramFts("keeps substring backfill outside both retained MATCH pools", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  for (const row of [
+    { id: "native", path: "memory/ticket.md", text: "Support 退款" },
+    { id: "preferred-a", path: "memory/a.md", text: "port number " + "other ".repeat(100) },
+    { id: "preferred-b", path: "memory/b.md", text: "port number " + "other ".repeat(100) },
+    { id: "refund", path: "memory/port-退款.md", text: "退款" },
+  ]) {
+    insertKeywordFixture(db, row);
+  }
+  const results = await search("退款 port number", {
+    limit: 1,
+    boostFallbackRanking: true,
+    matchAny: true,
+  });
+  expect(
+    results.map((entry) => (entry.id.startsWith("preferred") ? "literal" : entry.id)).toSorted(),
+  ).toEqual(["literal", "native", "refund"]);
+  expect(results.find((entry) => entry.id === "refund")?.textScore).toBe(0);
+  expect(results.find((entry) => entry.id === "native")?.textScore).toBeGreaterThan(0);
+});
+
 itWithTrigramFts.each([1, 2])(
   "keeps exact-file passages alongside %i ordinary candidates",
   async (limit) => {

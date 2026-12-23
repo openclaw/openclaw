@@ -268,6 +268,27 @@ describe("memory index", () => {
     expect(memoryWarnings).not.toHaveBeenCalled();
   });
 
+  it("keeps the native keyword contribution in hybrid search", async () => {
+    await writeMemory("answer.md", "Support ticket number. alpha " + "other ".repeat(80));
+    await writeMemory("printer.md", "port number beta " + "other ".repeat(160));
+    for (let index = 0; index < 199; index++) {
+      await writeMemory(`draft-${index}.md`, "Support ticket number beta");
+    }
+    const manager = await syncedManager(
+      { provider: "openai", minScore: 0.35, ftsTokenizer: "trigram" },
+      true,
+    );
+    using query = vi
+      .spyOn(provider(manager), "embed")
+      .mockResolvedValue([0.49, 0, Math.sqrt(1 - 0.49 ** 2), 0]);
+
+    const results = await manager.search("port number");
+    expect(results[0]?.path).toBe("memory/answer.md");
+    expect(results[0]?.score).toBeGreaterThanOrEqual(0.35);
+    expect(results[0]?.textScore).toBeGreaterThan(0);
+    expect(results[0]?.vectorScore).toBeCloseTo(0.49);
+  });
+
   it("keeps configured provider fallback available after query dimension drift", async () => {
     const manager = await syncedManager(
       { provider: "openai", fallback: "fallback-provider" },

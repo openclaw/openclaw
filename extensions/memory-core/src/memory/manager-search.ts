@@ -427,7 +427,9 @@ export async function searchKeyword(
     ? uniqueStrings(normalizeSearchTokens(params.query))
     : [];
   const preferWholeWords =
-    params.boostFallbackRanking === true && params.ftsTokenizer === "trigram";
+    params.boostFallbackRanking === true &&
+    params.ftsTokenizer === "trigram" &&
+    params.preferWholeWords !== false;
   const prioritizeCoverage =
     params.matchAny === true &&
     params.boostFallbackRanking === true &&
@@ -438,17 +440,20 @@ export async function searchKeyword(
   const loadRows = (matchQuery: TextQuery | null, terms: string[]): RankedRow[] => {
     let filter = buildSubstringFilter(terms, "text", params.matchAny);
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
-    const useWordMatchers = terms.length > 0 || preferWholeWords;
+    const baselineUsesWordMatchers =
+      terms.length > 0 ||
+      (params.ftsTokenizer === "trigram" &&
+        queryTokens.length === 1 &&
+        Array.from(queryTokens[0]!).length === 3);
+    const useWordMatchers = baselineUsesWordMatchers || preferWholeWords;
     const baselinePrefersWholeWords =
-      params.boostFallbackRanking === true &&
-      !mixedOr &&
-      (terms.length > 0 ||
-        (params.ftsTokenizer === "trigram" &&
-          queryTokens.length === 1 &&
-          Array.from(queryTokens[0]!).length === 3));
+      params.boostFallbackRanking === true && !mixedOr && baselineUsesWordMatchers;
     const wholeWordOrder = params.boostFallbackRanking && useWordMatchers ? "whole_words DESC" : "";
     const [term] = terms;
-    const asciiTerm = terms.length === 1 && term && isAscii(term) ? term : undefined;
+    const asciiTerm =
+      (!mixedOr || preferWholeWords) && terms.length === 1 && term && isAscii(term)
+        ? term
+        : undefined;
     if (asciiTerm) {
       filter = ` AND CASE WHEN length(text) = octet_length(text)
         THEN text LIKE ('%' || ? || '%') ESCAPE '\\'
@@ -471,23 +476,15 @@ export async function searchKeyword(
     const matchClause = match?.sql ?? "1=1";
     const columns = `id, path, source, start_line, end_line, text,
       ${wholeWordOrder ? `${WHOLE_WORDS_SQL_FUNCTION}(text)` : "0"} AS whole_words`;
-    const ranked = (wordOrder: string) => `SELECT ${columns}, ${rank} AS rank
+    const ranked = (wordOrder: string, saturatedOnly = false) => `SELECT ${columns}, ${rank} AS rank
       FROM ${params.ftsTable}
       WHERE ${matchClause}${mixedOr ? "" : filter}${liveChunkClause}${sourceFilter.sql}
+      ${saturatedOnly ? "AND (SELECT count(*) FROM matches) = ?" : ""}
       ORDER BY ${wordOrder ? `${wordOrder}, ` : ""}rank ${rankOrder} LIMIT +?`;
     const substrings = `SELECT ${columns}, NULL AS rank FROM memory_index_chunks AS ${params.ftsTable}
       WHERE 1=1${filter}${sourceFilter.sql}
-      ${mixedOr ? "AND id NOT IN (SELECT id FROM matches)" : ""}
+      ${mixedOr ? `AND id NOT IN (SELECT id FROM matches${preferWholeWords ? " UNION ALL SELECT id FROM native_matches" : ""})` : ""}
       ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
-    const sql = mixedOr
-      ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked(wholeWordOrder)}), substrings AS (
-           ${substrings} LIMIT ${preferWholeWords ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
-         )
-         SELECT * FROM matches UNION ALL SELECT * FROM substrings
-         ORDER BY rank ${rankOrder} NULLS LAST`
-      : matchQuery
-        ? ranked(wholeWordOrder)
-        : `${substrings} LIMIT +?`;
     const substringParams = [...(asciiTerm ? [escapeLikePattern(asciiTerm)] : []), ...terms];
     const rankedParams = [
       ...(match?.parameters ?? []),
@@ -495,47 +492,42 @@ export async function searchKeyword(
       ...sourceFilter.params,
       params.limit,
     ];
-    const rows = executeSqliteQuerySync<RankedRow>(params.db, {
-      compile: () =>
-        CompiledQuery.raw(
-          sql,
-          mixedOr
-            ? [...rankedParams, ...substringParams, ...sourceFilter.params, params.limit]
-            : rankedParams,
-        ),
-    }).rows;
-    if (
-      matchQuery &&
-      preferWholeWords &&
-      !baselinePrefersWholeWords &&
-      rows.filter((row) => row.rank !== null).length === params.limit
-    ) {
-      const scoringRows = executeSqliteQuerySync<RankedRow>(params.db, {
-        compile: () => CompiledQuery.raw(ranked(""), rankedParams),
-      }).rows;
-      if (mixedOr) {
-        const scoringRanks = new Map(scoringRows.map((row) => [row.id, row.rank]));
-        const matchers = resolveSearchSqlFunctions(params.db).substringMatchers;
-        for (const row of rows) {
-          const scoringRank = scoringRanks.get(row.id);
-          if (scoringRank !== undefined) {
-            row.rank = scoringRank;
-          } else if (prioritizeCoverage && row.rank !== null) {
-            const text = row.text.normalize("NFC");
-            if (terms.some((shortTerm) => matchers.get(shortTerm)?.test(text))) {
-              row.rank = null;
-            }
-          }
-        }
-      }
-      const retainedIds = new Set(rows.map((row) => row.id));
-      for (const row of scoringRows) {
-        if (!retainedIds.has(row.id)) {
-          rows.push(row);
-        }
-      }
+    const substringBindings = [...substringParams, ...sourceFilter.params, params.limit];
+    let sql: string;
+    let parameters = rankedParams;
+    if (preferWholeWords && matchQuery) {
+      const restoreNative = !baselinePrefersWholeWords;
+      const restoreSubstringScore = mixedOr && prioritizeCoverage;
+      sql = /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked(wholeWordOrder)}),
+        native_matches AS MATERIALIZED (${restoreNative ? ranked("", true) : "SELECT * FROM matches WHERE 0"}),
+        substrings AS (${mixedOr ? `${substrings} LIMIT +?` : "SELECT * FROM matches WHERE 0"})
+        SELECT id, path, source, start_line, end_line, text, whole_words,
+          ${restoreSubstringScore ? `CASE WHEN EXISTS (SELECT 1 FROM native_matches) AND id NOT IN (SELECT id FROM native_matches)${filter} THEN NULL ELSE rank END` : "rank"} AS rank
+          FROM matches
+        UNION ALL SELECT * FROM native_matches WHERE id NOT IN (SELECT id FROM matches)
+        UNION ALL SELECT * FROM substrings
+        ORDER BY rank ${rankOrder} NULLS LAST`;
+      parameters = [
+        ...rankedParams,
+        ...(restoreNative ? [...rankedParams.slice(0, -1), params.limit, params.limit] : []),
+        ...(mixedOr ? substringBindings : []),
+        ...(restoreSubstringScore ? substringParams : []),
+      ];
+    } else {
+      sql = mixedOr
+        ? `WITH matches AS MATERIALIZED (${ranked("")}), substrings AS (
+             ${substrings} LIMIT ${prioritizeCoverage ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
+           )
+           SELECT * FROM matches UNION ALL SELECT * FROM substrings
+           ORDER BY rank ${rankOrder} NULLS LAST`
+        : matchQuery
+          ? ranked(baselinePrefersWholeWords ? wholeWordOrder : "")
+          : `${substrings} LIMIT +?`;
+      parameters = mixedOr ? [...rankedParams, ...substringBindings] : rankedParams;
     }
-    return rows;
+    return executeSqliteQuerySync<RankedRow>(params.db, {
+      compile: () => CompiledQuery.raw(sql, parameters),
+    }).rows;
   };
 
   const { rows, usedMatch } = loadKeywordRowsWithFallback(
@@ -553,7 +545,7 @@ export async function searchKeyword(
     usedMatch && params.ftsTokenizer !== "trigram"
       ? prepareUnicode61SnippetQuery(plan.tokens)
       : undefined;
-  return rows.map((row) => {
+  const results = rows.map((row) => {
     const textScore = usedMatch && row.rank !== null ? bm25RankToScore(row.rank) : 0;
     const score = params.boostFallbackRanking
       ? scoreFallbackKeywordResult({
@@ -577,6 +569,9 @@ export async function searchKeyword(
       ...(preferWholeWords ? { orderingScore: row.whole_words + score } : {}),
     });
   });
+  return !preferWholeWords && results.length > params.limit
+    ? results.toSorted((left, right) => right.score - left.score).slice(0, params.limit)
+    : results;
 }
 
 export async function searchPathKeyword(

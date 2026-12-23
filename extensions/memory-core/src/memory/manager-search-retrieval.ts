@@ -55,6 +55,7 @@ export type KeywordSearchHit = MemoryRetrievalResult & {
 
 type KeywordSearchOptions = {
   boostFallbackRanking?: boolean;
+  preferWholeWords?: boolean;
   signal?: AbortSignal;
   fuseRecallMetadata?: boolean;
   excludedSessionPaths?: readonly string[];
@@ -297,6 +298,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           options?.excludedSessionPaths,
         ),
         boostFallbackRanking: options?.boostFallbackRanking,
+        preferWholeWords: options?.preferWholeWords,
       },
       path: {
         pathFtsTable: PATH_FTS_TABLE,
@@ -422,7 +424,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     return merged;
   }
 
-  protected limitKeywordSearchHits(
+  private limitKeywordSearchHits(
     results: KeywordSearchHit[],
     nonExactLimit: number,
     preserveOrderingCandidates = false,
