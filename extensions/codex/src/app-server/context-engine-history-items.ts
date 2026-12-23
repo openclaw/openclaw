@@ -5,7 +5,6 @@ import {
   prepareAgentRunTerminalReply,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
@@ -16,6 +15,7 @@ import {
   renderMessageBody,
 } from "./context-engine-projection.js";
 import type { JsonValue } from "./protocol.js";
+import { isSettledToolResult } from "./tool-result-settlement.js";
 import { buildCodexUserInput } from "./user-input.js";
 
 const FRAGMENT_PREFIX =
@@ -145,27 +145,6 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
   }
   const rawText = (hasExplicitPhase ? finals : unphased).join("");
   return prepareAgentRunTerminalReply({ rawText }).terminalReply.disposition === "visible";
-}
-
-function isSettledToolResult(message: Extract<AgentMessage, { role: "toolResult" }>) {
-  const details = asOptionalRecord(message.details);
-  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  if (
-    details?.reason === "missing_tool_result" ||
-    asOptionalRecord(metadata?.toolOutput)?.outcome === "unknown"
-  ) {
-    return false;
-  }
-  // Plain results have no status. A process handle or other interim receipt is not a final result.
-  const status = details?.status;
-  return (
-    status === undefined ||
-    status === "completed" ||
-    status === "success" ||
-    status === "ok" ||
-    status === "failed" ||
-    status === "error"
-  );
 }
 
 export function omitCompletedCodexToolExchanges(

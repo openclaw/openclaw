@@ -54,12 +54,13 @@ import {
   type JsonObject,
 } from "./protocol.js";
 import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
+import {
+  formatMissingToolResultError,
+  MISSING_TOOL_RESULT_ERROR,
+} from "./tool-result-settlement.js";
 import type { CodexTrajectoryRecorder } from "./trajectory.js";
 import type { CodexTranscriptCheckpointEntry } from "./transcript-checkpoint.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
-
-const MISSING_TOOL_RESULT_ERROR =
-  "OpenClaw recorded a native Codex tool.call without a matching tool.result before the turn completed.";
 const NATIVE_PATCH_REJECTION_RE =
   /^\s*(?:patch rejected:\s*writing outside of the project;\s*rejected by user approval settings|apply_patch verification failed:\s*\S[\s\S]*)\s*$/iu;
 const NATIVE_COMMAND_WORKSPACE_REJECTION_RE =
@@ -833,10 +834,6 @@ export class CodexToolTranscriptProjection {
 
 function formatRetainedCommandResult(processId: string): string {
   return `Native command is still running with session handle ${processId}. Its final outcome is not yet available; use the native process-wait tool to collect it.`;
-}
-
-function formatMissingToolResultError(params: { id: string; name: string }): string {
-  return `${MISSING_TOOL_RESULT_ERROR} toolCallId=${params.id}; toolName=${params.name}`;
 }
 
 function resolveStartedAtFromDurationMs(durationMs: unknown): number | undefined {

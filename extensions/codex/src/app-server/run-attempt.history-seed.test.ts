@@ -890,6 +890,16 @@ it("omits tool details only from exchanges that completed with a visible answer"
     ])?.exchanges,
   ).toBe(1);
   for (const fields of [
+    {
+      isError: true,
+      content: [
+        {
+          type: "text" as const,
+          text: "OpenClaw recorded a native Codex tool.call without a matching tool.result before the turn completed. toolCallId=a; toolName=read",
+        },
+      ],
+    },
+    { isError: true, details: { openclawSyntheticMissingToolResult: true } },
     { __openclaw: { toolOutput: { outcome: "unknown" } } },
     { details: { status: "interrupted", reason: "sessions_yield" } },
     { details: { status: "inProgress" } },
