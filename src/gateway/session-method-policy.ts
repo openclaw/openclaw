@@ -1,6 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
 export function isAuthenticatedBrowserOperator(client: GatewayClient | null) {
@@ -323,46 +321,10 @@ export function sessionMethodDatabaseAdmission(method: string): "read" | "write"
     : "write";
 }
 
-export const SESSION_PATCH_ADDRESS_KEYS = [
-  "key",
-  "agentId",
-  "expectedSessionId",
-  "expectedLifecycleRevision",
-] as const;
-
-const SINGLE_QUEUE_PATCH_FIELDS: ReadonlySet<string> = new Set([
-  ...SESSION_PATCH_ADDRESS_KEYS,
-  "label",
-  "autoLabel",
-  "icon",
-  "color",
-  "boardFace",
-  "boardPresentation",
-  "unread",
-  "expectedMarkedUnreadAt",
-  "thinkingLevel",
-  "fastMode",
-  "verboseLevel",
-  "traceLevel",
-  "reasoningLevel",
-  "responseUsage",
-] satisfies (keyof SessionsPatchParams)[]);
-
-export function singleSessionQueueTargetKey(
+export function sessionQueueTargetPolicy(
   method: string,
-  params: Record<string, unknown> | undefined,
-): string | undefined {
-  const policy = SESSION_TARGET_POLICY_BY_METHOD.get(method);
-  if (
-    !params ||
-    !policy?.queueTarget ||
-    (policy.queueTarget === "patch" &&
-      Object.keys(params).some((field) => !SINGLE_QUEUE_PATCH_FIELDS.has(field)))
-  ) {
-    return undefined;
-  }
-  const field = policy.fields?.[0];
-  return field && normalizeOptionalString(params[field]);
+): Readonly<Pick<SessionTargetPolicy, "queueTarget" | "fields">> | undefined {
+  return SESSION_TARGET_POLICY_BY_METHOD.get(method);
 }
 
 export function sessionMutationTargetFields(method: string): readonly SessionMutationTargetField[] {

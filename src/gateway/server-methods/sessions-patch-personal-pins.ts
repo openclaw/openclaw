@@ -16,7 +16,6 @@ import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
 } from "../../state/user-preferences.js";
-import { SESSION_PATCH_ADDRESS_KEYS } from "../session-method-policy.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolvePluginSessionOwnershipError } from "../session-plugin-ownership.js";
 import type { SessionSharingTarget } from "../session-sharing-policy.js";
@@ -28,7 +27,10 @@ import { isSameSessionSharingTarget } from "../session-sharing-target-read.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import { PERSONAL_PIN_PROFILE_REQUIRED, sessionPinRequester } from "./session-pin-requester.js";
 import { pruneDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
-import type { SessionPatchTargetIdentity } from "./session-unread-ack.js";
+import {
+  SESSION_PATCH_ADDRESS_KEYS,
+  type SessionPatchTargetIdentity,
+} from "./session-unread-ack.js";
 import { sessionChangedError } from "./sessions-patch-errors.js";
 import { resolveSessionPatchTargetError } from "./sessions-patch-expectations.js";
 import { prepareSessionSharingAccess } from "./sessions-sharing-authority.js";

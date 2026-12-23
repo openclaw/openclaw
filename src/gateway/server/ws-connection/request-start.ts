@@ -2,7 +2,10 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { RequestFrame } from "../../../../packages/gateway-protocol/src/index.js";
+import type {
+  RequestFrame,
+  SessionsPatchParams,
+} from "../../../../packages/gateway-protocol/src/index.js";
 import { isConfiguredSessionStoreAgentId } from "../../../config/sessions/targets-configured-agents.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
@@ -10,10 +13,11 @@ import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { SESSION_PATCH_ADDRESS_KEYS } from "../../server-methods/session-unread-ack.js";
 import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-target.js";
 import {
   browserSessionQueueEffect,
-  singleSessionQueueTargetKey,
+  sessionQueueTargetPolicy,
 } from "../../session-method-policy.js";
 import {
   resolveChatSendSessionKey,
@@ -223,6 +227,41 @@ type BrowserReceipt = {
   key?: string;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
 };
+
+const SINGLE_QUEUE_PATCH_FIELDS: ReadonlySet<string> = new Set([
+  ...SESSION_PATCH_ADDRESS_KEYS,
+  "label",
+  "autoLabel",
+  "icon",
+  "color",
+  "boardFace",
+  "boardPresentation",
+  "unread",
+  "expectedMarkedUnreadAt",
+  "thinkingLevel",
+  "fastMode",
+  "verboseLevel",
+  "traceLevel",
+  "reasoningLevel",
+  "responseUsage",
+] satisfies (keyof SessionsPatchParams)[]);
+
+function singleSessionQueueTargetKey(
+  method: string,
+  params: Record<string, unknown> | undefined,
+): string | undefined {
+  const policy = sessionQueueTargetPolicy(method);
+  if (
+    !params ||
+    !policy?.queueTarget ||
+    (policy.queueTarget === "patch" &&
+      Object.keys(params).some((field) => !SINGLE_QUEUE_PATCH_FIELDS.has(field)))
+  ) {
+    return undefined;
+  }
+  const field = policy.fields?.[0];
+  return field && normalizeOptionalString(params[field]);
+}
 
 function browserQueueReceipt(
   method: string,
