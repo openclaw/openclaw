@@ -67,11 +67,11 @@ export function warningForDivergence(
   return `session: ${kind} for ${canonicalKey}; preserved claims ${claimsText}. Run openclaw doctor --fix to quarantine the losing claims.`;
 }
 
-export function mutateLegacySessionClaims<T>(
+function mutateLegacySessionClaims<T>(
   params: {
     store: PhysicalStore;
     env: NodeJS.ProcessEnv;
-    claims: ReadonlyArray<Pick<SessionClaim, "key" | "entry">>;
+    claims: readonly SessionClaim[];
     operationLabel:
       | "session-migration.legacy-main-in-place"
       | "session-migration.legacy-main-quarantine";

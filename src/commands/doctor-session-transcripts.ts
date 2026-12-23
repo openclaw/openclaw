@@ -546,6 +546,17 @@ export async function noteSessionTranscriptHealth(options?: {
       ? `- Stripped the runtime-only skills catalog from ${resolvedSkillsReport.repaired} durable session row(s). Logical SQLite pages are freed; shrinking the on-disk database requires "openclaw doctor --session-sqlite compact --session-sqlite-all-agents".`
       : `- Found ${resolvedSkillsReport.found} durable session row(s) carrying a runtime-only skills catalog. Run "openclaw doctor --fix" to strip it.`,
   );
+  if (canonicalKeyReport.heldFormerDatabases.length > 0) {
+    note(
+      canonicalKeyReport.heldFormerDatabases
+        .map(
+          (sqlitePath) =>
+            `- Left ${sqlitePath} unchanged: it holds a recovery session whose key another session already uses. Its sessions stay in that file and are not merged.`,
+        )
+        .join("\n"),
+      "Session SQLite",
+    );
+  }
   if (legacyMainSessionResult.changes.length > 0 || legacyMainSessionResult.warnings.length > 0) {
     note(
       [

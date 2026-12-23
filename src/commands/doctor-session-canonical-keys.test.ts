@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import {
@@ -111,86 +112,60 @@ describe("doctor canonical session-key repair", () => {
     });
   }
 
-  it("keeps recovery sessions that already share a key distinct", async () => {
+  it.each([
+    ["the same key", "agent:scribe:legacy-main-conflict-1"],
+    ["the key without its agent prefix", "legacy-main-conflict-1"],
+    ["the key with trailing whitespace", "legacy-main-conflict-1 "],
+  ])("leaves a former database in place when it stores %s", async (_name, key) => {
     await withFormerStores(async ({ claim, repair }) => {
       seedClaim({ ...claim("scribe", 1), entry: { sessionId: "current", updatedAt: 100 } });
-      seedClaim({ ...claim("former", 1), entry: { sessionId: "historical", updatedAt: 300 } });
-      seedClaim({ ...claim("former", 2), entry: { sessionId: "other", updatedAt: 200 } });
-      const expected = [
-        readClaim(claim("scribe", 1)),
-        readClaim(claim("former", 2)),
-        readClaim(claim("former", 1)),
-      ];
+      const parent = { ...claim("former", 1), key };
+      const child = { ...parent, key: "agent:scribe:zz-child" };
+      seedClaim({ ...parent, entry: { sessionId: "historical", updatedAt: 300 } });
+      seedClaim({
+        ...child,
+        entry: { sessionId: "child", updatedAt: 300, parentSessionKey: key, spawnedBy: key },
+      });
+      const claims = [claim("scribe", 1), parent, child];
+      const before = claims.map(readClaim);
 
-      await repair();
+      const report = await repair();
 
-      expect([1, 2, 3].map((index) => readClaim(claim("scribe", index)))).toEqual(expected);
-      expect([1, 2].map((index) => readClaim(claim("former", index)))).toEqual([
-        undefined,
-        undefined,
-      ]);
-      await expect(repair()).resolves.toMatchObject({ foundGroups: 0 });
+      expect(claims.map(readClaim)).toEqual(before);
+      expect(
+        readClaim({ ...child, databasePath: claim("scribe", 1).databasePath }),
+      ).toBeUndefined();
+      expect(report).toMatchObject({
+        foundGroups: 0,
+        heldFormerDatabases: [expect.stringContaining(path.join("agents", "former"))],
+      });
     });
   });
 
-  it("keeps recovery sessions from two former directories distinct", async () => {
+  it("leaves two former databases in place when they share a recovery key", async () => {
     await withFormerStores(async ({ claim, repair }) => {
       seedClaim({ ...claim("earlier", 1), entry: { sessionId: "earlier", updatedAt: 100 } });
       seedClaim({ ...claim("former", 1), entry: { sessionId: "former", updatedAt: 300 } });
-      const expected = [readClaim(claim("earlier", 1)), readClaim(claim("former", 1))];
+      const claims = [claim("earlier", 1), claim("former", 1)];
+      const before = claims.map(readClaim);
 
-      await repair();
+      const report = await repair();
 
-      expect([1, 2].map((index) => readClaim(claim("scribe", index)))).toEqual(expected);
+      expect(claims.map(readClaim)).toEqual(before);
+      expect(report.heldFormerDatabases).toHaveLength(2);
     });
   });
 
-  it.each(["scribe", "former"])(
-    "keeps two spellings of one recovery key in the %s database distinct",
-    async (directory) => {
-      await withFormerStores(async ({ claim, repair }) => {
-        const full = claim(directory, 1);
-        const bare = { ...full, key: "legacy-main-conflict-1" };
-        seedClaim({ ...full, entry: { sessionId: "full", updatedAt: 100 } });
-        seedClaim({ ...bare, entry: { sessionId: "bare", updatedAt: 300 } });
-        const expected = [readClaim(full), readClaim(bare)];
-
-        await repair();
-
-        expect([1, 2].map((index) => readClaim(claim("scribe", index)))).toEqual(expected);
-        await expect(repair()).resolves.toMatchObject({ foundGroups: 0 });
-      });
-    },
-  );
-
-  it("keeps a child linked to its recovery parent after the parent is renamed", async () => {
+  it("moves a former database whose recovery key is free", async () => {
     await withFormerStores(async ({ claim, repair }) => {
       seedClaim({ ...claim("scribe", 1), entry: { sessionId: "current", updatedAt: 100 } });
-      seedClaim({ ...claim("former", 1), entry: { sessionId: "parent", updatedAt: 200 } });
-      const child = { ...claim("former", 1), key: "agent:scribe:zz-child" };
-      seedClaim({
-        ...child,
-        entry: {
-          sessionId: "child",
-          updatedAt: 300,
-          parentSessionKey: recoveryKey(1),
-          spawnedBy: recoveryKey(1),
-          forkSource: { sessionKey: recoveryKey(1), sessionId: "parent", entryId: "event-1" },
-        },
-      });
-      const events = readClaim(child)?.events;
+      seedClaim({ ...claim("former", 2), entry: { sessionId: "historical", updatedAt: 300 } });
+      const historical = readClaim(claim("former", 2));
 
-      await repair();
+      await expect(repair()).resolves.toMatchObject({ heldFormerDatabases: [] });
 
-      expect(readClaim({ ...child, databasePath: claim("scribe", 1).databasePath })).toMatchObject({
-        entry: {
-          parentSessionKey: recoveryKey(2),
-          spawnedBy: recoveryKey(2),
-          forkSource: { sessionKey: recoveryKey(2) },
-        },
-        events,
-      });
-      expect(readClaim(claim("scribe", 2))?.entry.sessionId).toBe("parent");
+      expect(readClaim(claim("scribe", 2))).toEqual(historical);
+      expect(readClaim(claim("former", 2))).toBeUndefined();
     });
   });
 
@@ -210,7 +185,7 @@ describe("doctor canonical session-key repair", () => {
   });
 
   it.each(["a retained transcript window", "a transcript archive"] as const)(
-    "moves a historical recovery session past %s holding its key",
+    "leaves a former database in place when %s holds its recovery key",
     async (holder) => {
       await withFormerStores(async ({ claim, repair }) => {
         seedClaim({ ...claim("scribe", 1), entry: { sessionId: "retained", updatedAt: 100 } });
@@ -220,7 +195,7 @@ describe("doctor canonical session-key repair", () => {
 
         await repair();
 
-        expect(readClaim(claim("scribe", 2))).toEqual(historical);
+        expect(readClaim(claim("former", 1))).toEqual(historical);
         expect(readRecoveryState(claim("scribe", 1))).toEqual(retained);
       });
     },

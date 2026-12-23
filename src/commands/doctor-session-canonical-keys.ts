@@ -1,4 +1,3 @@
-import { separateSharedRecoveryKeys } from "../config/sessions/legacy-main-recovery-rename.js";
 import {
   applySessionEntryLifecycleMutation,
   copySessionOwnedStateForCanonicalRepair,
@@ -89,6 +88,7 @@ export type CanonicalSessionKeyRepairReport = {
   archivedTranscriptDirectories: string[];
   localPlacementKeys: number;
   foundGroups: number;
+  heldFormerDatabases: string[];
   repairBatches: number;
   removedRows: number;
   repairedGroups: number;
@@ -584,10 +584,13 @@ export async function repairCanonicalSessionKeys(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<CanonicalSessionKeyRepairReport> {
   const env = params.env ?? process.env;
+  const heldFormerDatabases: string[] = [];
   const stores = projectExistingAgentDatabaseTargets(
     resolveAllAgentSessionStoreTargetsSync(params.cfg, { env }),
     env,
     params.cfg,
+    undefined,
+    (sqlitePath) => heldFormerDatabases.push(sqlitePath),
   );
   const archivedTranscriptDirectories = new Set<string>();
   let repairBatches = 0;
@@ -603,31 +606,6 @@ export async function repairCanonicalSessionKeys(params: {
         );
       }
     }
-  }
-  if (params.apply) {
-    await separateSharedRecoveryKeys({
-      env,
-      stores: stores.map((store) => {
-        const options = resolveTargetSqliteOptions(store, env);
-        return {
-          databaseAgentId: options.agentId,
-          ownerStorePath: store.storePath,
-          path: options.path ?? store.sqlitePath,
-        };
-      }),
-      resolveDestination: (agentId) => {
-        const destination = resolveCanonicalSessionDestination({
-          canonicalKey: `agent:${agentId}:main`,
-          cfg: params.cfg,
-          env,
-        });
-        return {
-          databaseAgentId: destination.agentId,
-          ownerStorePath: destination.storePath,
-          path: destination.sqlitePath,
-        };
-      },
-    });
   }
   let plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
   const foundGroups = plan.groups.length;
@@ -715,6 +693,7 @@ export async function repairCanonicalSessionKeys(params: {
     archivedTranscriptDirectories: [...archivedTranscriptDirectories].toSorted(),
     localPlacementKeys,
     foundGroups,
+    heldFormerDatabases,
     repairBatches,
     removedRows,
     repairedGroups,

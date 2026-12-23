@@ -6,16 +6,17 @@ import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 
 const RECOVERY_KEY_REST = /^legacy-main-conflict-(\d+)$/;
 
-export function recoveryKeyIndex(key: string, ownerAgentId: string): number | undefined {
+function recoveryKeyIndex(storedKey: string, ownerAgentId: string): number | undefined {
+  const key = storedKey.trim().toLowerCase();
   const parsed = parseAgentSessionKey(key);
   if (parsed && parsed.agentId !== ownerAgentId && parsed.agentId !== DEFAULT_AGENT_ID) {
     return undefined;
   }
-  const match = RECOVERY_KEY_REST.exec(parsed?.rest ?? key.toLowerCase());
+  const match = RECOVERY_KEY_REST.exec(parsed?.rest ?? key);
   return match ? Number(match[1]) : undefined;
 }
 
-export function readStoredRecoveryKeys(database: Pick<OpenClawAgentDatabase, "db">) {
+function readStoredRecoveryKeys(database: Pick<OpenClawAgentDatabase, "db">) {
   const db = getSessionKysely(database.db);
   const pattern = "%legacy-main-conflict-%";
   return {
@@ -34,6 +35,39 @@ export function readStoredRecoveryKeys(database: Pick<OpenClawAgentDatabase, "db
         .where("session_key", "like", pattern),
     ).rows,
   };
+}
+
+function readRecoverySessions(params: { agentId: string; env: NodeJS.ProcessEnv; path: string }) {
+  const result = withOpenClawAgentDatabaseReadOnly(readStoredRecoveryKeys, params);
+  if (!result.found) {
+    return [];
+  }
+  return [
+    ...result.value.nodes.map((row) => ({ row, live: row.entry_json !== "{}" })),
+    ...result.value.archives.map((row) => ({ row, live: false })),
+  ].flatMap(({ row, live }) => {
+    const index = recoveryKeyIndex(row.session_key, params.agentId);
+    return index === undefined ? [] : [{ index, live, sessionId: row.session_id }];
+  });
+}
+
+export function sharesRecoveryKey(params: {
+  agentId: string;
+  env: NodeJS.ProcessEnv;
+  otherPaths: readonly string[];
+  path: string;
+}): boolean {
+  const { agentId, env } = params;
+  const own = readRecoverySessions({ agentId, env, path: params.path }).filter((row) => row.live);
+  if (own.length === 0) {
+    return false;
+  }
+  const others = params.otherPaths.flatMap((path) => readRecoverySessions({ agentId, env, path }));
+  return own.some((row) =>
+    [...own, ...others].some(
+      (other) => other.index === row.index && other.sessionId !== row.sessionId,
+    ),
+  );
 }
 
 export function createRecoveryKeyAllocator(params: {

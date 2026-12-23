@@ -180,7 +180,11 @@ function resolvePhysicalStores(params: {
       ) {
         jsonPaths.add(path.resolve(target.storePath));
       }
-      const owner = resolveFormerDirectoryOwner(target, resolved.path);
+      const former = resolveFormerDirectoryOwner(target, resolved.path);
+      if (former?.sharesRecoveryKey) {
+        continue;
+      }
+      const owner = former?.agentId;
       const physical: PhysicalStore = {
         databaseAgentId: normalizeAgentId(owner ?? resolved.agentId ?? target.agentId),
         ownerStorePath: owner ? resolved.path : target.storePath,

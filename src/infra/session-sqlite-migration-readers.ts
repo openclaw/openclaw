@@ -595,6 +595,7 @@ export function projectExistingAgentDatabaseTargets(
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
   registeredDatabases?: SessionStoreRegistryRead,
+  onHeldFormerDatabase?: (sqlitePath: string) => void,
 ): ExistingAgentDatabaseTarget[] {
   const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
     env,
@@ -620,7 +621,8 @@ export function projectExistingAgentDatabaseTargets(
     ) {
       return [];
     }
-    const owner = resolveFormerDirectoryOwner(target, sqlitePath);
+    const former = resolveFormerDirectoryOwner(target, sqlitePath);
+    const owner = former?.agentId;
     if (
       owner &&
       (isRetained(sqlitePath, owner) || readAgentDatabaseAdmissionRefusal(owner, { env }))
@@ -628,6 +630,10 @@ export function projectExistingAgentDatabaseTargets(
       return [];
     }
     seenPaths.add(sqlitePath);
+    if (former?.sharesRecoveryKey) {
+      onHeldFormerDatabase?.(sqlitePath);
+      return [];
+    }
     return [
       owner
         ? { agentId: owner, sqlitePath, storePath: sqlitePath }
