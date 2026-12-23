@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
+import {
+  REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  buildRealtimeVoiceAgentConsultWorkingResponse,
+} from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
 import {
@@ -531,6 +534,16 @@ export function createTalkRealtimeRelaySession(
           }
           if (relay.forcedTerminalProviderResults.has(forcedConsult.handle.id)) {
             return relay.pendingFinalToolResults.get(forcedConsult.handle.id);
+          }
+          if (
+            relay.bridge.bridge.supportsToolResultContinuation !== true &&
+            relay.pendingWorkingToolResults.has(forcedConsult.handle.id)
+          ) {
+            return submitFinalProviderToolResult({
+              session: relay,
+              callId: providerCallId,
+              result: buildRealtimeVoiceAgentConsultWorkingResponse("person"),
+            });
           }
           return submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
         }
