@@ -196,6 +196,53 @@ describe("zai provider plugin", () => {
     },
   );
 
+  it.each([false, true])("preserves a binary-only GLM proxy switch (direct %s)", async (direct) => {
+    for (const thinkingFormat of ["qwen", "qwen-chat-template"] as const) {
+      for (const id of ["glm-5.2", "glm-5.3"]) {
+        const model = {
+          ...createGlm47Template(),
+          id,
+          baseUrl: "https://proxy.example.test/v1",
+          compat: { thinkingFormat, supportsReasoningEffort: false },
+        };
+        for (const thinkingLevel of ["off", "high"] as const) {
+          for (const configured of [undefined, false, true]) {
+            const control = { enable_thinking: configured };
+            const body =
+              configured === undefined
+                ? {}
+                : thinkingFormat === "qwen"
+                  ? control
+                  : { chat_template_kwargs: Object.freeze(control) };
+            const capture = await createStreamCapture(
+              {
+                model,
+                thinkingLevel,
+                extraParams: { extra_body: body },
+              },
+              direct,
+            );
+            const sent = capture(undefined, {
+              reasoning: thinkingLevel,
+              onPayload: (payload) => {
+                Object.assign(payload as object, body);
+              },
+            });
+            const enabled = configured ?? (id === "glm-5.3" || thinkingLevel !== "off");
+            const field =
+              thinkingFormat === "qwen"
+                ? "enable_thinking"
+                : "chat_template_kwargs.enable_thinking";
+            expect(sent).toHaveProperty(field, enabled);
+            expect(sent).toHaveProperty("thinking.type", enabled ? "enabled" : "disabled");
+            expect(sent).not.toHaveProperty("reasoning_effort");
+            expect(sent).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+          }
+        }
+      }
+    }
+  });
+
   it("keeps older GLM models' thinking binary", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     expect(

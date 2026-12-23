@@ -424,6 +424,14 @@ export function resolveOpenAICompatibleEffortTiers<
   // An operator's exact wire override can be outside the generated tiers.
   // Honor account restrictions without adding that value to the native menu.
   const body = asOptionalObjectRecord(extraParams?.extra_body ?? extraParams?.extraBody);
+  const format =
+    model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
+  const switchValue =
+    format === "qwen"
+      ? body?.enable_thinking
+      : format === "qwen-chat-template"
+        ? asOptionalObjectRecord(body?.chat_template_kwargs)?.enable_thinking
+        : undefined;
   const configured = body?.reasoning_effort;
   const override =
     typeof configured === "string" && efforts?.includes(configured) !== false
@@ -458,19 +466,21 @@ export function resolveOpenAICompatibleEffortTiers<
     disabled,
     override,
     configuredThinking: body?.thinking,
+    configuredSwitch: typeof switchValue === "boolean" ? switchValue : undefined,
     declared: efforts !== undefined,
   };
 }
 
-/** @internal Keep the proxy's switch consistent with the provider's disabled control. */
-export function disableOpenAICompatibleThinkingFormat(
+/** @internal Apply the binary decision when the provider cannot send a scalar effort. */
+export function setOpenAICompatibleThinkingSwitch(
   payload: Record<string, unknown>,
   model: Pick<Model, "compat">,
+  enabled: boolean,
 ) {
   const format =
     model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
   if (format === "qwen") {
-    payload.enable_thinking = false;
+    payload.enable_thinking = enabled;
   } else {
     delete payload.enable_thinking;
   }
@@ -479,7 +489,7 @@ export function disableOpenAICompatibleThinkingFormat(
   if (format === "qwen-chat-template") {
     const template: Record<string, unknown> = {
       ...asOptionalObjectRecord(payload.chat_template_kwargs),
-      enable_thinking: false,
+      enable_thinking: enabled,
     };
     delete template.reasoning_effort;
     payload.chat_template_kwargs = template;

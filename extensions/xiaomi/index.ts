@@ -16,7 +16,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   streamWithPayloadPatch,
-  disableOpenAICompatibleThinkingFormat,
+  setOpenAICompatibleThinkingSwitch,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleEffortTiers,
@@ -133,15 +133,19 @@ function wrapMiMoStream({
       return streamFn(model, context, options);
     }
     const level = options?.reasoning ?? thinkingLevel;
-    const { allowed, mapped, disabled, override, configuredThinking } =
+    const { allowed, mapped, disabled, override, configuredThinking, configuredSwitch } =
       resolveOpenAICompatibleEffortTiers(model, level, ["high", "max"], thinkingLevel, extraParams);
     const overrideOff = override === "none" || override === "off";
-    const switchOff = isRecord(configuredThinking) && configuredThinking.type === "disabled";
+    const configuredType = isRecord(configuredThinking) ? configuredThinking.type : undefined;
     const enabled =
       !disabled &&
       !overrideOff &&
-      !switchOff &&
+      configuredType !== "disabled" &&
+      configuredSwitch !== false &&
       isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+    // An explicit switch can enable replay on an off turn. It does not
+    // authorize generating an effort the user never selected.
+    const replayEnabled = configuredSwitch ?? (configuredType === "enabled" || enabled);
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     const generated =
@@ -153,9 +157,9 @@ function wrapMiMoStream({
       options,
       (payload) => {
         if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
-          payload.thinking = { type: enabled ? "enabled" : "disabled" };
+          payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
         }
-        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: enabled });
+        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
         const selected = override && payload.reasoning_effort === override ? override : generated;
         if (selected) {
           payload.reasoning_effort = selected;
@@ -164,7 +168,7 @@ function wrapMiMoStream({
         }
         if (!enabled) {
           delete payload.reasoning;
-          disableOpenAICompatibleThinkingFormat(payload, model);
+          setOpenAICompatibleThinkingSwitch(payload, model, replayEnabled);
         }
       },
       ({ reasoning_effort }) =>

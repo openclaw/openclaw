@@ -21,7 +21,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   streamWithPayloadPatch,
-  disableOpenAICompatibleThinkingFormat,
+  setOpenAICompatibleThinkingSwitch,
   resolveOpenAICompatibleEffortTiers,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
@@ -69,7 +69,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       return streamFn(model, context, options);
     }
     const tiers = zaiReasoningEffortTiers(ctx.modelId);
-    const { allowed, mapped, disabled, override, configuredThinking } =
+    const { allowed, mapped, disabled, override, configuredThinking, configuredSwitch } =
       resolveOpenAICompatibleEffortTiers(
         model,
         ctx.thinkingLevel,
@@ -110,11 +110,12 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
               scalar === resolveOpenAIRequestReasoning(model, "off").effort)
               ? scalar
               : false;
+          const enabled = configuredSwitch ?? false;
           if (!keepThinking) {
-            payload.thinking = { type: "disabled" };
+            payload.thinking = { type: enabled ? "enabled" : "disabled" };
           }
-          disableOpenAICompatibleThinkingFormat(payload, model);
-          const selected = applied ?? offEffort;
+          setOpenAICompatibleThinkingSwitch(payload, model, enabled);
+          const selected = applied ?? (!enabled && offEffort);
           if (selected) {
             payload.reasoning_effort = selected;
           } else {
@@ -123,30 +124,33 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           return;
         }
         if (reasoningEffort) {
-          delete payload.enable_thinking;
           // Dropping an unsupported scalar must not add an enabled effort
           // alongside the operator's explicit disabled switch.
           const keepDisabled =
             keepThinking && isRecord(configuredThinking) && configuredThinking.type === "disabled";
-          const selected = applied ?? (keepDisabled ? undefined : effort);
+          const selected =
+            applied ?? (keepDisabled || configuredSwitch === false ? undefined : effort);
           if (selected) {
+            delete payload.enable_thinking;
             payload.reasoning_effort = selected;
             if (!keepThinking) {
               delete payload.thinking;
             }
           } else {
             delete payload.reasoning_effort;
-            // The transport may omit the switch or encode a missing option as off.
-            // Keep its replay settings when it already enabled thinking.
+            // A proxy that forbids scalar effort may read only its own switch.
+            // Match it to the configured value even after a payload replacement.
+            const enabled = configuredSwitch ?? !keepDisabled;
+            setOpenAICompatibleThinkingSwitch(payload, model, enabled);
             if (
               !keepThinking &&
-              (!isRecord(payload.thinking) || payload.thinking.type !== "enabled")
+              (!enabled || !isRecord(payload.thinking) || payload.thinking.type !== "enabled")
             ) {
-              payload.thinking = { type: "enabled" };
+              payload.thinking = { type: enabled ? "enabled" : "disabled" };
             }
           }
         }
-        if (preserveThinking && !keepThinking) {
+        if (preserveThinking && !keepThinking && configuredSwitch !== false) {
           payload.thinking = { type: "enabled", clear_thinking: false };
         }
       },
