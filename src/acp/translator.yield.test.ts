@@ -456,6 +456,72 @@ it("honors a stop for the original yield while waiting on the remaining child", 
   expect(h.waits).toEqual(["early"]);
 });
 
+it.each(["visible", "silent", "empty", "other run", "after tool"])(
+  "uses only the active parent's recorded reply on a connected yield (%s)",
+  async (outcome) => {
+    const messages: unknown[] = [];
+    const h = createPromptScenario({
+      request: (method) => (method === "chat.history" ? { messages } : { status: "ok" }),
+    });
+    const { runId, result } = await h.active();
+    const visible = outcome === "visible" || outcome === "after tool";
+    const saved = "The job is queued.";
+    const prefix = "I will check the running jobs.";
+    if (outcome === "after tool") {
+      await h.chat(runId, { state: "delta", message: answer(runId, prefix) });
+      await h.event("agent", {
+        runId,
+        stream: "tool",
+        data: {
+          phase: "start",
+          name: "read",
+          toolCallId: "read",
+          textLengthBeforeTool: prefix.length,
+        },
+      });
+      await h.event("agent", {
+        runId,
+        stream: "tool",
+        data: { phase: "result", name: "read", toolCallId: "read", result: "ok" },
+      });
+    }
+    await h.event("agent", {
+      runId: outcome === "other run" ? "other" : runId,
+      stream: "lifecycle",
+      data: {
+        phase: "end",
+        yielded: true,
+        terminalReply:
+          visible || outcome === "other run"
+            ? { disposition: "visible", text: saved }
+            : { disposition: outcome },
+      },
+    });
+    messages.push(
+      spawn(runId, "a"),
+      visible
+        ? {
+            ...answer(runId, saved),
+            openclawDeliveryMirror: {
+              kind: "message-tool-source-reply",
+              sourceTurnId: runId,
+              final: true,
+            },
+          }
+        : answer(runId, "Only tool narration"),
+      completion("resume", "a"),
+      answer("resume", "done"),
+    );
+    await h.chat(runId, { yielded: true });
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(messageChunks(h.sessionUpdate)).toEqual([
+      ...(outcome === "after tool" ? [prefix] : []),
+      ...(visible ? [saved] : []),
+      "done",
+    ]);
+  },
+);
+
 it.each(["waiting", "disconnected", "interrupted"])(
   "delivers the missing part of a visible yield when %s before child adoption",
   async (phase) => {
@@ -593,7 +659,13 @@ it.each(["visible", "rewritten", "unavailable", "empty", "silent", "evicted", "p
         messages.push(answer(runId, "Ready"));
       }
       if (hasTool) {
-        messages.push(...readTool(runId, "Only tool narration"));
+        const tool = readTool(runId, "Only tool narration");
+        // A transcript hook can hide the assistant while leaving its result visible.
+        if (outcome === "silent") {
+          messages.push(...projectChatDisplayMessages([{ ...tool[0], display: false }, tool[1]]));
+        } else {
+          messages.push(...tool);
+        }
       }
       agent.handleGatewayReconnect();
       await vi.waitFor(() =>

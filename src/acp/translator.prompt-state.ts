@@ -19,7 +19,7 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
-  run: ReturnType<typeof createPromptRun>;
+  run: ReturnType<typeof createPromptRun> & { terminalReply?: AgentRunTerminalReplySnapshot };
   reply?: { runId: string };
   yieldedChildren?: Map<string, string>;
   yieldWait?: (update?: { message?: unknown; parent?: AcpAgentWaitResult }) => Promise<void>;

@@ -388,9 +388,17 @@ export class AcpTranslatorPromptStream {
       const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         const stopReason: StopReason = atTokenLimit ? "max_tokens" : "end_turn";
-        const finish = () =>
-          this.finishChatFinal(pending, stopReason, payload.message === undefined);
-        return payload.yielded === true ? this.followYield(pending, finish) : finish();
+        const missing = payload.message === undefined;
+        if (payload.yielded !== true) {
+          return this.finishChatFinal(pending, stopReason, missing);
+        }
+        const terminalReply = missing ? pending.run.terminalReply : undefined;
+        const parent = terminalReply ? { terminalReply } : undefined;
+        return this.followYield(
+          pending,
+          () => this.finishChatFinal(pending, stopReason, missing, parent),
+          parent,
+        );
       }
       const interruption =
         typeof payload.errorMessage === "string" ? payload.errorMessage : undefined;
@@ -421,10 +429,14 @@ export class AcpTranslatorPromptStream {
     pending: AcpPendingPrompt,
     stopReason: StopReason,
     recoverText: boolean,
+    parent?: AcpAgentWaitResult,
   ): Promise<void> {
     if (recoverText) {
       const disconnectContext = pending.disconnectContext;
-      const { steerTargetRunId, unavailable } = await this.emitCommittedReplyRemainder(pending);
+      const { steerTargetRunId, unavailable } = await this.emitCommittedReplyRemainder(
+        pending,
+        parent,
+      );
       if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
         return;
       }
@@ -1135,7 +1147,7 @@ export class AcpTranslatorPromptStream {
       pending.yieldWait === wait &&
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
     let successor: string | undefined;
-    let missedReply: string | undefined;
+    let unsettledParent: AcpAgentWaitResult | undefined;
     const match = (message: unknown) => {
       successor ??= takeYieldSuccessor(children, message);
       return Boolean(successor);
@@ -1177,18 +1189,7 @@ export class AcpTranslatorPromptStream {
           return;
         }
         try {
-          if (parent?.terminalReply) {
-            await pending.recoverToolResults;
-            if (!active() || pending.disconnectContext) {
-              return;
-            }
-            // Silent and empty replies suppress text, but can have saved tool results.
-            const reply = await this.emitCommittedReplyRemainder(pending, parent);
-            if (!active() || pending.disconnectContext) {
-              return;
-            }
-            missedReply = reply.unavailable;
-          }
+          unsettledParent = parent ?? unsettledParent;
           if (!successor) {
             const messages = await readYieldHistory(
               this.gateway,
@@ -1212,12 +1213,24 @@ export class AcpTranslatorPromptStream {
               match(message);
             }
           }
-          if (missedReply) {
-            await this.emitInterruption(
-              pending,
-              `Full reply recovery unavailable (${missedReply}). Check the session history.`,
-            );
-            missedReply = undefined;
+          // No-child finals use the normal finish path above. For a handoff,
+          // settle the parent's tools and visible text once before changing runs.
+          if (unsettledParent?.terminalReply) {
+            await pending.recoverToolResults;
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+            const reply = await this.emitCommittedReplyRemainder(pending, unsettledParent);
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+            unsettledParent = undefined;
+            if (reply.unavailable) {
+              await this.emitInterruption(
+                pending,
+                `Full reply recovery unavailable (${reply.unavailable}). Check the session history.`,
+              );
+            }
           }
           if (successor && active() && !pending.disconnectContext) {
             resume(successor);

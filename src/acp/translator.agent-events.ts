@@ -2,6 +2,7 @@ import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
+import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
 import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
@@ -53,6 +54,15 @@ export class AcpTranslatorAgentEvents {
       return;
     }
 
+    if (stream === "lifecycle" && data.phase === "end" && runId) {
+      // A message-tool reply can be committed without a chat delta. The
+      // lifecycle event precedes chat.final and belongs only to this run.
+      const pending = this.findPendingBySessionKey(sessionKey, runId);
+      if (pending?.run.routes.get(runId) === "reply") {
+        pending.run.terminalReply = normalizeAgentRunTerminalReplySnapshot(data.terminalReply);
+      }
+      return;
+    }
     if (stream === "approval") {
       const approvalEvent = parseGatewayExecApprovalEventData(data);
       if (approvalEvent) {

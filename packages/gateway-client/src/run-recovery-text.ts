@@ -121,17 +121,18 @@ export async function recoverTerminalReply(params: {
     }
     const messages = pages.flat();
     if (
-      !messages.some((message) => message.role === "assistant") ||
-      (idempotencyKey !== undefined &&
-        !messages.some(
-          (message) =>
-            message.role !== "user" &&
-            asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey,
-        ))
+      idempotencyKey !== undefined &&
+      !messages.some(
+        (message) =>
+          message.role !== "user" &&
+          asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey,
+      )
     ) {
       return { unavailable: "reply-not-found" };
     }
-    let outputText = "";
+    // A hidden assistant row can leave a visible result for an outstanding
+    // tool. Deliver matching results without inventing an empty assistant reply.
+    let outputText: string | undefined;
     const seen = new Set<string>();
     for (let message of messages) {
       signal.throwIfAborted();
@@ -202,9 +203,9 @@ export async function recoverTerminalReply(params: {
         const leading = text.startsWith("\n\n") ? 2 : text.startsWith("\n") ? 1 : 0;
         outputText += "\n".repeat(Math.max(0, 2 - trailing - leading));
       }
-      outputText += text;
+      outputText = (outputText ?? "") + text;
     }
-    return { outputText };
+    return outputText === undefined ? { unavailable: "reply-not-found" } : { outputText };
   } catch {
     signal.throwIfAborted();
     return { unavailable: "history-request-failed" };
