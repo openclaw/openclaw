@@ -22,6 +22,7 @@ import {
   attachSessionEntrySnapshots,
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
+import { assertIdleArchive } from "./session-idle-archive.js";
 import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
 import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
 import { planSessionEntryMaintenance } from "./store-maintenance-plan.js";
@@ -191,6 +192,24 @@ export function executeSessionActorMemoryEntryCommand(
       replacement.expected,
       command.type,
     );
+    if (replacement.idleArchive) {
+      assertIdleArchive(
+        replacement.idleArchive,
+        (key) => context.get(key)?.hot.entry,
+        (key, id) =>
+          [...(context.get(key)?.pendingInputs.values() ?? [])].some(
+            (row) =>
+              row.session_id === id &&
+              row.session_key === key &&
+              row.state === "queued" &&
+              row.consumed_event_id === null,
+          ),
+        () =>
+          [...context.entries()].flatMap(([key, slot]) =>
+            slot.hot.entry ? [{ sessionKey: key, entry: slot.hot.entry }] : [],
+          ),
+      );
+    }
     if (!replacement.entry) {
       context.remove(replacement.sessionKey);
       return undefined;

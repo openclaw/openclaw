@@ -5,6 +5,8 @@ import { assertSessionCreationLabelAvailable } from "./session-accessor.sqlite-c
 import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import {
   prepareExactSessionEntryRowReads,
+  readSessionChildEntriesInDatabase,
+  readExactSessionEntryRow,
   type ResolvedSessionEntryRow,
 } from "./session-accessor.sqlite-entry-read.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
@@ -26,6 +28,8 @@ import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-t
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { assertIdleArchive } from "./session-idle-archive.js";
+import { hasQueuedArchiveInput } from "./session-pending-input-history.kernel.js";
 import type { SessionMaintenancePreservationSnapshot } from "./store-maintenance-preserve-snapshot.types.js";
 import type { SessionEntry } from "./types.js";
 
@@ -90,6 +94,17 @@ export function commitSessionEntryReplacementsInDatabase(
       if (window !== undefined) {
         windows.set(transactionRow.entry.sessionId, window);
       }
+    }
+  }
+  for (const replacement of input.replacements) {
+    if (replacement.idleArchive) {
+      assertIdleArchive(
+        replacement.idleArchive,
+        (key) =>
+          (transactionRows.get(key) ?? readExactSessionEntryRow(database, key, "full"))?.entry,
+        (key, id) => hasQueuedArchiveInput(database, key, id),
+        (keys) => readSessionChildEntriesInDatabase(database, keys, "list"),
+      );
     }
   }
   beforeReplacements();

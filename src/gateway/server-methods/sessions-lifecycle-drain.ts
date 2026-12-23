@@ -11,7 +11,13 @@ import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-ge
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import { hasBatchedSessionEvent } from "../../auto-reply/reply/session-event-batch.js";
+import {
+  IDLE_ARCHIVE_BUSY,
+  type IdleArchiveGuard,
+} from "../../config/sessions/session-idle-archive.js";
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
+import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
+import { visitArchiveDescendants } from "../../config/sessions/session-subagent-archive.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
@@ -71,6 +77,7 @@ type SessionLifecycleParams = {
 };
 
 export type SessionLifecycleDrain = {
+  idleArchive?: IdleArchiveGuard;
   handoffToMutation(): void;
   release(): void;
   hasAuthoritativeWork(): boolean;
@@ -170,6 +177,63 @@ async function readLifecyclePlacement(params: SessionLifecycleParams) {
 export async function prepareIdleSessionArchive(
   params: SessionLifecycleParams,
 ): Promise<SessionLifecycleDrain> {
+  if (!params.session?.ok || !params.sessionId) {
+    throw new Error(IDLE_ARCHIVE_BUSY);
+  }
+  const { cfg, entry } = params.session.value;
+  const { sessionKey, sessionId, agentId } = params;
+  const guard: IdleArchiveGuard = {
+    targets: [{ sessionKey, sessionId, lifecycleRevision: entry?.lifecycleRevision }],
+    restartScope: resolveRestartResumeScope(),
+  };
+  const checks = [await prepareIdleCheck(params)];
+  await visitArchiveDescendants({
+    cfg,
+    root: { agentId, sessionKey },
+    visit: async (store, children) => {
+      params.authorize?.();
+      if (store.agentId !== agentId || store.storePath !== params.storePath) {
+        throw new SessionLifecycleDrainError(
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "Cannot verify idle helpers in another session store. Archive those helpers separately first.",
+            { retryable: false },
+          ),
+        );
+      }
+      for (const { sessionKey: key, entry: child } of children) {
+        guard.targets.push({
+          sessionKey: key,
+          sessionId: child.sessionId,
+          lifecycleRevision: child.lifecycleRevision,
+        });
+        checks.push(
+          await prepareIdleCheck({
+            ...params,
+            sessionKey: key,
+            sessionId: child.sessionId,
+            sessionKeys: [key],
+            lifecycleIdentities: [key, child.sessionId],
+            session: {
+              ok: true,
+              value: { cfg, entry: child, agentId, storePath: store.storePath, canonicalKey: key },
+            },
+          }),
+        );
+      }
+    },
+  });
+  params.authorize?.();
+  params.onPrepared?.();
+  return {
+    idleArchive: guard,
+    hasAuthoritativeWork: () => checks.some((check) => check()),
+    handoffToMutation() {},
+    release() {},
+  };
+}
+
+async function prepareIdleCheck(params: SessionLifecycleParams) {
   const {
     buildSubagentSessionListReadIndex,
     hasLiveRequesterChildWait,
@@ -263,8 +327,7 @@ export async function prepareIdleSessionArchive(
       ),
     );
   }
-  params.onPrepared?.();
-  return { hasAuthoritativeWork, handoffToMutation() {}, release() {} };
+  return hasAuthoritativeWork;
 }
 
 export async function prepareSessionLifecycleDrain(

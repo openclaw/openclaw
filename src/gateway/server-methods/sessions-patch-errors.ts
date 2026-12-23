@@ -6,6 +6,7 @@ import {
 import { SessionWorktreeLifecycleError } from "../../agents/worktrees/errors.js";
 import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "../../config/sessions/lifecycle.js";
 import { ARCHIVE_UNDO_CHANGED } from "../../config/sessions/session-archive-undo.js";
+import { IDLE_ARCHIVE_BUSY } from "../../config/sessions/session-idle-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { AgentDeletionPendingError } from "../../sessions/session-agent-work-admission.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
@@ -18,6 +19,9 @@ export function unexpectedPatchError(key: string, error: unknown): ErrorShape {
   const capacity = workerCapacityErrorShape(error, "sessions.patch");
   if (capacity) {
     return capacity;
+  }
+  if (error instanceof Error && error.message === IDLE_ARCHIVE_BUSY) {
+    return errorShape(ErrorCodes.UNAVAILABLE, IDLE_ARCHIVE_BUSY, { retryable: true });
   }
   if (error instanceof Error && error.message === ARCHIVE_UNDO_CHANGED) {
     return errorShape(ErrorCodes.INVALID_REQUEST, ARCHIVE_UNDO_CHANGED);

@@ -43,7 +43,9 @@ export async function runSessionPatchGroups(
     for (const target of ready.toSorted(
       (a, b) =>
         (b.fullPatch.expectedSidebarAncestors?.length ?? 0) -
-        (a.fullPatch.expectedSidebarAncestors?.length ?? 0),
+          (a.fullPatch.expectedSidebarAncestors?.length ?? 0) ||
+        (a.archivePreparation?.drain.idleArchive?.targets.length ?? 0) -
+          (b.archivePreparation?.drain.idleArchive?.targets.length ?? 0),
     )) {
       await apply([target]);
     }

@@ -33,6 +33,26 @@ function pendingInputHistoryEligibility(query: PendingInputHistoryQuery) {
     : eb("state", "in", ["cancelled", "queued"]);
 }
 
+export function hasQueuedArchiveInput(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionKey: string,
+  sessionId: string,
+): boolean {
+  if (!hasSessionPendingInputsSchema(database.db)) {
+    return false;
+  }
+  let query = getSessionKysely(database.db)
+    .selectFrom("session_pending_inputs")
+    .select("input_id")
+    .where("session_key", "=", sessionKey)
+    .where("session_id", "=", sessionId)
+    .where("state", "=", "queued");
+  if (hasPendingInputConsumptionColumn(database.db)) {
+    query = query.where("consumed_event_id", "is", null);
+  }
+  return Boolean(executeSqliteQueryTakeFirstSync(database.db, query.limit(1)));
+}
+
 export function readPendingInputHistoryInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   query: PendingInputHistoryQuery,

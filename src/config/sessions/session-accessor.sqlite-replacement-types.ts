@@ -19,6 +19,7 @@ import type { SessionSourcePredicate } from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
 
 export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
+  idleArchive?: import("./session-idle-archive.js").IdleArchiveGuard;
   previousSessionKeys?: readonly string[];
   archiveUndo?: import("./session-archive-undo.js").SessionArchiveUndoIntent;
 };

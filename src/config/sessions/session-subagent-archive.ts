@@ -1,6 +1,5 @@
 import { listChatRunningSessions } from "../../agents/bash-process-registry.js";
-import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
-import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
@@ -10,6 +9,7 @@ import {
   readSessionEntrySummariesInWorker,
   withSessionStoreReaderInWorker,
 } from "./session-entry-read-runtime.js";
+import { archiveParentKey, isSubagent } from "./session-idle-archive.js";
 import { resolveSessionMaintenancePreserveKeys } from "./store-maintenance-preserve-snapshot.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
@@ -24,20 +24,6 @@ const ARCHIVE_PAGE_SIZE = 32;
 
 type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
 type ArchiveChild = SessionEntrySummary & { parentKey: string };
-
-function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
-  return (
-    entry.createdIndependently !== true &&
-    (isSubagentSessionKey(sessionKey) ||
-      (entry.createdVia === "spawn" &&
-        Boolean(entry.completionOwnerSessionKey) &&
-        isSubagentSessionRow(sessionKey, entry)))
-  );
-}
-
-function archiveParentKey(sessionKey: string, entry: SessionEntry): string | undefined {
-  return isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined;
-}
 
 type PreserveChild = (agentId: string, sessionKey: string, sessionId: string) => boolean;
 
@@ -121,10 +107,10 @@ async function archiveSubagentEntries(
   return archived;
 }
 
-export async function archiveSubagentDescendants(params: {
+export async function visitArchiveDescendants(params: {
   cfg: OpenClawConfig;
   root: { agentId: string; sessionKey: string };
-  preserveChild?: PreserveChild;
+  visit: (store: SessionStoreTarget, children: readonly ArchiveChild[]) => Promise<void>;
 }): Promise<void> {
   const { cfg, root } = params;
   const stores = await resolveAllAgentSessionStoreTargetsAsync(cfg);
@@ -157,14 +143,23 @@ export async function archiveSubagentDescendants(params: {
         }
       }
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
-        await archiveSubagentEntries(
-          store,
-          active.slice(start, start + ARCHIVE_PAGE_SIZE),
-          params.preserveChild,
-        );
+        await params.visit(store, active.slice(start, start + ARCHIVE_PAGE_SIZE));
       }
     }
   }
+}
+
+export async function archiveSubagentDescendants(params: {
+  cfg: OpenClawConfig;
+  root: { agentId: string; sessionKey: string };
+  preserveChild?: PreserveChild;
+}): Promise<void> {
+  await visitArchiveDescendants({
+    ...params,
+    visit: async (store, children) => {
+      await archiveSubagentEntries(store, children, params.preserveChild);
+    },
+  });
 }
 
 export async function reconcileSubagentArchivePage(params: {

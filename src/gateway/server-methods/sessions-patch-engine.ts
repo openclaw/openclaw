@@ -15,6 +15,7 @@ import { isSessionPermissionSelectionTarget } from "../../config/sessions/permis
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
+import { IDLE_ARCHIVE_BUSY } from "../../config/sessions/session-idle-archive.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
@@ -278,6 +279,26 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
           try {
             await patchGroups.runSessionPatchGroups(activePrepared, async (group) => {
               const first = group[0]!;
+              const idle = first.archivePreparation?.drain.idleArchive;
+              if (
+                first.fullPatch.requireIdle &&
+                (!idle ||
+                  idle.targets[0]?.sessionKey !== first.canonicalKey ||
+                  (idle.targets.length > 1 &&
+                    discovery.value.some(
+                      ({ resolved }, index) =>
+                        index !== first.index &&
+                        resolved?.agentId === first.targetAgentId &&
+                        !outcomes[index]?.ok &&
+                        idle.targets.some((child) => child.sessionKey === resolved.canonicalKey),
+                    )))
+              ) {
+                outcomes[first.index] = {
+                  ok: false,
+                  error: unexpectedPatchError(first.key, new Error(IDLE_ARCHIVE_BUSY)),
+                };
+                return;
+              }
               const storage = preparation.storage.get(first.index);
               const groupTiming = params.diagnostics?.scope("snapshot");
               const runtimeSelections: Array<{
@@ -619,6 +640,9 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         assertCurrent: assertCommitAllowed,
                       });
                       if (replacement.replacement) {
+                        if (idle) {
+                          replacement.replacement.idleArchive = idle;
+                        }
                         bindArchiveUndoToReplacement(
                           archiveReceipts,
                           archive,

@@ -155,6 +155,7 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
       {
         sessionKey: replacement.sessionKey,
         expected: prepared.get(replacement.sessionKey),
+        idleArchive: replacement.idleArchive,
         entry: replacement.entry,
         label:
           params.labelClaim?.sessionKey === replacement.sessionKey
@@ -711,6 +712,9 @@ export async function applySessionEntryCanonicalReplacements<T>(
           ),
           sessionKey: replacement.sessionKey.trim(),
         };
+        if (replacement.idleArchive) {
+          normalized.idleArchive = replacement.idleArchive;
+        }
         if (replacement.archiveUndo) {
           normalized.archiveUndo = replacement.archiveUndo;
         }
