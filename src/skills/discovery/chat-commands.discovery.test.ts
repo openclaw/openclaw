@@ -1,3 +1,4 @@
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,7 +22,10 @@ import {
   prepareSkillCommandsForAgents,
   resolveSkillCommandInvocation,
 } from "./chat-commands.js";
-import { prepareWorkspaceSkillCommandSpecs } from "./command-specs.js";
+import {
+  buildWorkspaceSkillCommandSpecs,
+  prepareWorkspaceSkillCommandSpecs,
+} from "./command-specs.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
 
@@ -90,13 +94,8 @@ function menuNames(cfg: OpenClawConfig, workspace: string) {
 }
 
 describe("skill command discovery through workspace loading", () => {
-  it("refreshes a symlink, preserves an unavailable file and rejects expired preparation", async () => {
-    const root = tempDirs.make("skill-command-path-");
-    const entry = createFixtureSkillEntry("guide");
-    const link = path.join(root, "SKILL.md");
-    entry.skill.filePath = link;
-    entry.skill.baseDir = root;
-    const release = registerAgentWorkspaceAccess(root, {
+  function registerEntry(root: string, entry: ReturnType<typeof createFixtureSkillEntry>) {
+    return registerAgentWorkspaceAccess(root, {
       bridge: bridge(),
       loadSkills: async () => ({
         entries: [entry],
@@ -104,6 +103,53 @@ describe("skill command discovery through workspace loading", () => {
         runtime: { platform: process.platform, bins: [] },
       }),
     });
+  }
+
+  it.for(["regular", "case alias", "empty", "whitespace", "relative"] as const)(
+    "matches synchronous command identity for path kind %s",
+    async (kind, context) => {
+      const root = tempDirs.make("skill-command-path-");
+      const dir = path.join(root, "workspace");
+      await fs.mkdir(dir);
+      const file = path.join(dir, "SKILL.md");
+      await fs.writeFile(file, "Guide");
+      const alias = path.join(root, "WORKSPACE", "SKILL.md");
+      if (kind === "case alias" && !nodeFs.existsSync(alias)) {
+        context.skip();
+      }
+      const entry = createFixtureSkillEntry("guide");
+      entry.skill.baseDir = dir;
+      entry.skill.filePath = {
+        regular: file,
+        "case alias": alias,
+        empty: "",
+        whitespace: "  ",
+        relative: path.relative(process.cwd(), file),
+      }[kind];
+      if (kind === "case alias") {
+        entry.frontmatter = { "command-dispatch": "tool", "command-tool": "session_status" };
+      }
+      const release = registerEntry(root, entry);
+      try {
+        const config = { skills: { allowBundled: [] }, plugins: { enabled: false } };
+        const expected = buildWorkspaceSkillCommandSpecs(root, { entries: [entry], config });
+        expect(expected).toHaveLength(1);
+        expect(await prepareWorkspaceSkillCommandSpecs(root, { eligibility: {}, config })).toEqual(
+          expected,
+        );
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("refreshes a symlink, preserves an unavailable file and rejects expired preparation", async () => {
+    const root = tempDirs.make("skill-command-path-");
+    const entry = createFixtureSkillEntry("guide");
+    const link = path.join(root, "SKILL.md");
+    entry.skill.filePath = link;
+    entry.skill.baseDir = root;
+    const release = registerEntry(root, entry);
     const prepare = (skillFilter?: string[], assertCurrent?: () => void) =>
       prepareWorkspaceSkillCommandSpecs(
         root,
@@ -119,10 +165,10 @@ describe("skill command discovery through workspace loading", () => {
       const second = path.join(root, "second.md");
       await fs.writeFile(first, "Guide");
       await fs.symlink(first, link);
-      using lookups = vi.spyOn(fs, "realpath");
+      using lookups = vi.spyOn(nodeFs, "realpath");
       expect(await prepare([])).toEqual([]);
       expect(await prepare(["", "  "])).toEqual([]);
-      expect(lookups).not.toHaveBeenCalledWith(link);
+      expect(lookups.mock.calls.some(([file]) => file === link)).toBe(false);
       expect(await prepare([" guide "])).toMatchObject([{ skillFile: await fs.realpath(first) }]);
       await fs.rename(first, second);
       expect(await prepare()).toMatchObject([{ skillFile: link }]);

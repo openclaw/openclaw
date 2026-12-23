@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import fsp from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -180,12 +180,13 @@ export async function prepareWorkspaceSkillCommandSpecs(
     loadOptions.skillFilter,
     opts,
   );
+  const realpath = promisify(fs.realpath);
   await pMap(
     specs,
     async (spec) => {
       const file = spec.skillFile;
       if (file !== undefined) {
-        spec.skillFile = await fsp.realpath(file).catch(() => file);
+        spec.skillFile = await realpath(file).catch(() => file);
       }
     },
     { concurrency: 4 },
