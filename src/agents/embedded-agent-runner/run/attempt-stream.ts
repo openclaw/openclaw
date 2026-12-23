@@ -22,6 +22,7 @@ import type { FixedRequestTokenPressure } from "../../sessions/context-token-pre
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
+import { settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { log } from "../logger.js";
 import {
   createPromptCacheRequestObserver,
@@ -261,6 +262,7 @@ export function installEmbeddedAttemptStreamGuards(
     replayAllowedToolNames,
     transcriptPolicy,
     attempt.provider,
+    attempt.runtimePlan?.auth.forwardedAuthProfileId,
   );
   const toolCallGuard = {
     unknownToolThreshold: 10,
@@ -421,6 +423,9 @@ export function installEmbeddedAttemptStreamGuards(
           );
         }
         emitModelDispatch();
+      }
+      if (!boundaryCompaction) {
+        settleRecreatedNotice(attempt.sessionKey, attempt);
       }
       attempt.onExecutionPhase?.({
         phase: "model_call_started",

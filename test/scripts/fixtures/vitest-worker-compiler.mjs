@@ -32,7 +32,7 @@ export function writeWorkerFixtureManifest(directory, inputSources, outputSource
   return manifest;
 }
 
-export async function runWorkerFixtureCompiler(directory, input, receipt) {
+export async function runWorkerFixtureCompiler(directory, input, receipt, ...declarations) {
   const { runtimeProcessEntrypoints } =
     await import("../../../src/infra/runtime-process-entrypoints.ts");
   const declaration = fileURLToPath(
@@ -62,6 +62,12 @@ export async function runWorkerFixtureCompiler(directory, input, receipt) {
       ),
       "infra/runtime-process-manifest.js": transpile(metadataSource),
       [runtimeProcessEntrypoints.sqliteReadOnly.distWorkerPath]: workerSource,
+      ...Object.fromEntries(
+        declarations.map((entry) => [
+          `${entry}.js`,
+          transpile(fs.readFileSync(new URL(`../../../src/${entry}.ts`, import.meta.url), "utf8")),
+        ]),
+      ),
     },
   );
   fs.appendFileSync(

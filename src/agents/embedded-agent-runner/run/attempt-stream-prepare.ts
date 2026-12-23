@@ -110,6 +110,7 @@ function prepareStream(
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
   const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
+  const batch = attempt.completionCheck?.conversationScribe?.batch;
   type BeforeTerminalDelivery = Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["onBeforeTerminalDelivery"];
@@ -124,7 +125,7 @@ function prepareStream(
             event.willRetry ||
             event.isError ||
             event.incompleteTerminalAssistant ||
-            !event.hasAssistantVisibleText
+            (!batch && !event.hasAssistantVisibleText)
           ) {
             return;
           }
@@ -133,8 +134,9 @@ function prepareStream(
           const lastAssistantMessage =
             normalizeOptionalString(resolveFinalAssistantVisibleText(lastAssistant)) ??
             normalizeOptionalString(resolveFinalAssistantRawText(lastAssistant)) ??
-            normalizeOptionalString(event.assistantTexts.join("\n\n"));
-          if (!lastAssistantMessage) {
+            normalizeOptionalString(event.assistantTexts.join("\n\n")) ??
+            "";
+          if (!batch && !lastAssistantMessage) {
             return;
           }
           const state = input.getRunState();
@@ -148,7 +150,8 @@ function prepareStream(
             state.timedOut ||
             hasCompletedClientToolCall ||
             state.yieldDetected ||
-            (resolveReplyExpectation(attempt) !== "result-required" &&
+            (!batch &&
+              resolveReplyExpectation(attempt) !== "result-required" &&
               prepareAgentRunTerminalReply({ rawText: lastAssistantMessage }).terminalReply
                 .disposition === "silent")
           ) {

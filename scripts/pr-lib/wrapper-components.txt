@@ -176,6 +176,7 @@ packages/openclaw-id-protocol/src/statements/validate.ts
 packages/openclaw-id-protocol/src/v2/generation.ts
 packages/openclaw-id-protocol/src/version.ts
 packages/plugin-package-contract/package.json
+packages/plugin-package-contract/src/capabilities.ts
 packages/plugin-package-contract/src/categories.ts
 packages/plugin-package-contract/src/index.ts
 packages/plugin-package-contract/src/recommended-prompts.ts
@@ -2813,12 +2814,16 @@ packages/ai/src/providers/openai-responses-terminal-usage.ts
 packages/ai/src/providers/simple-options.ts
 packages/ai/src/providers/tool-result-text.ts
 packages/ai/src/providers/transform-messages.ts
+packages/ai/src/providers/web-citation-link.ts
 packages/ai/src/replay-turn-classification.ts
 packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
 packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
+packages/ai/src/transports/anthropic-endpoint.ts
+packages/ai/src/transports/anthropic-messages-api.ts
 packages/ai/src/transports/anthropic-prewarm.ts
+packages/ai/src/transports/anthropic-search-replay.ts
 packages/ai/src/transports/host-policy.ts
 packages/ai/src/transports/json-unsafe-integers.ts
 packages/ai/src/transports/model-request-body.ts
@@ -2832,6 +2837,7 @@ packages/ai/src/transports/openai-responses-endpoint.ts
 packages/ai/src/transports/openai-responses-payload-policy.ts
 packages/ai/src/transports/openai-responses-service-tier.ts
 packages/ai/src/transports/openai-responses-stream-errors.ts
+packages/ai/src/transports/provider-replay-context.ts
 packages/ai/src/transports/transport-stream-shared.ts
 packages/ai/src/types.ts
 packages/ai/src/utils/compaction-threshold.ts

@@ -388,6 +388,8 @@ export const zh_TW = {
       failureUnknown: "Completion 因未知原因失敗。",
       savedSignInModel: "使用已儲存的 {provider} 登入驗證的模型 ID（不含供應商前綴）",
       savedSignInModelNoProfile: "只輸入模型 ID。已儲存的登入資訊保持不變。",
+      savedSignInModelNotFound:
+        "找不到此模型。若要用已儲存的登入嘗試其他模型，請在下方選擇「{group}」。",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",

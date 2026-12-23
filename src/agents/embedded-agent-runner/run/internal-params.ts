@@ -19,6 +19,7 @@ import type { SessionManager } from "../../sessions/session-manager.js";
 import type { RunToolUsageRecorder } from "../../tool-usage-recorder.js";
 import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
+import type { prepareEmbeddedThinking } from "../utils.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { RunModelWorkState } from "./retry-budget.js";
@@ -71,6 +72,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
+  requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
   preparedTtsPreferences?: PreparedTtsPreferences;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
@@ -121,6 +123,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "onMemoryFlushModelProgress"
     | "beforeRecoveryCompaction"
   > & {
+    preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     resumeAfterEngineCompaction?: true;
     onBackgroundTranscript?: (manager: SessionManager) => void;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];

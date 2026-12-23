@@ -178,7 +178,7 @@ export function hasRequesterWakeForRun(child: SubagentRunRecord, runId: string):
 
 type YieldWaitSource = "waiting" | "resume" | undefined;
 
-function resolveYieldWaitingChild(
+export function resolveYieldWaitingChild(
   sessionKey: string,
   agentId: string,
   runId: string,
