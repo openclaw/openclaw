@@ -258,6 +258,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
           if (owner) {
             owner.transcript = {
               manager,
+              lifecycleRevision: params.sessionTarget?.expectedLifecycleRevision,
               release: () => manager[sessionManagerReleaseTranscript](),
             };
           } else {

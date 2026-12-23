@@ -234,11 +234,11 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
     normalizeOptionalString(paramsInput.sessionTarget?.agentId) ??
     normalizeOptionalString(paramsInput.agentId);
   const queuedLifecycleGeneration = getAgentEventLifecycleGeneration();
-  const supplied = applyAgentRunSessionTargetIdentity(paramsInput);
+  const supplied = { ...applyAgentRunSessionTargetIdentity(paramsInput) };
   const operation = supplied.replyOperation;
-  if (operation && getBackgroundSessionOperation(operation)) {
-    const transcript = getBackgroundSessionOwner(operation)?.transcript;
-    if (!transcript) {
+  const transcript = operation && getBackgroundSessionOwner(operation)?.transcript;
+  if (getBackgroundSessionOperation(operation)) {
+    if (!transcript || transcript.manager.getSessionId() !== supplied.sessionId) {
       throw new SessionTranscriptWriterClaimReboundError();
     }
     supplied.sessionManager = transcript.manager;
@@ -284,6 +284,9 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
     { ...paramsBase, missingSessionKey: "create" },
     prepareTarget,
   );
+  if (transcript) {
+    runSessionTarget.expectedLifecycleRevision = transcript.lifecycleRevision;
+  }
   const params: RunEmbeddedAgentParamsWithSessionFile = {
     ...paramsBase,
     agentId: runSessionTarget.agentId,

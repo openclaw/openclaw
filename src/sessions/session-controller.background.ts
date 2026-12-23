@@ -16,7 +16,11 @@ type BackgroundOperation = {
   live?: {
     operation: SessionControllerOperation;
     backendRunId?: string;
-    transcript?: { manager: SessionManager; release: () => void };
+    transcript?: {
+      manager: SessionManager;
+      lifecycleRevision?: string;
+      release: () => void;
+    };
     attachment: SessionControllerEntry["attachment"];
     claim?: SessionControllerMailboxClaim;
   };
