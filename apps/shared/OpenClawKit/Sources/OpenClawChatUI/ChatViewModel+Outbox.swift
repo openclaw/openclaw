@@ -955,10 +955,12 @@ extension OpenClawChatViewModel {
             idempotencyKey: self.outboxUserIdempotencyKey(command.id))
     }
 
-    /// A send made now waits for another reply to end, unless it steers or interrupts that reply.
+    /// A send made now waits for another reply to end, unless it steers or interrupts that reply. The send's own
+    /// run may already count as live once it is delivered, so any other live run is the reply ahead.
     func sendWaitsForReply(runID: String, queueMode: OpenClawChatQueueMode?) -> Bool {
         let mode = queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
-        let otherReply = self.liveUsageRunID.map { $0 != runID } ?? self.hasActiveSessionRunWithoutChatSnapshot
+        let live = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs)
+        let otherReply = live.isEmpty ? self.hasActiveSessionRunWithoutChatSnapshot : !live.subtracting([runID]).isEmpty
         return otherReply && mode != "steer" && mode != "interrupt"
     }
 

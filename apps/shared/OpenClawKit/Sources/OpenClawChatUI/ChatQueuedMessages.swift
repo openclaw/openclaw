@@ -1,6 +1,5 @@
 import SwiftUI
 
-#if os(iOS)
 /// Messages waiting for their turn, oldest first. They wait above the composer and join the transcript only when
 /// the reply ahead of them ends, so they never land in the middle of it.
 struct ChatMessageQueue: Equatable {
@@ -75,6 +74,7 @@ extension OpenClawChatViewModel {
     }
 }
 
+#if os(iOS)
 enum ChatQueuedMessagesMetrics {
     /// Room between the queue and whatever sits above the composer below it.
     static let bottomGap: CGFloat = 8
@@ -166,8 +166,8 @@ struct ChatQueuedMessagesStrip: View {
 }
 
 /// A waiting message drawn as its user bubble, dimmed, with its photos as small tiles above it. Stacked, a second
-/// bubble shows behind it to say more are waiting, and the two dim as one so the back bubble doesn't show through.
-/// A lone message dims exactly as it did in the transcript.
+/// bubble shows behind it to say more are waiting. Each piece dims over the chat canvas, not over whatever scrolls
+/// behind the composer, so it looks exactly as it did in the transcript.
 struct ChatQueuedBubble: View {
     let message: OpenClawChatMessage
     let lineLimit: Int
@@ -179,9 +179,9 @@ struct ChatQueuedBubble: View {
     var body: some View {
         let text = Self.text(self.message)
         let photos = Self.photos(self.message)
-        let content = VStack(alignment: .trailing, spacing: ChatUIConstants.userMediaToTextSpacing) {
+        VStack(alignment: .trailing, spacing: ChatUIConstants.userMediaToTextSpacing) {
             if !photos.isEmpty {
-                HStack(spacing: ChatUIConstants.userImageTileGap) {
+                HStack(spacing: ChatColumnLayout.userImageTileGap) {
                     ForEach(photos.indices, id: \.self) { index in
                         ChatQueuedThumbnail(data: photos[index])
                     }
@@ -192,11 +192,6 @@ struct ChatQueuedBubble: View {
             }
         }
         .frame(maxWidth: self.maxWidth ?? self.column.bubbleAndMediaMaxWidth, alignment: .trailing)
-        if self.stacked {
-            content.compositingGroup().opacity(ChatUIConstants.pendingOpacity)
-        } else {
-            content.opacity(ChatUIConstants.pendingOpacity)
-        }
     }
 
     private func bubble(_ text: String) -> some View {
@@ -209,13 +204,15 @@ struct ChatQueuedBubble: View {
             .padding(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
             .background { ChatUserBubbleSurface() }
             .clipShape(shape)
+            .modifier(ChatQueuedDim(shape: shape))
             .background(alignment: .top) {
                 if self.stacked {
                     ChatUserBubbleSurface()
                         .clipShape(shape)
+                        .opacity(0.7)
+                        .modifier(ChatQueuedDim(shape: shape))
                         .padding(.horizontal, ChatQueuedMessagesMetrics.stackInset)
                         .offset(y: -ChatQueuedMessagesMetrics.stackPeek)
-                        .opacity(0.7)
                         .transition(.opacity.combined(with: .offset(y: ChatQueuedMessagesMetrics.stackPeek)))
                 }
             }
@@ -242,6 +239,19 @@ struct ChatQueuedBubble: View {
     }
 }
 
+/// Dims a queued piece the way a pending message dims in the transcript: over the chat canvas, so the transcript
+/// scrolling behind the composer never shows through it.
+private struct ChatQueuedDim<S: Shape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content
+            .compositingGroup()
+            .opacity(ChatUIConstants.pendingOpacity)
+            .background { OpenClawChatTheme.background.clipShape(self.shape) }
+    }
+}
+
 /// A photo tile decoded off the main thread at the size it shows.
 private struct ChatQueuedThumbnail: View {
     let data: Data
@@ -249,7 +259,8 @@ private struct ChatQueuedThumbnail: View {
 
     var body: some View {
         let side = ChatQueuedMessagesMetrics.thumbnailSide
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        shape
             .fill(.quaternary)
             .overlay {
                 if let image {
@@ -260,7 +271,8 @@ private struct ChatQueuedThumbnail: View {
                 }
             }
             .frame(width: side, height: side)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(shape)
+            .modifier(ChatQueuedDim(shape: shape))
             .accessibilityHidden(true)
             .task(id: self.data) {
                 let data = self.data

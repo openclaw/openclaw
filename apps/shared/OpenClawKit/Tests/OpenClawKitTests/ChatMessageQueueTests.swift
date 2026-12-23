@@ -1,4 +1,3 @@
-#if os(iOS)
 import Foundation
 import Testing
 @testable import OpenClawChatUI
@@ -61,16 +60,28 @@ struct ChatMessageQueueTests {
         #expect(ChatMessageQueue.empty.transcript([question, answer]).map(\.id) == [question.id, answer.id])
     }
 
+    #if os(iOS)
     @Test func `one message shows as itself and more show their count`() {
         #expect(ChatQueuedMessagesStrip.caption(count: 1) == String(localized: "Queued"))
         #expect(ChatQueuedMessagesStrip.caption(count: 3) ==
             String(format: String(localized: "%lld queued"), Int64(3)))
     }
+    #endif
 }
 
 @Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct ChatMessageQueueViewModelTests {
+    @Test func `a send waits behind another reply whatever its own run ID`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.pendingRuns = ["b-reply", "a-send"]
+        #expect(model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
+        #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .steer))
+        model.pendingRuns = ["a-send"]
+        #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
+    }
+
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
@@ -100,14 +111,18 @@ struct ChatMessageQueueViewModelTests {
         let message = try #require(model.messages.last { $0.role == "user" })
         #expect(model.messageQueue.held.map(\.id) == [message.id])
         #expect(model.messageQueue.transcript(model.messages).allSatisfy { $0.id != message.id })
+        #if os(iOS)
         #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .queued)
+        #endif
 
         try await finishOutboxFlush(model, at: gate)
         #expect(model.messageQueue.holds(message.id))
         model.updateActiveSessionRunWithoutChatSnapshot(false)
         #expect(model.messageQueue.held.isEmpty)
         #expect(model.messageQueue.transcript(model.messages).contains { $0.id == message.id })
+        #if os(iOS)
         #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .sending)
+        #endif
     }
 
     @Test func `a steer send never waits in the queue`() async throws {
@@ -161,4 +176,3 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue == .empty)
     }
 }
-#endif
