@@ -93,10 +93,11 @@ The `owners` facet ignores `creatorId` and `ownerId`, so clients can show the fu
 owner picker.
 
 In `ownerSessionCounts`, `open` counts unarchived conversations, including interactive child
-sessions (`dashboard:`). Subagents (`subagent:`) do not count toward either total. `running`
-counts each open conversation once if it is working or waiting for a background command or
-one or more subagents. Queued work does not count. A profile missing from the array has zero
-counts. If the whole array is missing, the counts are unknown. For sidebar
+sessions (`dashboard:`) but not subagents (`subagent:`). `running` counts each unarchived
+session once, including subagents, if it is working or waiting for a background command or one
+or more subagents. Queued work does not count. So `running` can be higher than `open`, and
+`open` can be zero. A profile missing from the array has zero counts. If the whole array is
+missing, the counts are unknown. For sidebar
 totals, set `excludeCron`, `excludeSystem`, and `excludeDock`, send no other filters, and leave
 out the global and unknown entries.
 

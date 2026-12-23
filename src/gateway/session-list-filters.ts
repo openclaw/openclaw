@@ -832,13 +832,14 @@ export function filterSessionEntries(
     }
     if (
       ownerSessionCounts &&
-      !selection.isSubagent &&
       entry.archivedAt === undefined &&
       effectiveOwner?.identity?.type === "profile"
     ) {
       const profileId = effectiveOwner.identity.id;
       const counts = ownerSessionCounts.get(profileId) ?? { profileId, open: 0, running: 0 };
-      counts.open += 1;
+      if (!selection.isSubagent) {
+        counts.open += 1;
+      }
       ownerSessionProfiles!.set(key, profileId);
       ownerSessionCounts.set(profileId, counts);
     }

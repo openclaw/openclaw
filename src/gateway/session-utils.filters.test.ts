@@ -172,7 +172,7 @@ it("lists awaited commands without inventing runs or exposing detached and priva
   expect((await active()).sessions).toEqual([]);
   const worker = addCommand("subagent:worker");
   await markProcessAwaitedByYield(worker, worker.id);
-  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 1 }]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 2 }]);
   markExited(worker, 0, null, "completed");
   expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
 });

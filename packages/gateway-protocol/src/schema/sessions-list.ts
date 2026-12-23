@@ -83,7 +83,7 @@ export const SessionsSubscribeParamsSchema = closedObject({
 
 export const SessionOwnerSessionCountSchema = closedObject({
   profileId: NonEmptyString,
-  open: Type.Integer({ minimum: 1 }),
+  open: Type.Integer({ minimum: 0 }),
   running: Type.Integer({ minimum: 0 }),
 });
 

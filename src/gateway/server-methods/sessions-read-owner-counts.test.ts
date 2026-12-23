@@ -1,6 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
+import { Value } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
-import type { SessionsListParams } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  SessionOwnerSessionCountSchema,
+  type SessionsListParams,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -205,14 +209,17 @@ it("counts caller-visible conversations once through direct and delegated work b
       });
       expect(delegated.ownerSessionCounts).toEqual(expected(8, 1));
       const withWorkers = { excludeSubagents: false };
-      await expectCounts(8, 1, withWorkers);
+      await expectCounts(8, 2, withWorkers);
       retainRun(grandchildRun);
       const workersOnly = await read({ ...withWorkers, spawnedBy: child });
       expect(workersOnly.sessions.map((row) => row.key)).toEqual([grandchild]);
-      expect(workersOnly.ownerSessionCounts).toEqual([]);
+      expect(workersOnly.ownerSessionCounts).toEqual([count(ada, 0, 1)]);
+      expect(Value.Check(SessionOwnerSessionCountSchema, workersOnly.ownerSessionCounts?.[0])).toBe(
+        true,
+      );
       startRun(runIds[0], idle, "main");
       await expectCounts(8, 1);
-      await expectCounts(8, 1, withWorkers);
+      await expectCounts(8, 3, withWorkers);
       clearAgentRunContext(runIds[0]);
       finishRun(childRun);
       await expectCounts(8, 1);

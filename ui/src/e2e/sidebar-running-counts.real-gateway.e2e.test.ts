@@ -190,8 +190,8 @@ suite.define(() => {
               await page.clock.runFor(20);
               return person.getAttribute("aria-description");
             })
-            .toContain("11 open sessions, 10 running");
-          expect(await person.locator('[data-session-count="running"]').textContent()).toBe("10");
+            .toContain("11 open sessions, 12 running");
+          expect(await person.locator('[data-session-count="running"]').textContent()).toBe("12");
           expect(await person.locator('[data-session-count="open"]').textContent()).toBe("11");
           stoppedEvents.clear();
           for (const [index, runId] of runIds.entries()) {
