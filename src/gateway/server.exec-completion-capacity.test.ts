@@ -232,7 +232,7 @@ it.for([
             await delay(2_000);
             const restarted = fixture.restart();
             if (writer) {
-              // Shutdown waits two seconds for the save. Closing itself needs room after that.
+              // Shutdown waits 1.5 seconds for the save. Closing itself needs room after that.
               await delay(pastLimit ? 6_000 : 1_000);
               writer.release();
             }

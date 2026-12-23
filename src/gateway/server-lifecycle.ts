@@ -56,7 +56,7 @@ import { prepareTalkConnectionClose } from "./talk/session-registry.js";
 import { withAgentTerminalOpenAdmission } from "./terminal/open-admission.js";
 import { disposeGatewayDelegationCredentials } from "./trusted-proxy-delegation.js";
 
-const EXEC_COMPLETION_SAVE_GRACE_MS = 2_000;
+const EXEC_COMPLETION_SAVE_GRACE_MS = 1_500;
 
 type GatewayRuntimePreparation = Awaited<ReturnType<typeof prepareGatewayKernelState>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
