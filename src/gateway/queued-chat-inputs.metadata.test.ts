@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -47,6 +48,7 @@ import {
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as inProcess from "./server-in-process-dispatch.js";
+import * as admissionCleanup from "./server-methods/chat-send-admission-cleanup.js";
 import * as attachments from "./server-methods/chat-send-attachments.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import {
@@ -337,6 +339,7 @@ it("retains each accepted input's scope ceiling when the same person sends throu
 });
 
 it.each([
+  "raw restart",
   "ownership",
   "admission",
   "closed entry",
@@ -356,7 +359,14 @@ it.each([
   using qualify = vi.spyOn(chatSession, "qualifyChatSendSession");
   using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
   using prepare = vi.spyOn(attachments, "prepareChatSendAttachments");
-  if (stage === "admission") {
+  const admit = admissionCleanup.prepareAdmittedChatSendDispatch;
+  using setup = vi.spyOn(admissionCleanup, "prepareAdmittedChatSendDispatch");
+  if (stage === "raw restart") {
+    setup.mockImplementationOnce((args) => {
+      args.runAbort.controller.abort(createAgentRunRestartAbortError());
+      return admit(args);
+    });
+  } else if (stage === "admission") {
     restore.mockImplementationOnce(drain);
   } else if (stage === "chat admission") {
     qualify.mockImplementationOnce(drain);

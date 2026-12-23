@@ -14,7 +14,6 @@ import {
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
-import { isGatewayRestartDrainError } from "../process/gateway-work-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 export async function completeUserTurnProcessing(
@@ -59,7 +58,7 @@ export function resolvePendingInputEndCause(
   }
   if (
     (awaitingChatAdmission &&
-      (isGatewayRestartDrainError(failure) || isGatewayRestartUnavailableError(failure))) ||
+      (reason === "restart" || isGatewayRestartUnavailableError(failure))) ||
     isOperatorAuthorityUnavailable(failure) ||
     (failure instanceof GatewayDispatchUnavailableError && failure.retryable)
   ) {
