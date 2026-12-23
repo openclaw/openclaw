@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
 import { withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -232,6 +233,39 @@ describe("gateway shared auth rotation", () => {
     const connection = await connect({ token: OLD_TOKEN });
     await rotateSharedToken(connection.client);
     await expectAuthChangedClose(connection);
+  });
+
+  it("adopts the first saved token on a running Gateway and retires its startup credential", async () => {
+    await startGateway(OLD_TOKEN, false, { auth: { mode: "token" } });
+    const generatedToken = getRuntimeConfigSnapshot()?.gateway?.auth?.token;
+    if (typeof generatedToken !== "string") {
+      throw new Error("expected a generated startup token");
+    }
+    const connection = await connect({ token: generatedToken });
+    const paired = await openDeviceTokenClient();
+    const source = JSON.parse(await fs.readFile(state.configPath, "utf8")) as OpenClawConfig;
+    expect(source.gateway?.auth?.token).toBeUndefined();
+
+    await state.writeConfig({
+      ...source,
+      gateway: { ...source.gateway, auth: { mode: "token", token: NEW_TOKEN } },
+    });
+
+    await expectAuthChangedClose(connection);
+    const updated = await connect({ token: NEW_TOKEN });
+    await expect(updated.client.request("health")).resolves.toBeDefined();
+    await expect(connect({ token: generatedToken })).rejects.toThrow(/gateway token mismatch/);
+    await expect(paired.client.request("health")).resolves.toBeDefined();
+    expect(paired.closeEvents).toEqual([]);
+
+    const current = await updated.client.request<ConfigSnapshot>("config.get");
+    await expect(
+      updated.client.request("config.patch", {
+        baseHash: current.hash,
+        raw: JSON.stringify({ gateway: { auth: { token: null } } }),
+      }),
+    ).rejects.toThrow(/no token was configured/);
+    await expect(updated.client.request("health")).resolves.toBeDefined();
   });
 
   it("keeps existing device-token websocket sessions connected after shared token rotation", async () => {

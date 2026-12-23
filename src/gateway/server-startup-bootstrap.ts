@@ -7,6 +7,7 @@ import {
 } from "../config/config-env-vars.js";
 import { assertGatewayConfigEnvSelectionUnchanged } from "../config/gateway-env-selection.js";
 import {
+  getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
   readConfigFileSnapshotWithPluginMetadata,
   setAppliedRuntimeConfigSnapshot,
@@ -406,18 +407,31 @@ async function prepareGatewayServerBootstrapSelected(input: {
       }
     }
   }
-  const reloadAuthOverride = authBootstrap.generatedToken
-    ? mergeGatewayAuthConfig(resolvedStartupAuthOverride, { token: authBootstrap.generatedToken })
-    : resolvedStartupAuthOverride;
   setDiagnosticsEnabledForProcess(isDiagnosticsEnabled(cfgAtStart));
   setGatewayRestartPolicy({ allowExternal: isRestartEnabled(cfgAtStart) });
   setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
   const applyFixedGatewayOverlays = (config: OpenClawConfig): OpenClawConfig => {
+    // A generated token is a bootstrap fallback, not a caller-supplied auth override.
+    // Keep it only until a configured credential is published successfully.
+    const hasConfiguredToken = (auth: GatewayAuthConfig | undefined) =>
+      typeof auth?.token === "string" ? auth.token.trim().length > 0 : auth?.token !== undefined;
+    const generatedToken =
+      authBootstrap.generatedToken &&
+      !hasConfiguredToken(config.gateway?.auth) &&
+      !hasConfiguredToken(getRuntimeConfigSourceSnapshot()?.gateway?.auth) &&
+      getRuntimeConfigSnapshot()?.gateway?.auth?.token === authBootstrap.generatedToken
+        ? authBootstrap.generatedToken
+        : undefined;
     const runtimeConfig = applyGatewayAuthOverridesForStartupPreflight(config, {
       auth:
-        authBootstrap.generatedToken && config.gateway?.auth?.mode === undefined
-          ? { mode: authBootstrap.auth.mode, ...reloadAuthOverride }
-          : reloadAuthOverride,
+        generatedToken !== undefined
+          ? mergeGatewayAuthConfig(resolvedStartupAuthOverride, {
+              ...(config.gateway?.auth?.mode === undefined
+                ? { mode: authBootstrap.auth.mode }
+                : {}),
+              token: generatedToken,
+            })
+          : resolvedStartupAuthOverride,
       tailscale: startupTailscaleOverride,
     });
     const withOrigins = applyRuntimeControlUiOrigins(runtimeConfig, controlUiSeed.runtimeOrigins);
