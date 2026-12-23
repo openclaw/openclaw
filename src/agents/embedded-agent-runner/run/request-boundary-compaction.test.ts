@@ -45,6 +45,7 @@ import {
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -64,7 +65,11 @@ import type { AgentSession } from "../../sessions/agent-session.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
 import { prepareAgentCompactionWork } from "../../sessions/compaction/preparation.js";
-import { createFreshLlmBoundaryTokenEstimator } from "../../sessions/context-token-pressure.js";
+import {
+  createFreshLlmBoundaryTokenEstimator,
+  estimateJsonPayloadTokenPressure,
+  SAFETY_MARGIN,
+} from "../../sessions/context-token-pressure.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -1501,12 +1506,21 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
-  it.each([0, 1])(
-    "checks the warm summary at the transport limit plus %i tokens",
-    async (excess) => {
+  it.each([
+    [0, false],
+    [1, false],
+    [0, true],
+    [1, true],
+  ] as const)(
+    "checks the warm summary at the transport limit plus %i tokens with hosted tools=%s",
+    async (excess, hosted) => {
+      const additionalInput = hosted ? { tools: [{ type: "web_search" }] } : undefined;
+      const extra = hosted
+        ? Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN)
+        : 0;
       const f = await fixture({
         contextTokenBudget: 32_000,
-        resolveOutputTokens: () => ({ contextWindow: 26_000, maxTokens: null }),
+        resolveOutputTokens: () => ({ contextWindow: 26_000, maxTokens: null, additionalInput }),
       });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -1522,7 +1536,7 @@ describe("warm text compaction at the request boundary", () => {
         ],
         prompt: "",
       });
-      await f.prepareRequest(26_000 - framed - 512 + excess, { maxTokens: 512 });
+      await f.prepareRequest(26_000 - framed - 512 - extra + excess, { maxTokens: 512 });
       const warm = expectDefined(compact.mock.calls[0]?.[0], "warm summary");
       replies = ["summary"];
       const attempt = warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
@@ -1536,6 +1550,118 @@ describe("warm text compaction at the request boundary", () => {
       }
     },
   );
+
+  it("can keep the warm prefix when the encoder fits the output after measuring input", async () => {
+    const history = SessionManager.inMemory();
+    await history.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    const f = await fixture({
+      history,
+      model: {
+        ...model,
+        api: "openai-completions",
+        provider: "vllm",
+        id: "local",
+        baseUrl: "http://localhost:8000/v1",
+        contextWindow: 10_000,
+        maxTokens: 10_000,
+      },
+      outputProvider: "vllm",
+      contextTokenBudget: 10_000,
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    await f.prepareRequest(8_100);
+    const warm = expectDefined(compact.mock.calls[0]?.[0], "warm summary");
+    replies = ["summary"];
+    await warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(JSON.stringify(requests[0]?.messages)).toContain("remember copper");
+  });
+
+  it.each(["onPayload", "before_model_request"])(
+    "leaves a mutable reply limit to %s",
+    async (hook) => {
+      const f = await fixture({
+        model: { ...model, contextWindow: 8_000, maxTokens: 8_000 },
+        projectedHistory: true,
+      });
+      await f.sessionManager.appendMessageAsync({
+        role: "user",
+        content: "last request",
+        timestamp: 3,
+      });
+      if (hook === "before_model_request") {
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            {
+              hookName: "before_model_request",
+              handler: async () => ({ payload: { max_tokens: 512 } }),
+            },
+          ]),
+        );
+      }
+      try {
+        replies = ["summary"];
+        await expect(
+          f.prepareRequest(10_000, {
+            maxTokens: 8_000,
+            onPayload: hook === "onPayload" ? () => ({ max_tokens: 512 }) : undefined,
+          }),
+        ).rejects.toMatchObject({ name: "RequestBoundaryCompactedSignal" });
+        expect(completedCompactions(f.events)).toHaveLength(1);
+      } finally {
+        resetGlobalHookRunner();
+      }
+    },
+  );
+
+  it("uses a fixed output override when choosing cold summary input", async () => {
+    const active: Model<"openai-completions"> = {
+      ...model,
+      api: "openai-completions",
+      provider: "vllm",
+      id: "local",
+      baseUrl: "http://localhost:8000/v1",
+      contextWindow: 10_000,
+      maxTokens: 6_000,
+      compat: { maxTokensField: "max_tokens" },
+    };
+    const history = SessionManager.inMemory();
+    for (let i = 0; i < 8; i++) {
+      await history.appendMessageAsync({
+        role: "user",
+        content: `turn ${i}`,
+        timestamp: i * 2 + 1,
+      });
+      await history.appendMessageAsync(
+        createAssistant(active, "old detail. ".repeat(200), "stop", (i + 1) * 600),
+      );
+    }
+    await history.appendMessageAsync({ role: "user", content: "last request", timestamp: 17 });
+    const base = expectDefined(createBoundaryAwareStreamFnForModel(active), "proxy transport");
+    const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
+      (m, c, o) => base(m, c, { ...o, apiKey: "sk-test" }),
+      [{ extra_body: { max_tokens: 6_000 } }],
+      base.resolveOutputTokens,
+    );
+    const f = await fixture({
+      model: active,
+      history,
+      contextTokenBudget: 10_000,
+      projectedHistory: true,
+      resolveOutputTokens: wrapped.resolveOutputTokens,
+    });
+    f.session.agent.streamFn = wrapped;
+    replies = ["summary"];
+    await expect(f.prepareRequest(9_000)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    const sent = expectDefined(requests[0], "cold request");
+    expect(sent.max_tokens).toBe(6_000);
+    const input = JSON.stringify([sent.messages, sent.tools]);
+    expect(input).toContain("last request");
+    expect(Math.ceil(input.length / 4) + 6_000).toBeLessThanOrEqual(9_999);
+  });
 
   it("reserves a larger native output allowance before sending a warm summary", async () => {
     const f = await fixture({

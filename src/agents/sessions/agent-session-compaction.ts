@@ -61,6 +61,8 @@ import type {
 import {
   createCompactionRequestBudget,
   estimateCompactedRequestTokens,
+  readCompactionOutputLimit,
+  requiredReplyTokens,
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import { createSessionCompactionEntry } from "./session-compaction-persistence.js";
@@ -112,6 +114,7 @@ type CompactionWorkOptions = {
   minimumTail?: true;
   onSummaryReady?: () => void;
   warmSummary?: WarmCheckpointSummary;
+  resolveOutputTokens?: CompactionTransportBudget["resolveOutputTokens"];
   precomputed?: PromptCacheIdleCompaction;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
@@ -533,15 +536,50 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       if (model.reasoning && compactionThinkingLevel) {
         coldOptions.reasoning = resolveAgentReasoningOption(model, compactionThinkingLevel);
       }
-      const reservedTokens = Math.max(
-        reserveTokens,
-        resolveCompletionTokenReservation(
-          model,
-          coldOptions.maxTokens ?? model.maxTokens,
-          coldOptions.reasoning,
-        ),
-      );
-      const inputTokens = (servingWindow - reservedTokens) / Math.max(1, sameRouteMeasuredScale);
+      // Price the rebuilt request only on a cache miss. A fixed proxy override can
+      // outlive the smaller summary cap. Keep the same history cut across retries.
+      let coldRequest: CheckpointRequest | undefined;
+      const cold: CheckpointRequest = async (instruction, signal, onProgress) => {
+        if (!coldRequest) {
+          const transport = readCompactionOutputLimit(
+            await options.resolveOutputTokens?.(model, {
+              maxTokens: coldOptions.maxTokens,
+              reasoning: coldOptions.reasoning,
+              hasTools: Boolean(tools?.length),
+            }),
+          );
+          signal.throwIfAborted();
+          const window = Math.min(
+            servingWindow,
+            transport.contextWindow ?? Number.POSITIVE_INFINITY,
+          );
+          const reservedTokens = Math.max(
+            reserveTokens,
+            resolveCompletionTokenReservation(
+              model,
+              coldOptions.maxTokens ?? model.maxTokens,
+              coldOptions.reasoning,
+            ),
+            requiredReplyTokens(window, transport) ?? 0,
+          );
+          const inputTokens = (window - reservedTokens) / Math.max(1, sameRouteMeasuredScale);
+          coldRequest = createColdCheckpointRequest({
+            pathEntries,
+            model,
+            streamFn: this.agent.streamFn,
+            convertToLlm: (messages) => this.agent.convertToLlm(messages),
+            systemPrompt,
+            tools,
+            options: coldOptions,
+            getDeferredToolNames: this[agentSessionDeferredToolNames],
+            promptTokens: Math.floor(
+              (inputTokens - fixedTokens - transport.additionalInputTokens) / SAFETY_MARGIN,
+            ),
+            onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),
+          });
+        }
+        return coldRequest(instruction, signal, onProgress);
+      };
       compactionResult = await runCheckpointCompaction({
         preparation,
         source: {
@@ -559,20 +597,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           preparation.latestUnresolvedUserRequest,
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
-        cold: bound(
-          createColdCheckpointRequest({
-            pathEntries,
-            model,
-            streamFn: this.agent.streamFn,
-            convertToLlm: (messages) => this.agent.convertToLlm(messages),
-            systemPrompt,
-            tools,
-            options: coldOptions,
-            getDeferredToolNames: this[agentSessionDeferredToolNames],
-            promptTokens: Math.floor((inputTokens - fixedTokens) / SAFETY_MARGIN),
-            onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),
-          }),
-        ),
+        cold: bound(cold),
         signal: options.signal,
         recordUsage: (usage) =>
           billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),
@@ -820,6 +845,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             }
           : {}),
         requestBudget: this.modelWindowRequestBudget(options.transport),
+        resolveOutputTokens: options.transport?.resolveOutputTokens,
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
@@ -886,6 +912,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     return createCompactionRequestBudget({
       contextWindow,
       outputClamp: transport?.outputClamp,
+      additionalInputTokens: transport?.additionalInputTokens,
       replyTokens: transport?.replyTokens,
       reserveTokens:
         transport === undefined

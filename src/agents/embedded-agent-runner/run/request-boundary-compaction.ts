@@ -2,7 +2,6 @@ import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
-import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
@@ -35,9 +34,12 @@ import {
 import type { AgentSession } from "../../sessions/agent-session.js";
 import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
 import {
+  readCompactionOutputLimit,
+  requiredReplyTokens,
+} from "../../sessions/compaction/request-budget.js";
+import {
   SAFETY_MARGIN,
   createFreshLlmBoundaryTokenEstimator,
-  estimateJsonPayloadTokenPressure,
   estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
@@ -447,41 +449,43 @@ export function createRequestBoundaryCompaction(params: {
       responseFormat: options?.responseFormat,
     });
     assertActive();
-    const { maxTokens, contextWindow, outputClamp, omitsResponseFormat, additionalInput } =
-      limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
-    const transportOutputTokens = asPositiveFiniteNumber(maxTokens);
+    const transport = readCompactionOutputLimit(limit);
+    const {
+      contextWindow,
+      replyTokens: transportOutputTokens,
+      omitsResponseFormat,
+      additionalInputTokens,
+    } = transport;
     const window = Math.min(
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
     );
-    const overWindow = outgoing.estimatedPromptTokens > window;
+    const promptTokens = outgoing.estimatedPromptTokens + additionalInputTokens;
+    const overWindow = promptTokens > window;
     if (!historyGuard.shouldCompact && !overWindow && conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
+    // A hook can replace the cap before transmission. Do not reject a possible
+    // retry or assume a proxy will clamp the resulting, unverified request.
+    const mutable =
+      hasMutableModelPayloadHook(options?.onPayload) ||
+      getGlobalHookRunner()?.hasHooks("before_model_request");
     if (
       !historyGuard.shouldCompact &&
       !afterToolResult &&
       !requestAnchor &&
       transportOutputTokens !== undefined &&
       (!options?.responseFormat || omitsResponseFormat) &&
-      !hasMutableModelPayloadHook(options?.onPayload) &&
-      !getGlobalHookRunner()?.hasHooks("before_model_request") &&
+      !mutable &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
       }) >= softTriggerTokens
     ) {
-      const extraTokens =
-        additionalInput === undefined
-          ? 0
-          : Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN);
-      if (
-        outgoing.estimatedPromptTokens + extraTokens + transportOutputTokens <=
-        Math.min(contextTokens, window)
-      ) {
+      if (promptTokens + transportOutputTokens <= Math.min(contextTokens, window)) {
         return undefined;
       }
     }
@@ -500,7 +504,8 @@ export function createRequestBoundaryCompaction(params: {
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
-      conservativeInputTokens + maxOutputTokens <= contextTokens &&
+      conservativeInputTokens + additionalInputTokens + maxOutputTokens <=
+        Math.min(contextTokens, window) &&
       deferBoundaryMaintenanceOnce(params.runId)
     ) {
       return undefined;
@@ -545,7 +550,10 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    const summaryOutputTokens = Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const summaryOutputTokens =
+      (!mutable && transport.outputClamp?.contextWindow === window
+        ? requiredReplyTokens(window, transport)
+        : undefined) ?? Math.max(maxOutputTokens, transportOutputTokens ?? 0);
     const compactionError = await compact(
       historyGuard.shouldCompact || overWindow || params.projectedHistory
         ? undefined
@@ -557,7 +565,7 @@ export function createRequestBoundaryCompaction(params: {
               cacheCheckpoint: false,
             } satisfies Context["messages"][number];
             if (
-              outgoing.estimatedPromptTokens +
+              promptTokens +
                 estimateVariableRequestTokens([instruction], "") +
                 summaryOutputTokens >
               window
@@ -587,9 +595,17 @@ export function createRequestBoundaryCompaction(params: {
           },
       {
         transport:
-          contextWindow === undefined && transportOutputTokens === undefined
+          contextWindow === undefined &&
+          transportOutputTokens === undefined &&
+          !additionalInputTokens
             ? undefined
-            : { contextWindow: window, replyTokens: transportOutputTokens, outputClamp },
+            : {
+                contextWindow: window,
+                replyTokens: mutable ? undefined : transportOutputTokens,
+                outputClamp: transport.outputClamp,
+                additionalInputTokens,
+                resolveOutputTokens: params.resolveOutputTokens,
+              },
       },
     );
     failed = true;

@@ -74,6 +74,20 @@ it("fits every retained history and reserved reply at the same boundary", () => 
 });
 
 describe("createCompactionRequestBudget", () => {
+  it("charges hosted tools once without changing the pending turn", () => {
+    const params = {
+      contextWindow: 8_000,
+      reserveTokens: 2_000,
+      pendingPrompt: "wait",
+      systemPrompt: "answer",
+    };
+    const base = createCompactionRequestBudget(params);
+    expect(createCompactionRequestBudget({ ...params, additionalInputTokens: 53 })).toEqual({
+      ...base,
+      fixedTokens: base.fixedTokens + 53,
+    });
+  });
+
   it("trusts a smaller output only inside the window where the encoder can enforce it", () => {
     const outputClamp = { contextWindow: 9_999, minimumTokens: 1_250 };
     const reserve = (contextWindow: number, replyTokens?: number) =>

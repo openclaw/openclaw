@@ -102,13 +102,19 @@ export function resolveWrappedOutputReservation(
     const resolved = await wrapper?.(model, options, limit);
     if (limit && typeof limit === "object" && limit.contextWindow !== undefined) {
       if (resolved && typeof resolved === "object") {
-        return {
+        const result = {
           ...resolved,
           contextWindow: Math.min(
             limit.contextWindow,
             resolved.contextWindow ?? limit.contextWindow,
           ),
         };
+        // A wrapper can spread the base reservation and then replace its cap.
+        // The original encoder bound no longer describes that payload.
+        if (result.maxTokens !== limit.maxTokens && result.outputClamp === limit.outputClamp) {
+          delete result.outputClamp;
+        }
+        return result;
       }
       return { maxTokens: resolved, contextWindow: limit.contextWindow };
     }

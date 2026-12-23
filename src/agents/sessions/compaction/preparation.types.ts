@@ -1,4 +1,4 @@
-import type { TransportOutputClamp } from "@openclaw/ai/transports";
+import type { TransportOutputClamp, TransportStream } from "@openclaw/ai/transports";
 import type { CompactionSettings } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
 
 export type CompactionRequestBudget = Readonly<{
@@ -15,7 +15,12 @@ export type CompactionRequestBudget = Readonly<{
 export type CompactionTransportBudget = Pick<
   CompactionRequestBudget,
   "contextWindow" | "replyTokens"
-> & { readonly outputClamp?: TransportOutputClamp };
+> &
+  Readonly<{
+    outputClamp?: TransportOutputClamp;
+    additionalInputTokens?: number;
+    resolveOutputTokens?: TransportStream["resolveOutputTokens"];
+  }>;
 
 export type CompactionRequestConstraints = Readonly<{
   requestBudget?: CompactionRequestBudget;

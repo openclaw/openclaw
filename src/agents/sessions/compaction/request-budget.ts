@@ -1,3 +1,4 @@
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { CompactionError } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
@@ -5,6 +6,7 @@ import {
   compactionEstimateLimit,
   createFreshLlmBoundaryTokenEstimator,
   estimateCompactionHistoryTokens,
+  estimateJsonPayloadTokenPressure,
   estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../context-token-pressure.js";
@@ -12,6 +14,34 @@ import { CHECKPOINT_BUDGET_TOKENS } from "./checkpoint.js";
 import type { CompactionRequestBudget, CompactionTransportBudget } from "./preparation.types.js";
 
 const CHECKPOINT_MAX_CHARS = CHECKPOINT_BUDGET_TOKENS * 1.5 * 4;
+
+export function readCompactionOutputLimit(
+  limit: Awaited<ReturnType<NonNullable<CompactionTransportBudget["resolveOutputTokens"]>>>,
+) {
+  const { maxTokens, contextWindow, outputClamp, omitsResponseFormat, additionalInput } =
+    limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
+  return {
+    contextWindow,
+    replyTokens: asPositiveFiniteNumber(maxTokens),
+    outputClamp,
+    omitsResponseFormat,
+    additionalInputTokens:
+      additionalInput === undefined
+        ? 0
+        : Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN),
+  };
+}
+
+export function requiredReplyTokens(
+  window: number,
+  { replyTokens, outputClamp }: Pick<CompactionTransportBudget, "replyTokens" | "outputClamp">,
+) {
+  // A smaller serving window is invisible to the encoder's clamp. In that case
+  // the retry still needs room for the full reply, even on a managed proxy.
+  return replyTokens !== undefined && outputClamp?.contextWindow === window
+    ? Math.min(replyTokens, outputClamp.minimumTokens)
+    : replyTokens;
+}
 
 export function createCompactionRequestBudget(
   params: CompactionTransportBudget & {
@@ -49,17 +79,12 @@ export function createCompactionRequestBudget(
   const additiveTokens = params.pendingAdditivePrompt
     ? estimateVariableRequestTokens([], params.pendingAdditivePrompt)
     : 0;
-  // A smaller serving window is invisible to the encoder's clamp. In that case
-  // the retry still needs room for the full reply, even on a managed proxy.
-  const replyTokens =
-    params.replyTokens !== undefined && params.outputClamp?.contextWindow === params.contextWindow
-      ? Math.min(params.replyTokens, params.outputClamp.minimumTokens)
-      : params.replyTokens;
+  const replyTokens = requiredReplyTokens(params.contextWindow, params);
   return {
     contextWindow: params.contextWindow,
     ...(replyTokens === undefined ? {} : { replyTokens }),
     reserveTokens: params.reserveTokens,
-    fixedTokens,
+    fixedTokens: fixedTokens + (params.additionalInputTokens ?? 0),
     pendingUserIdempotencyKey: params.pendingUserIdempotencyKey,
     pendingTokens: pendingUserTokens + additionalContextTokens,
     pendingQueuedContextTokens,
