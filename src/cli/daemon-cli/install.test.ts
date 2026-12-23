@@ -1,7 +1,7 @@
 import "./install.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   ServiceInspectionError,
@@ -18,7 +18,8 @@ import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
 
-const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+const { findInstalledSystemdGatewayScope, runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+  findInstalledSystemdGatewayScope: vi.fn(async (): Promise<{ scope: string } | null> => null),
   runGlobalPackageUpdateSteps: vi.fn(),
 }));
 vi.mock("node:fs", async (importOriginal) =>
@@ -30,6 +31,13 @@ vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
   resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
     .selectTestTransport,
+}));
+vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd.js")>()),
+  findInstalledSystemdGatewayScope,
+  isSystemdUserServiceAvailable: async () => true,
+  resolveSystemdUserServiceAccount: () => "pi",
+  readSystemdUserLingerStatus: async () => ({ user: "pi", linger: "no" }),
 }));
 // mock-isolation: records any durable-copy replacement instead of running npm on the test host.
 vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
@@ -117,6 +125,42 @@ describe("runDaemonInstall", () => {
     expect(runtimeLogs.at(-1)).toContain(
       "Runtime readiness has not been checked; startup may still be in progress. Run openclaw gateway start to wait until it is ready.",
     );
+  });
+
+  it.each([
+    { name: "a new user service", scope: "user", warns: true },
+    { name: "an already installed user service", scope: "user", loaded: true, warns: true },
+    { name: "a system service", scope: "system", warns: false },
+    { name: "an update", scope: "user", updating: true, warns: false },
+  ])("warns that the Gateway stops at logout for $name: $warns", async (testCase) => {
+    const { scope, loaded, updating, warns } = testCase;
+    mockProcessPlatform("linux");
+    findInstalledSystemdGatewayScope.mockResolvedValue({ scope });
+    onTestFinished(() => void findInstalledSystemdGatewayScope.mockReset());
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updating ? "1" : undefined);
+    if (loaded) {
+      buildGatewayInstallPlanMock.mockResolvedValueOnce({
+        ...loadedService(),
+        environment: {},
+        workingDirectory: "/tmp",
+      });
+    } else {
+      installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {
+        await (params as { onVerified: () => Promise<void> }).onVerified();
+      });
+    }
+
+    await runDaemonInstall({ json: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(actionState.warnings.filter((message) => message.includes("enable-linger"))).toEqual(
+      warns
+        ? [
+            "Systemd lingering is disabled for pi. The Gateway service will stop when you log out. Run: sudo loginctl enable-linger pi",
+          ]
+        : [],
+    );
+    expect(actionState.emitted.at(-1)?.result).toBe(loaded ? "already-installed" : undefined);
   });
 
   it("runs pin admission before planning and preserves the service on refusal", async () => {

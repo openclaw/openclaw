@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { resolveGatewayInstallToken } from "../../commands/gateway-install-token.js";
+import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
 import { resolveFutureConfigActionBlock } from "../../config/future-version-guard.js";
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
@@ -59,6 +60,7 @@ import {
 } from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
 import { renderSystemdUnavailableHints } from "../../daemon/systemd-hints.js";
+import { findInstalledSystemdGatewayScope } from "../../daemon/systemd.js";
 import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
 import {
@@ -148,6 +150,20 @@ export function mergeInstallInvocationEnv(params: {
     ...preservedServiceEnv,
     ...currentEnv,
   };
+}
+
+async function warnIfGatewayStopsAtLogout(warn: (message: string) => void): Promise<void> {
+  if (
+    process.platform !== "linux" ||
+    isUpdateOwnedGatewayServiceCommand() ||
+    isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    return;
+  }
+  const installed = await findInstalledSystemdGatewayScope(process.env).catch(() => null);
+  if (installed?.scope === "user") {
+    await warnIfSystemdUserLingerDisabled("Gateway", warn);
+  }
 }
 
 export async function runDaemonInstall(opts: DaemonInstallOptions) {
@@ -634,6 +650,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
+    await warnIfGatewayStopsAtLogout(warn);
     emitMessage({
       ok: true,
       result: "already-installed",
@@ -727,6 +744,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         command: { programArguments, workingDirectory, environment },
         warn,
       });
+      await warnIfGatewayStopsAtLogout(warn);
       if (!json) {
         defaultRuntime.log(successMessage);
       }

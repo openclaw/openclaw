@@ -20,6 +20,22 @@ async function readGatewayServiceLingerStatus(env: NodeJS.ProcessEnv) {
   return await readSystemdUserLingerStatus({ env, user });
 }
 
+export async function warnIfSystemdUserLingerDisabled(
+  serviceName: string,
+  warn: (message: string) => void,
+): Promise<void> {
+  if (process.platform !== "linux" || !(await isSystemdUserServiceAvailable())) {
+    return;
+  }
+  const status = await readGatewayServiceLingerStatus(process.env);
+  if (!status || status.linger === "yes") {
+    return;
+  }
+  warn(
+    `Systemd lingering is disabled for ${status.user}. The ${serviceName} service will stop when you log out. Run: sudo loginctl enable-linger ${status.user}`,
+  );
+}
+
 export async function ensureSystemdUserLingerInteractive(params: {
   runtime: RuntimeEnv;
   prompter?: LingerPrompter;
