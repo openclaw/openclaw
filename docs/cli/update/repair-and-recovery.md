@@ -370,11 +370,9 @@ An update tries to keep a copy of your original config, databases, and plugin da
 Captures are not a rollback point. The update proceeds after **NO ORIGINAL-STATE SNAPSHOT** or, when space is short, **this update has no original-state snapshot to restore from**. Take a [verified backup](#before-updating-create-a-verified-backup).
 </Warning>
 
-Preview what can be removed with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
+Preview removals with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
 
 ### Inspect migration preservation
-
-To compare captures:
 
 ```bash
 openclaw database verify-preservation /path/to/original/manifest.json /path/to/candidate/manifest.json \
@@ -388,6 +386,7 @@ Use the digest recorded before the migration, and do not move the captures. `pre
 
 ```bash
 openclaw update repair
+openclaw update repair --channel beta
 ```
 
 | Flag                                             | Description                                                                                                            |
@@ -404,7 +403,7 @@ openclaw update repair
 
 Repair finishes an interrupted update. It runs `openclaw doctor --fix`, syncs tracked plugins, and reinstalls missing plugin files, which needs registry access. It does not install a new core package. Use the same profile, state overrides, and account as the failed update.
 
-It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped. After a failed update from an older version, the Gateway can stay stopped. If it does, run `openclaw gateway start`.
+It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped. After a failed update from an older version, the Gateway can stay stopped. If repair succeeded, run `openclaw gateway start`.
 
 If only an old history entry was unfinished, repair closes it and leaves the service alone.
 
