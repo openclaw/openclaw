@@ -247,11 +247,7 @@ export async function applyExtractedSkillRoot(
       return installFailure(formatErrorMessage(err), "invalid-request");
     }
     const installBase = resolvePathViaExistingAncestorSync(path.dirname(targetDir));
-    if (
-      isPathInside(resolvePathViaExistingAncestorSync(params.extractedRoot), installBase) ||
-      (params.sourceOriginPath !== undefined &&
-        isPathInside(resolvePathViaExistingAncestorSync(params.sourceOriginPath), installBase))
-    ) {
+    if (isPathInside(resolvePathViaExistingAncestorSync(params.extractedRoot), installBase)) {
       return installFailure(
         "Put the skill in its own folder and install from there.",
         "invalid-request",

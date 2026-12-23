@@ -93,7 +93,7 @@ function isInstallBaseChangedError(error: unknown): boolean {
 
 // A source nested inside the target would be deleted with the backup after publish.
 // Only a verbatim directory copy can safely replace its own source.
-// The source also must not contain stageParentDir, which receives the staged copy.
+// A recursive copy must not include its staging directory. Git clones only committed files.
 function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
@@ -118,23 +118,17 @@ function describeInstallSourceOverlap(params: {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
-  if (params.sourceDir === undefined && params.sourceOriginPath === undefined) {
-    return undefined;
+  if (params.sourceOriginPath !== undefined && overlaps(params.sourceOriginPath, isPathInside)) {
+    return `source ${params.sourceOriginPath} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
   }
-  const stageParent = resolvePathViaExistingAncestorSync(params.stageParentDir);
   if (
     params.sourceDir !== undefined &&
-    isPathInside(resolvePathViaExistingAncestorSync(params.sourceDir), stageParent)
+    isPathInside(
+      resolvePathViaExistingAncestorSync(params.sourceDir),
+      resolvePathViaExistingAncestorSync(params.stageParentDir),
+    )
   ) {
     return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
-  }
-  if (params.sourceOriginPath !== undefined) {
-    if (overlaps(params.sourceOriginPath, isPathInside)) {
-      return `source ${params.sourceOriginPath} overlaps the install directory ${params.targetDir}`;
-    }
-    if (isPathInside(resolvePathViaExistingAncestorSync(params.sourceOriginPath), stageParent)) {
-      return `source ${params.sourceOriginPath} contains ${params.stageParentDir}, where the install is staged`;
-    }
   }
   return undefined;
 }

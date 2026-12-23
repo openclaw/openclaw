@@ -135,14 +135,18 @@ describe("git install target ownership", () => {
     expect(await read(sourceDir, "operator-note.txt")).toBe(operatorNote);
   });
 
-  it("refuses to create a managed Git root inside the input checkout", async () => {
-    const gitDir = path.join(sourceDir, "managed");
-    const result = await installPluginFromGitSpec({ spec, gitDir, mode: "update" });
-    expect(result).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("where the install is staged"),
-    });
-    await expect(fs.stat(gitDir)).rejects.toHaveProperty("code", "ENOENT");
+  it("updates a plugin when the managed Git directory is inside the source checkout", async () => {
+    const gitDir = path.join(sourceDir, ".openclaw", "git");
+    await fs.appendFile(path.join(sourceDir, ".git", "info", "exclude"), "\n/.openclaw/\n");
+    const installed = await install({ gitDir });
+    const commit = await commitPlugin("demo", "2.0.0");
+    await fs.writeFile(path.join(sourceDir, "operator-note.txt"), operatorNote);
+
+    const updated = await install({ gitDir, mode: "update", expectedPluginId: "demo" });
+    expect(updated).toMatchObject({ targetDir: installed.targetDir, version: "2.0.0" });
+    expect(await head(updated.targetDir)).toBe(commit);
+    expect(await head()).toBe(commit);
+    expect(await read(sourceDir, "operator-note.txt")).toBe(operatorNote);
   });
 
   it("installs a local-path source without sharing its Git object files", async () => {

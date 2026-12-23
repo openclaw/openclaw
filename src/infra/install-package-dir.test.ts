@@ -285,24 +285,11 @@ describe("installPackageDir", () => {
     });
     expect(result).toEqual({
       ok: false,
-      error: `failed to copy plugin: source ${sourceOriginPath} overlaps the install directory ${targetDir}`,
+      error: `failed to copy plugin: source ${sourceOriginPath} overlaps the install directory ${targetDir}. Move or clone the checkout outside the install directory and retry.`,
     });
     await expectText(sourceOriginPath, "ref: refs/heads/main", ".git/HEAD");
     await expectText(targetDir, "old");
     await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
-  });
-
-  it("refuses staging inside a Git origin before creating directories", async () => {
-    const { fixtureRoot, sourceDir, targetDir } = await createSourceFixture();
-    const result = await installPackageDir({
-      ...updateOptions(sourceDir, targetDir),
-      sourceOriginPath: fixtureRoot,
-    });
-    expect(result).toEqual({
-      ok: false,
-      error: `failed to copy plugin: source ${fixtureRoot} contains ${path.dirname(targetDir)}, where the install is staged`,
-    });
-    await expectMissingPath(path.dirname(targetDir));
   });
 
   it("refuses a source that contains the staging directory before creating it", async () => {

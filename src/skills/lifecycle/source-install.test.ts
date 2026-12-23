@@ -154,40 +154,51 @@ describe("installSkillFromSource", () => {
     expect(await fs.readdir(workspaceDir)).toEqual(["SKILL.md"]);
   });
 
-  it.each(["relative", "file URL", "nested", ...(process.platform === "win32" ? [] : ["colon"])])(
-    "preserves a %s Git checkout that a forced install would replace",
-    async (kind) => {
-      const nested = kind === "nested" || kind === "colon";
-      const relative = nested
-        ? `./skills/demo/${kind === "colon" ? "@team:repo" : "repo"}`
-        : "./skills/demo";
-      const repo = path.join(workspaceDir, relative);
-      await initGitSkillRepo(repo, nested ? "other" : "demo");
-      const commit = await runGitOk(repo, ["rev-parse", "HEAD"]);
-      await fs.appendFile(path.join(repo, "SKILL.md"), "local edits");
-      await fs.writeFile(path.join(repo, "notes.txt"), "untracked");
-      const spec = `git:${kind === "file URL" ? pathToFileURL(repo).href : relative}`;
+  it.each([
+    "relative",
+    "file URL",
+    "file URL with an encoded slash",
+    "nested",
+    ...(process.platform === "win32" ? [] : ["colon"]),
+  ])("preserves a %s Git checkout that a forced install would replace", async (kind) => {
+    const nested = kind === "nested" || kind === "colon";
+    const relative = nested
+      ? `./skills/demo/${kind === "colon" ? "@team:repo" : "repo"}`
+      : "./skills/demo";
+    const repo = path.join(workspaceDir, relative);
+    await initGitSkillRepo(repo, nested ? "other" : "demo");
+    const commit = await runGitOk(repo, ["rev-parse", "HEAD"]);
+    await fs.appendFile(path.join(repo, "SKILL.md"), "local edits");
+    await fs.writeFile(path.join(repo, "notes.txt"), "untracked");
+    let input = relative;
+    if (kind === "file URL") {
+      input = pathToFileURL(repo).href;
+    } else if (kind === "file URL with an encoded slash") {
+      input = pathToFileURL(repo).href.replace("/skills/demo", "/skills%2Fdemo");
+    }
+    const spec = `git:${input}`;
 
-      await expect(
-        withUserPathBaseDirectory(workspaceDir, () =>
-          install({ spec, force: true, slug: nested ? "demo" : undefined }),
-        ),
-      ).rejects.toThrow("overlaps the install directory");
-      expect(await runGitOk(repo, ["rev-parse", "HEAD"])).toBe(commit);
-      expect(await fs.readFile(path.join(repo, "SKILL.md"), "utf8")).toContain("local edits");
-      expect(await fs.readFile(path.join(repo, "notes.txt"), "utf8")).toBe("untracked");
-    },
-  );
-
-  it("rejects a Git workspace root before creating the skills directory", async () => {
-    await initGitSkillRepo(workspaceDir, "demo");
     await expect(
-      withUserPathBaseDirectory(workspaceDir, () => install({ spec: "git:./", force: true })),
-    ).rejects.toThrow("Put the skill in its own folder and install from there.");
-    await expect(fs.stat(path.join(workspaceDir, "skills"))).rejects.toHaveProperty(
-      "code",
-      "ENOENT",
+      withUserPathBaseDirectory(workspaceDir, () =>
+        install({ spec, force: true, slug: nested ? "demo" : undefined }),
+      ),
+    ).rejects.toThrow("overlaps the install directory");
+    expect(await runGitOk(repo, ["rev-parse", "HEAD"])).toBe(commit);
+    expect(await fs.readFile(path.join(repo, "SKILL.md"), "utf8")).toContain("local edits");
+    expect(await fs.readFile(path.join(repo, "notes.txt"), "utf8")).toBe("untracked");
+  });
+
+  it("installs a Git export when the checkout contains the workspace skills directory", async () => {
+    await initGitSkillRepo(workspaceDir, "demo");
+    const commit = await runGitOk(workspaceDir, ["rev-parse", "HEAD"]);
+    const result = await withUserPathBaseDirectory(workspaceDir, () =>
+      install({ spec: "git:./", force: true }),
     );
+    expect(result.targetDir).toBe(path.join(workspaceDir, "skills", "demo"));
+    expect(await fs.readFile(path.join(result.targetDir, "SKILL.md"), "utf8")).toContain(
+      "name: demo",
+    );
+    expect(await runGitOk(workspaceDir, ["rev-parse", "HEAD"])).toBe(commit);
   });
 
   it("installs only the committed files from an external Git checkout", async () => {

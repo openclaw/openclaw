@@ -69,7 +69,8 @@ export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
 export function resolveLocalGitSourcePath(url: string): string | undefined {
   if (/^file:\/\//i.test(url)) {
     try {
-      return fileURLToPath(url);
+      // Git decodes escaped separators before opening a local repository.
+      return fileURLToPath(url.replace(/%2f/gi, "/"));
     } catch {
       return undefined;
     }
@@ -175,7 +176,8 @@ export function parseGitPluginSpec(raw: string): ParsedGitPluginSpec | null {
 
   const split = splitGitSpecRef(body);
   const base = split.base.trim();
-  if (!base) {
+  // An unresolved file URL must never fall through as a remote with no checkout to protect.
+  if (!base || (/^file:\/\//i.test(base) && !resolveLocalGitSourcePath(base))) {
     return null;
   }
 

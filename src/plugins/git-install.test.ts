@@ -255,6 +255,11 @@ describe("parseGitPluginSpec", () => {
     });
   });
 
+  it("rejects a file URL whose local checkout cannot be resolved", () => {
+    const url = pathToFileURL(path.resolve("repo")).href;
+    expect(parseGitPluginSpec(`git:${url}%ZZ`)).toBeNull();
+  });
+
   it("treats a drive-relative Git source as local only on Windows", () => {
     const { url } = expectParsedGitSpec("git:C:demo.git");
     expect(resolveLocalGitSourcePath(url)).toBe(
@@ -392,7 +397,7 @@ describe("installPluginFromGitSpec", () => {
     {
       code: "security_scan_failed",
       reason: "install policy unavailable",
-      spec: "git:file:///Users/example/private-plugin",
+      spec: `git:${pathToFileURL(path.resolve("private-plugin")).href}`,
       expectedPluginId: undefined,
       outcome: "error",
     },
