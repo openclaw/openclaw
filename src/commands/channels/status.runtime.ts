@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
@@ -134,13 +135,21 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   if (
     typeof gatewayConfig?.path !== "string" ||
     !path.isAbsolute(gatewayConfig.path) ||
-    path.relative(snapshot.path, gatewayConfig.path) !== "" ||
     typeof gatewayConfig.configRevisionHash !== "string" ||
     !gatewayConfig.configRevisionHash ||
     gatewayConfig.configRevisionHash !== gatewayConfig.appliedConfigHash ||
     !gatewayConfig.runtimeConfig
   ) {
     return [];
+  }
+  if (snapshot.path !== gatewayConfig.path) {
+    const [localPath, gatewayPath] = await Promise.all([
+      realpath(snapshot.path),
+      realpath(gatewayConfig.path),
+    ]);
+    if (localPath !== gatewayPath) {
+      return [];
+    }
   }
   // The Gateway may resolve ${VAR} entries differently from this shell, so use its plugin policy.
   const normalizedConfig = normalizePluginsConfig(gatewayConfig.runtimeConfig.plugins);

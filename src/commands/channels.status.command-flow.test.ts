@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../packages/gateway-client/src/protocol-request.js";
@@ -17,6 +18,7 @@ import { GatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import type { resolveMissingOfficialExternalChannelPluginRepairHints } from "../plugins/official-external-plugin-repair-hints.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import { channelsStatusCommand } from "./channels/status.js";
 import { createCapturingTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -313,6 +315,36 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(mocks.isImplicitLocalGatewayTarget).toHaveBeenCalledExactlyOnceWith({});
       expect(configFile.readConfigFileSnapshot).toHaveBeenCalledExactlyOnceWith({ observe: false });
       expect(mocks.resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+    });
+
+    it("recognizes a state directory alias and rejects a separate config with identical contents", async () => {
+      await withTempDir("channels-status-path-", async (root) => {
+        const state = path.join(root, "state");
+        const alias = path.join(root, "alias");
+        const file = path.join(state, "openclaw.json");
+        const copy = path.join(root, "copy.json");
+        await fs.mkdir(state);
+        await fs.writeFile(file, JSON.stringify(config));
+        await fs.copyFile(file, copy);
+        await fs.symlink(state, alias, "junction");
+        vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValue({
+          path: path.join(alias, "openclaw.json"),
+          valid: true,
+          config,
+        });
+        respondWith({ channelAccounts: {} });
+        mocks.repairHints.mockReturnValue([discordRepairHint]);
+
+        for (const gatewayPath of [file, copy]) {
+          request.mockResolvedValueOnce({ path: gatewayPath, ...applied });
+          const { runtime, logs } = createCapturingTestRuntime();
+          await channelsStatusCommand({}, runtime);
+          const output = logs.join("\n");
+          expect(output).toContain("Gateway reachable.");
+          expect(output.includes(installCommand)).toBe(gatewayPath === file);
+          expect(output.includes("no configured chat channels")).toBe(gatewayPath === copy);
+        }
+      });
     });
 
     it("reports a missing Discord plugin after existing local Gateway account rows", async () => {
