@@ -289,26 +289,24 @@ export async function runAnthropicStreamLifecycle(params: {
         const blocks: AnthropicStreamBlock[] = output.content;
         const observer = providerToolResultObserver.get(options);
         const createCollector = () =>
-          hosted.size
-            ? createHostedWebCollector({
-                admitted: hosted,
-                history,
-                onFetchActivity: (toolCallId, status) =>
-                  activity?.({
-                    type: "provider_tool_activity",
-                    toolName: "web_fetch",
-                    toolCallId,
-                    status,
-                  }),
-                onNetworkResult: (toolName) => {
-                  if (toolName === "web_search") {
-                    observedSearch = true;
-                  }
-                  observer?.({ toolName, resultContentSource: "network" });
-                },
-              })
-            : undefined;
-        let web = createCollector();
+          createHostedWebCollector({
+            admitted: hosted,
+            history,
+            onFetchActivity: (toolCallId, status) =>
+              activity?.({
+                type: "provider_tool_activity",
+                toolName: "web_fetch",
+                toolCallId,
+                status,
+              }),
+            onNetworkResult: (toolName) => {
+              if (toolName === "web_search") {
+                observedSearch = true;
+              }
+              observer?.({ toolName, resultContentSource: "network" });
+            },
+          });
+        let web = hosted.size ? createCollector() : undefined;
         const blockIndexes = new Map<number, number>();
         const toolArgumentPreviewSchedules = new WeakMap<
           Extract<AnthropicStreamBlock, { type: "toolCall" }>,
@@ -447,7 +445,7 @@ export async function runAnthropicStreamLifecycle(params: {
             if (fallbackBoundary) {
               sawFallbackBoundary = true;
               refusalBuffer?.discard();
-              web = createCollector();
+              web = hosted.size ? createCollector() : undefined;
               sealedToolCalls.length = 0;
               blockIndexes.clear();
               pendingThinkingSignatures.clear();
@@ -507,7 +505,7 @@ export async function runAnthropicStreamLifecycle(params: {
               blockIndexes.set(index, contentIndex);
               if (block.type === "text" && Array.isArray(contentBlock.citations)) {
                 for (const citation of contentBlock.citations) {
-                  web?.cite(contentIndex, citation);
+                  (web ??= createCollector()).cite(contentIndex, citation);
                 }
               }
               emitContentStart(block.type, contentIndex, delta);
@@ -611,7 +609,7 @@ export async function runAnthropicStreamLifecycle(params: {
               continue;
             }
             if (block?.type === "text" && delta?.type === "citations_delta") {
-              web?.cite(index, delta.citation);
+              (web ??= createCollector()).cite(index, delta.citation);
               continue;
             }
             if (
@@ -791,7 +789,7 @@ export async function runAnthropicStreamLifecycle(params: {
             partial: output,
           });
         }
-        if (web) {
+        if (web && hosted.size) {
           if (terminalStopReason === "pause_turn") {
             if (!web.entries.length && !output.content.length) {
               throw new Error("Anthropic paused hosted web tools without any content to continue");

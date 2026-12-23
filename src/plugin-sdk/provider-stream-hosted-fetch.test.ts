@@ -95,6 +95,7 @@ it.each([false, true])(
     const hooks: string[] = [];
     const transport = createAnthropicHostedWebFetchWrapper(
       createAnthropicMessagesTransportStreamFn(),
+      () => true,
       () => hosted,
     );
     const agent = new Agent({
@@ -188,6 +189,7 @@ it.each([
     const stream = createAnthropicHostedWebFetchWrapper(
       createAnthropicMessagesTransportStreamFn(),
       () => true,
+      () => true,
     );
     const response = await stream(
       model,
@@ -218,6 +220,7 @@ it("does not offer either fetch tool when OpenClaw tool policy denies web_fetch"
       const stream = createAnthropicHostedWebFetchWrapper(
         createAnthropicMessagesTransportStreamFn(),
         () => true,
+        () => true,
       );
       const response = await stream(model, { messages: [question], tools }, { apiKey: "fixture" });
       expect((await response.result()).stopReason).toBe("stop");
@@ -247,6 +250,7 @@ it.each([
           () => true,
         ),
         () => admitted,
+        () => true,
       ),
       { codeModeToolSurfaceEnabled: true },
     );
@@ -259,11 +263,25 @@ it.each([
     }
     const response = await stream(
       { ...model, compat: { ...model.compat, supportsTools: supported } },
-      { messages: [question], tools },
+      {
+        messages: [question],
+        tools,
+        systemPrompt: buildAgentSystemPrompt({
+          workspaceDir: "/fixture",
+          toolNames: [local.name],
+          hostedWebFetch: true,
+        }),
+      },
       { apiKey: "fixture", cacheRetention: "none" },
     );
     await response.result();
     const sent = request().tools ?? [];
+    if (!admitted || !visible || !supported) {
+      expect(JSON.stringify(request().system)).not.toContain(ANTHROPIC_HOSTED_FETCH_GUIDANCE);
+      expect(JSON.stringify(request().system)).not.toContain(
+        "Use OpenClaw's `web_fetch` for localhost",
+      );
+    }
     expect(sent.filter((tool: { name: string }) => tool.name.includes("fetch"))).toMatchObject(
       supported && visible
         ? admitted

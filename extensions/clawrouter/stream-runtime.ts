@@ -273,7 +273,8 @@ export function wrapClawRouterStream(
       ctx.nativeWebSearchAllowedByToolPolicy,
       canSearch,
     ),
-    ({ model }) => ctx.isNativeWebFetchAllowed?.() === true && resolveNativeWebFetch(route(model)),
+    ctx.isNativeWebFetchAllowed,
+    ({ model }) => resolveNativeWebFetch(route(model)),
   );
   const responsesSearch = createOpenAIHostedWebSearchWrapper(
     routedStream,

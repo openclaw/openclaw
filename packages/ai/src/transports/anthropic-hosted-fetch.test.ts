@@ -201,6 +201,15 @@ it.each([html, pdf])(
     const history = [question, structuredClone(message), question];
     expect((await request(history)).history[1].content).toEqual([use, fetched, visible]);
     expect((await request(history, tools, "different")).history[1].content).toEqual([visible]);
+    respond(
+      source.type === "base64"
+        ? [start(0, { ...text, citations: [citation] }), stop(0)]
+        : [start(0, text), delta(0, { type: "citations_delta", citation }), stop(0)],
+    );
+    const citedHistory = await request(history, []);
+    expect(citedHistory.history[1].content).toEqual([use, fetched, visible]);
+    expect(citedHistory.message.content).toEqual([visible]);
+    expect(citedHistory.activity).toEqual([]);
   },
 );
 

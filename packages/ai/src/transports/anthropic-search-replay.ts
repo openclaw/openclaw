@@ -473,7 +473,6 @@ export function createHostedWebCollector(options: {
     },
     cite(index: number, value: unknown) {
       if (
-        options.admitted.has("web_fetch") &&
         isRecord(value) &&
         (value.type === "char_location" || value.type === "page_location") &&
         typeof value.document_index === "number" &&

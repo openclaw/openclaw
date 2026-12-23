@@ -77,7 +77,9 @@ private-network, tailnet, or other internal URLs to hosted fetch. The built-in t
 fetch them only when `tools.web.fetch.ssrfPolicy` permits; report a policy denial without
 retrying. Hooks and tool policy still use the name `web_fetch`.
 
-Set `tools.web.fetch.provider` to select a plugin provider instead. Configured hostname
+Set `tools.web.fetch.provider` to select a plugin provider instead. If an older installation
+automatically found a fallback provider from its credentials, select that provider explicitly
+to retain Gateway-first fetching on upgrade. Configured hostname
 blocks also keep fetch local so OpenClaw can check redirects. Custom request headers, a custom
 user agent, or a trusted environment proxy keep fetch local; those settings are not sent to Anthropic.
 Explicit character limits (`maxChars` or `maxCharsCap`) stay local: a token budget cannot enforce a character ceiling.

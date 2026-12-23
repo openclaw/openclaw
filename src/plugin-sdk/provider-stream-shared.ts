@@ -287,6 +287,7 @@ type HostedSearchPredicate = NonNullable<
 
 export function createAnthropicHostedWebFetchWrapper(
   baseStreamFn: StreamFn | undefined,
+  isFetchAllowed: (() => boolean) | undefined,
   shouldPatch: HostedSearchPredicate,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
@@ -296,17 +297,18 @@ export function createAnthropicHostedWebFetchWrapper(
     options?: Parameters<StreamFn>[2] &
       Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
   ) => {
+    const localFetchCallable =
+      supportsModelTools(model) &&
+      isFetchAllowed?.() === true &&
+      context.tools?.some((tool) => tool.name === "web_fetch") === true;
     if (
-      !supportsModelTools(model) ||
+      !localFetchCallable ||
       !canProjectAnthropicHostedFetch(context.tools) ||
       !shouldPatch({ model, context, options }) ||
       hasGatewayToolPolicyGate("web_fetch") ||
       hasReplayedFetchAlias(context.messages)
     ) {
-      const systemPrompt = localFetchToolingPrompt(
-        context.systemPrompt,
-        context.tools?.some((tool) => tool.name === "web_fetch") === true,
-      );
+      const systemPrompt = localFetchToolingPrompt(context.systemPrompt, localFetchCallable);
       return underlying(
         model,
         systemPrompt === context.systemPrompt
