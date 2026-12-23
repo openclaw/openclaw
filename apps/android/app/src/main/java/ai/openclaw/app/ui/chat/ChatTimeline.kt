@@ -550,6 +550,8 @@ private fun classifyTranscriptMessage(
 
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
+    // Claude Code's compaction summary is model-only context; web and iOS hide it too.
+    if (provenance.sourceTool == "cli_harness_context") return null
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
     val (label, body) =
       when (provenance.sourceTool) {
