@@ -7,7 +7,7 @@ import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-i
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, type Mock, vi } from "vitest";
 import {
   loadConfigMock,
   resetPairingSecurityMocks,
@@ -51,6 +51,7 @@ type MockSock = {
   signalRepository: {
     lidMapping: {
       getPNForLID: AnyMockFn;
+      getLIDsForPNs: Mock<(phones: string[]) => Promise<unknown>>;
     };
   };
   user: { id: string };
@@ -209,6 +210,7 @@ function createMockSock(): MockSock {
     signalRepository: {
       lidMapping: {
         getPNForLID: vi.fn().mockResolvedValue(null),
+        getLIDsForPNs: vi.fn().mockResolvedValue(null),
       },
     },
     user: { id: "123@s.whatsapp.net" },

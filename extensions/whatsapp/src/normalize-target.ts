@@ -97,6 +97,16 @@ export function normalizeWhatsAppAllowFromEntry(entry: string): string | null {
   return normalized.startsWith("+") ? normalized.slice(1) : normalized;
 }
 
+export function resolveWhatsAppPhoneTarget(value: string): string | undefined {
+  const target = stripWhatsAppTargetPrefixes(value);
+  const phone =
+    target.match(WHATSAPP_USER_JID_RE)?.[1] ??
+    target.match(WHATSAPP_LEGACY_USER_JID_RE)?.[1] ??
+    (/^\+?[\d .()-]+$/.test(target) ? target : undefined);
+  const normalized = phone && normalizeE164(phone);
+  return normalized && normalized.length > 1 ? normalized : undefined;
+}
+
 export function looksLikeWhatsAppTargetId(raw: string): boolean {
   const trimmed = raw.trim();
   return /^whatsapp:/i.test(trimmed) || normalizeWhatsAppTarget(trimmed) !== null;

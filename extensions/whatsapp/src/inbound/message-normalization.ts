@@ -4,8 +4,13 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/runtime-group-policy";
+import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveWhatsAppAccount } from "../accounts.js";
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
+import { resolveWhatsAppPhoneTarget } from "../normalize-target.js";
+import { DEFAULT_WHATSAPP_SOCKET_TIMING } from "../socket-timing.js";
+import { toWhatsappJid } from "../targets-runtime.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
 import { hasInboundUserContent } from "./extract.js";
@@ -29,6 +34,37 @@ export function createWhatsAppInboundMessageNormalizer(options: {
   parseTimestampSeconds: (value: unknown) => number | undefined;
 }) {
   const { socketSession, groupMetadata } = options;
+  const lidLookups = createDedupeCache({
+    ttlMs: DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+    maxSize: 1,
+  });
+  const resolveAllowedLid = async (jid: string) => {
+    const account = resolveWhatsAppAccount({
+      cfg: options.loadConfig?.() ?? options.cfg,
+      accountId: options.accountId,
+    });
+    const allowFrom = normalizeStringEntries(account.allowFrom ?? []);
+    if (account.dmPolicy === "disabled" || account.dmPolicy === "open" || allowFrom.includes("*")) {
+      return null;
+    }
+    const phones = allowFrom.flatMap((entry) => {
+      const phone = resolveWhatsAppPhoneTarget(entry);
+      return phone ? [toWhatsappJid(phone)] : [];
+    });
+    const key = phones.join(",");
+    const mapping = socketSession.getCurrentSock()?.signalRepository?.lidMapping;
+    if (!mapping || !key || lidLookups.peek(key)) {
+      return null;
+    }
+    lidLookups.check(key);
+    try {
+      await mapping.getLIDsForPNs(phones);
+    } catch (error) {
+      lidLookups.delete(key);
+      throw error;
+    }
+    return await socketSession.resolveInboundJid(jid);
+  };
   const denialLogs = createDedupeCache({ ttlMs: 60_000, maxSize: 32 });
   const logAccessDenial = (reasonCode: string) => {
     // Key only by bounded policy reasons; repeated denials must not refresh the
@@ -58,7 +94,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     return true;
   };
 
-  const normalize = async (msg: WAMessage) => {
+  const normalize = async (msg: WAMessage, phase: "prepare" | "delivery" = "prepare") => {
     const id = msg.key?.id ?? undefined;
     const remoteJid = msg.key?.remoteJid;
     if (!remoteJid || remoteJid.endsWith("@status") || remoteJid.endsWith("@broadcast")) {
@@ -78,12 +114,16 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
 
     const participantJid = msg.key?.participant ?? undefined;
-    const from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
-    if (!from) {
-      if (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid")) {
-        // Missing LID mappings must retry instead of completing the durable claim.
+    let from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
+    if (!from && (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid"))) {
+      if (phase === "delivery" && !msg.key?.fromMe) {
+        from = await resolveAllowedLid(remoteJid);
+      }
+      if (!from) {
         throw new Error("WhatsApp inbound LID identity unavailable");
       }
+    }
+    if (!from) {
       return null;
     }
     const senderE164 = group
