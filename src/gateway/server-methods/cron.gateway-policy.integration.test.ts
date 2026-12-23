@@ -1335,7 +1335,11 @@ async function withSharedOwner(
         method: string,
         params: Record<string, unknown>,
       ) => Promise<Parameters<RespondFn>>;
-      rpc: (client: GatewayClient, params: Record<string, unknown>) => Promise<unknown>;
+      rpc: (
+        client: GatewayClient,
+        params: Record<string, unknown>,
+        method?: string,
+      ) => Promise<unknown>;
     },
   ) => Promise<void>,
   expectedEnqueues = 0,
@@ -1398,8 +1402,8 @@ async function withSharedOwner(
           source: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "prior", snapshot },
           call: (client, method, params) =>
             fixture.invoke(method, params, undefined, undefined, client),
-          rpc: (client, params) =>
-            dispatchGatewayRequestInProcess("cron.update", params, {
+          rpc: (client, params, method = "cron.update") =>
+            dispatchGatewayRequestInProcess(method, params, {
               client,
               context,
               hasCurrentClientAuthority: device.isCurrent,
@@ -1419,7 +1423,7 @@ async function withSharedOwner(
 }
 
 it("retires channel app access after a Gateway redeclaration attaches its final requester", async () => {
-  await withSharedOwner(async ({ cron, call, tokenAdmin, readJobs }) => {
+  await withSharedOwner(async ({ cron, rpc, tokenAdmin, readJobs }) => {
     const owner = {
       agentId: "main",
       sessionKey: "agent:main:discord:group:ops",
@@ -1455,8 +1459,7 @@ it("retires channel app access after a Gateway redeclaration attaches its final 
       captureRuntimeAuthority: () => runtimeAuthority,
     });
     expect(cron.getJob(id)?.operatorSource).toBeUndefined();
-    const response = await call(tokenAdmin, "cron.add", input);
-    expect(response[0]).toBe(true);
+    expect(await rpc(tokenAdmin, input, "cron.add")).toMatchObject({ id });
     const saved = expectDefined(
       (await readJobs()).jobs.find((job) => job.id === id),
       "redeclared job",
