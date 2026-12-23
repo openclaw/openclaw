@@ -814,12 +814,13 @@ Discovery session reaches the claw origin or Gateway.
 3. From that exact account `Origin`, call Discovery `POST /v2/origin-tickets` with
    `Authorization: Bearer <new ID token>` and `{hostname, flow, state, challenge,
    requestId?, operationId?}` → `{ticket, origin, expiresAt}`. Discovery verifies the
-   token and active sign-in, applies the flow's `freshUntil` below, resolves the exact
-   live v2 hostname to one claw ID, derives its HTTPS origin and checks the account against
-   the flow below. Reject reserved, unknown, ambiguous or retired names. Store only a hash of the opaque ticket, bound to that claw ID,
-   hostname and origin, the verified account, email and verification status, issuer
+   token and active sign-in, and refuses the ticket at or after the flow's sign-in deadline:
+   the token's `exp` for `member` and `join`, otherwise the earlier of `exp` and
+   `auth_time + 300`. It resolves the exact live v2 hostname to one claw ID, derives its HTTPS origin and checks the account against
+   the flow below. Reject reserved, unknown, ambiguous or retired names. Store only a hash
+   of the opaque ticket, bound to that claw ID, hostname and origin, the verified account, email and verification status, issuer
    `sid`, `iat`, `auth_time` and `exp`, flow, state and challenge. The ticket expires
-   at the earlier of 60 seconds after minting and `freshUntil`.
+   at the earlier of 60 seconds after minting and that sign-in deadline.
 4. The account host checks `origin` against the validated target and redirects only to
    that origin's `/_loader/#ticket=…&state=…`. Accept no return URL, custom path or
    forwarded query. Capture and immediately scrub the fragment with `history.replaceState`
@@ -840,10 +841,11 @@ Discovery session reaches the claw origin or Gateway.
 current access and logout status on every call. Check the actual request ID, method
 and approver against that scope, not just the route. `expiresAt` and `freshUntil` are
 Unix seconds. The session expires 15 minutes after redemption and cannot be renewed.
-For every fresh call Discovery rejects requests at or after `freshUntil`, the earlier
-of the original `exp` and `auth_time + 300` from the verified ID token. For `member`
-and `join` only, it is the earlier of `exp` and `expiresAt`: both grant nothing until
-the owner compares the code and approves. A raw ID token still needs a recent `auth_time`
+Redemption sets `freshUntil` to the earlier of the session's `expiresAt` and the sign-in
+deadline from step 3, using the original `exp` and `auth_time` from the verified ID token.
+For every fresh call Discovery rejects requests at or after `freshUntil`. The longer
+deadline for `member` and `join` is safe because both grant nothing until the owner
+compares the code and approves. A raw ID token still needs a recent `auth_time`
 for every fresh call, including `askOwner`. Neither minting nor redemption restarts that
 clock. Record the original `auth_time` for reset approval.
 Ordinary calls may finish after freshness expires, but never after session expiry or logout.
