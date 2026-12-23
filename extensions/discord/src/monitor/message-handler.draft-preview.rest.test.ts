@@ -9,7 +9,6 @@ import {
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RequestClient } from "../internal/discord.js";
 import { withDiscordRequestAuthority } from "../internal/request-authority.js";
-import { registerGateway, unregisterGateway } from "./gateway-registry.js";
 import { createDiscordDraftPreviewController } from "./message-handler.draft-preview.js";
 import { createDiscordBeforePayloadDelivery } from "./message-handler.process-reply-runtime.js";
 
@@ -31,7 +30,7 @@ function createContinuationHarness(options?: {
   }
   const visible = new Map<string, string>();
   let nextId = 0;
-  const failures = { edit: false, rateLimitOnce: false, deletes: 0 };
+  const failures = { edit: false, rateLimitOnce: false, paused: false, deletes: 0 };
   const rateLimited = createDeferred<void>();
   const admission: {
     beforeRequest?: (method: string) => Promise<void>;
@@ -75,7 +74,6 @@ function createContinuationHarness(options?: {
       return Response.json(options?.missingId ? {} : { id: messageId });
     },
   });
-  registerGateway("default", {} as never);
   const controller = createDiscordDraftPreviewController({
     cfg: {},
     discordConfig: options?.discordConfig ?? {
@@ -91,6 +89,7 @@ function createContinuationHarness(options?: {
     deliveryRest: rest,
     deliverChannelId: "c1",
     replyReference: { peek: () => undefined },
+    isPaused: () => failures.paused,
     log: () => {},
   });
   let draft: RetainedDraft;
@@ -452,7 +451,7 @@ describe("Discord draft preview REST lifecycle", () => {
     },
   );
 
-  it("holds a rate-limited edit while the account is stopped and sends it once it runs again", async () => {
+  it("holds a rate-limited edit while paused and sends it afterwards", async () => {
     const { stream, visible, failures, rateLimited } = createContinuationHarness({
       queueRequests: true,
     });
@@ -462,12 +461,12 @@ describe("Discord draft preview REST lifecycle", () => {
     stream.update("written during the stop");
     const flushing = stream.flush();
     await rateLimited.promise;
-    unregisterGateway("default");
+    failures.paused = true;
     await vi.advanceTimersByTimeAsync(1_000);
     await flushing;
     expect([...visible.values()]).toEqual(["before the stop"]);
 
-    registerGateway("default", {} as never);
+    failures.paused = false;
     await stream.flush();
     expect([...visible.values()]).toEqual(["written during the stop"]);
   });

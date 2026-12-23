@@ -113,11 +113,12 @@ export function createDiscordMessageReplyRuntime(params: {
   const deliverChannelId = replyPlan.deliverTarget.startsWith("channel:")
     ? replyPlan.deliverTarget.slice("channel:".length)
     : messageChannelId;
+  const isAccountStopped = () => !getGateway(accountId);
   let typingFeedback: ReturnType<typeof createTypingCallbacks> | undefined;
   const getTypingFeedback = () =>
     (typingFeedback ??= createTypingCallbacks({
       start: async () => {
-        if (getGateway(accountId)) {
+        if (!isAccountStopped()) {
           await sendTyping({ rest: params.feedbackRest, channelId: deliverChannelId });
         }
       },
@@ -213,6 +214,7 @@ export function createDiscordMessageReplyRuntime(params: {
     deliveryRest: params.deliveryRest,
     deliverChannelId,
     replyReference: params.replyReference,
+    isPaused: isAccountStopped,
     log: logVerbose,
   });
   const resolvedBlockStreamingEnabled = resolveChannelStreamingBlockEnabled(discordConfig);

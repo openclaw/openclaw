@@ -7,6 +7,7 @@ import {
   notifyDiscordActiveTurnThreadReplyDelivered,
 } from "../active-turn-thread-route.js";
 import { MessageType } from "../internal/discord.js";
+import { unregisterGateway } from "./gateway-registry.js";
 import { applyDiscordHistoryEdit } from "./history-edits.js";
 import { createDiscordMessageDispatcher } from "./message-dispatcher.js";
 import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
@@ -112,6 +113,16 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expect(createDiscordDraftStream).toHaveBeenCalledOnce();
     expect(deliverDiscordReply).toHaveBeenCalledTimes(1);
     expectFreshFinalText("Hello\nWorld");
+  });
+
+  it("pauses the live preview while the account is stopped", async () => {
+    await runDraft();
+    const preview = firstMockArg(createDiscordDraftStream, "createDiscordDraftStream") as {
+      isPaused: () => boolean;
+    };
+    expect(preview.isPaused()).toBe(false);
+    unregisterGateway("default");
+    expect(preview.isPaused()).toBe(true);
   });
 
   it.each(["first", "all"] as const)(
