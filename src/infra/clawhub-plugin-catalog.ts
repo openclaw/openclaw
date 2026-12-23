@@ -16,6 +16,7 @@ import {
   isPluginCapabilityDefinition,
   parsePluginCapabilities,
 } from "../../packages/plugin-package-contract/src/capabilities.js";
+import { usesPluginCatalogOrder } from "../../packages/plugin-package-contract/src/catalog-order.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
@@ -711,12 +712,20 @@ async function fetchClawHubPluginCatalogPage(
       }),
     };
   }
-  const curatedCategory = (params.intent ?? "all") === "all" && Boolean(params.category);
+  const intent = params.intent ?? "all";
+  const legacyOfficialCursor = intent === "official" && params.cursor?.startsWith("pkgplugins:");
+  const curatedCategory =
+    Boolean(params.category) &&
+    !legacyOfficialCursor &&
+    usesPluginCatalogOrder(intent, params.category);
   const value = await fetchClawHubJson<unknown>({
     ...shared,
     skipAuth:
       params.skipAuth ??
-      (curatedCategory && !params.token && isDefaultClawHubBaseUrl(params.baseUrl)),
+      (intent === "all" &&
+        Boolean(params.category) &&
+        !params.token &&
+        isDefaultClawHubBaseUrl(params.baseUrl)),
     path: "/api/v1/plugins",
     search: {
       category: params.category,

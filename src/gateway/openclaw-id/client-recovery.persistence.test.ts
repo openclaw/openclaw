@@ -336,7 +336,7 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
 }
 
 for (const restart of [false, true]) {
-  it(`rejects a second device approval invalidated by a membership advance ${restart ? "after restart" : "on the next poll"}`, async ({
+  it(`approves a second waiting device with its original code ${restart ? "after a restart" : "while the first commits"}`, async ({
     state,
   }) => {
     state.applyEnv();
@@ -398,30 +398,25 @@ for (const restart of [false, true]) {
     const first = enrollment.pending()!;
     const second = enrollment.pending("member")!;
     expect(second.operationId).toBe(items[1]!.operationId);
-    expect(await enrollment.approve(first.operationId, first.code, () => {})).toEqual({
-      ok: true,
-    });
-    expect((await readStoredClaw())?.client_trust?.subjects[1]).toMatchObject({
-      devices: [],
-      pending: null,
-    });
+    const approveFirst = enrollment.approve(first.operationId, first.code, () => {});
     if (restart) {
+      expect(await approveFirst).toEqual({ ok: true });
       await closeOpenClawStateDatabaseAsync();
       enrollment = createEnrollment(await f.open());
+      await enrollment.serve(signal);
+      expect(enrollment.pending("member")).toEqual(second);
     }
-    await enrollment.serve(signal);
-    expect(postResult).toHaveBeenCalledExactlyOnceWith(
-      "claw",
-      "holder",
-      "second",
-      { ok: false },
-      signal,
-    );
-    expect(enrollment.pending("member")).toBeNull();
-    items[1] = { ...items[1]!, requestId: "retry", operationId: undefined };
-    await enrollment.serve(signal);
-    expect(enrollment.pending("member")!.operationId).toBe(items[1].operationId);
-    expect(items[1].operationId).not.toBe(second.operationId);
+    const approveSecond = enrollment.approve(second.operationId, second.code, () => {}, signal, {
+      kind: "member",
+      accountId: "member",
+      peerKey: peer(73),
+    });
+    expect(await Promise.all([approveFirst, approveSecond])).toEqual([{ ok: true }, { ok: true }]);
+    expect((await readStoredClaw())?.client_trust?.subjects).toMatchObject([
+      { devices: [{ operationId: first.operationId }], pending: null },
+      { devices: [{ operationId: second.operationId }], pending: null },
+    ]);
+    expect(postResult).not.toHaveBeenCalled();
   });
 }
 

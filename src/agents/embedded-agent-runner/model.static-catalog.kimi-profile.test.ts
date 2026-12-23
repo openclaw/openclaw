@@ -11,7 +11,6 @@ import {
   expectedProfileThinking,
   expectedThinking,
 } from "../../../test/helpers/expected-thinking-selection.js";
-import { resolveSupportedThinkingLevel } from "../../auto-reply/thinking.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
@@ -32,19 +31,23 @@ import { configuredModelCatalogEntry } from "../model-catalog-entry.js";
 import { model, providerConfig } from "../model-catalog-fixtures.test-support.js";
 import { loadProviderScopedThinkingCatalog } from "../model-catalog.runtime.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../model-profile-thinking.test-support.js";
 import { parseModelRef } from "../model-selection-normalize.js";
 import {
   buildThinkingCatalog,
   resolveThinkingSelectionCore,
 } from "../model-thinking-default-core.js";
+import { resolveThinkingDefault } from "../model-thinking-default.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
-import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
 vi.mock("../model-catalog.runtime.js", async (importOriginal) => ({
@@ -224,7 +227,11 @@ it.each(["kimi-for-coding-highspeed"])(
         expect(resolveThinkingSelectionCore({ ...query, preparedModelProfile })).toStrictEqual(
           available ? { ...low, requestedProfileDefault: true } : medium,
         );
-        expect(resolveInitialThinkLevel({ ...initial, preparedModelProfile })).toBe(ordinary.level);
+        expect(
+          resolveAttemptThinkLevel(
+            prepareThinkingAttemptFixture({ ...initial, preparedModelProfile }),
+          ),
+        ).toBe(ordinary.level);
       }
       const stale = prepareCandidateModelProfile({ ...route, wireModelId: "other" });
       expect(resolveThinkingSelectionCore({ ...query, preparedModelProfile: stale })).toStrictEqual(
@@ -416,11 +423,13 @@ it.each(k3Profiles)("resolves $input on cold and active routes", async (leaf) =>
     expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
     const input = { provider, modelId: selection.model, model: row, agentRuntime: "openclaw" };
     expect(
-      resolveInitialThinkLevel({
-        ...input,
-        preparedModelProfile,
-        requested: selection.effectiveTurnThinkLevel,
-      }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...input,
+          preparedModelProfile,
+          admittedLevel: selection.effectiveTurnThinkLevel,
+        }),
+      ),
     ).toBe("high");
     const alternate = prepareThinkingProfileFixture({
       provider,
@@ -438,13 +447,36 @@ it.each(k3Profiles)("resolves $input on cold and active routes", async (leaf) =>
       preparedModelProfile: alternate,
     });
     expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
-    expect(resolveInitialThinkLevel({ ...changed, requested: selected.level })).toBe("low");
-    expect(resolveInitialThinkLevel({ ...changed, requested: "off" })).toBe("off");
     expect(
-      resolveInitialThinkLevel({
-        ...changed,
-        config: { agents: { defaults: { thinkingDefault: "high" } } },
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({ ...changed, admittedLevel: selected.level }),
+      ),
+    ).toBe("low");
+    expect(
+      resolveThinkingSelectionCore({
+        provider,
+        model: selection.model,
+        agentRuntime: input.agentRuntime,
+        cfg: {},
+        catalog: [row],
+        preparedModelProfile: alternate,
+        level: "off",
       }),
+    ).toMatchObject({
+      requestedLevel: "off",
+      level: leaf.enabledOnly ? "minimal" : "off",
+      supported: !leaf.enabledOnly,
+    });
+    expect(
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...changed, requested: "off" })),
+    ).toBe(leaf.enabledOnly ? "minimal" : "off");
+    expect(
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...changed,
+          config: { agents: { defaults: { thinkingDefault: "high" } } },
+        }),
+      ),
     ).toBe("high");
   };
   await select("kimi");
@@ -528,19 +560,32 @@ it.each(k3Profiles)("separates $modelId session intent from wire effort", async 
     policy.mockImplementation(({ context }) =>
       available ? owner.resolveThinkingProfile?.(context) : undefined,
     );
-    const standalone = resolveInitialThinkLevel(input);
+    const standalone = resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input));
     expect(standalone).toBe(available ? "high" : "medium");
     for (const preparedModelProfile of [prepared, alternate, masked]) {
-      expect(resolveInitialThinkLevel({ ...input, preparedModelProfile })).toBe(standalone);
+      expect(
+        resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, preparedModelProfile })),
+      ).toBe(standalone);
     }
-    expect(resolveInitialThinkLevel({ ...input, preparedModelProfile: named })).toBe("high");
     expect(
-      resolveInitialThinkLevel({
-        ...input,
-        preparedModelProfile: named,
-        config: { agents: { defaults: { thinkingDefault: "off" } } },
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({ ...input, preparedModelProfile: named }),
+      ),
+    ).toBe("high");
+    const offConfig = { agents: { defaults: { thinkingDefault: "off" as const } } };
+    expect(
+      resolveThinkingDefault({
+        cfg: offConfig,
+        provider,
+        model: modelId,
+        catalog: [{ provider, id: modelId, reasoning: normalized.reasoning }],
       }),
     ).toBe("off");
+    expect(
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({ ...input, preparedModelProfile: named, config: offConfig }),
+      ),
+    ).toBe(leaf.enabledOnly ? "minimal" : "off");
     const selected = (preparedModelProfile: typeof prepared) =>
       resolveThinkingSelectionCore({
         ...route,
@@ -548,20 +593,15 @@ it.each(k3Profiles)("separates $modelId session intent from wire effort", async 
         catalog: [normalized],
         preparedModelProfile,
       }).level;
-    for (const [preparedModelProfile, requested, expected, effort] of [
-      [prepared, undefined, standalone, "high"],
-      [prepared, selected(prepared), "high", "high"],
-      [alternate, selected(alternate), "low", "low"],
-      [alternate, "off", "off", leaf.enabledOnly ? "low" : undefined],
+    for (const [preparedModelProfile, admittedLevel, requested, expected, effort] of [
+      [prepared, undefined, undefined, standalone, "high"],
+      [prepared, selected(prepared), undefined, "high", "high"],
+      [alternate, selected(alternate), undefined, "low", "low"],
+      [alternate, undefined, "off", "off", leaf.enabledOnly ? "low" : undefined],
     ] as const) {
-      const initial = resolveInitialThinkLevel({ ...input, preparedModelProfile, requested });
-      expect(initial).toBe(expected);
-      const admitted = resolveSupportedThinkingLevel({
-        ...route,
-        catalogResolver: () => normalized,
-        preparedModelProfile,
-        level: initial,
-      });
+      const admitted = resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({ ...input, preparedModelProfile, admittedLevel, requested }),
+      );
       // Pro cannot disable reasoning. Record the admitted session level before the wrapper maps it to low.
       const sessionLevel = leaf.enabledOnly && expected === "off" ? "minimal" : expected;
       expect(admitted).toBe(sessionLevel);

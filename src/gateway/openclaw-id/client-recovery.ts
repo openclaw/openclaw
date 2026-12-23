@@ -108,9 +108,20 @@ function currentRequest({ authority, pending }: RecoveryAttempt) {
   if (!subject || !pending || pending.expiresAtMs <= Date.now()) {
     return null;
   }
-  const { keys, peerKey, method, operationId, challenge, expiresAtMs } = pending;
+  const {
+    keys,
+    peerKey,
+    method,
+    operationId,
+    challenge,
+    expiresAtMs,
+    predecessorRevision,
+    predecessorDigest,
+  } = pending;
   return isDeepStrictEqual(pending, {
     ...subject,
+    predecessorRevision,
+    predecessorDigest,
     keys,
     peerKey,
     method,
