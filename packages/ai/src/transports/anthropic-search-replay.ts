@@ -345,7 +345,11 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
   return {
     entries,
     start(wire: number, index: number, value: unknown) {
-      const block = readSearchBlock(value);
+      const block = readSearchBlock(
+        isRecord(value) && value.type === "server_tool_use" && value.input === undefined
+          ? { ...value, input: {} }
+          : value,
+      );
       if (block) {
         pending.set(wire, { index, block, json: "" });
       }

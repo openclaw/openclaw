@@ -9,8 +9,10 @@ import {
 import { anthropicVertexProviderDiscovery } from "./provider-discovery.js";
 import {
   resolveFastModeSupport,
+  resolveVertexSearchResource,
   resolveThinkingProfile,
   supportsVertexFastMode,
+  vertexSearchGrant,
 } from "./provider-policy-api.js";
 
 const PROVIDER_ID = "anthropic-vertex";
@@ -30,32 +32,66 @@ export default definePluginEntry({
         modelRegistry.find(provider, modelId) ??
         resolveAnthropicVertexDynamicModel(modelId, providerConfig?.baseUrl),
       ...buildProviderReplayFamilyHooks({ family: "native-anthropic-by-model" }),
-      normalizeResolvedModel: ({ modelId, model }) =>
-        normalizeAnthropicVertexResolvedModel(modelId, model),
+      normalizeResolvedModel: ({ modelId, model, config }) => {
+        const normalized = normalizeAnthropicVertexResolvedModel(modelId, model);
+        const wireModelId = resolveVertexSearchResource({
+          config,
+          provider: model.provider,
+          api: model.api,
+          modelId: model.id,
+          modelParams: model.params,
+          baseUrl: model.baseUrl,
+        });
+        return wireModelId !== model.wireModelId
+          ? { ...(normalized ?? model), wireModelId }
+          : normalized;
+      },
       async resolveRequestOutputTokens(model, options) {
         const { resolveAnthropicVertexOptions } = await import("./stream-runtime.js");
         return resolveAnthropicVertexOptions(model, options).opts.maxTokens;
       },
       resolveThinkingProfile,
       resolveFastModeSupport,
-      wrapStreamFn: ({ streamFn, extraParams }) => {
+      wrapStreamFn: ({
+        streamFn,
+        extraParams,
+        config,
+        nativeWebSearchAllowedByToolPolicy,
+        sourceApi,
+      }) => {
         if (
           !streamFn ||
-          (extraParams?.fastMode === undefined && extraParams?.fast_mode === undefined)
+          (nativeWebSearchAllowedByToolPolicy !== true &&
+            extraParams?.fastMode === undefined &&
+            extraParams?.fast_mode === undefined)
         ) {
           return streamFn;
         }
         return async (model, context, options) => {
-          if (!supportsVertexFastMode(model)) {
-            return streamFn(model, context, options);
+          const resource =
+            nativeWebSearchAllowedByToolPolicy === true &&
+            resolveVertexSearchResource({
+              config,
+              provider: model.provider,
+              api: sourceApi ?? model.api,
+              modelId: model.id,
+              modelParams: model.params,
+              baseUrl: model.baseUrl,
+            });
+          const request = resource ? { ...options, [vertexSearchGrant]: resource } : options;
+          if (
+            (!extraParams?.fastMode && !extraParams?.fast_mode) ||
+            !supportsVertexFastMode(model)
+          ) {
+            return streamFn(model, context, request);
           }
           const { resolveAnthropicFastMode, streamWithPayloadPatch } =
             await import("openclaw/plugin-sdk/provider-stream-shared");
           return resolveAnthropicFastMode(extraParams)
-            ? streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
+            ? streamWithPayloadPatch(streamFn, model, context, request, (payload) => {
                 payload.speed = "fast";
               })
-            : streamFn(model, context, options);
+            : streamFn(model, context, request);
         };
       },
       augmentModelCatalog: ({ config }) =>

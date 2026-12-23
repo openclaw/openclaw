@@ -216,7 +216,8 @@ use Anthropic's hosted `web_search` automatically. No separate search-provider k
 Anthropic charges per search on its API. If a search fee is not included in the reported cost,
 OpenClaw marks the token-cost estimate as partial. If your organization disables web search in
 Claude Console, ordinary chat can still answer without hosted search.
-This applies to Anthropic's official API endpoint, not compatible proxies, Bedrock, or Vertex.
+This automatic behavior applies to Anthropic's official API endpoint, not compatible proxies or Bedrock.
+On Google-managed Vertex, [opt in for a specific project and model](/plugins/reference/anthropic-vertex#hosted-web-search).
 [ClawRouter Claude routes](/providers/clawrouter#hosted-web-search) use hosted search only when the
 catalog for your key includes it on the selected Messages route.
 

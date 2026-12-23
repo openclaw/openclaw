@@ -205,7 +205,8 @@ export async function runAnthropicStreamLifecycle(params: {
           hostedSearch &&
           retry.search &&
           !prepared.options?.signal?.aborted &&
-          isWebSearchDisabledError(error) &&
+          (isWebSearchDisabledError(error) ||
+            prepared.options?.isHostedSearchDisabledError?.(error)) &&
           canOmitRejectedSearch(wireBody)
         ) {
           return send({ ...retry, search: false });
