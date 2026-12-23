@@ -4,7 +4,11 @@ import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
-import { resolvePreferredServerChatModelValue } from "../../../lib/chat/model-ref.ts";
+import {
+  chatModelKey,
+  resolveChatModelIdentity,
+  resolvePreferredServerChatModelValue,
+} from "../../../lib/chat/model-ref.ts";
 import {
   hasNoConnectedChatModel,
   prepareChatModelSelectCatalog,
@@ -401,6 +405,13 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           : undefined,
     };
   });
+  // Local run state plus the reconciled session row; run-terminal reconciliation
+  // clears stale hasActiveRun entries when a reply ends.
+  const replyActive = () =>
+    Boolean(props.activeRunId) ||
+    props.sending ||
+    props.stream !== null ||
+    props.selectedSession?.hasActiveRun === true;
   const fastModeInputs = createMemo(
     () => {
       const target = props.fastModeTarget ?? props.selectedSession;
@@ -570,6 +581,40 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       catalogState.hasSnapshot &&
       modelOptions.length === 0 &&
       !catalogState.pendingProviders?.length;
+    const activeModelIdentity = resolveChatModelIdentity(
+      props.selectedSession?.activeModel,
+      props.selectedSession?.activeModelProvider,
+      props.modelCatalog,
+    );
+    const activeModelLabel =
+      (activeModelIdentity
+        ? modelOptions.find((option) => chatModelKey(option.value) === activeModelIdentity)?.label
+        : undefined) ??
+      (props.selectedSession?.activeModel?.trim() || activeModelIdentity);
+    const savedModelIdentity = Object.hasOwn(props.modelOverrides ?? {}, props.sessionKey)
+      ? chatModelKey(currentOverride || defaultModel)
+      : resolveChatModelIdentity(
+          props.selectedSession?.model,
+          props.selectedSession?.modelProvider,
+          props.modelCatalog,
+        ) || chatModelKey(defaultModel);
+    const comparedModelIdentities =
+      activeModelIdentity.includes("/") && savedModelIdentity.includes("/");
+    const replyCue = !replyActive()
+      ? undefined
+      : props.modelSettingsPending
+        ? {
+            kind: "saving" as const,
+            triggerLabel: t("chat.modelControls.savingModel"),
+            description: t("chat.modelControls.savingModelDescription"),
+          }
+        : comparedModelIdentities && activeModelIdentity !== savedModelIdentity
+          ? {
+              kind: "next-turn" as const,
+              triggerLabel: t("chat.modelControls.nextTurnShort"),
+              description: t("chat.modelControls.nextTurnUses", { model: activeModelLabel }),
+            }
+          : undefined;
     return {
       showEffort: !setupRequired && !confirmedEmptyCatalog,
       model: {
@@ -626,6 +671,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           : setupRequired
             ? t("modelSetup.required.action")
             : catalogTriggerStatus,
+        replyCue,
         onModelSetup:
           policy?.restricted || retired || uninitialized ? undefined : props.onModelSetup,
         onProviderSettings:

@@ -10,6 +10,7 @@ import {
   buildQualifiedChatModelValue,
   formatCatalogChatModelDisplayFromLookup,
   normalizeChatModelOverrideValue,
+  resolveChatModelIdentity as identity,
   resolvePreferredServerChatModelValue as resolve,
 } from "./model-ref.ts";
 
@@ -113,4 +114,35 @@ describe("chat-model-ref helpers", () => {
       expect(resolve(model, provider, catalog)).toBe(expected);
     },
   );
+
+  it.each([
+    ["gpt-5-mini", "openai", [], "openai/gpt-5-mini"],
+    ["gpt-5-mini", "openai", [OPENAI_GPT5_MINI_MODEL], "openai/gpt-5-mini"],
+    ["gpt-5-mini", "openrouter", [OPENAI_GPT5_MINI_MODEL], "openrouter/gpt-5-mini"],
+    ["gpt-5-mini", "codex", [], "openai/gpt-5-mini"],
+    ["openai/gpt-5-mini", "openai", [OPENAI_GPT5_MINI_MODEL], "openai/gpt-5-mini"],
+    ["openai/gpt-5-mini", "zai", [], "openai/gpt-5-mini"],
+    ["google/gemma-4-26b-a4b-it", "openrouter", [], "google/gemma-4-26b-a4b-it"],
+    ["", "openai", [], ""],
+    ["gpt-5-mini", null, [], "gpt-5-mini"],
+  ])("identifies server model %s with provider %s as %s", (model, provider, catalog, expected) => {
+    expect(identity(model, provider, catalog)).toBe(expected);
+  });
+
+  it("keeps a namespaced catalog id distinct from its provider prefix", () => {
+    const catalog = [
+      { provider: "acme", id: "foo-1", name: "Short" },
+      { provider: "acme", id: "acme/foo-1", name: "Namespaced" },
+    ];
+    expect(identity("acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
+    expect(identity("acme/foo-1", "acme", [catalog[0]!])).toBe("acme/foo-1");
+    expect(identity("acme/acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
+  });
+
+  it("keeps an openrouter id that itself contains a slash", () => {
+    const catalog = [{ provider: "openrouter", id: "google/gemma-4-26b-a4b-it", name: "Gemma" }];
+    expect(identity("google/gemma-4-26b-a4b-it", "openrouter", catalog)).toBe(
+      "openrouter/google/gemma-4-26b-a4b-it",
+    );
+  });
 });

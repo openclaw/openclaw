@@ -3385,6 +3385,44 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-size: 11px;
 }
 
+.chat-controls__model-timing {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 120px;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text-strong);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-controls__model-timing--saving {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.chat-controls__model-timing-note {
+  margin: 0 2px;
+  padding: 6px 10px;
+  border-radius: var(--menu-item-radius, 10px);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.chat-controls__model-timing-note--next-turn {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text-strong);
+}
+
 .chat-controls__model-option[data-chat-model-cooldown] {
   opacity: 1;
 

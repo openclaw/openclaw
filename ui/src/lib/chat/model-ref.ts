@@ -111,6 +111,38 @@ export function resolvePreferredServerChatModelValue(
   return trimmedModel;
 }
 
+/**
+ * Builds a provider-qualified key for comparing server model pairs. The
+ * server's provider wins over a sole catalog entry with the same bare model
+ * id, so a fallback route is not mistaken for the saved selection.
+ */
+export function resolveChatModelIdentity(
+  model: string | null | undefined,
+  provider: string | null | undefined,
+  catalog: readonly ModelCatalogEntry[] = [],
+): string {
+  const trimmedModel = model?.trim() ?? "";
+  if (!trimmedModel) {
+    return "";
+  }
+  const rawProvider = provider?.trim();
+  if (!rawProvider) {
+    return chatModelKey(trimmedModel);
+  }
+  if (!trimmedModel.includes("/")) {
+    return chatModelKey(buildQualifiedChatModelValue(trimmedModel, rawProvider));
+  }
+  const normalizedProvider = normalizeChatModelProviderId(rawProvider);
+  const providerOwnsRawId = catalog.some(
+    (entry) =>
+      entry.id.trim() === trimmedModel &&
+      normalizeChatModelProviderId(entry.provider) === normalizedProvider,
+  );
+  return chatModelKey(
+    providerOwnsRawId ? buildQualifiedChatModelValue(trimmedModel, rawProvider) : trimmedModel,
+  );
+}
+
 function formatChatModelDisplay(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) {

@@ -41,6 +41,12 @@ export const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel
   export: "ChatModelPickerPanel",
 });
 
+export type ChatModelReplyCue = {
+  kind: "saving" | "next-turn";
+  triggerLabel: string;
+  description: string;
+};
+
 export type ChatModelPickerParams = {
   modelAuthStatusResult?: ModelAuthStatusResult | null;
   authProfileId?: string;
@@ -63,6 +69,7 @@ export type ChatModelPickerParams = {
   triggerBrandedLabel?: string;
   triggerModelValue?: string;
   triggerStatusLabel?: string;
+  replyCue?: ChatModelReplyCue;
   onModelSetup?: (provider?: string) => void;
   onProviderSettings?: (provider: string) => void;
   onOpen?: () => unknown;
@@ -142,6 +149,10 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       : contextWindow?.options.find((option) => option.id === contextWindow.selected);
   });
   const triggerLabel = () => params.triggerStatusLabel ?? params.triggerModelLabel;
+  const replyAnnouncement = () => {
+    const cue = params.replyCue;
+    return cue ? `${cue.triggerLabel}: ${cue.description}` : "";
+  };
   const triggerAriaLabel = () => {
     const model = triggerModel();
     const name = brandedLabel();
@@ -153,7 +164,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       label && model?.supportsTools === false
         ? `${label} · ${t("chat.modelControls.chatOnly")}`
         : label;
-    return `${t("chat.selectors.model")}${detail ? `: ${detail}` : ""}${params.selectionScopeDescription ? `. ${params.selectionScopeDescription}` : ""}`;
+    return `${t("chat.selectors.model")}${detail ? `: ${detail}` : ""}${params.selectionScopeDescription ? `. ${params.selectionScopeDescription}` : ""}${params.replyCue ? `. ${params.replyCue.description}` : ""}`;
   };
   const showProviderIcon = () => {
     const model = triggerModel();
@@ -180,6 +191,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   };
   return (
     <ChatModelSearchContext value={search}>
+      <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {replyAnnouncement()}
+      </span>
       <details
         ref={(element) => {
           search.detailsRef(element);
@@ -204,7 +218,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               : "false"
           }
           aria-label={triggerAriaLabel()}
-          aria-busy="false"
+          aria-busy={params.replyCue?.kind === "saving" ? "true" : "false"}
           aria-disabled={params.disabled ? "true" : "false"}
           aria-description={params.disabledReason}
         >
@@ -220,6 +234,21 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
             />
           </Show>
           <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
+          <Show when={params.replyCue}>
+            {(cue) => (
+              <span
+                class={[
+                  "chat-controls__model-timing",
+                  `chat-controls__model-timing--${cue().kind}`,
+                ]}
+                data-chat-model-timing-cue={cue().kind}
+                title={cue().description}
+                aria-hidden="true"
+              >
+                {cue().triggerLabel}
+              </span>
+            )}
+          </Show>
           {contextWindowBadge() ? (
             <span
               class="chat-controls__locked-model-badge chat-controls__model-context-badge"
@@ -253,6 +282,20 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
                   : undefined
               }
             >
+              <Show when={params.replyCue}>
+                {(cue) => (
+                  <div
+                    class={[
+                      "chat-controls__model-timing-note",
+                      `chat-controls__model-timing-note--${cue().kind}`,
+                    ]}
+                    data-chat-model-timing-note={cue().kind}
+                    role="note"
+                  >
+                    {cue().description}
+                  </div>
+                )}
+              </Show>
               <Show
                 when={
                   !params.modelSelectionLocked &&
