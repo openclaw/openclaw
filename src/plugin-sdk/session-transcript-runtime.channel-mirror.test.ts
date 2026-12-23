@@ -111,7 +111,6 @@ describe("channel-final transcript mirrors", () => {
   it("replays shipped SDK mirror bytes with media", async () => {
     const request = mediaDelivery("shipped-sdk-mirror");
     const zeroTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    // Literal v2026.10.2 SDK representation, independent of the current producer.
     const original = await answer("shipped-sdk-message", chartContent, undefined, {
       api: "openai-responses",
       provider: "openclaw",
@@ -149,7 +148,6 @@ describe("channel-final transcript mirrors", () => {
     expect(message).toHaveProperty("openclawDeliveryMirror", notice);
     expect(readPluginNoticeData(message, "demo", "changed")).toEqual(data);
     expect(readPluginNoticeData(message, "other", "changed")).toBeUndefined();
-    // Rows whose provider and model were stripped stay out of replay by their marker.
     expect(isTranscriptOnlyOpenClawAssistantMessage({ ...message, provider: "", model: "" })).toBe(
       true,
     );
@@ -183,7 +181,6 @@ describe("channel-final transcript mirrors", () => {
   });
 
   it("keeps a 2026.10.10-beta Learned row out of model replay", () => {
-    // Literal row written by 2026.10.10 betas before the plugin-notice marker.
     const betaRow = {
       role: "assistant",
       content: [{ type: "text", text: "💾 Learned: updated `deploy`." }],
@@ -257,7 +254,6 @@ describe("channel-final transcript mirrors", () => {
     await answer("first-answer", firstText, "queued-run");
     await append({ role: "user", content: "And the next train?" });
     await answer("second-answer", firstText, "queued-run");
-    // Delivery can settle after another run has already appended its answer.
     await answer("later-answer", firstText, "later-run");
     const facts = await withSessionTranscriptWrite(scope, (writer) =>
       writer.readMessageFacts({ idempotencyKeys: [], sourceRunId: "queued-run" }),

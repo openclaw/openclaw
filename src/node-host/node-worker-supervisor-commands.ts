@@ -18,6 +18,7 @@ import {
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_PROCESSES_COMMAND,
   NODE_WORKER_PORTAL_STREAM_COMMAND,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_CANCEL_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
@@ -26,6 +27,7 @@ import {
   NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
 } from "../infra/node-commands.js";
 import { logWarn } from "../logger.js";
+import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.node-host.js";
 import { recordUnobservedProcessExecution } from "../process/process-execution-witness.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { NODE_PORTAL_ATTACH_PATH } from "../shared/node-desktop-stream.js";
@@ -36,6 +38,7 @@ import {
   type NodeWorkerBundleInstallResult,
 } from "../worker/node-bundle-install-protocol.js";
 import { parseNodeWorkerDesktopLaunchInput } from "../worker/node-desktop-protocol.js";
+import type { NodeWorkerSandboxExecExit } from "../worker/node-sandbox-exec-protocol.js";
 import {
   parseNodeWorkerCancelInput,
   parseNodeWorkerEnvironmentStopInput,
@@ -72,6 +75,7 @@ import type { NodeWorkerBundleInstallerControl } from "./node-worker-bundle-inst
 import { NodeWorkerCapacityExhaustedError } from "./node-worker-capacity.js";
 import { resolveWorkerConnectionEndpoint } from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerMcpSession } from "./node-worker-mcp.js";
+import { runNodeWorkerSandboxExec } from "./node-worker-sandbox-exec.js";
 import {
   projectNodeWorkerSupervisorReceipt,
   type NodeWorkerSupervisorControl,
@@ -91,6 +95,7 @@ type NodeWorkerSupervisorCommandPayload =
   | NodeWorkerWorkspaceExecResult
   | NodeWorkerPreparedWorkspaceResult
   | NodeWorkerWorkspaceRetainResult
+  | NodeWorkerSandboxExecExit
   | { status: "ready" }
   | null;
 
@@ -100,7 +105,6 @@ function signalError(signal: AbortSignal): Error {
     : new Error("node worker desktop launch aborted");
 }
 
-/** Directly runs one provider-attested launcher without replay. */
 async function invokeNodeWorkerDesktopLaunch(params: {
   paramsJSON?: string | null;
   signal?: AbortSignal;
@@ -122,9 +126,7 @@ async function invokeNodeWorkerDesktopLaunch(params: {
     }
     try {
       child.kill("SIGKILL");
-    } catch {
-      // The terminal error still owns this one-shot launch result.
-    }
+    } catch {}
     settled = true;
     throw error;
   };
@@ -173,7 +175,6 @@ function workspaceTransferDiagnostic(error: NodeWorkerWorkspaceTransferError): s
   )}`;
 }
 
-/** Dispatches the non-advertised worker control contract before public node commands. */
 export async function invokeNodeWorkerSupervisorCommand(params: {
   command: string;
   paramsJSON?: string | null;
@@ -184,9 +185,10 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
   gatewayUrl?: string;
   gatewayTlsFingerprint?: string;
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
+  io?: OpenClawPluginNodeHostCommandIo;
   signal?: AbortSignal;
 }) {
-  const { supervisor, bundleInstaller, workspace, paramsJSON, signal } = params;
+  const { supervisor, bundleInstaller, workspace, paramsJSON, signal, io } = params;
   const receipt = (value: Awaited<ReturnType<NodeWorkerSupervisorControl["status"]>>) =>
     value ? projectNodeWorkerSupervisorReceipt(value) : null;
   const commands: Record<
@@ -240,6 +242,8 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
             }
           : undefined,
       ),
+    [NODE_WORKER_SANDBOX_EXEC_COMMAND]: () =>
+      workspace && io ? runNodeWorkerSandboxExec({ paramsJSON, io, workspace }) : undefined,
     [NODE_WORKER_WORKSPACE_RETAIN_COMMAND]: async () => {
       if (!supervisor) {
         return undefined;
@@ -317,6 +321,7 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
     return { handled: false as const };
   }
   const workspaceCommand =
+    params.command === NODE_WORKER_SANDBOX_EXEC_COMMAND ||
     params.command === NODE_WORKER_WORKSPACE_EXEC_COMMAND ||
     params.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND ||
     params.command === NODE_WORKER_WORKSPACE_RETAIN_COMMAND;
@@ -358,8 +363,6 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
         : invalid || bundleInstallFailure || capacityFailure
           ? error.message
           : "node worker supervisor command failed";
-    // Supervisor replies stay generic so node-local details never reach the Gateway; the
-    // node log keeps the redacted, bounded cause for every command.
     logWarn(
       workspaceCommand
         ? `node workspace command failed (${params.command}, ${code}): ${boundedWorkerError(message, WORKSPACE_DIAGNOSTIC_MAX_CHARS)}`
@@ -390,7 +393,6 @@ function parseNodeWorkerPortalStreamInput(raw?: string | null) {
   return { ticket: value.ticket, attachPath: value.attachPath, port: value.port };
 }
 
-/** Runs a private worker portal stream against its exact enrolled Gateway owner. */
 async function invokeNodeWorkerPortalStream(
   params: Parameters<typeof invokeNodeWorkerDesktopStream>[0],
 ): Promise<void> {

@@ -1,24 +1,11 @@
-/**
- * Buffered stream-event owner benchmark (40 tool names, 4,096 deltas per turn).
- * Run unchanged in each revision, alternating base/candidate order five times:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-call-stream-buffer-measure.ts --mode timing
- * Repeat with --mode allocation; sampler CPU is diagnostic, not timing evidence.
- * --owner accepts a source snapshot with intact relative imports.
- * --kind text|thinking|passthrough|prose|call selects buffered or visible deltas.
- * --compare-owner <base-source> records/replays the same input through both owners.
- * For ordinary/complete-call turns: --turns 2000 --deltas 256 --kind prose (then call).
- * This deletion lane accepts lower CPU/allocation with byte-identical replay.
- * Accept lower allocation/event with stable CPU and identical output. This is
- * an owner microbenchmark, not a Gateway load test; no provider/network/state IO.
- */
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { normalizePlainTextToolCallStreamEvents } from "../../packages/tool-call-repair/src/stream-normalizer.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -132,9 +119,7 @@ const elapsedMs = performance.now() - started;
 let sampledBytes: number | undefined;
 if (inspector) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  sampledBytes = sum(profile.head);
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 console.log(

@@ -116,8 +116,6 @@ function snapshotAttempt(result: EmbeddedRunAttemptResult, params: EmbeddedRunAt
   };
 }
 
-// Prepared catalogs, auth and external I/O are fixture inputs. Keep the real
-// harness and attempt owners for tool authority, persistence and release.
 installEmbeddedRunnerBaseE2eMocks({ hookRunner: "full", pluginRegistry: registry });
 installEmbeddedRunnerFastRunE2eMocks({
   runEmbeddedAttempt: async (params) => {
@@ -129,16 +127,12 @@ installEmbeddedRunnerFastRunE2eMocks({
     const { runEmbeddedAttempt } =
       await vi.importActual<typeof import("./run/attempt.js")>("./run/attempt.js");
     const result = await runEmbeddedAttempt(params);
-    // The outer runner mutates delivery projections after this return. Preserve
-    // producer facts here so diagnostics cannot mistake inherited state for them.
     observation.settled = snapshotAttempt(result, params);
     attemptResults.push(result);
     events.push(`attempt:${attemptResults.length}:settled`);
     return result;
   },
 });
-// Restore the whole lifecycle boundary, not isolated exports: selection binds
-// tool authority, while init/registry retain the logical turn's context engine.
 vi.doUnmock("../../context-engine/init.js");
 vi.doUnmock("../../context-engine/registry.js");
 vi.doUnmock("../harness/selection.js");
@@ -292,7 +286,6 @@ describe("ordinary source reply across deferred plugin refresh", () => {
       let refreshOwner: ReturnType<typeof captureAgentPluginRuntimeRefresh> | undefined;
       transport.mockImplementation(async () => {
         if (transport.mock.calls.length === 1) {
-          // Hold the response after the effect; only a definite refusal never sends.
           const reply = outcome !== "not-dispatched" ? physicalSend() : undefined;
           started.resolve();
           await release.promise;
@@ -302,7 +295,6 @@ describe("ordinary source reply across deferred plugin refresh", () => {
           }
           if (outcome === "ambiguous") {
             events.push("transport:unknown");
-            // An unstructured provider failure cannot prove whether dispatch happened.
             throw Object.assign(new Error("fixture lost the reply after dispatch"), {
               name: "GatewayClientRequestError",
               gatewayCode: "UNAVAILABLE",
@@ -340,8 +332,6 @@ describe("ordinary source reply across deferred plugin refresh", () => {
       providerStream.mockImplementation((_model, providerContext) => {
         const generation = messageTools.length;
         const previous = previousCall;
-        // Provider projection strips private details and may append context after
-        // a tool result. Follow the matched visible control, not transcript position.
         const last = previous
           ? providerContext.messages.findLast(
               (message) => message.role === "toolResult" && message.toolCallId === previous.id,
@@ -489,8 +479,6 @@ describe("ordinary source reply across deferred plugin refresh", () => {
           awaitGateBeforeSettlement(
             parked.promise,
             running.then((result) => {
-              // Resolved semantic failures need their own diagnostics; leave actual
-              // rejections untouched and retain the original promise for cleanup.
               throw new Error("run settled before deferred refresh parked", {
                 cause: {
                   error: result.meta.error && {

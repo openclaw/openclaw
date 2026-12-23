@@ -78,8 +78,6 @@ it.each(["direct", "root include", "database include"])(
       });
       expect(fs.readFileSync(statePath)).toEqual(stateBefore);
       expect(fs.readFileSync(anchorPath)).toEqual(anchorBefore);
-      // The scoped port starts from authored bytes and unsets the override when
-      // SQLite equals the normalized default. Publication invalidates recognition.
       await io.writeConfigFile(structuredClone(snapshot.authoredConfig ?? snapshot.sourceConfig), {
         baseSnapshot: snapshot,
         inputBase: "source",

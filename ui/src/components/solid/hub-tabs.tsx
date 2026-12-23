@@ -58,14 +58,11 @@ export function HubTabs<T extends string>(props: HubTabsProps<T>) {
   });
   const scrollState = useScrollState(true);
   const phone = createMediaQuery(PHONE_LAYOUT_QUERY, isPhoneLayout());
-  // Keyed to a value, so re-rendered tab props can't cancel a reveal that is waiting for its frame.
-  // Count badges arrive after mount and can push the active tab back out of view.
   const revealKey = createMemo(() =>
     phone() && props.active !== null
       ? `${props.active}|${props.tabs.map((tab) => tab.count).join(",")}`
       : null,
   );
-  // Only the strip scrolls, so the page never moves.
   createScrollPosition(
     () => {
       const key = revealKey();

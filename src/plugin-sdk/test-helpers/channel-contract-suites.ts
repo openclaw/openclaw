@@ -1,4 +1,3 @@
-// Channel contract suites provide reusable expectations for channel plugin test coverage.
 import { expect, it } from "vitest";
 import { resolveChannelSetupExecutionAdapter } from "../../channels/plugins/setup-contract.js";
 import type { ChannelSetupDmPolicy } from "../../channels/plugins/setup-wizard-types.js";

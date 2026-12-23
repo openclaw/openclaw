@@ -2,6 +2,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/p
 import { getPreparedModelFactsRevision } from "../agents/prepared-model-runtime.publication-events.js";
 import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -21,6 +22,7 @@ export const inPublishedSessionUtilityScope = <T>(run: () => T) =>
 
 export function projectSessionUtilitySelection(entry: SessionEntry) {
   return {
+    parentSessionKey: entry.parentSessionKey,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
     modelOverrideSource: entry.modelOverrideSource,
@@ -58,13 +60,17 @@ const routesByConfigRevision = new WeakMap<
   }
 >();
 
-/** Role-independent routing from the Gateway's published config and model facts. */
 export function prepareSessionUtilityRoute(
   cfg: OpenClawConfig,
   agentId: string,
   entry?: SessionSelection,
-  admitted?: { sessionPrimary?: SessionPrimary },
+  source?: {
+    sessionPrimary?: SessionPrimary;
+    sessionKey?: string;
+    readSourceEntry?: (key: string) => SessionEntry | undefined;
+  },
 ): PreparedSessionUtilityRoute {
+  let admitted = source && "sessionPrimary" in source ? source : undefined;
   const publication = sessionUtilityConfigRevision(cfg);
   const catalog = getPreparedModelFactsRevision();
   const metadata = getProcessGatewayPluginMetadataSnapshot();
@@ -73,20 +79,31 @@ export function prepareSessionUtilityRoute(
     generation = { catalog, metadata, routes: new LruCache(256) };
     routesByConfigRevision.set(publication, generation);
   }
+  const inherits =
+    !entry?.modelOverride &&
+    entry?.modelOverrideSource !== "default" &&
+    (entry?.parentSessionKey || resolveSessionParentSessionKey(source?.sessionKey));
+  if (inherits && !admitted) {
+    admitted = {
+      sessionPrimary: inPublishedSessionUtilityScope(() =>
+        resolveSessionUtilityPrimary(cfg, agentId, entry, source),
+      ),
+    };
+  }
   const routes = generation?.routes;
   const key = routeKey(agentId, entry);
   const prepare = (cacheKey: string, captured?: { sessionPrimary?: SessionPrimary }) => {
     const read = () => {
       const primary = captured
         ? captured.sessionPrimary
-        : resolveSessionUtilityPrimary(cfg, agentId, entry);
+        : resolveSessionUtilityPrimary(cfg, agentId, entry, source);
       return {
         primary,
         ref: resolveUtilityModelRefForAgent({ cfg, agentId, ...primary }),
       };
     };
     if (!routes) {
-      return read();
+      return inPublishedSessionUtilityScope(read);
     }
     const route = inPublishedSessionUtilityScope(read);
     routes.set(cacheKey, route);
@@ -95,16 +112,16 @@ export function prepareSessionUtilityRoute(
   if (!routes) {
     return prepare(key, admitted);
   }
-  const route = routes.get(key) ?? prepare(key);
+  const route = inherits ? undefined : (routes.get(key) ?? prepare(key));
   const primary = admitted?.sessionPrimary;
-  // A running observer retains its admitted primary across config publications.
   if (
     admitted &&
-    (primary?.primaryModelRef !== route.primary?.primaryModelRef ||
+    (!route ||
+      primary?.primaryModelRef !== route.primary?.primaryModelRef ||
       primary?.primaryModelId !== route.primary?.primaryModelId)
   ) {
     const admittedKey = JSON.stringify([key, primary?.primaryModelRef, primary?.primaryModelId]);
     return routes.get(admittedKey) ?? prepare(admittedKey, admitted);
   }
-  return route;
+  return route ?? prepare(key);
 }

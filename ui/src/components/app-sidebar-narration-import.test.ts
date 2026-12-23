@@ -7,7 +7,7 @@ import {
   mountSidebar,
 } from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
-import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 
 const narration = vi.hoisted(() => ({
   beforeCreate: vi.fn(),
@@ -55,7 +55,6 @@ it("keeps navigation usable after narration fails and shows the first update dur
   sidebar.sidebarLiveActivity = false;
   await sidebar.updateComplete;
   sidebar.sessionsShowPreview = true;
-  // The Gateway can deliver one update before the lazy factory returns its owner.
   narration.beforeCreate.mockImplementationOnce(() =>
     gateway.publishEvent("chat", {
       sessionKey: "agent:main:run",
@@ -75,6 +74,53 @@ it("keeps navigation usable after narration fails and shows the first update dur
   );
   expect(narration.create).toHaveBeenCalledTimes(2);
   expect(sidebar.querySelector(".sidebar-footer-bar__home")).toBe(home);
+});
+
+it("shows a held subtitle at its deadline while live activity is off", async () => {
+  const key = "agent:main:run";
+  const runId = "observed-run";
+  const sessions = createSessionsHarness("main", [key]);
+  const gateway = createGatewayHarness(createTestGatewayClient(vi.fn().mockResolvedValue({})));
+  const { sidebar } = await mountSidebar(gateway.gateway, sessions.sessions);
+  sidebar.connected = true;
+  sidebar.sidebarLiveActivity = false;
+  sidebar.sessionsShowPreview = true;
+  await sidebar.updateComplete;
+  const publish = (headline: string, revision: number) =>
+    sessions.publishList({
+      result: {
+        ...sessions.result,
+        sessions: [
+          {
+            ...sessions.row(key),
+            hasActiveRun: true,
+            activeRunIds: [runId],
+            status: "running",
+            observerDigest: { runId, headline, health: "on-track", revision, updatedAt: revision },
+          },
+        ],
+      },
+    });
+  const preview = () => sidebar.querySelector(".sidebar-recent-session__subtitle")?.textContent;
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    publish("Reading the report", 1);
+    flush();
+    await vi.advanceTimersByTimeAsync(500);
+    flush();
+    expect(preview()).toBe("Reading the report");
+    publish("Writing the summary", 2);
+    flush();
+    await vi.advanceTimersByTimeAsync(1_400);
+    flush();
+    expect(preview()).toBe("Reading the report");
+    await vi.advanceTimersByTimeAsync(200);
+    flush();
+    expect(preview()).toBe("Writing the summary");
+    expect(sidebar.narration).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("shows the first targeted narration for a background run while its renderer loads", async () => {

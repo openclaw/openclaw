@@ -16,11 +16,9 @@ Once enabled, it serves all of these on the same port as the Gateway (WS + HTTP 
 | GET    | `/v1/models/{id}`      |
 | POST   | `/v1/embeddings`       |
 
-`POST /v1/responses` is enabled separately with `gateway.http.endpoints.responses.enabled`. See [OpenResponses API](/gateway/openresponses-http-api).
+`POST /v1/responses` is enabled separately. See [OpenResponses API](/gateway/openresponses-http-api). Enabling that endpoint alone also serves the model and embedding routes above, so leaving `chatCompletions.enabled` off does not close them.
 
-The model and embedding routes are shared by both surfaces: enabling `gateway.http.endpoints.responses.enabled` alone also serves `GET /v1/models`, `GET /v1/models/{id}`, and `POST /v1/embeddings`, so leaving `chatCompletions.enabled` off does not close them.
-
-Requests run as a normal Gateway agent run (same codepath as `openclaw agent`), so routing, permissions, and config match your Gateway.
+Requests run as normal agent runs, with the same routing, permissions and config as `openclaw agent`.
 
 ## Enabling the endpoint
 
@@ -40,18 +38,18 @@ Set `enabled: false` (or omit it) to disable.
 
 ## Security boundary (important)
 
-Treat this endpoint as **full operator access** to the gateway instance:
+Treat this endpoint as **full operator access** to the Gateway:
 
-- A valid Gateway token/password for this endpoint is equivalent to an owner/operator credential, not a narrow per-user scope.
-- Requests run through the same control-plane agent path as trusted operator actions, so if the target agent's policy allows sensitive tools, this endpoint can use them.
-- Keep it on loopback/tailnet/private ingress only. Do not expose it to the public internet.
+- A Gateway token or password used here is an owner credential, not a per-user scope.
+- If the target agent's policy allows sensitive tools, callers can use them.
+- Keep the endpoint on loopback, a tailnet or private ingress. Do not expose it to the public internet.
 
-Auth matrix:
+What each caller gets:
 
-| Auth path                                                                                            | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gateway.auth.mode="token"` or `"password"` + `Authorization: Bearer ...`                            | Proves possession of the shared gateway secret. Ignores any `x-openclaw-scopes` header and restores the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.read`, `operator.talk.secrets`, `operator.write`. Admits each chat turn as the Gateway owner, with the same grant as a Control UI turn signed in with that token: owner-only tools, GitHub PR actions and skill authoring. |
-| Trusted identity-bearing HTTP (trusted-proxy auth, or `gateway.auth.mode="none"` on private ingress) | Honors `x-openclaw-scopes` when present; falls back to the default operator scope set when absent. Loses owner semantics only when the caller explicitly narrows scopes and omits `operator.admin`. Requires `operator.admin` for owner-level controls such as `x-openclaw-model`.                                                                                                                                                        |
+| Auth path                                                       | Access                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Token or password (`Authorization: Bearer ...`)                 | Gateway owner. Gets every default operator scope: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.questions`, `operator.read`, `operator.talk.secrets`, `operator.write`. Includes owner-only tools, GitHub PR actions and skill authoring. `x-openclaw-scopes` is ignored. |
+| Trusted proxy, or `gateway.auth.mode="none"` on private ingress | Uses `x-openclaw-scopes` when sent, otherwise the default operator scopes. A caller that narrows its scopes without `operator.admin` is not an owner and cannot use owner controls such as `x-openclaw-model`.                                                                                    |
 
 See [Operator scopes](/gateway/operator-scopes), [Security](/gateway/security), and [Remote access](/gateway/remote).
 
@@ -90,56 +88,39 @@ OpenClaw treats the OpenAI `model` field as an **agent target**, not a raw provi
 
 Optional request headers:
 
-| Header                                          | Effect                                                                                                                                                                                                                                                                      |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `x-openclaw-model: <provider/model-or-bare-id>` | Overrides the backend model for the selected agent. Shared-secret bearer callers can use this directly; identity-bearing callers (trusted-proxy, or private no-auth ingress with `x-openclaw-scopes`) need `operator.admin`, otherwise `403 missing scope: operator.admin`. |
-| `x-openclaw-agent-id: <agentId>`                | Compatibility override for agent selection.                                                                                                                                                                                                                                 |
-| `x-openclaw-session-key: <sessionKey>`          | Explicit session routing. Rejected with `400 invalid_request_error` if it uses a reserved internal namespace (`subagent:`, `cron:`, `acp:`).                                                                                                                                |
-| `x-openclaw-message-channel: <channel>`         | Sets the synthetic ingress channel context for channel-aware prompts/policies.                                                                                                                                                                                              |
+| Header                                          | Effect                                                                                                                               |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `x-openclaw-model: <provider/model-or-bare-id>` | Overrides the agent's model. Trusted-proxy and no-auth callers need `operator.admin`, otherwise `403 missing scope: operator.admin`. |
+| `x-openclaw-agent-id: <agentId>`                | Selects the agent.                                                                                                                   |
+| `x-openclaw-session-key: <sessionKey>`          | Selects the session. Reserved namespaces (`subagent:`, `cron:`, `acp:`) return `400 invalid_request_error`.                          |
+| `x-openclaw-message-channel: <channel>`         | Sets the channel context for channel-aware prompts and policies.                                                                     |
 
-`/v1/models` lists top-level agent targets (`openclaw`, `openclaw/default`, `openclaw/<agentId>`), not backend provider models and not sub-agents; sub-agents stay internal execution topology. If you omit `x-openclaw-model`, the selected agent runs with its normal configured model.
-
-The model list and detail endpoints require `operator.read` or a scope that includes it because they expose the global agent target inventory.
-
-`/v1/embeddings` uses the same agent-target `model` ids. Your named operator role must allow the selected agent. Send `x-openclaw-model` (from a shared-secret caller, or an identity-bearing caller with `operator.admin`) to pick a specific embedding model; otherwise the request uses the selected agent's normal embedding setup.
-
-Embedding model overrides stay within the agent's configured embedding provider. A recognized provider prefix must match that provider; other slash-containing values, such as `library/bge-m3` or `hf:org/model`, remain complete model IDs. This also applies to explicitly configured embedding model names.
+`/v1/models` lists agent targets, not provider models or sub-agents. The list and detail routes require `operator.read` or a scope that includes it.
 
 ## Session behavior
 
-By default the endpoint is **stateless per request** (a new session key is generated each call).
+By default each request starts a new session.
 
-If the request includes an OpenAI `user` string, the Gateway derives a stable session key from it so repeated calls can share an agent session. For custom apps, reuse the same `user` value per conversation thread; avoid account-level identifiers unless you want multiple conversations/devices to share one OpenClaw session. Use `x-openclaw-session-key` only when you need explicit routing control across multiple clients/threads, with application-owned keys that avoid the reserved namespaces above.
+To continue a conversation, send the same OpenAI `user` string on each call. Use one value per conversation thread. An account-level value would share one session across all of that user's conversations. Use `x-openclaw-session-key` only when you need to choose the session key yourself.
 
-If that session is archived, non-streaming requests return HTTP `409` with
-`invalid_request_error` and guidance to restore it in the Control UI. Streaming
-requests report the same error in the stream. Unarchive the session before
-retrying; the rejected request preserves its archived state and history.
+If the session is archived, the request fails with HTTP `409` and `invalid_request_error` (streaming requests report the error in the stream). Restore the session in the Control UI, then retry.
 
 ### Explicit incognito session continuation
 
-Explicitly selecting or continuing an incognito conversation with `x-openclaw-session-key` (the `sessionKey` override) requires effective `operator.admin` authority. This rule follows authority, not ingress: it denies both trusted-proxy callers without owner/admin authority and private `gateway.auth.mode="none"` callers that explicitly narrow `x-openclaw-scopes` below admin (for example, to `operator.write`). Either receives HTTP `403` with a `forbidden` error. A profile-less private no-auth caller on this path gets `missing scope: operator.admin`; for a profile-backed caller, the response hides the private target with this error shape (where `<sessionKey>` is the requested override):
+Selecting an incognito session with `x-openclaw-session-key` requires `operator.admin`. Other callers get HTTP `403` with a `forbidden` error. The message is `missing scope: operator.admin`, or, for callers with a user profile, `Incognito session "<sessionKey>" was not found.`
 
-```json
-{
-  "error": {
-    "message": "Incognito session \"<sessionKey>\" was not found.",
-    "type": "forbidden"
-  }
-}
-```
-
-Owner/admin callers keep explicit incognito session continuation. A private no-auth request without `x-openclaw-scopes` receives the default operator scopes, including `operator.admin`, and is therefore treated as owner/admin. Reserved internal namespace overrides (`subagent:`, `cron:`, `acp:`) remain a separate validation failure and still return HTTP `400` with `invalid_request_error`.
+A no-auth request without `x-openclaw-scopes` has the default scopes, so it counts as admin.
 
 ## Request limits
 
-`POST /v1/chat/completions`, `/v1/responses`, and `/v1/embeddings` have a
-60-second request-body read deadline. Uploads that exceed it return HTTP `408`.
+| Limit                    | Value                                                                       |
+| ------------------------ | --------------------------------------------------------------------------- |
+| Request body             | 20 MB                                                                       |
+| Body upload time         | 60 seconds, then HTTP `408` (also for `/v1/responses` and `/v1/embeddings`) |
+| `image_url` parts        | 8, from the latest user message                                             |
+| Total decoded image data | 20 MB                                                                       |
 
-The endpoint uses built-in limits of 20 MB per request body, 8 `image_url`
-parts from the latest user message, and 20 MB of cumulative decoded image
-data. Image source policy remains configurable under
-`gateway.http.endpoints.chatCompletions.images`:
+Configure image sources under `gateway.http.endpoints.chatCompletions.images`:
 
 ```json5
 {
@@ -170,46 +151,43 @@ data. Image source policy remains configurable under
 }
 ```
 
-Image settings default to:
+| Key                   | Default             | Description                                  |
+| --------------------- | ------------------- | -------------------------------------------- |
+| `images.allowUrl`     | `false`             | Accept `image_url` parts that point to a URL |
+| `images.urlAllowlist` | unset               | Allowed hosts, exact or `*.` wildcard        |
+| `images.allowedMimes` | the six types above | Accepted image types                         |
+| `images.maxBytes`     | 10MB                | Size limit per image                         |
+| `images.maxRedirects` | 3                   | Redirect limit per URL                       |
+| `images.timeoutMs`    | 10s                 | Download timeout                             |
 
-| Key                   | Default                                                             |
-| --------------------- | ------------------------------------------------------------------- |
-| `images.allowUrl`     | `false` (URL-sourced `image_url` parts are rejected unless enabled) |
-| `images.maxBytes`     | 10MB per image                                                      |
-| `images.maxRedirects` | 3                                                                   |
-| `images.timeoutMs`    | 10s                                                                 |
+HEIC and HEIF images are converted to JPEG before they reach the provider.
 
-HEIC/HEIF `image_url` sources are accepted and normalized to JPEG before provider delivery through the shared OpenClaw image processor (Rastermill), which falls back to a system converter (`sips`, ImageMagick, GraphicsMagick, or ffmpeg) for formats needing external codec support.
-
-Security note: allowlisting a hostname does not bypass private/internal IP blocking. For internet-exposed gateways, apply network egress controls in addition to app-level guards. See [Security](/gateway/security).
+Allowlisting a hostname does not permit private or internal IP addresses. For internet-exposed gateways, also apply network egress controls. See [Security](/gateway/security).
 
 ## Chat tool contract
 
-`/v1/chat/completions` supports a function-tool subset compatible with common OpenAI Chat clients.
-
 ### Supported request fields
 
-| Field                      | Notes                                                                                                                                                                                |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tools`                    | Array of `{ "type": "function", "function": { ... } }`                                                                                                                               |
-| `tool_choice`              | `"auto"`, `"none"`, `"required"`, or `{ "type": "function", "function": { "name": "..." } }`                                                                                         |
-| `messages[*].role: "tool"` | Follow-up turns                                                                                                                                                                      |
-| `messages[*].tool_call_id` | Binds a tool result back to a prior tool call                                                                                                                                        |
-| `max_completion_tokens`    | Positive safe integer; per-call cap on total completion tokens (reasoning tokens included). Current field name; used when both fields are non-null. Null or omitted leaves it unset. |
-| `max_tokens`               | Positive safe integer; legacy alias. It is still validated when `max_completion_tokens` is non-null, then ignored for precedence. Null or omitted leaves it unset.                   |
-| `temperature`              | Number 0-2; best-effort, forwarded to the upstream provider. `400 invalid_request_error` if out of range.                                                                            |
-| `top_p`                    | Number 0-1; best-effort. `400 invalid_request_error` if out of range.                                                                                                                |
-| `frequency_penalty`        | Number -2.0 to 2.0; best-effort. `400 invalid_request_error` if out of range.                                                                                                        |
-| `presence_penalty`         | Number -2.0 to 2.0; best-effort. `400 invalid_request_error` if out of range.                                                                                                        |
-| `seed`                     | Integer; best-effort. `400 invalid_request_error` for non-integer values.                                                                                                            |
-| `stop`                     | String or array of up to 4 strings; best-effort. `400 invalid_request_error` for more than 4 sequences or non-string/empty entries.                                                  |
+| Field                      | Notes                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------- |
+| `tools`                    | Array of `{ "type": "function", "function": { ... } }`                                       |
+| `tool_choice`              | `"auto"`, `"none"`, `"required"`, or `{ "type": "function", "function": { "name": "..." } }` |
+| `messages[*].role: "tool"` | Tool result in a follow-up turn                                                              |
+| `messages[*].tool_call_id` | The tool call this result answers                                                            |
+| `max_completion_tokens`    | Positive integer. Caps completion tokens per model call, reasoning included.                 |
+| `max_tokens`               | Positive integer. Legacy name, ignored when `max_completion_tokens` is set.                  |
+| `temperature`              | Number 0 to 2                                                                                |
+| `top_p`                    | Number 0 to 1                                                                                |
+| `frequency_penalty`        | Number -2.0 to 2.0                                                                           |
+| `presence_penalty`         | Number -2.0 to 2.0                                                                           |
+| `seed`                     | Integer                                                                                      |
+| `stop`                     | String, or array of up to 4 non-empty strings                                                |
 
-All sampling and token-cap fields ride the same agent stream-param channel and are forwarded best-effort:
+An invalid value returns `400 invalid_request_error`. Sampling and token fields are passed to the provider on a best-effort basis. Some backends do not support all of them:
 
-- Token cap: the wire field name is chosen by the provider transport: `max_completion_tokens` for OpenAI-family endpoints, `max_tokens` for providers that only accept the legacy name (Mistral, Chutes).
-- `stop` maps to the transport's stop field: `stop` for Chat Completions backends, `stop_sequences` for Anthropic. The OpenAI Responses API has no stop parameter, so `stop` is not applied on Responses-backed models.
-- `seed` is sent as `random_seed` to Mistral. Google models receive `seed` but not `frequency_penalty` or `presence_penalty`.
-- The ChatGPT-based Codex Responses backend uses fixed server-side sampling and strips `temperature`/`top_p` (along with `max_output_tokens`, `metadata`, `prompt_cache_retention`, `service_tier`) before the request reaches that backend.
+- Models served through the OpenAI Responses API ignore `stop`.
+- Google models ignore `frequency_penalty` and `presence_penalty`.
+- The ChatGPT-based Codex backend ignores `temperature` and `top_p`.
 
 ### Unsupported variants
 
@@ -219,7 +197,7 @@ Returns `400 invalid_request_error` for:
 - `tool_choice` variants such as `allowed_tools` and `custom`
 - `tool_choice.function.name` values that do not match a provided tool
 
-For `tool_choice: "required"` and function-pinned `tool_choice`, the endpoint narrows the exposed client function-tool set, instructs the runtime to call a client tool before responding, and errors if the agent response has no matching structured client-tool call. This applies to the caller-supplied HTTP `tools` list, not every internal OpenClaw agent tool.
+With `tool_choice: "required"` or a pinned function, the request fails if the agent does not call a matching tool. This covers only the `tools` you send, not OpenClaw's own agent tools.
 
 ### Non-streaming tool response shape
 
@@ -231,21 +209,15 @@ When the agent calls tools, the response uses:
 
 ### Streaming tool response shape
 
-When `stream: true`, tool calls arrive as incremental SSE chunks: an initial assistant role delta, optional assistant commentary deltas, one or more `delta.tool_calls` chunks carrying tool identity and argument fragments, then a final chunk with `finish_reason: "tool_calls"` and `data: [DONE]`.
-
-For required or function-pinned tool choices, prose is held until the matching call is confirmed. When the run returns finalized prose, the stream uses that text instead of provisional deltas.
-
-If `stream_options.include_usage=true` and complete usage is available, a trailing usage chunk is emitted before `[DONE]`. Interrupted responses without final accounting omit that chunk; JSON responses omit `usage` too. Missing or provisional counts are not replaced with zeros.
+With `stream: true`, the stream sends an assistant role delta, optional text deltas, one or more `delta.tool_calls` chunks, a final chunk with `finish_reason: "tool_calls"`, then `data: [DONE]`. With a required or pinned tool, text is held until the tool call is confirmed.
 
 ### Tool follow-up loop
 
-After receiving `tool_calls`, execute the requested function(s) and send a follow-up request that includes the prior assistant tool-call message plus one or more `role: "tool"` messages with matching `tool_call_id`. This continues the same agent reasoning loop to produce the final answer.
+Run the requested functions, then send a follow-up request that includes the assistant tool-call message plus one `role: "tool"` message per call with the matching `tool_call_id`.
 
-If a tool produces no text, still include its result with `content: ""` or an empty text-part array. An empty result completes the call; omitting the result does not. Legacy `role: "function"` results may use `content: null` with their function `name`.
+If a tool produces no text, still send its result with `content: ""` or an empty text-part array. Legacy `role: "function"` results may use `content: null` with the function `name`.
 
 ## Streaming (SSE)
-
-Streaming preserves repeated content from separate assistant messages. If a correction cannot be represented by appending to text already sent, the stream reports an error rather than completing with inconsistent content.
 
 Set `stream: true` to receive Server-Sent Events:
 
@@ -253,9 +225,20 @@ Set `stream: true` to receive Server-Sent Events:
 - Each event line is `data: <json>`
 - Stream ends with `data: [DONE]`
 
-Failed agent runs, including whole-agent timeouts, return an error instead of a successful completion. A streaming failure emits an `error` object followed by `[DONE]`; partial content may already have reached the client. Timeout settings follow the [agent loop](/concepts/agent-loop#timeouts).
+Set `stream_options.include_usage=true` to get a usage chunk before `[DONE]`. When final usage is not available, the chunk is omitted, and so is `usage` in JSON responses.
 
-Disconnecting the HTTP client cancels active source-URL downloads and the agent run. If cancellation happens while preparing input, the Gateway releases that download and does not start another input download or the agent run. This applies to both streaming and non-streaming requests. If the Gateway itself cancels the agent run while the client is still connected, the request fails with `500 api_error` and the message `agent run was cancelled`, not as a provider timeout.
+A failed run, including a timeout, emits an `error` object followed by `[DONE]`. The client may already have received partial content. Timeouts follow the [agent loop](/concepts/agent-loop#timeouts).
+
+Non-streaming errors:
+
+| Response                                                | Cause                                                                                                                  |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `500`                                                   | The run failed. `error.message` has the reason and `error.code` a code when there is one, such as `tool_repeat_limit`. |
+| `500`, code `incomplete_turn`                           | The model reached its output limit after using tools. The task did not finish. `error.message` has a summary.          |
+| `500 api_error`, `agent run was cancelled`              | The Gateway cancelled the run.                                                                                         |
+| `503`, `Retry-After: 1`, code `agent_database_starting` | The Gateway just started. Retry after the delay.                                                                       |
+
+Disconnecting the HTTP client cancels the agent run, streaming or not.
 
 ## Open WebUI quick setup
 
@@ -264,20 +247,20 @@ Disconnecting the HTTP client cancels active source-URL downloads and the agent 
 - API key: your Gateway bearer token
 - Model: `openclaw/default`
 
-Expected behavior: `GET /v1/models` lists `openclaw/default`, and Open WebUI uses it as the chat model id. For a specific backend provider/model, set the agent's normal default model, or send `x-openclaw-model` (shared-secret caller, or identity-bearing caller with `operator.admin`).
+Open WebUI lists `openclaw/default` as the chat model. To use a specific provider model, set it as the agent's default or send `x-openclaw-model`.
 
-Quick smoke test:
+Check the connection:
 
 ```bash
 curl -sS http://127.0.0.1:18789/v1/models \
   -H 'Authorization: Bearer YOUR_TOKEN'
 ```
 
-If that returns `openclaw/default`, most Open WebUI setups can connect with the same base URL and token.
+The response should list `openclaw/default`.
 
 ## Examples
 
-Stable session for one app conversation:
+Continue one conversation across calls:
 
 ```bash
 curl -sS http://127.0.0.1:18789/v1/chat/completions \
@@ -289,8 +272,6 @@ curl -sS http://127.0.0.1:18789/v1/chat/completions \
     "messages": [{"role":"user","content":"Summarize my tasks for today"}]
   }'
 ```
-
-Reuse the same `user` value on later calls for that conversation to continue the same agent session.
 
 Non-streaming:
 
@@ -318,13 +299,6 @@ curl -N http://127.0.0.1:18789/v1/chat/completions \
   }'
 ```
 
-List models:
-
-```bash
-curl -sS http://127.0.0.1:18789/v1/models \
-  -H 'Authorization: Bearer YOUR_TOKEN'
-```
-
 Fetch one model:
 
 ```bash
@@ -332,7 +306,7 @@ curl -sS http://127.0.0.1:18789/v1/models/openclaw%2Fdefault \
   -H 'Authorization: Bearer YOUR_TOKEN'
 ```
 
-Create embeddings:
+## Embeddings
 
 ```bash
 curl -sS http://127.0.0.1:18789/v1/embeddings \
@@ -345,17 +319,23 @@ curl -sS http://127.0.0.1:18789/v1/embeddings \
   }'
 ```
 
-`/v1/embeddings` supports `input` as a string or array of strings.
+| Field        | Notes                                                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `model`      | An agent target. Uses that agent's embedding setup. Your operator role must allow the agent.                               |
+| `input`      | String or array of strings                                                                                                 |
+| `dimensions` | Optional positive integer. Output vector size, for models that support it. Overrides `memory.search.outputDimensionality`. |
 
-Responses include `usage.prompt_tokens` and `usage.total_tokens`. Native Ollama and OpenAI-compatible embedding providers pass through their reported token counts, including zero. Providers without usage reporting return zero for both fields; OpenClaw does not estimate token usage.
+Send `x-openclaw-model` to pick another embedding model from the agent's configured embedding provider. You cannot switch providers this way. Model IDs that contain a slash, such as `library/bge-m3` or `hf:org/model`, are accepted.
 
-Provider failures use the same error mapping as chat completions: missing provider credentials return `401 authentication_error` with setup guidance, unknown provider models return `404 invalid_request_error`, and provider overload returns `503 api_error`. Credential values are redacted. Unexpected failures return `500 api_error` with `internal error`.
+`usage.prompt_tokens` and `usage.total_tokens` are zero when the provider does not report them.
 
-If provider cleanup fails, the Gateway logs restart guidance and blocks further embeddings requests for that agent/provider until restart. Other agent/provider scopes remain available.
-
-For models that support it, a positive integer `dimensions` requests the output vector size. It overrides the selected agent's active `memory.search.outputDimensionality` and also applies when memory search is disabled. Omitting it keeps the configured or provider default size. When the memory provider uses the OpenAI-compatible embeddings transport (such as `openai-compatible` or `omlx`), a backend that returns a different vector size fails the request with `400 invalid_request_error` and code `embedding_dimensions_mismatch` instead of returning vectors of the wrong size. The message states the requested and returned sizes; retrying cannot succeed until `dimensions` and `memory.search.outputDimensionality` are omitted or the backend honors them.
-
-With native Ollama, OpenClaw shortens and renormalizes the model's vector locally. Requesting more dimensions than the model returns fails with the same `400 embedding_dimensions_mismatch`; request the native width or a smaller supported width instead.
+| Error                                       | Meaning and fix                                                                                                                               |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`, code `embedding_dimensions_mismatch` | The model returned a different vector size. Omit `dimensions` and `memory.search.outputDimensionality`, or request a size the model supports. |
+| `401 authentication_error`                  | Provider credentials are missing.                                                                                                             |
+| `404 invalid_request_error`                 | The provider does not know the model.                                                                                                         |
+| `503 api_error`                             | The provider is overloaded.                                                                                                                   |
+| `500 api_error`, `internal error`           | Unexpected failure. If embeddings stay blocked for an agent, check the Gateway log and restart the Gateway.                                   |
 
 ## Related
 

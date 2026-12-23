@@ -2,25 +2,31 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
-import {
-  cronRunRecordToRunLogEntry,
-  cronRunRecordToScriptEvidence,
-} from "../run-history-detail.js";
-import { selectCronRunHistoryPage } from "../run-history.js";
-import { compareCronJobWithScript, MAX_COMPARED_RUNS } from "../script-offer.js";
+import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
+import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
-import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
-import { acceptsCronScriptPayload } from "../service/jobs.js";
+import {
+  finalizeCronFailureNotifications,
+  resolveFailureAlert,
+} from "../service/failure-alerts.js";
+import {
+  recomputeSingleJobForMaintenance,
+  resolveCronRestartRetryAtMs,
+} from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import type { CronJobPolicyContext } from "../service/state.js";
+import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
-import { readNewestCronRunRecordsInDatabase } from "./run-history-read.worker.js";
-import { recordCronRunInDatabase } from "./run-history.kernel.js";
-import { hasCronRunDeliveryStartedInDatabase } from "./run-receipt-delivery.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
+import { recordCronRunInDatabase, recordSettledCronUsageInDatabase } from "./run-history.kernel.js";
+import {
+  hasCronRunDeliveryStartedInDatabase,
+  resolveCompletedCronDeliveryInDatabase,
+} from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import { cronRunResultHistory } from "./run-result.js";
@@ -32,7 +38,6 @@ import type {
 } from "./runtime-worker.types.js";
 import { settleCronStartupBatchInWorker } from "./scheduler-actor.worker.js";
 
-/** Execution, primary delivery, job state, and history finish in one worker transaction. */
 export function finalizeCronRunsInWorker(
   database: OpenClawStateDatabase,
   input: CronRuntimeWorkerOperations["cron.finalizeRuns"]["input"],
@@ -64,9 +69,9 @@ export function finalizeCronRunsInWorker(
           };
           for (const [outcomeIndex, completed] of policy.outcomes.entries()) {
             const receipt = completed.runReceipt;
-            // A timeout is accounted once while its active receipt still fences execution.
             if (
               receipt &&
+              !policy.receiptOnly &&
               completed.executionPending &&
               findCronRunRecoveryInDatabase({
                 database: db,
@@ -80,25 +85,82 @@ export function finalizeCronRunsInWorker(
             }
             const admissionDeferred = isDeferredCronAdmission(completed.job, completed);
             const storedJob = jobs.get(completed.jobId);
+            const timeoutMs = resolveCronJobTimeoutMs(completed.job);
+            const remainingTimeoutMs =
+              completed.remainingTimeoutMs ??
+              (timeoutMs === undefined
+                ? undefined
+                : Math.max(0, timeoutMs - (completed.endedAt - completed.startedAt)));
             const retryAfterRestart =
               completed.interruptedByRestart === true &&
+              !completed.hadPotentialSideEffects &&
               !completed.request &&
               receipt !== undefined &&
               storedJob !== undefined &&
+              (remainingTimeoutMs === undefined || remainingTimeoutMs > 0) &&
               receipt.configRevision === resolveCronJobConfigRevision(storedJob) &&
               !hasCronRunDeliveryStartedInDatabase(db, receipt);
-            // Retention protects the marker still in storage until this mutation flushes.
+            if (
+              receipt &&
+              storedJob?.state.restartResume?.receiptId === receipt.receiptId &&
+              (storedJob.state.restartResume.phase === "pending" ||
+                completed.job.state.restartResume?.phase !== "running")
+            ) {
+              continue;
+            }
+            if (
+              !policy.receiptOnly &&
+              retryAfterRestart &&
+              receipt &&
+              storedJob &&
+              storedJob.state.runningReceiptId === receipt.receiptId &&
+              !completed.activeJobMarker?.scheduleMutated &&
+              isDetachedCronSessionTarget(storedJob.sessionTarget) &&
+              completed.sessionId &&
+              resolveCronRestartRetryAtMs(storedJob, completed.startedAt, completed.endedAt) !==
+                undefined
+            ) {
+              storedJob.state.restartRetryConsumed = { sessionId: completed.sessionId };
+              storedJob.state.restartResume = {
+                receiptId: receipt.receiptId,
+                sessionId: completed.sessionId,
+                phase: "pending",
+                remainingTimeoutMs,
+              };
+              recordCronRunInDatabase(db, {
+                ...cronRunResultHistory(
+                  input.storeKey,
+                  storedJob,
+                  completed,
+                  policy.defaultAgentId,
+                ),
+                status: "running",
+                endedAt: undefined,
+                lastEventAt: completed.endedAt,
+                error: undefined,
+                summary: "Waiting to resume after Gateway restart.",
+                detail: {
+                  kind: "cron-run",
+                  storeKey: input.storeKey,
+                  sessionId: completed.sessionId,
+                  runId: completed.taskRunId ?? null,
+                  runAtMs: completed.startedAt,
+                  completionStatus: "unknown",
+                },
+              });
+              outcome.upsertedJobs.push(storedJob);
+              continue;
+            }
             const pendingReceiptId =
               storedJob?.state.runningAtMs === undefined
                 ? undefined
                 : storedJob.state.runningReceiptId;
-            // Finishing may prune a removed job's old receipt and its trigger marker.
             const triggerStateRetired =
               receipt && isCronRunTriggerStateRetiredInDatabase({ database: db, handle: receipt });
-            // The conditional write owns terminal idempotency; history and job state
-            // commit with it, or all roll back together.
+            const deferResume = admissionDeferred && storedJob?.state.restartResume;
             if (
               receipt &&
+              !deferResume &&
               !finishCronRunReceiptInDatabase({
                 database: db,
                 receiptSchema,
@@ -117,6 +179,38 @@ export function finalizeCronRunsInWorker(
               continue;
             }
             if (policy.receiptOnly) {
+              if (
+                receipt &&
+                !completed.executionPending &&
+                completed.taskRunId &&
+                completed.usage
+              ) {
+                recordSettledCronUsageInDatabase(db, {
+                  storeKey: input.storeKey,
+                  jobId: completed.jobId,
+                  runId: completed.taskRunId,
+                  usage: completed.usage,
+                });
+              }
+              if (
+                policy.lateEffectForRevision &&
+                receipt &&
+                storedJob &&
+                !pendingReceiptId &&
+                storedJob.state.lastRunAtMs === completed.startedAt &&
+                captureCronJobConfigRevision(storedJob) === policy.lateEffectForRevision
+              ) {
+                finalizeCronFailureNotifications(state, {
+                  job: storedJob,
+                  alertConfig: resolveFailureAlert(state, storedJob, completed.delivery?.resolved),
+                  result: { ...completed, hadPotentialSideEffects: true },
+                  completionStatus: completed.completionStatus,
+                  previousAlertNotDelivered:
+                    storedJob.state.lastFailureNotificationDeliveryStatus === "not-delivered",
+                  deferredNotifications: outcome.notifications,
+                });
+                outcome.upsertedJobs.push(storedJob);
+              }
               continue;
             }
             const currentJob = completed.activeJobMarker?.jobRemoved ? undefined : storedJob;
@@ -152,7 +246,8 @@ export function finalizeCronRunsInWorker(
                       completed.summary ??
                       completed.admissionDeferredReason ??
                       "Admission unavailable",
-                    sinceMs: previous?.sinceMs ?? completed.endedAt,
+                    sinceMs:
+                      previous && previous.attempts > 0 ? previous.sinceMs : completed.endedAt,
                     attempts,
                     retryAtMs: windowOpening ?? backoffDeadline,
                     activeHoursEligibleAtMs: previous?.activeHoursEligibleAtMs,
@@ -168,10 +263,13 @@ export function finalizeCronRunsInWorker(
                 delete currentJob.state.runningAtMs;
                 delete currentJob.state.runningReceiptId;
                 delete currentJob.state.runningScheduleChangeId;
+                if (deferResume && receipt) {
+                  deferResume.phase = "pending";
+                  currentJob.state.queuedAtMs = receipt.startedAtMs;
+                }
                 outcome.upsertedJobs.push(currentJob);
               }
               if (completed.request?.runId) {
-                // The manual request finished even though its scheduled occurrence is still pending.
                 recordCronRunInDatabase(
                   db,
                   cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
@@ -180,30 +278,62 @@ export function finalizeCronRunsInWorker(
               }
               continue;
             }
+            const quietTrigger =
+              completed.status === "ok" && completed.triggerEval?.fired === false;
+            const announcementRun =
+              !quietTrigger && resolveCronDeliveryMode(completed.job) === "announce";
+            const primaryDelivery = announcementRun
+              ? resolveCompletedCronDeliveryInDatabase(
+                  db,
+                  job,
+                  receipt,
+                  completed.deliveryState?.delivered === true,
+                )
+              : undefined;
+            const eventPlan = { outcomeIndex, job };
+            const checkAt = job.state.nextRunAtMs;
+            const expiredSlot =
+              completed.activeJobMarker?.scheduleMutated === true &&
+              completed.job.trigger?.once === true &&
+              checkAt !== undefined &&
+              checkAt <= policy.nowMs &&
+              checkAt === completed.job.state.nextRunAtMs &&
+              cronSchedulingInputsEqual(completed.job, job);
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
               {
                 ...completed,
-                interruptedByRestart: retryAfterRestart,
+                interruptedByRestart: completed.hadPotentialSideEffects
+                  ? completed.interruptedByRestart
+                  : retryAfterRestart,
               },
               {
+                eventPlan,
                 request: completed.request,
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
+                primaryDelivery,
               },
             );
+            const resume = job.state.restartResume;
+            if (resume && receipt && resume.receiptId === receipt.receiptId) {
+              delete job.state.restartResume;
+            }
             if (currentJob && ownsRunningMarker) {
               if (shouldDelete) {
                 outcome.removedJobs.push(job);
               } else {
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
+                  if (expiredSlot) {
+                    delete job.state.runningScheduleChangeId;
+                  }
                   recomputeSingleJobForMaintenance(
                     state,
                     job,
                     {
                       nowMs: policy.nowMs,
-                      recomputeExpired: Boolean(completed.request),
+                      recomputeExpired: Boolean(completed.request) || expiredSlot,
                       deferredNotifications: outcome.notifications,
                     },
                     { reservations: new Map(), isJobActive: () => false },
@@ -227,32 +357,7 @@ export function finalizeCronRunsInWorker(
                 cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
               );
             }
-            if (currentJob && ownsRunningMarker && job.payload.kind === "agentTurn") {
-              // The newest runs, this one included, decide whether the Inbox offers a script.
-              const recent = selectCronRunHistoryPage(
-                readNewestCronRunRecordsInDatabase(db, input.storeKey, job.id, MAX_COMPARED_RUNS),
-                { storeKey: input.storeKey, jobId: job.id, limit: MAX_COMPARED_RUNS },
-              ).records;
-              const offer = compareCronJobWithScript(
-                {
-                  sessionTarget: job.sessionTarget,
-                  message: job.payload.message,
-                  toolsAllow: job.payload.toolsAllow,
-                  configRevision: resolveCronJobConfigRevision(job),
-                },
-                recent.flatMap((record) => {
-                  const entry = cronRunRecordToRunLogEntry(record);
-                  return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
-                }),
-              );
-              job.state.scriptOffer =
-                offer && acceptsCronScriptPayload(job, offer.script, policy)
-                  ? offer.tokensPerRun
-                    ? { tokensPerRun: offer.tokensPerRun }
-                    : {}
-                  : undefined;
-            }
-            outcome.eventPlans.push({ outcomeIndex, job });
+            outcome.eventPlans.push(eventPlan);
           }
           outcome.changed = outcome.upsertedJobs.length > 0 || outcome.removedJobs.length > 0;
           return {

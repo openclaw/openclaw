@@ -29,7 +29,6 @@ export async function inspectDiscordE2eReadiness(params: {
       params.assertActive();
       checks.push({ name, ok: true });
     } catch (error) {
-      // Authority failures escape instead of becoming a capability miss.
       params.assertActive();
       checks.push({
         name,

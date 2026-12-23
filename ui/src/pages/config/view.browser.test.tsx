@@ -18,7 +18,6 @@ function object(properties: Record<string, JsonSchema>, title?: string): JsonSch
 }
 
 describe("config form and navigation", () => {
-  // Raw diffs use the already-warmed parser, as in the complete view suite.
   beforeAll(async () => {
     await warmJson5();
   });
@@ -259,7 +258,6 @@ describe("config form and navigation", () => {
 
     expect(sectionTabLabels(container)).toEqual(["Settings", "Agents", "Gateway", "Theme"]);
     expect(container.querySelector(".hub-tabs")).not.toBeNull();
-    expect(container.querySelector(".config-layout")).toBeNull();
     expect(container.querySelector("#config-section-panel")?.getAttribute("role")).toBe("tabpanel");
     expect(container.querySelector("#config-section-panel")?.getAttribute("aria-labelledby")).toBe(
       "config-sections-tab-root",

@@ -313,7 +313,7 @@ describe("doctor session transcript repair", () => {
         throw new Error("Unexpected Doctor exit");
       },
     };
-    const options = { nonInteractive: true };
+    const options = { nonInteractive: true, integrityCheck: "quick" as const };
     const ctx: DoctorHealthFlowContext = {
       cfg,
       env,
@@ -420,6 +420,24 @@ describe("doctor session transcript repair", () => {
       changes: [],
     });
     expect(receipts).toEqual([first, replay]);
+  });
+
+  it("completes planned plugin repair during startup without historical session repair", async () => {
+    runPostSessionPluginDoctorStateRepairs.mockResolvedValueOnce({
+      changes: ["repaired plugin state"],
+      warnings: [],
+    });
+
+    await expect(
+      repair({
+        invocationPurpose: "startup",
+        postSessionPluginMigration: preparedPostSessionPluginMigration,
+        postSessionPluginMigrationPlanBound: true,
+      }),
+    ).resolves.toMatchObject({ outcome: "completed", changes: ["repaired plugin state"] });
+    expectOrder(runDoctorSessionSqlite, runPostSessionPluginDoctorStateRepairs);
+    expect(repairCanonicalSessionKeys).not.toHaveBeenCalled();
+    expect(repairLegacySessionWorktreeWorkspaces).not.toHaveBeenCalled();
   });
 
   it.each([

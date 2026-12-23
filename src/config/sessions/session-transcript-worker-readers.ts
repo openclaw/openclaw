@@ -1,5 +1,7 @@
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -16,6 +18,7 @@ import type { SessionStoreTargetInventoryRequest } from "./session-store-target-
 import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { createSessionTranscriptHydrationDecoder } from "./session-transcript-hydration-decoder.js";
 import type { SessionTranscriptHydrationChunk } from "./session-transcript-hydration.types.js";
+import { SESSION_SEARCH_COLD_FILTER_BATCH_SIZE } from "./session-transcript-search-policy.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionHistoryWorkerInput,
@@ -42,8 +45,6 @@ export type SessionHistoryWorkerRequestRunner = <
 type Readers = Omit<SessionHistoryWorkerDatabase, "assertCurrent">;
 type ReaderContext = { runRequest: SessionHistoryWorkerRequestRunner };
 
-// JSON and worker transport copy primitive strings. Reuse equal identities only after
-// transport, while the received graph is still owned here; mismatched evidence stays intact.
 function shareSummaryIdentityStrings(entry: InternalSessionEntry | undefined, key?: string) {
   if (!entry) {
     return entry;
@@ -78,7 +79,20 @@ function shareSummaryRowStrings<T extends { entries: SessionEntrySummary[] }>(va
   return value;
 }
 
-/** Share stateless methods; each retained read keeps its own admission runner. */
+function isSessionStoreProjectionPage(value: unknown): value is SessionEntrySummary[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (row: unknown) =>
+        isRecord(row) &&
+        typeof row.sessionKey === "string" &&
+        isRecord(row.entry) &&
+        typeof row.entry.sessionId === "string" &&
+        typeof row.entry.updatedAt === "number",
+    )
+  );
+}
+
 export function createSessionHistoryWorkerReaders(
   runRequest: SessionHistoryWorkerRequestRunner,
 ): Readers {
@@ -86,6 +100,7 @@ export function createSessionHistoryWorkerReaders(
 }
 
 function reader<Input extends object, Request extends SessionHistoryWorkerPreparedInput, T>(
+  kind: Request["kind"],
   prepare: (input: Input) => Request,
   project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
 ): (input: Input, signal?: AbortSignal) => Promise<T> {
@@ -93,7 +108,6 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
     return this.runRequest<Request, T>(
       () => {
         const request = prepare(input);
-        // Windows environments can be Proxies; only plain snapshots cross the worker boundary.
         if ("scope" in request && request.scope.env) {
           return { ...request, scope: { ...request.scope, env: { ...request.scope.env } } };
         }
@@ -102,123 +116,139 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
       JSON.stringify(input).length * 2,
       project,
       signal,
+      undefined,
+      { diagnosticOperation: kind },
     );
   };
 }
 const readers: Readers & ThisType<ReaderContext> = {
   discoverTranscriptFacts: reader(
+    "transcript-facts-discover",
     (input) => ({ kind: "transcript-facts-discover", ...input }),
     (value) => value.result,
   ),
   probeTranscriptFacts: reader(
+    "transcript-facts-probe",
     (input) => ({ kind: "transcript-facts-probe", ...input }),
     (value) => value.result,
   ),
   readAgentToolUsage: reader(
+    "agent-tool-usage",
     (input) => ({ kind: "agent-tool-usage", ...input }),
     (value) => value.status,
   ),
   readAgentToolUsageImport: reader(
+    "agent-tool-usage-import",
     (input) => ({ kind: "agent-tool-usage-import", ...input }),
     (value) => value.scan,
   ),
+  readTrajectoryLogSource: reader(
+    "trajectory-log-source",
+    (input) => ({ kind: "trajectory-log-source", ...input }),
+    (value) => value.source,
+  ),
   readTrajectoryEvents: reader(
+    "trajectory-events",
     (input) => ({ kind: "trajectory-events", ...input }),
     (value) => value.events,
   ),
-  readTrajectoryRetention(input, options) {
-    const captured = {
-      ...input,
-      input: { ...input.input },
-      expectedIdentity: { ...input.expectedIdentity },
-      env: captureSessionTranscriptStorageEnvironment(input.env),
-    };
-    return this.runRequest(
-      () => ({ kind: "trajectory-retention", ...captured }),
-      JSON.stringify(captured).length * 2,
-      (value) => value.plan,
-      options.signal,
-      undefined,
-      { timeoutMs: options.timeoutMs },
-    );
-  },
   readCleanup: reader(
+    "session-cleanup",
     (input) => ({ kind: "session-cleanup", ...input }),
     (value) => value,
   ),
   readRawDelta: reader(
+    "transcript-raw-delta",
     (input) => ({ kind: "transcript-raw-delta", ...input }),
     (value) => value.result,
   ),
   readLatestAssistant: reader(
+    "transcript-latest-assistant",
     (input) => ({ kind: "transcript-latest-assistant", ...input }),
     (value) => value.result,
   ),
   readVisibleDelta: reader(
+    "transcript-visible-delta",
     (input) => ({ kind: "transcript-visible-delta", ...input }),
     (value) => value.result,
   ),
   readReplayGroups: reader(
+    "transcript-replay-groups",
     (input) => ({ kind: "transcript-replay-groups", ...input }),
     (value) => value.result,
   ),
   readSessionMemoryCapture: reader(
+    "session-memory-capture",
     (input) => ({ kind: "session-memory-capture", ...input }),
     (value) => value.result,
   ),
   readBoardSnapshot: reader(
+    "board-snapshot",
     (input) => ({ kind: "board-snapshot", ...input }),
     (result) => result.value,
   ),
   readBoardWidgetDocument: reader(
+    "board-widget-document",
     (input) => ({ kind: "board-widget-document", ...input }),
     (result) => result.value,
   ),
   readBranchSummaries: reader(
+    "branch-summaries",
     (input) => ({ kind: "branch-summaries", ...input }),
     (value) => value.result,
   ),
   readMessagePresence: reader(
+    "transcript-message-presence",
     (input) => ({ kind: "transcript-message-presence", ...input }),
     (value) => value.present,
   ),
   readAnchors: reader(
+    "transcript-anchors",
     (input) => ({ kind: "transcript-anchors", ...input }),
     (value) => value.facts,
   ),
   readRuntimeTarget: reader(
+    "session-runtime-target",
     (input) => ({ kind: "session-runtime-target", ...input }),
     (value) => value.target,
   ),
   readConversations: reader(
+    "conversation-rows",
     (input) => ({ kind: "conversation-rows", ...input }),
     (value) => value.rows,
   ),
   readConversationBindings: reader(
+    "conversation-bindings",
     (input) => ({ kind: "conversation-bindings", ...input }),
     (value) => value.snapshot,
   ),
   prewarm: reader(
+    "prewarm",
     (input) => ({ kind: "prewarm", ...input }),
     () => undefined,
   ),
   readRetirement: reader(
+    "session-retirement-read",
     (input) => ({ kind: "session-retirement-read", ...input }),
     (value) => value.result,
   ),
   readPendingArchives: reader(
+    "session-pending-archives",
     (input) => ({ kind: "session-pending-archives", ...input }),
     (value) => value.pending,
   ),
   readLifecycleArtifactPlan: reader(
+    "lifecycle-artifact-plan",
     (input) => ({ kind: "lifecycle-artifact-plan", ...input }),
     (value) => value,
   ),
   readTranscriptStatsBatch: reader(
+    "transcript-stats-batch",
     (input) => ({ kind: "transcript-stats-batch", ...input }),
     (value) => value.stats,
   ),
   readTranscriptInstances: reader(
+    "session-transcript-instances",
     (input) => ({
       kind: "session-transcript-instances",
       ...input,
@@ -230,6 +260,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (value) => value.instances,
   ),
   readMemorySessionTargets: reader(
+    "memory-session-targets",
     (input) => ({
       kind: "memory-session-targets",
       ...input,
@@ -241,6 +272,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (value) => value.targets,
   ),
   readArchiveInventory: reader(
+    "session-archive-inventory",
     (input) => ({
       kind: "session-archive-inventory",
       ...input,
@@ -249,6 +281,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (value) => value.archives,
   ),
   readCorpusInventory: reader(
+    "session-corpus-inventory",
     (input) => ({
       kind: "session-corpus-inventory",
       ...input,
@@ -257,14 +290,17 @@ const readers: Readers & ThisType<ReaderContext> = {
     (value) => value.entries,
   ),
   readArchivePresence: reader(
+    "session-archive-presence",
     (input) => ({ kind: "session-archive-presence", ...input }),
     (value) => value.registered,
   ),
   findTranscriptEvent: reader(
+    "transcript-match",
     (request) => ({ kind: "transcript-match", request }),
     (value) => value.result,
   ),
   readHistoricalEvictionCandidates: reader(
+    "historical-eviction-candidates",
     (input) => ({ kind: "historical-eviction-candidates", ...input }),
     (value) => {
       if (!("sessionIds" in value)) {
@@ -276,6 +312,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     },
   ),
   readArchivedEvictionCandidates: reader(
+    "historical-eviction-candidates",
     (input) => ({ kind: "historical-eviction-candidates", ...input }),
     (value) => {
       if (!("batch" in value)) {
@@ -287,14 +324,27 @@ const readers: Readers & ThisType<ReaderContext> = {
     },
   ),
   readArchivePruning: reader(
+    "session-archive-pruning",
     (input) => ({ kind: "session-archive-pruning", ...input }),
     (value) => value.result,
   ),
   readColdMetadata: reader(
+    "cold-metadata",
     (input) => ({ kind: "cold-metadata", ...input }),
     (value) => value,
   ),
+  readMaintenanceUsage: reader(
+    "session-maintenance-usage",
+    (input) => ({ kind: "session-maintenance-usage", ...input }),
+    (value) => value,
+  ),
+  isColdStoreIdle: reader(
+    "cold-store-idle",
+    (input) => ({ kind: "cold-store-idle", ...input }),
+    (value) => value.idle,
+  ),
   readColdStorageInventory: reader(
+    "cold-storage-inventory",
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
@@ -311,7 +361,7 @@ const readers: Readers & ThisType<ReaderContext> = {
         if (
           filterCandidates &&
           Array.isArray(request) &&
-          request.length <= 26 &&
+          request.length <= SESSION_SEARCH_COLD_FILTER_BATCH_SIZE &&
           request.every((key): key is string => typeof key === "string")
         ) {
           return { input: await filterCandidates(request), timeoutMs: 60_000 };
@@ -321,99 +371,136 @@ const readers: Readers & ThisType<ReaderContext> = {
         }
         return { input: await readIndexStatus(signal), timeoutMs: 60_000 };
       },
+      { diagnosticOperation: "transcript-search" },
     );
   },
   readPreview: reader(
+    "session-preview",
     (input) => ({ kind: "session-preview", ...input }),
     (value) => value.items,
   ),
   readTitleFields: reader(
+    "session-title-fields",
     (input) => ({ kind: "session-title-fields", ...input }),
     (value) => value.fields,
   ),
   readSearchTitles: reader(
+    "session-search-titles",
     (input) => ({ kind: "session-search-titles", ...input }),
     (value) => value.titles,
   ),
   readWatermark: reader(
+    "transcript-watermark",
     (input) => ({ kind: "transcript-watermark", ...input }),
     (value) => value.watermark,
   ),
+  readLatestReport: reader(
+    "transcript-report",
+    (input) => ({ kind: "transcript-report", ...input }),
+    (value) => value.result,
+  ),
   readStats: reader(
+    "transcript-stats",
     (input) => ({ kind: "transcript-stats", ...input }),
     (value) => value.stats,
   ),
   readActivitySummarySource: reader(
+    "session-activity-summary-source",
     (input) => ({ kind: "session-activity-summary-source", ...input }),
     (value) => value.source,
   ),
-  async run(prepare, inputBytes) {
-    return this.runRequest(prepare, inputBytes, (value) => value);
+  async run(prepare, inputBytes, onReadTiming) {
+    return this.runRequest(prepare, inputBytes, (value) => value, undefined, undefined, {
+      diagnosticOperation: "history-page",
+      onReadTiming,
+    });
   },
-  async readTranscript(input, signal) {
+  async readTranscript(input, signal, observeEventJson) {
     const caller = input.caller ?? getSessionTranscriptHydrationCaller();
+    const request =
+      observeEventJson && !input.includeEventJson ? { ...input, includeEventJson: true } : input;
     const streamSelection = input.limits && "compaction" in input.limits && input.limits.compaction;
     const decoder = createSessionTranscriptHydrationDecoder({
       includeEventJson: input.includeEventJson,
       selected: streamSelection,
+      observeEventJson,
     });
     const receiveChunk = (raw: unknown) => {
       // SAFETY: The paired local hydration worker constructs this typed envelope.
       decoder.accept(raw as SessionTranscriptHydrationChunk);
     };
     return await this.runRequest(
-      () => ({ kind: "transcript-hydration", ...input, caller }),
-      JSON.stringify(input).length * 2,
+      () => ({ kind: "transcript-hydration", ...request, caller }),
+      JSON.stringify(request).length * 2,
       (value) => decoder.finish(value),
       signal,
       !input.limits || streamSelection ? receiveChunk : undefined,
+      { diagnosticOperation: "transcript-hydration" },
     );
   },
   async readPreparedCompaction(input, signal, options) {
     return await this.runRequest(
       () => ({ kind: "compaction-preparation", ...input }),
-      // Plan requests can carry a whole window of preflight facts: charge the structured clone
-      // that crosses the worker boundary, not a UTF-16 JSON string as large as the window.
       serialize(input).byteLength,
       (value) => value,
       signal,
       undefined,
-      options,
+      { ...options, diagnosticOperation: "compaction-preparation" },
     );
   },
   readMaintenance: reader(
+    "transcript-maintenance",
     (input) => ({ kind: "transcript-maintenance", ...input }),
     (value) => value,
   ),
   readCurrentTurnEntry: reader(
+    "current-turn-entry",
     (input) => ({ kind: "current-turn-entry", ...input }),
     (value) => value,
   ),
   readRecentActiveEvents: reader(
+    "recent-active-events",
     (input) => ({ kind: "recent-active-events", ...input }),
     (value) => value.events,
   ),
   readLatestActiveMessage: reader(
+    "latest-active-message",
     (input) => ({ kind: "latest-active-message", ...input }),
     (value) => value.message,
   ),
   readVoiceSessions: reader(
+    "voice-sessions",
     (input) => ({ kind: "voice-sessions", ...input }),
     (value) => value,
   ),
-  readMembershipFacts: reader(
-    (input) => ({ kind: "session-membership-facts", ...input }),
-    (value) => value,
-  ),
+  async readMembershipFacts(input, signal?: AbortSignal) {
+    const captured = { ...input, env: { ...input.env } };
+    let inputBytes = JSON.stringify(captured).length * 2;
+    if (captured.seed && inputBytes > DEFAULT_WORKER_PENDING_BYTES) {
+      delete captured.seed;
+      inputBytes = JSON.stringify(captured).length * 2;
+    }
+    return this.runRequest(
+      () => ({ kind: "session-membership-facts", ...captured }),
+      inputBytes,
+      (value) => value,
+      signal,
+      undefined,
+      { diagnosticOperation: "session-membership-facts" },
+    );
+  },
   readMembers: reader(
+    "session-members",
     (input) => ({ kind: "session-members", ...input }),
     (value) => value,
   ),
   readSuggestions: reader(
+    "session-suggestions",
     (input) => ({ kind: "session-suggestions", ...input }),
     (value) => value.suggestions,
   ),
   readReactions: reader(
+    "session-reactions",
     (input) => ({ kind: "session-reactions", ...input }),
     (value) => value.reactions,
   ),
@@ -425,7 +512,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       shareSummaryRowStrings,
       signal,
       undefined,
-      { pointRead },
+      { pointRead, diagnosticOperation: "session-exact-entries" },
     );
   },
   async readRowFacts(input) {
@@ -447,37 +534,43 @@ const readers: Readers & ThisType<ReaderContext> = {
         }
         return value;
       },
+      undefined,
+      undefined,
+      { diagnosticOperation: "session-row-facts" },
     );
   },
   readProgressCard: reader(
+    "session-progress-card",
     (input) => ({ kind: "session-progress-card", ...input }),
     (value) => value.card,
   ),
   readPendingInputHistory: reader(
+    "session-pending-input-history",
     (input) => ({ kind: "session-pending-input-history", ...input }),
     (value) => value.snapshot,
   ),
   readPendingInputOrphans: reader(
+    "session-pending-input-orphans",
     (input) => ({ kind: "session-pending-input-orphans", ...input }),
     (value) => value.targets,
   ),
   readPendingInputReceipts: reader(
+    "session-pending-input-receipts",
     (input) => ({ kind: "session-pending-input-receipts", ...input }),
     (value) => value.receipts,
   ),
   readPendingInputSource: reader(
+    "session-pending-input-source",
     (input) => ({ kind: "session-pending-input-source", ...input }),
     (value) => value.snapshot,
   ),
   readConversationDelivery: reader(
+    "conversation-delivery",
     (input) => ({ kind: "conversation-delivery", ...input }),
     (value) => value.record,
   ),
-  readGoalOperationReceipt: reader(
-    (input) => ({ kind: "goal-operation-receipt", ...input }),
-    (value) => value.result,
-  ),
   readEntryResult: reader(
+    "session-entry-read",
     (input) => ({ kind: "session-entry-read", ...input }),
     (value) => ({
       ...(value.readError
@@ -488,10 +581,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     }),
   ),
   readEntryCurrent: reader(
+    "session-entry-current",
     (input) => ({ kind: "session-entry-current", ...input }),
     (value) => value.entry,
   ),
-  // The native reader validates the selected file. Replacement after that read is best effort.
   async readEntryPage(scope, continuation, expectedIdentity, ifRevision, signal) {
     const captured = expectedIdentity && { ...expectedIdentity };
     return this.runRequest(
@@ -511,42 +604,55 @@ const readers: Readers & ThisType<ReaderContext> = {
       },
     );
   },
-  readStoreProjection: reader(
-    (input) => ({ kind: "session-store-projection", ...input }),
-    shareSummaryRowStrings,
-  ),
+  async readStoreProjection(input, signal) {
+    const captured = { ...input, env: { ...input.env } };
+    const entries: SessionEntrySummary[] = [];
+    return this.runRequest(
+      () => ({ kind: "session-store-projection", ...captured }),
+      JSON.stringify(captured).length * 2,
+      (value) => shareSummaryRowStrings({ ...value, entries }),
+      signal,
+      (page) => {
+        if (!isSessionStoreProjectionPage(page)) {
+          throw new Error("Invalid session store projection page");
+        }
+        entries.push(...page);
+      },
+      { diagnosticOperation: "session-store-projection" },
+    );
+  },
   readStoreSummary: reader(
+    "session-store-summary",
     (input) => ({ kind: "session-store-summary", ...input }),
     (value) => value.summary,
   ),
   readIdentityEvidence: reader(
+    "session-identity-evidence",
     (input) => ({ kind: "session-identity-evidence", ...input }),
     (value) => value.evidence,
   ),
   readProjectionStatus: reader(
+    "projection-status",
     (input) => ({ kind: "projection-status", ...input }),
     (value) => value,
   ),
   readEntryPresence: reader(
+    "session-row-presence",
     (scope) => ({ kind: "session-row-presence", scope }),
     (value) => value,
   ),
 };
 
-// Discovery uses routing settings; model and plugin config stays with host consumers.
 function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {
   return { agents, acp, session };
 }
 
-/** Routing projection and byte accounting belong to the discovery request serializer. */
 export function prepareSessionStoreTargetDiscovery(request: SessionStoreTargetPreparationRequest) {
   const prepared =
     "config" in request ? { ...request, config: sessionDiscoveryConfig(request.config) } : request;
   const inputBytes = estimateWorkerInputBytes(prepared);
   if ("observePaths" in prepared && prepared.observePaths.inventory) {
     const { inventory } = prepared.observePaths;
-    // Observation returns physical facts only. The resolved state directory is enough
-    // to recognize the incognito sentinel; keep the original pending-byte charge.
     return {
       request: {
         observePaths: {
@@ -635,7 +741,6 @@ export function createSessionStoreTargetReaders(
         estimateWorkerInputBytes(preparedRequest),
       );
       if (result.kind === "session-target-registry-required") {
-        // Release native readers before registry work without discarding a healthy worker.
         await settleCandidates();
       }
       return result;

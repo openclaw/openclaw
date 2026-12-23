@@ -431,7 +431,6 @@ done
     expect(result.status, result.stderr).toBe(0);
     for (const index of [0, 1]) {
       const version = JSON.parse(readFileSync(path.join(root, `version-${index}.json`), "utf8"));
-      // npm versions differ in scalar/array output; each command emits one complete JSON value.
       expect(Array.isArray(version) ? version : [version]).toEqual(["1.0.0"]);
     }
   });
@@ -473,7 +472,6 @@ done
     expect(result.status, result.stderr || result.stdout).toBe(0);
     const pid = Number(readFileSync(pidPath, "utf8"));
     expect(Number.isInteger(pid)).toBe(true);
-    // The shell EXIT trap joins this exact fixture child before returning.
     expect(isProcessPresent(pid)).toBe(false);
     if (!stubborn) {
       expect(readFileSync(cleanupPath, "utf8")).toBe("caller-cleanup");
@@ -489,7 +487,6 @@ done
     fixtures.run(async () => {
       const root = fixtures.createTempDir("openclaw-plugin-npm-publication-");
       const registryScript = "scripts/e2e/lib/plugins/npm-registry-server.mjs";
-      // Docker and private observers copy this plain-Node closure without repository packages.
       for (const file of [registryScript, "scripts/lib/bounded-response.mjs"]) {
         mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
         copyFileSync(file, path.join(root, file));
@@ -580,7 +577,6 @@ fs.renameSync = (source, destination) => {
       try {
         for await (const line of lines) {
           const observation = JSON.parse(line) as (typeof observations)[number];
-          // The writer stays at this boundary until this independent process has read it.
           observations.push({
             ...observation,
             observed: existsSync(portFile) ? readFileSync(portFile, "utf8") : null,
@@ -665,7 +661,6 @@ fs.renameSync = (source, destination) => {
       const root = autoCleanupTempDirs.make("openclaw-plugin-npm-fixture-package-");
       const packageDir = path.join(root, "package");
       const portFile = path.join(root, "port");
-      // On POSIX, a relative D:/ path reproduces GNU tar's Windows remote-archive parsing.
       const archiveDir = process.platform === "win32" ? root : "D:/packages";
       const tarballPath = path.join(archiveDir, "openclaw.tgz");
       mkdirSync(path.resolve(root, archiveDir), { recursive: true });
@@ -692,7 +687,6 @@ fs.renameSync = (source, destination) => {
         version: "2026.7.1-beta.3",
         env: {
           OPENCLAW_NPM_REGISTRY_DIST_TAGS: "latest=0.0.0,beta=2026.7.1-beta.3",
-          // Fail locally if GNU tar mistakes the synthetic drive letter for a remote host.
           TAR_OPTIONS: "--rsh-command=false",
         },
       });

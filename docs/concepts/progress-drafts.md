@@ -1,18 +1,13 @@
 ---
-summary: "Progress drafts: one visible work-in-progress message that updates while an agent runs"
+summary: "Show one status message that updates while the agent works"
 read_when:
-  - Configuring visible progress updates for long-running chat turns
-  - Choosing between partial, block, and progress streaming modes
-  - Explaining how OpenClaw updates one channel message while work is in progress
-  - Troubleshooting progress drafts, standalone progress messages, or finalization fallback
+  - Turning on or changing progress updates in a chat channel
+  - Choosing between partial, block, and progress modes
+  - Progress messages or the final answer do not look as expected
 title: "Progress drafts"
 ---
 
-Progress drafts turn one channel message into a live status line while an
-agent works, instead of a stack of temporary "still working" replies. Set
-`channels.<channel>.streaming.mode: "progress"` and OpenClaw creates the
-message once real work starts, edits it as the agent reads, plans, calls
-tools, or waits for approval, then delivers the final answer.
+A progress draft is one chat message that OpenClaw edits while the agent works, instead of several "still working" messages. When the work is done, you get the final answer.
 
 ```text
 Checking the streaming behavior and running the focused tests.
@@ -21,24 +16,7 @@ Checking the streaming behavior and running the focused tests.
 ▢ Summarize the result
 ```
 
-The default draft shows a status headline, authored plan steps, and approval
-requests. Discord keeps tool and delegated-task lifecycle rows out of the
-default draft. Telegram also keeps the current operation and delegated task
-status visible without a detailed tool log or utility model.
-Intermediate tool failures and nonzero command exits stay out of the draft.
-Set `streaming.progress.toolProgress: true` to add a rolling tool log,
-including tool failures, with rows such as `Bash: run tests`. Discord and
-Telegram prefix each tool row with a text glyph for its tool, such as
-`📖 Read: from docs/index.md`; other channels keep plain rows. Channel plugins opt in
-through the `toolIcons` option of `createChannelProgressDraftCompositor`.
-
-<Note>
-  Discord and Telegram default to `progress` without additional config. Set
-  `mode: "partial"` on either to stream answer text instead, or `mode: "off"`
-  to disable previews. Existing explicit modes are preserved. See
-  [Streaming and chunking](/concepts/streaming#channel-mapping) for the full
-  per-channel default table.
-</Note>
+Discord and Telegram use progress drafts by default. For other channels, set `channels.<channel>.streaming.mode: "progress"`. See the [defaults for every channel](/concepts/streaming#channel-mapping).
 
 ## Quick start
 
@@ -54,41 +32,18 @@ through the `toolIcons` option of `createChannelProgressDraftCompositor`.
 }
 ```
 
-Defaults from here: a start delay of 1.5 seconds, a quiet status draft while
-useful work happens, and suppression of the older standalone progress messages
-for that turn. Raw tool-line drafts use
-an automatic one-word label; a status headline omits that redundant title
-unless you configure one explicitly.
-
-This page covers the progress-draft experience and its config knobs. For the
-full streaming-mode matrix, per-channel runtime notes, and legacy key
-migration, see [Streaming and chunking](/concepts/streaming).
+The draft appears after about 1.5 seconds of work, so a quick text reply does not get one.
 
 ## What users see
 
-| Part            | Purpose                                                                     |
-| --------------- | --------------------------------------------------------------------------- |
-| Status headline | On Discord and Telegram, the model preamble; Discord adds a utility filler. |
-| Label           | Optional starter/status line such as `Working`.                             |
-| Progress lines  | Plan milestones, enabled commentary/reasoning, and approval requests.       |
-| Tool log        | Optional tool rows using the same detail formatter as `/verbose`.           |
+| Part           | What it shows                                                                        |
+| -------------- | ------------------------------------------------------------------------------------ |
+| Headline       | On Discord and Telegram, what the agent says it is doing.                            |
+| Label          | An optional word such as `Working`.                                                  |
+| Progress lines | Plan steps and approval requests, plus commentary and reasoning if you turn them on. |
+| Tool log       | Optional tool lines, such as `Bash: run tests`. Off by default.                      |
 
-The status headline sits above the progress lines. With
-`progress.toolProgress: true`, tool rows remain visible underneath it.
-
-For raw tool progress, the label appears once the agent starts meaningful work
-and stays busy for the initial delay.
-It sits at the top of the rolling progress-line list, so it scrolls away once
-enough concrete work lines appear. The implicit label is hidden while a status
-headline is present unless you configure one explicitly. A straightforward text
-reply can finish without a progress draft. Drafts can show work such as
-`Bash: run tests`, `Web Search: for "discord edit message"`, or
-`Write: to /tmp/file`. When Codex retries a model request on a channel that
-shows model waits, the draft shows a retry status until the reply arrives.
-
-Final delivery depends on the channel and transport. OpenClaw either finalizes
-the draft or sends a separate answer and cleans up or stops updating the draft
-(see [Finalization](#finalization)).
+Telegram also shows the current operation and the status of delegated tasks. Failed tools and commands are hidden unless you turn on the tool log. If the whole turn fails, you get an error message.
 
 ## Choose a mode
 
@@ -101,24 +56,24 @@ the draft or sends a separate answer and cleans up or stops updating the draft
 | `block`    | Larger answer-preview chunks     | One preview updated or appended in bigger chunks. |
 | `progress` | Tool-heavy or long-running turns | One status draft, then the final answer.          |
 
-Pick `progress` when users care more about "what is happening" than watching
-answer text stream token by token; `partial` when the answer text itself is
-the progress signal; `block` for larger preview chunks. On Discord and
-Telegram, `streaming.mode: "block"` is still preview streaming, not normal
-block-reply delivery — use `streaming.block.enabled` for that.
+Pick `progress` to show what is happening, `partial` to watch the answer appear, and `block` for larger preview pieces. On Discord and Telegram, `block` still edits a preview. To send separate reply blocks, use `streaming.block.enabled`.
 
-## Configure labels
+## Settings
 
-Progress labels live under `channels.<channel>.streaming.progress`. The default
-raw tool-line label is `"auto"`, which uses the plain built-in `Working`
-label. A status headline hides that implicit label; set
-`label: "auto"` explicitly if you want a label above it too:
+All keys are under `channels.<channel>.streaming.progress`:
 
-```text
-Working
-```
+| Key            | Default    | Meaning                                                                                                |
+| -------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
+| `label`        | `"auto"`   | `"auto"`, your own text, or `false` for none. The automatic label is hidden while there is a headline. |
+| `labels`       | `Working`  | Words that `"auto"` can choose from.                                                                   |
+| `toolProgress` | `false`    | Adds the tool log.                                                                                     |
+| `commandText`  | `"status"` | `"raw"` also shows command text in the tool log.                                                       |
+| `commentary`   | `false`    | Shows the agent's comments between tool lines.                                                         |
+| `narration`    | `true`     | On Discord, lets the utility model write a headline when the agent is quiet.                           |
+| `maxLines`     | `8`        | How many lines stay visible.                                                                           |
+| `maxLineChars` | `120`      | Longest line, in characters. Longer lines are shortened.                                               |
 
-Use a fixed label:
+For example, to show the tool log with your own label and fewer lines:
 
 ```json5
 {
@@ -128,6 +83,8 @@ Use a fixed label:
         mode: "progress",
         progress: {
           label: "Investigating",
+          toolProgress: true,
+          maxLines: 4,
         },
       },
     },
@@ -135,7 +92,9 @@ Use a fixed label:
 }
 ```
 
-Use your own label pool (still picked at random/by seed when `label: "auto"`):
+## Configure labels
+
+To use your own words, keep `label: "auto"` and set `labels`:
 
 ```json5
 {
@@ -153,62 +112,51 @@ Use your own label pool (still picked at random/by seed when `label: "auto"`):
 }
 ```
 
-Hide the label and show only progress lines:
+<a id="control-progress-lines" />
+<a id="hide-tooltask-lines" />
+<a id="show-the-tool-log" />
 
-```json5
-{
-  channels: {
-    discord: {
-      streaming: {
-        mode: "progress",
-        progress: {
-          label: false,
-        },
-      },
-    },
-  },
-}
+## The tool log
+
+With `toolProgress: true`, the draft lists tools as they run, including failures. Discord and Telegram add an icon to each line, such as `📖 Read: from docs/index.md`. The full tool details are always in the session transcript.
+
+On Telegram, set `toolProgress: false` explicitly to hide the current operation and delegated tasks too.
+
+### Detail mode
+
+`agents.defaults.toolProgressDetail` sets how much detail tool lines show, in drafts and in `/verbose`. The default is `"explain"`. `"raw"` adds the underlying detail. To see command text in drafts, also set `commandText: "raw"`:
+
+| Mode      | Progress line                                                |
+| --------- | ------------------------------------------------------------ |
+| `explain` | `check js syntax for /tmp/app.js`                            |
+| `raw`     | `check js syntax for /tmp/app.js · node --check /tmp/app.js` |
+
+<a id="commandexec-text" />
+
+### Commentary lane
+
+With `commentary: true`, the draft shows the agent's comments (💬, for example "I'll check... then ...") between tool lines, instead of in the headline. See [Commentary progress lane](/concepts/streaming#commentary-progress-lane).
+
+### Status headline
+
+On Discord and Telegram, the headline is what the agent writes before it uses tools. It is not part of the final answer.
+
+On Discord, if the agent writes nothing or is quiet for about 20 seconds, the [utility model](/concepts/models#utility-model) writes a short headline:
+
+```text
+Updating the default model in your config, then restarting the gateway to pick
+it up. One agent listing call failed and is being retried.
 ```
 
-## Control progress lines
+The utility model gets your request and short tool summaries, never command output or tool results. With [Auto](/concepts/models#utility-model), narration follows the session provider and account and can use a listed pinned chat model. To turn this off, set `narration: false`. The agent's own headlines stay.
 
-Progress lines come from real run events: tool starts, item updates, task
-plans, approvals, command output, patch summaries, and similar agent activity.
-`progress.toolProgress` decides whether ordinary tool calls become rolling
-rows underneath the status headline. It defaults to `false` on every channel,
-which keeps the draft quiet: the headline, enabled commentary and reasoning,
-plan milestones, and approval requests still appear. Intermediate tool failures
-and nonzero command exits are hidden along with other tool rows; failures that
-prevent the turn from completing still appear through normal error delivery.
-Set it to `true` for the rolling tool log. Successful background-process polls
-and internal waits do not add routine rows. Failed calls still follow the
-selected tool-progress policy; `/verbose` retains their diagnostic summaries.
-Known operations use concise action labels and relevant context rather than
-request IDs and timeout flags: for example, `Remember knowledge`,
-`Read session history`, or `Start subagent: Check streaming`. Node invocations
-include the requested operation and target, without their argument payload.
-These labels describe a tool operation, not a successful task or publication.
-Subagent rows and session targets show a four-character UUID suffix such as
-`…2633` when the full identity is available, alongside any task label. This is
-a visual cue, not a unique identifier: routing, lifecycle keys, and verbose
-diagnostics retain the full identity. Native worker thread IDs are shortened
-independently; they are not inferred from task paths or mapped to session IDs.
+### Line limits
 
-On Telegram, the quiet draft keeps one current-operation status and bounded
-delegated-task status rows. These use public operation names and
-task labels, never command text, arguments, child prose, or results. The
-operation row is the tool log's own row without its detail, such as
-`🛠️ Exec running`, and drops its status once the operation finishes. A late
-completion for an older operation cannot replace the currently displayed one.
-Other progress channels retain their existing presentation. With the tool log
-enabled, lifecycle updates reuse a row for each worker. Messages to workers get
-separate entries because sending a message does not prove that a worker started
-running. Delegation prompts are not included in these progress rows.
+When the draft is full, older lines scroll away. Approval requests keep priority. Long paths and commands are shortened in the middle.
 
-Tools can also emit typed progress while a single call is still running. That
-is how a slow fetch or search updates the visible draft before the tool
-returns its final result. The progress update is a partial tool result with
-empty model content and explicit public channel metadata:
+### Progress from your own tools
+
+A tool can report progress while it runs. Return a partial result with empty `content` and public channel metadata:
 
 ```json
 {
@@ -222,13 +170,7 @@ empty model content and explicit public channel metadata:
 }
 ```
 
-OpenClaw renders only `progress.text` in the channel progress UI. The normal
-tool result still arrives later as `content`/`details` and is the only part
-returned to the model.
-
-When adding progress to a tool, emit a short, generic message and delay it
-until the operation has been pending long enough to be useful. `web_fetch`
-does exactly this with a 5-second delay:
+Only `progress.text` is shown, and the model does not see it. To show it only for slow calls, use `scheduleToolProgress` with a delay:
 
 ```typescript
 const clearProgressTimer = scheduleToolProgress(
@@ -245,306 +187,48 @@ try {
 }
 ```
 
-Fast calls show no progress line; long calls show one while still pending;
-canceled calls clear the timer before stale progress can appear. Progress text
-is a public UI side channel, so it must never include secrets, raw arguments,
-fetched content, command output, or page text.
+<Warning>
+Everyone in the chat can see progress text. Never put secrets, arguments, fetched content, or command output in it.
+</Warning>
 
-### Detail mode
-
-OpenClaw uses the same formatter for progress drafts and `/verbose`:
-
-```json5
-{
-  agents: {
-    defaults: {
-      toolProgressDetail: "explain", // explain | raw
-    },
-  },
-}
-```
-
-`"explain"` is the default and keeps drafts stable with concise labels.
-`"raw"` appends underlying tool detail when available. Command text also
-requires the explicit `streaming.progress.commandText: "raw"` opt-in below.
-With that opt-in, a `node --check /tmp/app.js` call renders differently by mode:
-
-| Mode      | Progress line                                                |
-| --------- | ------------------------------------------------------------ |
-| `explain` | `check js syntax for /tmp/app.js`                            |
-| `raw`     | `check js syntax for /tmp/app.js · node --check /tmp/app.js` |
-
-### Command/exec text
-
-`streaming.progress.commandText` (default `"status"`) controls how much command
-detail shows next to exec/bash progress lines, independent of the detail mode
-above. Set it to `"raw"` to opt into command text; keep `"status"` to show only
-the tool-progress status:
-
-```json5
-{
-  channels: {
-    discord: {
-      streaming: {
-        mode: "progress",
-        progress: {
-          toolProgress: true,
-          commandText: "raw",
-        },
-      },
-    },
-  },
-}
-```
-
-### Commentary lane
-
-`streaming.progress.commentary` (default `false`) interleaves the model's
-pre-tool commentary/preamble narration (💬, for example "I'll check... then
-...") with tool lines in the draft. See
-[Streaming and chunking](/concepts/streaming#commentary-progress-lane) for the
-shared config shape across channels.
-
-With the commentary lane enabled, preambles render only as those interleaved
-💬 lines; the status headline below stays out of the way so the lane keeps its
-documented shape.
-
-Send-denied turns cannot forward visible progress callbacks, even when automatic
-source delivery is enabled. Message-tool-only reply ownership can permit temporary
-progress without an automatic final answer, but it never overrides a send denial.
-
-### Status headline
-
-On Discord and Telegram in progress mode, the model's typed pre-tool preamble
-becomes the draft's status headline whenever it is available. Other
-progress-mode channels keep their existing status behavior. The headline is on
-by default and does not bypass the normal activity gate for short turns;
-enabling `streaming.progress.commentary` hands preambles to the interleaved
-commentary lane instead.
-
-Providers with explicit text phases (OpenAI Responses `commentary`, Harmony)
-mark their preambles. For other providers (Anthropic Messages, Chat
-Completions, Gemini, and similar), the preamble is the visible text an
-assistant message writes before its tool calls, sent once when its first tool
-starts. With block streaming on, that text is already a delivered block and is
-not sent again.
-
-On Telegram, `/verbose on` and `/verbose full` keep this temporary preamble
-headline while sending tool diagnostics separately. The preamble is not copied
-into the final answer.
-
-On Discord, when a utility model resolves for the agent — an explicit
-[`utilityModel`](/gateway/config-agents/models#agents-defaults-model), or the primary
-provider's declared small-model default (OpenAI → `gpt-5.6-luna`,
-Anthropic → `claude-haiku-4-5`) — it supplies a short plain-language filler
-when the model emits no preamble or has been quiet for about 20 seconds
-(Telegram's headline is preamble-only today):
-
-```text
-Updating the default model in your config, then restarting the gateway to pick
-it up. One agent listing call failed and is being retried.
-```
-
-Utility narration is on by default (`streaming.progress.narration`, default
-`true`) and uses the session’s [utility model route](/concepts/models). Auto stays on
-the session provider and account unless you configure a utility fallback. It
-does not retry an exhausted utility chain on the agent’s primary model. Set `utilityModel: ""` to disable utility routing entirely. When
-`progress.toolProgress` is enabled, tool lines keep accumulating underneath. Draft
-edits still wait for the normal activity gate and an actual
-text change, which avoids flashes on fast turns and reduces edit churn in busy
-channels. Set `narration: false` to disable only the utility-model filler; model
-preamble headlines remain enabled:
-
-```json5
-{
-  channels: {
-    discord: {
-      streaming: {
-        mode: "progress",
-        progress: {
-          narration: false,
-        },
-      },
-    },
-  },
-}
-```
-
-Narration input is bounded: the utility model receives the
-inbound request text plus the same compact tool summaries the draft
-would render — never raw command output or tool results. With
-`commandText: "status"`, narration input also omits exec/bash command text,
-matching what the draft shows.
-
-Narration belongs to the current turn. Ending or replacing that turn cancels its
-pending utility-model request and prevents late results from updating the draft.
-If the channel's progress callback is no longer available, narration stops and
-clears its retry timer without interrupting the Gateway or other turns.
-Tool activity that accumulates during a narration request is reconsidered when
-that request finishes, so an eligible status update needs no additional event.
-
-### Line limits
-
-Limit how many lines stay visible (default 8):
-
-```json5
-{
-  channels: {
-    discord: {
-      streaming: {
-        mode: "progress",
-        progress: {
-          maxLines: 4,
-        },
-      },
-    },
-  },
-}
-```
-
-With `toolProgress: true`, command exit rows and failed item rows from any named
-tool use ordinary tool-log capacity. This includes built-in, plugin, and custom
-tools without maintaining a name list. One rolling activity slot remains visible
-alongside a plan, so a failed row appears when it occurs, then scrolls out as
-newer activity arrives.
-Approval requests, blocked/error states, and unnamed failures still take
-priority. With the tool log hidden, tool failures and nonzero exits are hidden
-too; approval requests remain visible.
-
-Progress lines are compacted automatically to reduce chat-bubble reflow while
-the draft is edited, and OpenClaw truncates long lines so repeated draft edits
-do not wrap differently on every update. The default per-line budget is 120
-Unicode code points; prose keeps complete words that fit, while long details such
-as paths or raw commands are shortened with a middle ellipsis so the suffix stays visible.
-The same budget applies to prepared tool titles, including paths embedded in a
-Read title, rather than only to separate tool details.
-On Telegram, the budget includes the tool icon, label, and status as well as the
-command or detail text.
-
-Tune the per-line budget:
-
-```json5
-{
-  channels: {
-    discord: {
-      streaming: {
-        mode: "progress",
-        progress: {
-          maxLineChars: 160,
-        },
-      },
-    },
-  },
-}
-```
-
-<a id="hide-tooltask-lines" />
-
-### Show the tool log
-
-Add the rolling tool log to the single progress draft:
-
-```json5
-{
-  channels: {
-    discord: {
-      streaming: {
-        mode: "progress",
-        progress: {
-          toolProgress: true,
-        },
-      },
-    },
-  },
-}
-```
-
-With the default `toolProgress: false`, OpenClaw still suppresses the older
-standalone tool-progress messages for that turn; the draft shows the headline,
-authored text, plan milestones, and approval requests. Telegram also shows safe
-current-operation and delegated-task status. Discord shows tool and delegated-task
-lifecycle rows only when the tool log is enabled. Tool diagnostics remain
-available in the session transcript.
+Channel plugins turn on tool icons with the `toolIcons` option of `createChannelProgressDraftCompositor`.
 
 ## Channel behavior
 
-| Channel         | Progress transport                     | Notes                                                                                                                                                     |
-| --------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Discord         | Send one message, then edit it.        | `progress` is the default; the status draft is deleted after the final answer lands.                                                                      |
-| Matrix          | Send one event, then edit it.          | Account-level streaming config controls account-level drafts.                                                                                             |
-| Microsoft Teams | Native Teams stream in personal chats. | `streaming.mode: "block"` maps to Teams block delivery instead.                                                                                           |
-| Slack           | Native stream or editable draft post.  | Card style is the default; `progress.style: "compact"` uses a temporary text draft, deleted after the final answer is delivered.                          |
-| Telegram        | Send one message, then edit it.        | If a message lands between the progress draft and the answer, the draft reposts below it (post-new-then-delete-old) instead of scroll-jumping the client. |
-| Mattermost      | Editable draft post.                   | `block` mode rotates between completed text and tool-activity posts; other modes fold tool activity into the same draft-style post.                       |
+| Channel         | What it does while working             | When the answer is ready                                                                                       |
+| --------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Discord         | Edits one message.                     | Sends the answer, then deletes the draft. If the turn fails, the draft stays.                                  |
+| Matrix          | Edits one event.                       | See [Finalization](#finalization).                                                                             |
+| Mattermost      | Edits one post.                        | See [Finalization](#finalization). `block` mode switches between text and tool posts.                          |
+| Microsoft Teams | Native Teams stream in personal chats. | Finishes the stream. `block` mode uses Teams block delivery.                                                   |
+| Slack           | Card (default), or draft.              | With `progress.style: "compact"`, sends the answer, then deletes the draft. If sending fails, the draft stays. |
+| Telegram        | Edits one message.                     | See [Finalization](#finalization). If someone writes in between, the draft moves below their message.          |
 
-Channels without safe edit support fall back to typing indicators or
-final-only delivery. See [Streaming and chunking](/concepts/streaming) for the
-full runtime-behavior breakdown per channel.
+Channels that cannot edit messages show a typing indicator, or only the final answer. See [Streaming and chunking](/concepts/streaming).
 
 ## Finalization
 
-When the final answer is ready, OpenClaw tries to keep the chat clean:
+In `partial` and `block` modes, OpenClaw turns the draft into the final answer when it can. It sends a new message instead when the answer has media, an approval prompt, a specific reply target, or too much text, or when the edit fails.
 
-- A Telegram or Discord progress draft handed off to accepted announcing subagents stays
-  visible after the parent yields; the final answer is separate. Telegram keeps
-  showing child status and prepared operation names. Discord shows those rows
-  only when the tool log is enabled. See
-  [Subagent yield handoff](/concepts/subagent-yield-handoff#progress-after-yield).
-
-- Otherwise, in `progress` mode on Discord, the final answer is sent as a fresh
-  message and the status draft is deleted once that answer is delivered. Busy
-  channels keep no orphaned tool log above the reply; error finals keep the draft
-  as the visible record of the failed turn.
-- If the draft can safely become the final answer (`partial`/`block` modes),
-  OpenClaw edits it in place.
-- Slack's compact progress style posts the final answer as a new message and
-  deletes its temporary drafts after confirmed delivery. Failed delivery keeps
-  the draft visible.
-- If the channel uses native progress streaming, OpenClaw finalizes that
-  stream when the native transport accepts the final text.
-- Otherwise (media, an approval prompt, an explicit reply target, too many
-  chunks, or a failed edit/send) OpenClaw sends the final answer through the
-  normal channel delivery path instead of overwriting the draft.
-
-The fallback is intentional: sending a fresh final answer beats losing text,
-mis-threading a reply, or overwriting a draft with a payload the channel
-cannot represent safely.
+If the agent hands work to sub-agents, the draft can stay visible until they finish. The final answer is a separate message.
 
 ## Troubleshooting
 
 **I only see the final answer.**
 
-Check that `channels.<channel>.streaming.mode` is `progress` for the account
-or channel that handled the message. Some group or quote-reply paths disable
-draft previews for a turn when the channel cannot safely edit the right
-message.
+Check that `channels.<channel>.streaming.mode` is `progress` for that channel or account. Some group and quote replies cannot show a draft.
 
 **I see the label but no tool lines.**
 
-Check `streaming.progress.toolProgress`. It defaults to `false`, which keeps
-the single draft but hides the rolling tool rows; set it to `true` for the
-full tool log.
+Set `streaming.progress.toolProgress: true`.
 
-**I see a fresh final message instead of an edited draft.**
+**I see a new final message instead of an edited draft.**
 
-That is the safety fallback described in [Finalization](#finalization). It can
-happen for media replies, long answers, explicit reply targets, old Telegram
-drafts, missing Slack thread targets, deleted preview messages, or failed
-native stream finalization.
+This is normal in the cases listed under [Finalization](#finalization).
 
-**I still see standalone progress messages.**
+**I still see separate progress messages.**
 
-Progress mode suppresses default standalone tool-progress messages whenever a
-draft is active. If standalone messages still appear, confirm the turn is
-actually using `progress` mode and not `streaming.mode: "off"` or a channel
-path that cannot create a draft for that message.
-
-**Teams behaves differently from Discord or Telegram.**
-
-Microsoft Teams uses a native stream in personal chats instead of the generic
-send-and-edit preview transport, and maps `streaming.mode: "block"` to Teams
-block delivery because it has no draft-preview block mode like Discord and
-Telegram.
+The turn is probably not using a draft. Check that `streaming.mode` is not `"off"`, and that the channel can create a draft for that message.
 
 ## Related
 

@@ -1,8 +1,15 @@
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { statSync } from "node:fs";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import { trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
@@ -19,6 +26,7 @@ export function sqliteSessionStateDeleteSnapshotsEqual(
     left.sessionKey === right.sessionKey &&
     left.sessionUpdatedAt === right.sessionUpdatedAt &&
     left.trajectoryLastSeq === right.trajectoryLastSeq &&
+    left.trajectoryLogRevision === right.trajectoryLogRevision &&
     left.transcriptUpdatedAt === right.transcriptUpdatedAt
   );
 }
@@ -32,16 +40,12 @@ type SessionStateDeleteSnapshotDatabase = Pick<
   | "transcript_rewrite_watermarks"
 >;
 
-/** Captures the owner window and canonical child state writable outside the lifecycle queue. */
-export function readSessionStateDeleteSnapshot(
-  database: import("../../infra/sql-connection.js").EngineConnection,
-  sessionId: string,
-  cold?: ReturnType<typeof readSessionColdTranscript> | null,
-): SessionStateDeleteSnapshot {
+function readSessionStateDeleteSnapshotRows(
+  database: EngineConnection,
+  target: import("kysely").AliasedSelectQueryBuilder<{ session_id: string }, "target">,
+) {
   const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
-  // The target survives a missing window so orphaned child state still fences deletion.
-  const target = db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target");
-  const snapshot = executeSqliteQueryTakeFirstSync(
+  return executeSqliteQuerySync(
     database,
     db
       .selectFrom(target)
@@ -52,6 +56,7 @@ export function readSessionStateDeleteSnapshot(
         "target.session_id",
       )
       .select([
+        "target.session_id",
         "window.session_key",
         "window.transcript_updated_at",
         "window.updated_at",
@@ -78,8 +83,24 @@ export function readSessionStateDeleteSnapshot(
           .whereRef("acp_parent_stream_events.session_id", "=", "target.session_id")
           .as("acp_parent_stream_event_count"),
       ]),
-  );
+  ).rows;
+}
+
+function toSessionStateDeleteSnapshot(
+  database: EngineConnection,
+  snapshot: ReturnType<typeof readSessionStateDeleteSnapshotRows>[number] | undefined,
+  cold?: ReturnType<typeof readSessionColdTranscript> | null,
+): SessionStateDeleteSnapshot {
+  const path = !isPostgresSqlConnection(database) && database.location();
+  const log =
+    path && snapshot
+      ? statSync(trajectoryLogPath(path, snapshot.session_id), {
+          bigint: true,
+          throwIfNoEntry: false,
+        })
+      : undefined;
   return {
+    ...(log && { trajectoryLogRevision: `${log.ino}:${log.size}:${log.mtimeNs}` }),
     acpParentStreamEventCount: sqliteNumber(snapshot?.acp_parent_stream_event_count ?? 0),
     ...(cold !== undefined && { coldArchiveSha256: cold?.archive_sha256 ?? null }),
     generation: snapshot?.generation ?? cold?.generation ?? null,
@@ -89,6 +110,42 @@ export function readSessionStateDeleteSnapshot(
     trajectoryLastSeq: snapshot?.trajectory_last_seq ?? null,
     transcriptUpdatedAt: snapshot?.transcript_updated_at ?? null,
   };
+}
+
+export function readSessionStateDeleteSnapshot(
+  database: EngineConnection,
+  sessionId: string,
+  cold?: ReturnType<typeof readSessionColdTranscript> | null,
+): SessionStateDeleteSnapshot {
+  const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
+  const target = db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target");
+  return toSessionStateDeleteSnapshot(
+    database,
+    readSessionStateDeleteSnapshotRows(database, target)[0],
+    cold,
+  );
+}
+
+/** Batch variant for callers whose candidate IDs come from session_windows in the same snapshot. */
+export function readSessionStateDeleteSnapshots(
+  database: EngineConnection,
+  sessionIds: readonly string[],
+): Map<string, SessionStateDeleteSnapshot> {
+  const snapshots = new Map<string, SessionStateDeleteSnapshot>();
+  const uniqueIds = [...new Set(sessionIds)];
+  if (uniqueIds.length === 0) {
+    return snapshots;
+  }
+  const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
+  const target = db
+    .selectFrom("session_windows")
+    .select("session_id")
+    .where("session_id", "in", sqliteStringSet(uniqueIds))
+    .as("target");
+  for (const row of readSessionStateDeleteSnapshotRows(database, target)) {
+    snapshots.set(row.session_id, toSessionStateDeleteSnapshot(database, row));
+  }
+  return snapshots;
 }
 
 export function planSessionStateDeleteIfUnreferenced(params: {

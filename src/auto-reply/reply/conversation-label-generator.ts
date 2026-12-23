@@ -5,6 +5,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveSessionUtilityPrimary } from "../../agents/session-utility-primary.js";
@@ -33,6 +34,7 @@ type ConversationLabelAttempt = {
 
 export type ConversationLabelParams = {
   sessionEntry?: Partial<SessionEntry>;
+  sessionKey?: string;
   userMessage: string;
   prompt: string;
   cfg: OpenClawConfig;
@@ -52,10 +54,10 @@ type RoutedLabelParams = ConversationLabelParams & {
 };
 
 type ConversationLabelFallbackParams = RoutedLabelParams & {
+  streamParamsMode?: "preferred";
   utilityModelRef?: string;
   regularModelRef: string;
   normalizeLabel?: (label: string) => string | null;
-  /** Speculative callers use only the utility chain, without regular-model recovery. */
   utilityOnly?: boolean;
 };
 
@@ -88,7 +90,6 @@ function resolveAttemptPlan(
   const selection = resolveAttemptSelection(params, attempt);
   let runtime = dispatched?.agentHarnessRuntimeOverride;
   if (!dispatched && selection) {
-    // A session override cannot serve a utility model on an incompatible provider.
     runtime = resolveCompatibleAgentRuntimeForProvider({
       provider: selection.provider,
       runtime: params.agentHarnessRuntimeOverride,
@@ -125,8 +126,8 @@ async function runLabelAttempts(
   params: RoutedLabelParams & {
     agentId: string;
     attempts: readonly ConversationLabelAttempt[];
-    /** Selections that must not run even when an attempt resolves onto them. */
     skipAttempts?: readonly ConversationLabelAttempt[];
+    streamParamsMode?: "preferred";
     normalizeLabel?: (label: string) => string | null;
   },
 ): Promise<string | null> {
@@ -167,11 +168,11 @@ async function runLabelAttempts(
         provider: selection.runtimeProvider ?? selection.provider,
         model: selection.modelId,
         authProfileId: selection.profileId,
+        sessionPrimary: params.sessionPrimary,
         agentId: params.agentId,
         agentDir: params.agentDir ?? selection.agentDir,
         useUtilityModel: attempt.phase === "utility",
         onAttempt: (candidate) => {
-          // Utility fallbacks can reach the same model without the session runtime.
           seen.add(
             resolveAttemptPlan(
               params,
@@ -200,8 +201,8 @@ async function runLabelAttempts(
         outputTextPolicy: "strict-visible",
         thinkLevel: "off",
         answerTokenBudget: 4_096,
-        // Match the other utility tasks; servers otherwise sample titles at their own default.
         streamParams: { temperature: 0.2 },
+        streamParamsMode: params.streamParamsMode,
       });
       assertCurrent();
       const partitioner = createReasoningTagTextPartitioner();
@@ -210,15 +211,17 @@ async function runLabelAttempts(
         .flatMap((delta) => (delta.kind === "text" ? [delta.text] : []))
         .join("")
         .trim();
-      // Normalize the whole answer: a model may put its title after a leading explanation.
       const normalized =
         visibleText && params.normalizeLabel ? params.normalizeLabel(visibleText) : visibleText;
       const label = truncateUtf16Safe(normalized ?? "", maxLength) || null;
       if (label) {
         return label;
       }
-    } catch {
+    } catch (error) {
       assertCurrent();
+      if (error instanceof AgentHarnessModelRequestPolicyError) {
+        throw error;
+      }
       failures.push(attempt.phase);
       if (!failureWarnings.peek(modelRef)) {
         failureWarnings.check(modelRef);
@@ -231,30 +234,35 @@ async function runLabelAttempts(
     }
   }
   if (failures.length > 0) {
-    // Keep provider errors and credentials out of logs while still recording the
-    // owned operation that failed after every configured route was exhausted.
     throw new Error(`conversation label generation failed (${failures.join(", ")})`);
   }
   return null;
 }
 
-/** Generates a bounded human-readable label for a session, or null for empty output. */
 export async function generateConversationLabel(
   params: ConversationLabelParams,
 ): Promise<string | null> {
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
   const primary =
-    params.sessionEntry && resolveSessionUtilityPrimary(params.cfg, agentId, params.sessionEntry);
+    params.sessionEntry &&
+    resolveSessionUtilityPrimary(params.cfg, agentId, params.sessionEntry, {
+      sessionKey: params.sessionKey,
+    });
   const attempts: ConversationLabelAttempt[] = params.modelRef
     ? [{ modelRef: params.modelRef, phase: "primary fallback" }]
     : [
         { useUtilityModel: true, phase: "utility" },
         { modelRef: primary?.primaryModelRef, phase: "primary fallback" },
       ];
-  return await runLabelAttempts({ ...params, agentId, sessionPrimary: primary, attempts });
+  return await runLabelAttempts({
+    ...params,
+    agentId,
+    sessionPrimary: primary,
+    attempts,
+    streamParamsMode: undefined,
+  });
 }
 
-/** Tries the utility chain, then the regular model once when needed. */
 export async function generateConversationLabelWithFallback(
   params: ConversationLabelFallbackParams,
 ): Promise<string | null> {
@@ -270,8 +278,6 @@ export async function generateConversationLabelWithFallback(
   return await runLabelAttempts({
     ...params,
     agentId,
-    // Utility-only callers pre-claim the regular selection so a utility ref that
-    // resolves onto the primary model is skipped instead of spending on it.
     attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
     ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
   });

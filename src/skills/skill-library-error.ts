@@ -1,3 +1,5 @@
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+
 export type SkillLibraryErrorCode =
   | "IDENTITY_REQUIRED"
   | "FORBIDDEN"
@@ -9,14 +11,19 @@ export type SkillLibraryErrorCode =
   | "AUTHORITY_EXPIRED"
   | "LIMIT";
 
-export class SkillLibraryError extends Error {
-  constructor(
-    readonly code: SkillLibraryErrorCode,
-    message: string,
-    readonly currentRevision?: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = "SkillLibraryError";
-  }
-}
+export const SkillLibraryError = resolveGlobalSingleton(
+  Symbol.for("openclaw.skillLibraryError"),
+  () =>
+    class extends Error {
+      constructor(
+        readonly code: SkillLibraryErrorCode,
+        message: string,
+        readonly currentRevision?: string,
+        options?: ErrorOptions,
+      ) {
+        super(message, options);
+        this.name = "SkillLibraryError";
+      }
+    },
+);
+export type SkillLibraryError = InstanceType<typeof SkillLibraryError>;

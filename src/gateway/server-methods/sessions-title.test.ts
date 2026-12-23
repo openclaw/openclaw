@@ -1,11 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { connectUserModelAccount } from "../../state/user-model-accounts.js";
 import * as profileReader from "../../state/user-profile-list.js";
@@ -84,7 +82,6 @@ type TitleCase = {
   catalog?: boolean;
   provider?: string;
   utility?: string;
-  authProfileId?: string;
   runtime?: "codex";
   operator?: boolean;
   fails?: boolean;
@@ -255,20 +252,12 @@ describe("sessions.title.prepare", () => {
   ];
 
   const withInference = [
+    titleCase("explicit three-word source", { params: { message: "Plan the release" } }),
+    titleCase("explicit link-only source", { params: { message: "https://example.test/release" } }),
+
     titleCase("default utility"),
-    titleCase("explicit unprofiled utility with a same-provider chat pin", {
-      model: "title-test/primary@work",
-    }),
-    titleCase("explicit unprofiled utility with a connected personal account", {
-      connected: true,
-      personal: true,
-    }),
-    titleCase("utility with its own configured profile on a personal chat", {
-      connected: true,
-      personal: true,
-      config: modelConfig({ utilityModel: "title-test/utility@utility-work" }),
-      authProfileId: "utility-work",
-    }),
+    titleCase("same-provider auth profile", { model: "title-test/primary@work" }),
+    titleCase("connected personal account", { connected: true, personal: true }),
     titleCase("cross-provider utility without primary credentials", {
       model: "title-test/primary@work",
       config: modelConfig({ utilityModel: "other-title/utility" }),
@@ -358,7 +347,11 @@ describe("sessions.title.prepare", () => {
           provider: selection.provider ?? "title-test",
           model: selection.utility ?? "utility",
           outputTextPolicy: "strict-visible",
-          authProfileId: selection.authProfileId,
+          ...(selection.personal
+            ? { authProfileId: personalAccountId }
+            : selection.model === "title-test/primary@work"
+              ? { authProfileId: selection.provider ? undefined : "work" }
+              : {}),
           ...(selection.operator
             ? { operatorAuthority: expect.objectContaining({ profileId: ownerId }) }
             : {}),
@@ -370,37 +363,6 @@ describe("sessions.title.prepare", () => {
         );
       }
     }
-  });
-
-  it("uses the connected personal account for an Auto-derived utility model", async () => {
-    const metadataSnapshot = createPluginMetadataSnapshotFixture({
-      plugins: [
-        {
-          id: "title-test",
-          providers: ["title-test"],
-          modelCatalog: {
-            providers: {
-              "title-test": { defaultUtilityModel: "small", models: [{ id: "small" }] },
-            },
-          },
-        },
-      ],
-    });
-    const respond = await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
-      prepare(
-        { agentId: "main", message: "Draft", model: `title-test/primary@${personalAccountId}` },
-        modelConfig({ utilityModel: undefined }),
-        connectedClient(ownerId),
-      ),
-    );
-    expect(respond).toContainEqual([true, { title: "Draft session title" }]);
-    expect(mocks.runIsolatedCompletion).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        provider: "title-test",
-        model: "small",
-        authProfileId: personalAccountId,
-      }),
-    );
   });
 
   it.for([
@@ -421,7 +383,7 @@ describe("sessions.title.prepare", () => {
       const connections = new Set([client]);
       const abort = new AbortController();
       const inference = createDeferredCore<{ text: string }>();
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       mocks.runIsolatedCompletion.mockImplementationOnce(() => {
         entered.resolve();
         return inference.promise;
@@ -437,12 +399,9 @@ describe("sessions.title.prepare", () => {
         { connections, signal: abort.signal },
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "Title preparation settled before entering the held inference",
-          ),
+        await entered.waitBefore(
+          pending,
+          "Title preparation settled before entering the held inference",
           signal,
         );
         expect(mocks.runIsolatedCompletion).toHaveBeenCalledOnce();
@@ -460,7 +419,6 @@ describe("sessions.title.prepare", () => {
         } else {
           inference.resolve({ text: "Title after authority ended" });
         }
-        // Drain both promises without masking an earlier setup failure.
         await Promise.allSettled([pending, inference.promise]);
       }
       expect(await pending).toEqual([refusal("FORBIDDEN")]);

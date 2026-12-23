@@ -29,7 +29,6 @@ const NARRATION_TIMEOUT_MS = 10_000;
 const NARRATION_MAX_CHARS = 280;
 const NARRATION_NOTE_MAX_CHARS = 160;
 const VISIBILITY_RETRY_MS = 1_000;
-// Keep hidden-draft polling bounded even when a channel never exposes the draft.
 const MAX_VISIBILITY_RETRIES = 30;
 const PREAMBLE_RETRY_EPSILON_MS = 1;
 const MAX_NARRATIONS_PER_TURN = 30;
@@ -45,7 +44,6 @@ function normalizeNarrationText(raw: string): string {
   return compactProgressText(collapsed, NARRATION_MAX_CHARS);
 }
 
-/** Requires onNarrationUpdate and a utility model; utilityModel: "" disables narration. */
 export function attachProgressNarratorToReplyOptions(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -53,7 +51,6 @@ export function attachProgressNarratorToReplyOptions(params: {
   authProfileId?: string;
   userMessage?: string;
   opts?: InternalGetReplyOptions;
-  /** Model-locked native sessions must never invoke the utility model. */
   disabled?: boolean;
 }): InternalGetReplyOptions | undefined {
   const opts = params.opts;
@@ -92,8 +89,6 @@ export function attachProgressNarratorToReplyOptions(params: {
   let visibilityRetryCount = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryImmediate = false;
-  // Each turn owns cancellation; replacing it fences old continuations without
-  // discarding the model selection shared by queued turns.
   let turnController = new AbortController();
   let userMessage = params.userMessage ?? "";
 
@@ -115,8 +110,6 @@ export function attachProgressNarratorToReplyOptions(params: {
   const resetTurnState = () => {
     stopTurn();
     turnController = new AbortController();
-    // Queued turns reuse the narrator lifecycle but not the primary request.
-    // Empty context is safer than describing follow-up work with stale intent.
     userMessage = "";
     activity = createSessionActivityNoteState();
     disabled = false;
@@ -129,8 +122,6 @@ export function attachProgressNarratorToReplyOptions(params: {
     visibilityRetryCount = 0;
   };
 
-  // Stopping mid-turn must clear any rendered narration so the channel draft
-  // falls back to raw tool lines instead of pinning stale status text.
   function disableNarration() {
     clearRetryTimer();
     if (disabled) {
@@ -154,15 +145,12 @@ export function attachProgressNarratorToReplyOptions(params: {
     const signal = AbortSignal.any([turnSignal, controller.signal]);
     const timeout = setTimeout(() => controller.abort(), NARRATION_TIMEOUT_MS);
     try {
-      // Preparation shares the request budget, but stays awaited so expired work
-      // cannot abandon the cached route or start another preparation in parallel.
       const prepared = await (preparedPromise ??= prepareNarrationModel({
         cfg,
         agentId,
         sessionPrimary,
         modelPolicy,
       }));
-      // Failed or borrowed routes recheck credentials on the next narration.
       if (!prepared || prepared.agentHarnessRuntimeOverride) {
         preparedPromise = undefined;
       }
@@ -182,7 +170,6 @@ export function attachProgressNarratorToReplyOptions(params: {
         input,
         abortSignal: signal,
         operatorAuthority: opts.operatorAuthority,
-        // Runtime timers require integer milliseconds; the outer deadline stays exact.
         timeoutMs: Math.ceil(remainingTimeoutMs),
       });
       return signal.aborted || performance.now() >= deadline ? null : outcome;
@@ -217,7 +204,6 @@ export function attachProgressNarratorToReplyOptions(params: {
     }
   };
 
-  // Skips retain note bookkeeping; one replaceable timer rechecks the active gate.
   const scheduleRetry = (delayMs: number, immediate: boolean) => {
     retryImmediate ||= immediate;
     if (retryTimer !== undefined) {
@@ -244,7 +230,6 @@ export function attachProgressNarratorToReplyOptions(params: {
     try {
       visible = isProgressDraftVisible?.();
     } catch (err) {
-      // Deferred wakeups may outlive the plugin scope that owns this callback.
       stopTurn();
       narratorLog.warn(`narration stopped after visibility check failed: ${String(err)}`);
       return;
@@ -264,7 +249,6 @@ export function attachProgressNarratorToReplyOptions(params: {
       );
       return;
     }
-    // An event or completion wakeup inherits urgency from the timer it replaces.
     const runImmediately = immediate || retryImmediate;
     clearRetryTimer();
     if (inFlight) {
@@ -276,8 +260,6 @@ export function attachProgressNarratorToReplyOptions(params: {
     }
     const remainingInterval = MIN_INTERVAL_MS - (Date.now() - lastRunAt);
     if (!runImmediately && noteSequenceAtLastRun >= 0 && remainingInterval > 0) {
-      // Coalesce ordinary tool bursts, but flush the latest notes even if no
-      // further event arrives. First updates and failures keep their urgency.
       scheduleRetry(remainingInterval, false);
       return;
     }
@@ -306,9 +288,6 @@ export function attachProgressNarratorToReplyOptions(params: {
         if (!text) {
           consecutiveFailures += 1;
           if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            // A dead utility-model credential otherwise degrades silently to raw
-            // tool lines; per-attempt detail is verbose-only, so emit one warn
-            // per turn naming the model/profile operators must repair.
             narratorLog.warn(
               `narration disabled after ${consecutiveFailures} consecutive failures` +
                 (utilityModelLabel ? ` (${utilityModelLabel})` : "") +
@@ -331,7 +310,6 @@ export function attachProgressNarratorToReplyOptions(params: {
           inFlight = false;
           const rerunImmediate = pendingImmediate;
           pendingImmediate = false;
-          // Tool notes received during the request must not wait for another event.
           maybeRun(rerunImmediate);
         }
       }
@@ -364,8 +342,6 @@ export function attachProgressNarratorToReplyOptions(params: {
       if (!failed) {
         return;
       }
-      // Command-output titles usually carry the raw command text; honor the
-      // channel's commandText: "status" policy for the failure note too.
       const title = (!hideCommandText && payload.title) || payload.name || "command";
       recordEvent(
         "command_output",

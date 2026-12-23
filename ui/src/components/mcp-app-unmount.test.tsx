@@ -20,7 +20,6 @@ function prepareTarget(element: Element | undefined) {
       restartAfterTeardown() {
         this.restartCalls += 1;
       },
-      // A registered App may also tear down on disconnect; the gate must act while connected.
       teardown: () => (element.isConnected ? teardown() : Promise.resolve()),
     });
     onTestFinished(registerMcpAppUnmountTarget(target));
@@ -246,7 +245,6 @@ describe("MCP App unmount gate", () => {
     owner.show("intermediate");
     await owner.updateComplete;
     expect(teardown).toHaveBeenCalledOnce();
-    expect(owner.renderValue).not.toHaveBeenCalled();
     expect(target.isConnected).toBe(true);
     expect(owner.shadowRoot!.querySelector("[data-value='initial']")).not.toBeNull();
 

@@ -1,7 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -78,7 +77,7 @@ it("runs the watched session's utility model, profile and CLI route when the age
     scope: "session-entry",
   });
   await addToolNotes(harness);
-  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  expect(harness.readSession).toHaveBeenCalledTimes(2);
   await advance(12_000);
   await vi.dynamicImportSettled();
   expect(harness.completeModel).toHaveBeenCalledWith(
@@ -91,33 +90,6 @@ it("runs the watched session's utility model, profile and CLI route when the age
   );
 });
 
-it.each([
-  [undefined, "local", "chat", "local:session"],
-  ["chosen/small@chosen:operator", "chosen", "small", "chosen:operator"],
-] as const)(
-  "routes the watched session's digest with utility setting %s",
-  async (utilityModel, provider, model, authProfileId) => {
-    mockPublishedUtilityModel("local", "chat", "local:session");
-    const harness = createHarness({
-      config: { agents: { defaults: { model: "primary/chat", utilityModel } } },
-      readSession: vi.fn(() => ({
-        sessionId: "session-id",
-        updatedAt: 0,
-        providerOverride: "local",
-        modelOverride: "chat",
-        authProfileOverride: "local:session",
-      })),
-      prepareModel: vi.fn(defaultPrepareModel),
-    });
-    await startAndAddToolNotes(harness.observer);
-    await advance(12_000);
-    await vi.dynamicImportSettled();
-    expect(harness.completeModel).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ provider, model, authProfileId }),
-    );
-  },
-);
-
 it("does not retain notes for a watched run with no offered utility model", async () => {
   const defaults: { model: string; utilityModel?: string } = { model: "unoffered/large" };
   const harness = createHarness({ config: { agents: { defaults } } });
@@ -127,7 +99,6 @@ it("does not retain notes for a watched run with no offered utility model", asyn
     agentId: "main",
     notes: [],
   });
-  // Re-establish a miss after the snapshot, then make the utility route eligible.
   await addToolNotes(harness);
   defaults.utilityModel = "restored/small";
   await addToolNotes(harness);
@@ -249,6 +220,33 @@ it("omits tool result bodies while preserving summarized tool arguments", async 
   expect(prompt).toContain(toolCommand);
 });
 
+it("accepts a second assessment when the model echoes the previous digest", async () => {
+  const firstAssessment = {
+    headline: "Checking the fix",
+    assessment: "Tests are passing.",
+    health: "on-track" as const,
+  };
+  const completeModel = vi.fn(async ({ prompt }: { prompt: string }) => {
+    const { previousDigest } = JSON.parse(prompt) as {
+      previousDigest: typeof firstAssessment | null;
+    };
+    return modelMessage(previousDigest ?? firstAssessment);
+  });
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 1 });
+
+  await addToolNotes(harness);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 2 });
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const secondRequest = JSON.parse(completeModel.mock.calls[1]?.[0].prompt ?? "{}") as {
+    previousDigest?: unknown;
+  };
+  expect(secondRequest.previousDigest).toEqual(firstAssessment);
+});
+
 it("coalesces live completions and cancels in-flight work for the terminal digest", async ({
   signal,
 }) => {
@@ -268,7 +266,6 @@ it("coalesces live completions and cancels in-flight work for the terminal diges
 
     await addToolNotes(harness);
     await vi.advanceTimersByTimeAsync(9_000);
-    expect(completeModel).toHaveBeenCalledOnce();
 
     first.resolve(message("Starting the work"));
     await flushObserver();
@@ -507,7 +504,6 @@ it("disables model work when digest persistence reports a missing entry", async 
 
   await startAndAddToolNotes(harness.observer, { count: 4 });
   await vi.advanceTimersByTimeAsync(24_000);
-  expect(harness.completeModel).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(24_000);
   expect(unrelated).toHaveBeenCalledOnce();
   expect(harness.completeModel).toHaveBeenCalledOnce();

@@ -27,6 +27,7 @@ import {
   canonicalizeTelegramPresentationPayload,
   resolveTelegramInteractiveTextFallback,
 } from "../interactive-fallback.js";
+import { isTelegramFileRejection } from "../network-errors.js";
 import { planTelegramMediaBatches } from "../outbound-media-batches.js";
 import {
   prepareTelegramOutboundMedia,
@@ -137,7 +138,6 @@ function createReplyDeliverer(
       skipEntityDetection: config.linkPreview === false,
       ...(config.textMode ? { textMode: config.textMode } : {}),
     }).filter(
-      // Rich media/divider pages may have no plain projection; whitespace-only text must not send.
       (chunk) =>
         chunk.richMessage?.blocks.length || chunk.htmlText?.trim() || chunk.plainText.trim(),
     );
@@ -174,8 +174,6 @@ function createReplyDeliverer(
         return {
           requestParams: (fallback) => {
             const requestParams = { ...base };
-            // One rich logical page may become several plain messages. Direct
-            // replies retain its native reply only on the first physical part.
             if (fallback?.index) {
               delete requestParams.reply_parameters;
               delete requestParams.reply_to_message_id;
@@ -254,16 +252,18 @@ function createReplyDeliverer(
       });
       mediaUrls.push(options.mediaUrl);
     };
-    const prepareMedia = async (mediaUrl: string, index: number) => {
+    const prepareMedia = async (
+      mediaUrl: string,
+      index: number,
+      loaded?: Awaited<ReturnType<typeof mediaLoader>>,
+    ) => {
       const isFirstMedia = index === 0;
-      const media = await mediaLoader(
-        mediaUrl,
-        buildOutboundMediaLoadOptions({
-          mediaLocalRoots: config.mediaLocalRoots,
-          mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
-          maxBytes: config.mediaMaxBytes,
-        }),
-      );
+      const options = buildOutboundMediaLoadOptions({
+        mediaLocalRoots: config.mediaLocalRoots,
+        mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
+        maxBytes: config.mediaMaxBytes,
+      });
+      const media = loaded ?? (await mediaLoader(mediaUrl, options));
       const mediaPlan = prepareTelegramOutboundMedia({
         media,
         text: isFirstMedia ? (params.reply.text ?? undefined) : undefined,
@@ -318,8 +318,6 @@ function createReplyDeliverer(
           if (!isTelegramPhotoLimitError(error)) {
             throw error;
           }
-          // A rejected album accepted no messages. Singleton sends retain the
-          // existing photo-to-document recovery without retrying uncertain sends.
           mediaPlan.followUpText = undefined;
           batch.reduce((_previous, item) => item).mediaPlan.followUpText = followUpText;
           for (const item of batch) {
@@ -455,17 +453,61 @@ function createReplyDeliverer(
         }
       }
     };
+    const attemptMedia = async (batch: [PreparedMedia, ...PreparedMedia[]]) => {
+      const acceptedCount = mediaUrls.length;
+      const index = firstDeliveredMessageId === undefined ? 0 : 1;
+      if ((index === 0) !== (batch[0].index === 0)) {
+        batch[0] = await prepareMedia(batch[0].mediaUrl, index, batch[0].media);
+      }
+      try {
+        await deliverMediaBatch(batch);
+        return [];
+      } catch (error) {
+        if (
+          mediaUrls.length > acceptedCount ||
+          isChannelPartialDeliveryError(error) ||
+          !isTelegramFileRejection(error)
+        ) {
+          throw error;
+        }
+        config.runtime.error?.(danger(`telegram media rejected: ${formatErrorMessage(error)}`));
+        return batch;
+      }
+    };
+    const rejected: PreparedMedia[] = [];
     for await (const batch of planTelegramMediaBatches({
       mediaUrls: params.mediaList,
       prepare: prepareMedia,
-      // Albums do not accept reply_markup; retain the existing control-bearing sends.
       canGroup: (item) => item.mediaSender.label === "photo" && !params.replyMarkup,
     })) {
-      await deliverMediaBatch(batch);
+      rejected.push(...(await attemptMedia(batch)));
+    }
+    const failed: PreparedMedia[] = [];
+    for (const item of rejected) {
+      failed.push(...(await attemptMedia([item])));
+    }
+    if (failed.length > 0) {
+      const textPending = firstDeliveredMessageId === undefined;
+      const text = describeFailedMedia(
+        textPending ? params.reply.text : undefined,
+        failed.map((item) => item.mediaPlan.fileName || "Attachment"),
+      );
+      const replyMarkup = textPending ? params.replyMarkup : undefined;
+      const messageId = await deliverTextReply({ ...params, text, replyMarkup });
+      firstDeliveredMessageId ??= messageId;
+      visibleFallbackText = textPending ? text : visibleFallbackText;
+      config.onMediaFailed?.(failed.map((item) => item.mediaUrl));
     }
     return { firstDeliveredMessageId, visibleFallbackText, mediaUrls };
   }
   return { deliverTextReply, deliverMediaReply };
+}
+
+function describeFailedMedia(text: string | undefined, labels: string[]): string {
+  const failures = labels.map(
+    (label) => ({ code: "delivery-failed", kind: "document", label }) as const,
+  );
+  return appendReplyMediaFailures(text, failures) ?? "";
 }
 
 type DeliverRepliesParams = {
@@ -488,36 +530,25 @@ type DeliverRepliesParams = {
   thread?: TelegramThreadSpec | null;
   tableMode?: MarkdownTableMode;
   chunkMode?: ChunkMode;
-  /** Opt into Telegram Bot API 10.3 rich text delivery. */
   richMessages?: boolean;
-  /** Callback invoked before sending a voice message to switch typing indicator. */
   onVoiceRecording?: () => Promise<void> | void;
-  /** Controls whether link previews are shown. Default: true (previews enabled). */
   linkPreview?: boolean;
-  /** When true, messages are sent with disable_notification. */
   silent?: boolean;
-  /** Message id that the optional quote text belongs to. */
   replyQuoteMessageId?: number;
-  /** Optional quote text for Telegram reply_parameters. */
   replyQuoteText?: string;
-  /** UTF-16 position of the selected quote in the original Telegram message. */
   replyQuotePosition?: number;
-  /** Telegram entities that belong to the selected quote text. */
   replyQuoteEntities?: unknown[];
-  /** Native Telegram quote candidates keyed by message id. */
   replyQuoteByMessageId?: TelegramNativeQuoteCandidateByMessageId;
-  /** Override media loader (tests). */
   mediaLoader?: typeof loadWebMedia;
   transcriptMirror?: (payload: { text?: string; mediaUrls?: string[] }) => Promise<void> | void;
   promptContextSequence?: TelegramPromptContextProjectionSequence;
-  /** Text is already prepared Telegram HTML and must not be parsed as Markdown again. */
   textMode?: "html";
   /** @internal Revalidate custody at the existing send-operation boundary. */
   onPlatformSendDispatch?: () => Promise<void>;
   /** @internal Synchronously fence custody after revalidation and before Telegram I/O. */
   assertPlatformSendAuthorized?: () => void;
-  /** Media refs accepted by the provider, before fallible delivery observers. */
   onMediaAccepted?: (mediaUrls: readonly string[]) => void;
+  onMediaFailed?: (mediaUrls: readonly string[]) => void;
 };
 
 export async function deliverReplies(params: DeliverRepliesParams) {
@@ -584,8 +615,6 @@ async function deliverReplyPlan(
     return receipt;
   };
 
-  // HTML-mode text bypasses the markdown -> rich-block converter, so native
-  // table rendering only applies to the rich markdown funnel.
   const richMessages = params.richMessages === true && params.textMode !== "html";
   for (const originalReply of normalizedReplies) {
     let reply = canonicalizeTelegramPresentationPayload(originalReply, {
@@ -674,8 +703,6 @@ async function deliverReplyPlan(
         continue;
       }
       if (typeof hookResult?.content === "string" && hookResult.content !== hookContent) {
-        // Hook-mutated content is not a projection of the tagged transcript.
-        // Detach before recording the concrete Telegram send.
         progress.promptContext?.detach();
         reply = spokenHookContent
           ? { ...reply, spokenText: hookResult.content }
@@ -732,7 +759,6 @@ async function deliverReplyPlan(
       } else if (mediaList.length > 0) {
         const mediaDelivery = await deliverMediaReply({ ...textReply, reply, mediaList }).catch(
           async (error: unknown) => {
-            // Preprocessing cannot check media first loaded here; keep the text with a receipt.
             if (
               !(error instanceof MediaFetchError || error instanceof LocalMediaAccessError) ||
               deliveredCount() > deliveredCountBeforeReply
@@ -740,18 +766,15 @@ async function deliverReplyPlan(
               throw error;
             }
             params.runtime.error?.(danger(`telegram media not attached: ${String(error)}`));
-            const text =
-              appendReplyMediaFailures(
-                reply.text,
-                mediaList.map((url, index) => ({
-                  code: "delivery-failed",
-                  kind: "document",
-                  label:
-                    (URL.canParse(url) ? new URL(url).pathname : url)
-                      .split(/[\\/]/)
-                      .findLast(Boolean) ?? `Attachment ${index + 1}`,
-                })),
-              ) ?? "";
+            const text = describeFailedMedia(
+              reply.text,
+              mediaList.map(
+                (url, index) =>
+                  (URL.canParse(url) ? new URL(url).pathname : url)
+                    .split(/[\\/]/)
+                    .findLast(Boolean) ?? `Attachment ${index + 1}`,
+              ),
+            );
             const sentId = await deliverTextReply({ ...textReply, text });
             return { firstDeliveredMessageId: sentId, visibleFallbackText: text, mediaUrls: [] };
           },

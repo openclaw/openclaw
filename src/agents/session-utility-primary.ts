@@ -1,5 +1,8 @@
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveStoredModelOverrideCore } from "../sessions/stored-model-overrides.js";
 import { resolveNativeModelPrimary } from "./agent-scope.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
@@ -8,13 +11,40 @@ export function resolveSessionUtilityPrimary(
   cfg: OpenClawConfig,
   agentId: string,
   entry?: Partial<SessionEntry>,
-  profileSource: "session" | "agent" = "session",
+  source?: { sessionKey?: string; readSourceEntry?: (key: string) => SessionEntry | undefined },
 ) {
-  const model = resolveSessionModelRef(cfg, entry, agentId);
+  let selected = entry;
+  if (
+    entry &&
+    !entry.modelOverride &&
+    entry.modelOverrideSource !== "default" &&
+    (entry.parentSessionKey || source?.sessionKey)
+  ) {
+    let parent: SessionEntry | undefined;
+    const inherited = resolveStoredModelOverrideCore({
+      sessionKey: source?.sessionKey,
+      parentSessionKey: entry.parentSessionKey,
+      loadSessionEntry: (sessionKey) => {
+        parent = source?.readSourceEntry
+          ? source.readSourceEntry(sessionKey)
+          : loadSessionEntryReadOnly({
+              agentId,
+              sessionKey,
+              storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+              projection: "list",
+            });
+        return parent;
+      },
+    });
+    if (inherited) {
+      selected = parent;
+    }
+  }
+  const model = resolveSessionModelRef(cfg, selected, agentId);
   if (!model) {
     return undefined;
   }
-  let profile = profileSource === "session" ? entry?.authProfileOverride?.trim() : undefined;
+  let profile = entry?.authProfileOverride?.trim() || selected?.authProfileOverride?.trim();
   if (!profile) {
     const configured = resolveNativeModelPrimary(cfg, agentId);
     const configuredProfile = configured && splitTrailingAuthProfile(configured).profile;

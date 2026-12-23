@@ -18,7 +18,6 @@ import {
   resolveUtilityModelSelectionForAgent,
 } from "./utility-model.js";
 
-/** A string declares the provider's small model; a map declares a router's per-vendor models. */
 function snapshotWithDefaults(
   defaults: Record<string, string | Record<string, string>>,
   policyHash?: string,
@@ -133,7 +132,6 @@ describe("resolveUtilityModelRefForAgent", () => {
     anthropic: "claude-haiku-4-5",
     router: { openai: "openai/luna", anthropic: "anthropic/haiku", google: "google/flash" },
   });
-  // The router credential's inventory does not grant google/flash.
   const catalog = {
     entries: ["openai/luna", "anthropic/haiku"].map((id) => ({ provider: "router", id })),
   };
@@ -182,12 +180,32 @@ describe("resolveUtilityModelRefForAgent", () => {
       expected: "openai/gpt-5.6-luna@work",
     },
     {
-      name: "pinned ordinary provider only when its chat model is listed",
+      name: "a provider-wide row cannot promote chat without a pinned account listing",
       cfg: { agents: { defaults: { model: "other/main" } } },
       primaryProvider: "local",
-      primaryModelRef: "local/chat",
-      catalog: { entries: [{ provider: "local", id: "chat" }] },
-      expected: "local/chat",
+      primaryModelRef: "local/chat@work",
+      catalog: {
+        entries: [{ provider: "local", id: "chat" }],
+        providerOutcomes: [{ provider: "local", profileId: "work", status: "ready" }],
+      },
+    },
+    {
+      name: "pinned chat listed by its account in modelIdCatalog",
+      cfg: { agents: { defaults: { model: "other/main" } } },
+      primaryProvider: "local",
+      primaryModelRef: "local/chat@work",
+      catalog: {
+        entries: [{ provider: "local", id: "chat" }],
+        providerOutcomes: [
+          {
+            provider: "local",
+            profileId: "work",
+            status: "ready",
+            modelIdCatalog: { baseUrl: "https://local.example.test", modelIds: ["chat"] },
+          },
+        ],
+      },
+      expected: "local/chat@work",
     },
     {
       name: "configured utility fallback before listed pinned chat",
@@ -245,49 +263,17 @@ describe("resolveUtilityModelRefForAgent", () => {
   });
 });
 
-it.each([
-  { configured: "local/main", expected: undefined },
-  { configured: "LOCAL/main", expected: undefined },
-  { configured: "other/main", expected: "local/chat" },
-])(
-  "compares the pin with the default agent's normalized provider when agentId is omitted: $configured",
-  ({ configured, expected }) => {
-    expect(
-      resolveAutomaticUtilityModelRef({
-        cfg: {
-          agents: {
-            ownership: "explicit",
-            defaults: { model: "global/chat" },
-            entries: { worker: { model: configured } },
-          },
-        },
-        primaryProvider: "Local",
-        primaryModelId: "chat",
-        primaryModelRef: "local/chat",
-        catalog: { entries: [{ provider: "local", id: "chat" }] },
-        metadataSnapshot: snapshotWithDefaults({}),
-      }),
-    ).toBe(expected);
-  },
-);
-
-it("does not guess a provider for an ownerless global utility preview", () => {
+it("uses the default agent when the caller omits agentId", () => {
   expect(
     resolveAutomaticUtilityModelRef({
-      cfg: {
-        agents: {
-          ownership: "explicit",
-          defaults: { model: "local/chat" },
-          entries: { one: {}, two: {} },
-        },
-      },
-      primaryProvider: "local",
+      cfg: { agents: { ownership: "explicit", entries: { worker: { model: "other/main" } } } },
+      primaryProvider: "Local",
       primaryModelId: "chat",
       primaryModelRef: "local/chat",
       catalog: { entries: [{ provider: "local", id: "chat" }] },
       metadataSnapshot: snapshotWithDefaults({}),
     }),
-  ).toBeUndefined();
+  ).toBe("local/chat");
 });
 
 it("retains automatic ownership when a lazy catalog read fails", () => {
@@ -296,7 +282,9 @@ it("retains automatic ownership when a lazy catalog read fails", () => {
       cfg: { agents: { defaults: { model: "fixture/primary@work" } } },
       agentId: "main",
       catalog: {
-        providerOutcomes: [{ provider: "fixture", profileId: "work", status: "ready" }],
+        providerOutcomes: [
+          { provider: "fixture", profileId: "work", status: "ready", listedModelIds: ["small"] },
+        ],
         get entries(): never {
           throw new Error("catalog acquisition failed");
         },
@@ -363,7 +351,7 @@ it.each([
   {
     name: "unavailable first fallback",
     ids: ["backup", "primary"],
-    expected: "fixture/backup",
+    expected: "fixture/backup@work",
   },
   {
     name: "failed catalog",
@@ -419,7 +407,7 @@ it.each([
           provider: "fixture",
           profileId: unpinned ? undefined : (catalogProfile ?? "work"),
           status: outcomeStatus ?? ("ready" as const),
-          listedModelIds: listedIds,
+          listedModelIds: listedIds ?? ids,
         },
         ...(foreignFailure ? [{ provider: "other", status: "unavailable" as const }] : []),
       ],
@@ -442,7 +430,6 @@ it.each([
 it.each([
   { name: "primary substituted", declared: "small", ref: "fixture/primary", notOffered: true },
   { name: "declared small model", declared: "small", ref: "fixture/small", notOffered: false },
-  // A provider whose declared small model is the primary was offered; no note.
   {
     name: "declared model is the primary",
     declared: "primary",
@@ -494,12 +481,10 @@ it("disables utility work for a role that refuses it instead of spending the mai
       metadataSnapshot,
       modelPolicy,
     });
-  // A refusal does not depend on whether the catalog has published the small model.
   expect([select(catalog, onlyPrimary), select(withoutSmall, onlyPrimary)]).toEqual([
     { disabled: "role-policy" },
     { disabled: "role-policy" },
   ]);
-  // Absence, unlike a refusal, still recovers to the offered primary.
   expect(select(withoutSmall, { allows: () => true })).toEqual({
     modelRef: "fixture/primary",
     source: "provider-default",
@@ -516,7 +501,7 @@ it.each([
     modelId: "gpt-6-luna",
     profileId: "backup",
   },
-  { fallback: "anthropic/backup", provider: "anthropic", modelId: "backup" },
+  { fallback: "anthropic/backup", provider: "anthropic", modelId: "backup", profileId: "session" },
   { fallback: "gpt-6-luna", provider: "openai", modelId: "gpt-6-luna", agentOverride: true },
   {
     fallback: "gpt-6-luna",
@@ -563,7 +548,12 @@ it.each([
             status: "ready",
             listedModelIds: ["gpt-6-luna"],
           },
-          { provider: "anthropic", profileId: "session", status: "ready" },
+          {
+            provider: "anthropic",
+            profileId: "session",
+            status: "ready",
+            listedModelIds: ["claude-sonnet-4-5", "backup"],
+          },
         ],
       },
       metadataSnapshot,
@@ -600,14 +590,16 @@ it("keeps an automatically selected configured fallback on its own runtime", () 
     modelCatalog: {
       entries: [{ provider: "anthropic", id: "backup", name: "Backup" }],
       routeVariants: [],
-      providerOutcomes: [{ provider: "anthropic", profileId: "work", status: "ready" }],
+      providerOutcomes: [
+        { provider: "anthropic", profileId: "work", status: "ready", listedModelIds: ["backup"] },
+      ],
     },
   });
   using published = vi
     .spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot")
     .mockReturnValue(owner);
   expect(resolveStatusUtilityModel({ cfg, agentId: "main" })).toMatchObject({
-    ref: "anthropic/backup",
+    ref: "anthropic/backup@work",
     source: "config",
   });
   expect(

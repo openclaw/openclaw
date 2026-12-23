@@ -1,4 +1,3 @@
-// Covers explicit card rendering for completed blocks when preview streaming is off.
 import { createReplyDispatcher } from "openclaw/plugin-sdk/reply-runtime";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createFeishuReplyDispatcher } from "./reply-dispatcher.js";

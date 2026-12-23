@@ -1,8 +1,11 @@
 import type { TalkCatalogResult, TalkConfigResult } from "@openclaw/gateway-protocol";
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import {
   discoverRealtimeTalkInputs,
   observeRealtimeTalkDevices,
@@ -10,14 +13,12 @@ import {
   type RealtimeTalkInputDevice,
 } from "./talk/input.ts";
 
-/** Per voice surface, the provider whose sign-in doesn't cover it and needs an API key. */
-export type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
+type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
 type CatalogEntries = TalkCatalogResult["realtime"]["providers"] | undefined;
 const keyed = (entries: CatalogEntries, ready?: boolean, selected?: string) =>
   ready ? undefined : entries?.find((entry) => entry.id === selected && entry.apiKeyRequired)?.id;
 
-/** The Gateway marks providers whose saved sign-in can't do voice; nothing else implies it. */
 function voiceApiKeyProviders({ realtime, transcription }: TalkCatalogResult, speechMode: boolean) {
   const dictation = keyed(
     transcription?.providers,
@@ -32,7 +33,7 @@ function voiceApiKeyProviders({ realtime, transcription }: TalkCatalogResult, sp
   };
 }
 
-export type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
+type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
 
 type SplitTalkMissing = "transcription" | "speech" | "both";
 
@@ -57,8 +58,6 @@ export type MicrophonePickerProps = {
   onConfigureApiKey?: (modelProvider: string | undefined) => void;
 };
 
-// Each composer owns discovery and the devicechange subscription; delayed results
-// cannot overwrite newer discovery, and only an open picker watches devices.
 export class ComposerMicrophoneOwner extends EventTarget {
   devices: RealtimeTalkInputDevice[] = [];
   loading = false;
@@ -84,8 +83,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   dictationStatus: ComposerTalkCapabilityStatus = "unknown";
   apiKeyProviders: VoiceApiKeyProviders = {};
   splitTalkMissing: SplitTalkMissing | undefined;
-  // Terminal login changes credentials without replacing the Gateway connection.
-  private readonly refreshOnFocus = (): void => void this.loadCatalog();
+  private readonly refreshOnFocus = (): void => void this.loadCatalog(!this.open);
 
   subscribe(listener: () => void) {
     return listen(this, "change", listener);
@@ -125,7 +123,15 @@ export class ComposerMicrophoneOwner extends EventTarget {
       return;
     }
     this.stopFocus = listen(window, "focus", this.refreshOnFocus);
-    void this.loadCatalog();
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId;
+    const ready = canRead ? readyVoiceByAgent(client).get(agentId) : undefined;
+    if (ready) {
+      this.catalogRead = ready;
+      this.realtimeStatus = this.dictationStatus = "ready";
+      this.dispatchEvent(new Event("change"));
+      return;
+    }
+    void this.loadCatalog(!this.open);
   }
 
   readonly handleOpen = (requestPermission = true): void => {
@@ -147,13 +153,11 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.dispatchEvent(new Event("change"));
   };
 
-  /** Drops the devicechange subscription so a closed picker stops refreshing. */
   release(): void {
     this.deviceWatch?.();
     this.deviceWatch = null;
   }
 
-  /** Ends an in-flight discovery too, so a late result cannot revive the list. */
   dispose(): void {
     this.syncCatalog(null, false);
     this.release();
@@ -167,7 +171,6 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.dispatchEvent(new Event("change"));
-    // A closed or replaced picker cannot turn delayed discovery into a prompt.
     const result = await discoverRealtimeTalkInputs(
       () => requestPermission && this.open && request === this.discoveryRequest,
     ).catch(() => ({ devices: [], issue: "failed" as const }));
@@ -188,12 +191,19 @@ export class ComposerMicrophoneOwner extends EventTarget {
     }
   }
 
-  private async loadCatalog(): Promise<void> {
+  private async loadCatalog(automatic = false): Promise<void> {
     const client = this.catalogClient;
     if (!client || !this.catalogConnected) {
       return;
     }
     const request = ++this.catalogRequest;
+    const reply = automatic && pendingReconnectReply(client);
+    if (reply && (!(await reply) || request !== this.catalogRequest)) {
+      return;
+    }
+    const agentId = parseAgentSessionKey(this.catalogSessionKey)?.agentId;
+    const readyVoice = readyVoiceByAgent(client);
+    readyVoice.delete(agentId);
     this.setCatalogChecking(true);
     this.dispatchEvent(new Event("change"));
     try {
@@ -220,6 +230,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
       if (talk?.realtime?.mode !== "stt-tts") {
         this.splitTalkMissing = undefined;
         this.realtimeStatus = catalog.realtime?.ready === true ? "ready" : "unavailable";
+        if (agentId && this.realtimeStatus === "ready" && this.dictationStatus === "ready") {
+          readyVoice.set(agentId, this.catalogRead);
+        }
         return;
       }
       let speechProvider = catalog.speech.activeProvider;

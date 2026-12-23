@@ -456,7 +456,6 @@ describe("sealed worker runtime", () => {
     process.argv = [process.execPath, "worker.mjs"];
     process.exitCode = 0;
     state.releaseStdin.mockClear();
-    // The executable owns IPC, not the test runner's real transport.
     disconnect = vi.spyOn(process, "disconnect").mockImplementation(() => {});
     vi.stubEnv("OPENCLAW_DEBUG", undefined);
   });
@@ -476,9 +475,9 @@ describe("sealed worker runtime", () => {
     { version: "22.23.2", supported: false },
     { version: "26.0.0", supported: false },
     { version: "24.16.0", supported: true },
-    { version: "24.22.1", supported: true },
+    { version: "24.24.0", supported: true },
     { version: "26.1.0", supported: true },
-    { version: "26.12.1", supported: true },
+    { version: "26.15.1", supported: true },
   ])("handles worker runtime $version", async ({ version, supported }) => {
     state.version = version;
     state.lossless = supported;

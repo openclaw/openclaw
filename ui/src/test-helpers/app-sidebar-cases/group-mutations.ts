@@ -279,7 +279,6 @@ describe("AppSidebar group mutation collapsed state", () => {
     "leaves group deletion retryable after cancellation or reconnect (%s)",
     async (reconnected) => {
       const { sidebar, provider, harness, gatewayHarness } = await mountCollapsedGroup({});
-      // Like the app shell, the provider gives the toast a home after the modal closes.
       const toast = reconnected
         ? provider.appendChild(document.createElement("openclaw-toast-host"))
         : null;
@@ -424,15 +423,15 @@ it("does not persist cross-group ordering when the catalog update fails", async 
     "dragstart",
     dataTransfer,
   );
-  const coding = section("work");
-  dispatchDragEvent(coding, "dragover", dataTransfer, -1);
-  dispatchDragEvent(coding, "drop", dataTransfer, -1);
+  const other = section("ungrouped");
+  dispatchDragEvent(other, "dragover", dataTransfer, -1);
+  dispatchDragEvent(other, "drop", dataTransfer, -1);
   await sidebar.updateComplete;
 
   await waitForFast(() =>
     expect(harness.groupsPut).toHaveBeenCalledWith(
       ["Beta", "Alpha"],
-      ["category:Beta", "ungrouped", "groups", "category:Alpha", "work"],
+      ["category:Beta", "category:Alpha", "ungrouped", "groups", "work"],
     ),
   );
   await Promise.resolve();

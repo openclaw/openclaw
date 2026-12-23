@@ -18,6 +18,7 @@ import {
 import { linkEmail } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   readPreparedCatalog,
@@ -84,10 +85,7 @@ function utilityConfig(
   );
 }
 
-afterEach(() => {
-  vi.clearAllTimers();
-  vi.useRealTimers();
-});
+afterEach(clearAndRestoreTimers);
 
 it("keeps the utility runtime on the prepared catalog's plugin generation", async () => {
   await withState(async (state) => {
@@ -252,73 +250,63 @@ it.each(["small", undefined])(
   },
 );
 
-it.each([
-  { fallback: "custom/backup", ref: "custom/backup", source: "config" },
-  { fallback: "custom/backup@work", ref: "custom/primary@work", source: "provider-default" },
-])(
-  "publishes the requested agent's utility decision for $fallback",
-  async ({ fallback, ref, source }) => {
-    await withState(async (state) => {
-      const cfg = agentConfig(
-        { model: "other/primary" },
-        {
-          models: {
-            providers: {
-              custom: {
-                api: "openai-completions",
-                baseUrl: "https://custom.example/v1",
-                models: [],
+it("publishes the requested agent's account-scoped utility decision for status", async () => {
+  await withState(async (state) => {
+    const cfg = agentConfig(
+      { model: "other/primary" },
+      {
+        models: {
+          providers: {
+            custom: { api: "openai-completions", baseUrl: "https://custom.example/v1", models: [] },
+          },
+        },
+      },
+      { worker: { model: "custom/primary@work", utilityModel: { fallbacks: ["custom/backup"] } } },
+    );
+    const result = await configuredList(state, {
+      cfg,
+      agentId: "worker",
+      agentDir: state.agentDir("worker"),
+      view: "all",
+      includeDefaultModels: true,
+      catalog: ["primary", "small", "backup"].map((id) => providerCatalogEntry("custom", id)),
+      preparedAuthStore: modelAuthStore({
+        work: { type: "api_key", provider: "custom", key: "synthetic-key" },
+      }),
+      catalogDiagnostics: {
+        providerOutcomes: [
+          { provider: "custom", profileId: "work", status: "ready", listedModelIds: ["primary"] },
+        ],
+      },
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "custom",
+            providers: ["custom", "other"],
+            modelCatalog: {
+              providers: {
+                custom: { defaultUtilityModel: "small", models: [] },
+                other: { defaultUtilityModel: "tiny", models: [] },
               },
             },
           },
-        },
-        { worker: { model: "custom/primary@work", utilityModel: { fallbacks: [fallback] } } },
-      );
-      const result = await configuredList(state, {
-        cfg,
-        agentId: "worker",
-        agentDir: state.agentDir("worker"),
-        view: "all",
-        includeDefaultModels: true,
-        catalog: ["primary", "small", "backup"].map((id) => providerCatalogEntry("custom", id)),
-        preparedAuthStore: modelAuthStore({
-          work: { type: "api_key", provider: "custom", key: "synthetic-key" },
-        }),
-        catalogDiagnostics: {
-          providerOutcomes: [
-            { provider: "custom", profileId: "work", status: "ready", listedModelIds: ["primary"] },
-          ],
-        },
-        metadataSnapshot: createPluginMetadataSnapshotFixture({
-          plugins: [
-            {
-              id: "custom",
-              providers: ["custom", "other"],
-              modelCatalog: {
-                providers: {
-                  custom: { defaultUtilityModel: "small", models: [] },
-                  other: { defaultUtilityModel: "tiny", models: [] },
-                },
-              },
-            },
-          ],
-        }),
-      });
-      expect(result.defaultModels?.automaticUtilityModel).toBe("other/tiny");
-      expect(result.utilityModel).toEqual({
-        modelRef: ref,
-        source,
-      });
-      expect(result.providerOutcomes?.[0]).not.toHaveProperty("listedModelIds");
-      expect(
-        resolveStatusUtilityModel({ cfg, agentId: "worker", gatewayCatalog: result }),
-      ).toMatchObject({
-        ref,
-        source,
-      });
-    }, true);
-  },
-);
+        ],
+      }),
+    });
+    expect(result.defaultModels?.automaticUtilityModel).toBe("other/tiny");
+    expect(result.utilityModel).toEqual({
+      modelRef: "custom/primary@work",
+      source: "provider-default",
+    });
+    expect(result.providerOutcomes?.[0]).not.toHaveProperty("listedModelIds");
+    expect(
+      resolveStatusUtilityModel({ cfg, agentId: "worker", gatewayCatalog: result }),
+    ).toMatchObject({
+      ref: "custom/primary@work",
+      source: "provider-default",
+    });
+  }, true);
+});
 
 it("projects personal-only models for the authenticated requester without publishing shared auth", async () => {
   await withState(async (state) => {

@@ -34,37 +34,9 @@ beforeEach(() => {
 });
 
 describe("prepareUtilityCompletionForAgent", () => {
-  it.each(["local/small", { fallbacks: ["local/small"] }])(
-    "does not apply a caller profile hint to a configured utility route: %j",
-    async (utilityModel) => {
-      const prepared = await prepareUtilityCompletionForAgent({
-        cfg: { agents: { defaults: { model: "primary/chat", utilityModel } } },
-        agentId: "main",
-        useUtilityModel: "required",
-        preferredProfile: "local:session",
-        sessionPrimary: {
-          primaryProvider: "local",
-          primaryModelId: "chat",
-          primaryModelRef: "local/chat@local:session",
-        },
-      });
-      expect(prepared).toMatchObject({
-        provider: "local",
-        model: "small",
-        authProfileId: undefined,
-      });
-    },
-  );
-
-  it.each([
-    { hasAuth: false, modelRef: undefined },
-    { hasAuth: true, modelRef: undefined },
-    { hasAuth: false, modelRef: "anthropic/claude-haiku-4-5" },
-    { hasAuth: true, modelRef: "anthropic/claude-haiku-4-5" },
-  ])(
-    "prepares the automatic route (auth=$hasAuth, observer ref=$modelRef)",
-    async ({ hasAuth, modelRef }) => {
-      vi.mocked(hasAvailableAuthForProvider).mockResolvedValue(hasAuth);
+  it.each([undefined, "anthropic/claude-haiku-4-5"])(
+    "prepares the automatic route (observer ref=%s)",
+    async (modelRef) => {
       const prepared = await prepareUtilityCompletionForAgent({
         cfg: cliPrimary,
         agentId: "main",

@@ -1,6 +1,6 @@
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createBot,
   createContext,
@@ -8,6 +8,7 @@ import {
   dispatchWithContext,
   dispatchReplyWithBufferedBlockDispatcher,
   generateTopicLabel,
+  loadSessionStore,
   mockDefaultSessionEntry,
 } from "./bot-message-dispatch.test-harness.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
@@ -29,6 +30,7 @@ const replyWith = (text: string) =>
   });
 
 describeTelegramDispatch("DM topic label recovery", () => {
+  beforeEach(() => mockDefaultSessionEntry());
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
   it("names from the first real message after a command, outside the closed turn scope", async () => {
@@ -49,36 +51,78 @@ describeTelegramDispatch("DM topic label recovery", () => {
     await turn.drain();
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
   });
-  it("labels the first reply using the session model committed during dispatch", async () => {
-    const pin = {
-      sessionId: "s1",
-      providerOverride: "local",
-      modelOverride: "chat",
-      authProfileOverride: "local:owner",
-    };
-    mockDefaultSessionEntry({
-      sessionId: "s1",
-      providerOverride: "old",
-      modelOverride: "old-chat",
+
+  it.each(["replacement", undefined, "s1", "new"])(
+    "labels only the original session after dispatch: %s",
+    async (sessionId) => {
+      const pin = {
+        sessionId,
+        providerOverride: "local",
+        modelOverride: "chat",
+        authProfileOverride: "local:owner",
+      };
+      if (sessionId === "new") {
+        loadSessionStore.mockReturnValue({});
+      }
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(
+        async ({ dispatcherOptions, replyOptions }) => {
+          if (sessionId === "new") {
+            await replyOptions?.onPreparedAgentRunStart?.({
+              runId: "first-turn",
+              transcriptStart: {
+                agentId: "default",
+                sessionKey: "agent:default:telegram:direct:123",
+                sessionId,
+                storePath: createContext().turn.storePath,
+                generation: null,
+                maxSeq: null,
+              },
+            });
+          }
+          if (sessionId) {
+            mockDefaultSessionEntry(pin);
+          } else {
+            loadSessionStore.mockReturnValue({});
+          }
+          await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+          return { queuedFinal: true };
+        },
+      );
+      await dispatchWithContext({
+        context: topicContext("Review invoice", "New Thread"),
+        bot: createBot(),
+        streamMode: "off",
+      });
+      await new Promise(setImmediate);
+      if (sessionId === "s1" || sessionId === "new") {
+        expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionEntry: expect.objectContaining(pin) }),
+        );
+      } else {
+        expect(generateTopicLabel).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("skips rename if the session is replaced during label generation", async () => {
+    mockDefaultSessionEntry({ sessionId: "original" });
+    replyWith("Done");
+    generateTopicLabel.mockImplementationOnce(async () => {
+      mockDefaultSessionEntry({ sessionId: "replacement" });
+      return "Old topic";
     });
-    dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(
-      async ({ dispatcherOptions }) => {
-        mockDefaultSessionEntry(pin);
-        await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
-        return { queuedFinal: true };
-      },
-    );
-    generateTopicLabel.mockResolvedValue("Invoice review");
+    const log = vi.spyOn(runtimeEnv, "logVerbose");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
     await dispatchWithContext({
       context: topicContext("Review invoice", "New Thread"),
-      bot: createBot(),
+      bot,
       streamMode: "off",
     });
     await vi.waitFor(() =>
-      expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ sessionEntry: expect.objectContaining(pin) }),
-      ),
+      expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
     );
+    expect(edit).not.toHaveBeenCalled();
   });
 
   it("preserves an explicit topic-edit after failed labeling without a service-message echo", async () => {

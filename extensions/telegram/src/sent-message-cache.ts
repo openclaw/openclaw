@@ -85,7 +85,6 @@ function resolveSentMessageScopeKey(cfg?: SentMessageConfig, owner?: SentMessage
           accountId: owner?.accountId,
         })
       : "main");
-  // The transient cache follows the current owner, including a changed default.
   const storePath = resolveStorePath(cfg?.session?.store, { agentId });
   return createHash("sha256").update(storePath, "utf8").digest("hex").slice(0, 24);
 }

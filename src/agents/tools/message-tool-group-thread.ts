@@ -23,7 +23,6 @@ import { projectEmbeddedMessageDeliveryFact } from "../embedded-agent-message-de
 import { readStringArrayParam } from "./common.js";
 import { hasSanitizedSendPayloadContent } from "./message-tool-visible-content.js";
 
-/** Owns source-only labels and final observations for one message action. */
 export function prepareMessageToolGroupThread(
   args: Record<string, unknown>,
   options: {
@@ -97,7 +96,6 @@ export function prepareMessageToolGroupThread(
       }
     : undefined;
   if (sourceAction) {
-    // Native locations cannot carry the attribution caption used by other payloads.
     if (!text && hasSanitizedSendPayloadContent({ ...args, location: undefined })) {
       args.message = formatGroupThreadReply("");
     }
@@ -152,7 +150,6 @@ export function prepareMessageToolGroupThread(
       currentSourceReply: boolean,
       final: boolean | undefined,
     ): void {
-      // Edits share the send destination contract without claiming a new source reply.
       const delivery =
         reply &&
         (currentSourceReply ||

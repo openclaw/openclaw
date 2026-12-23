@@ -51,7 +51,6 @@ function expectRejectedInput(expected: RegExp) {
 function mutateBeforeFileRead(target: string, mutate: () => Promise<void>, beforeOpen = false) {
   const originalOpen = fs.open;
   const mutation = vi.fn(mutate);
-  // readRegularFile captures identity before open and reads through the returned handle.
   vi.spyOn(fs, "open").mockImplementation(async (...args) => {
     if (args[0] === target && beforeOpen && mutation.mock.calls.length === 0) {
       await mutation();

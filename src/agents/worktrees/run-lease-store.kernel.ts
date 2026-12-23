@@ -54,7 +54,6 @@ export function admitWorktreeRunLeaseInDatabase(
   worktreeRegistryPublication.rows(db, inserted);
 }
 
-/** Persistent writers recheck the existing removal/publication fence without a perpetual run lease. */
 export function assertWorktreePersistentExecutionCurrentInDatabase(
   db: EngineConnection,
   worktreeId: string,

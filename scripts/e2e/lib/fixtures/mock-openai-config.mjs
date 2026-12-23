@@ -1,4 +1,3 @@
-// Mock OpenAI model config helpers for E2E fixture generation.
 function formatMockPortValue(value) {
   return value === undefined ? "<missing>" : JSON.stringify(String(value));
 }

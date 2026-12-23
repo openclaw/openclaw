@@ -159,7 +159,6 @@ it.each(["json", "sessions-csv", "daily-csv"] as const)(
     expect(download.mock.calls[0]?.[1]).toContain("0.5");
     expect(download.mock.calls[0]?.[1]).not.toContain("pending-");
 
-    // A family can have a subtotal while another instance is still computing.
     for (const patch of [
       { computing: true },
       { usage: { ...selectedUsage, staleSince: 0 } },
@@ -183,7 +182,6 @@ it.each(["json", "sessions-csv", "daily-csv"] as const)(
     expect(download.mock.calls[1]?.[1]).toContain("100");
     expect(download.mock.calls[1]?.[1]).not.toContain("excluded");
 
-    // Missing usage can hide a selected row from a usage-dependent filter.
     query.query = "minTokens:1";
     excluded.usage = null;
     excluded.computing = true;

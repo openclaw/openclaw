@@ -1,11 +1,9 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { ProviderStreamOptions } from "openclaw/plugin-sdk/llm";
-import {
-  describeImageWithModelPayloadTransform,
-  describeImagesWithModelPayloadTransform,
-  type MediaUnderstandingProvider,
-} from "openclaw/plugin-sdk/media-understanding";
-import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  MediaUnderstandingProviderPlugin,
+  ProviderAuthContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOauthProviderAuthResult,
   resolveOAuthApiKeyMarker,
@@ -13,6 +11,10 @@ import {
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { resolveFirstProviderCatalogAuth } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
+import {
+  describeImageWithModelPayloadTransform,
+  describeImagesWithModelPayloadTransform,
+} from "openclaw/plugin-sdk/provider-http";
 import {
   buildProviderReplayFamilyHooks,
   matchesExactOrPrefix,
@@ -57,7 +59,6 @@ async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
   if (ctx.credentialOnly) {
     return credentialOnly;
   }
-  // The starter model only becomes the default when this workspace offers it.
   const defaultModel = await resolveOpencodeZenStarterModel({
     apiKey: credentials.access,
     preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
@@ -89,7 +90,7 @@ const stripDisabledResponsesReasoning: ProviderStreamOptions["onPayload"] = (pay
   }
 };
 
-const opencodeMediaUnderstandingProvider: MediaUnderstandingProvider = {
+const opencodeMediaUnderstandingProvider: MediaUnderstandingProviderPlugin = {
   id: "opencode",
   capabilities: ["image"],
   defaultModels: {
@@ -194,8 +195,6 @@ export default defineSingleProviderPluginEntry({
         if (ctx.providerIds !== undefined && !ctx.providerIds.includes(PROVIDER_ID)) {
           return null;
         }
-        // A browser sign-in reaches catalogs only through resolveProviderAuth; API keys,
-        // including the key shared with opencode-go, keep the existing lookup.
         const oauth = ctx.resolveProviderAuth(PROVIDER_ID, {
           oauthMarker: resolveOAuthApiKeyMarker(PROVIDER_ID),
         });

@@ -44,7 +44,6 @@ function stripThreadTitleWrappers(raw: string): string {
   while (current && current !== previous) {
     previous = current;
     current = current.replace(/^["'`]+|["'`]+$/g, "").trim();
-    // Preserve separate spans ("*Plan* for *project*") while unwrapping nested emphasis.
     for (const marker of ["**", "__", "*", "_", "~~"]) {
       current = stripBalancedWrapper(current, marker);
     }
@@ -153,7 +152,7 @@ export async function resolveDiscordAutoThreadReplyPlan(
 }
 
 export async function maybeCreateDiscordAutoThread(
-  params: MaybeCreateDiscordAutoThreadParams,
+  params: MaybeCreateDiscordAutoThreadParams & { parentSessionKey?: string },
 ): Promise<string | undefined> {
   if (!params.isGuildMessage || !params.channelConfig?.autoThread || params.threadChannel) {
     return undefined;
@@ -182,9 +181,7 @@ export async function maybeCreateDiscordAutoThread(
       if (existingThreadId) {
         return existingThreadId;
       }
-    } catch {
-      // Best effort only. A failed message refetch must not block creating the thread.
-    }
+    } catch {}
     return undefined;
   };
   try {
@@ -271,7 +268,13 @@ export async function maybeCreateDiscordAutoThread(
                 agentId,
                 userMessage,
                 prompt: DISCORD_THREAD_TITLE_SYSTEM_PROMPT,
-                ...(modelRef ? { modelRef } : {}),
+                ...(modelRef
+                  ? { modelRef }
+                  : {
+                      sessionEntry: {
+                        parentSessionKey: params.parentSessionKey ?? parentSessionKey,
+                      },
+                    }),
                 timeoutMs: DEFAULT_THREAD_TITLE_TIMEOUT_MS,
                 maxLength: MAX_THREAD_TITLE_SOURCE_CHARS,
               });

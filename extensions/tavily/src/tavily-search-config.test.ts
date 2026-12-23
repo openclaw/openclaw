@@ -1,4 +1,3 @@
-/* Start By Cursor Rule, csjg8ah9884ye1ru37qo6iroqwl8waao */
 import type { MockInstance } from "vitest";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { hangingFetchUntilAbort } from "../../test-support/hanging-fetch.test-support.js";
@@ -76,4 +75,3 @@ it("cancels a slow Tavily search at the configured deadline", async () => {
     vi.useRealTimers();
   }
 });
-/* End By Cursor Rule, csjg8ah9884ye1ru37qo6iroqwl8waao */

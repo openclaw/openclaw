@@ -112,6 +112,7 @@ describe("maybeCreateDiscordAutoThread", () => {
 
     const result = await maybeCreateDiscordAutoThread(
       generatedParams({
+        parentSessionKey: "agent:main:main",
         baseText: "Need help with deploy rollout",
         combinedBody: "Need help with deploy rollout",
         channelName: "openclaw",
@@ -124,6 +125,7 @@ describe("maybeCreateDiscordAutoThread", () => {
     await flushAsyncWork();
     expect(generateConversationLabelMock.mock.calls[0]?.[0]).toMatchObject({
       agentId: "main",
+      sessionEntry: { parentSessionKey: "agent:main:main" },
       userMessage:
         "Channel: openclaw\n\nChannel description: OpenClaw development coordination and release planning\n\nMessage:\nNeed help with deploy rollout",
     });

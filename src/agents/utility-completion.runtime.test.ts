@@ -315,7 +315,7 @@ it("preserves operator model restrictions for utility fallbacks", async () => {
   ]);
 });
 
-it("reads current fallbacks without transferring the prepared primary credential", async () => {
+it("reads current fallbacks when reusing a prepared primary and retains its credential owner", async () => {
   failThenAnswer();
   await run({
     config: config({
@@ -325,7 +325,7 @@ it("reads current fallbacks without transferring the prepared primary credential
   });
   expect(complete.mock.calls.map(([call]) => [call.model, call.authProfileId])).toEqual([
     ["small", "local:utility"],
-    ["backup", undefined],
+    ["backup", "local:utility"],
   ]);
 });
 
@@ -371,7 +371,6 @@ it("honors cancellation before another utility candidate", async () => {
 });
 
 it("stops utility fallbacks when the caller's currency guard cancels the attempt", async () => {
-  // The Activity recap's self-cancel: its guard throws while the caller signal stays live.
   const cancelled = Object.assign(new Error("Activity recap lifecycle or utility model changed"), {
     name: "AbortError",
   });

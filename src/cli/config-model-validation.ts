@@ -13,7 +13,7 @@ import {
   resolveDefaultAgentId,
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope.js";
-import { DEFAULT_PROVIDER, resolveNativeOwnedRuntimeModel } from "../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
@@ -78,7 +78,6 @@ function collectTextModelConfigRefs(params: {
   const refs: TouchedModelRef[] = [];
   if (typeof primary === "string") {
     const value = primary.trim();
-    // Runtime preserves auth-profile suffixes for primaries, never fallback candidates.
     const authProfileId = splitTrailingAuthProfile(value).profile;
     refs.push({
       path: stringModel ? params.path : `${params.path}.primary`,
@@ -343,6 +342,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
   const loadModelModules = () =>
     Promise.all([
       import("../agents/embedded-agent-runner/model.js"),
+      import("../agents/native-owned-model.js"),
       import("../agents/prepared-model-runtime.js"),
       import("../agents/harness/availability.js"),
       import("../agents/harness/support.js"),
@@ -355,7 +355,6 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     if (!resolvedRef) {
       return `Unknown model: ${ref.value}`;
     }
-    // CLI backends validate their own ids and do not require a roster-owned catalog.
     if (
       modelSelection.isCliProvider(resolvedRef.provider, config) ||
       modelSelection.isAgentHarnessProvider(resolvedRef.provider, config)
@@ -366,11 +365,16 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       ref.agentId ?? tryResolveLegacyCompatibilityAgentId(config) ?? resolveDefaultAgentId(config);
     const agentDir = resolveAgentDir(config, targetAgentId);
     const workspaceDir = resolveAgentWorkspaceDir(config, targetAgentId);
-    const [modelRuntime, preparedRuntime, harnessAvailability, harnessSupport, registryScope] =
-      await (modelModules ??= loadModelModules());
+    const [
+      modelRuntime,
+      nativeModel,
+      preparedRuntime,
+      harnessAvailability,
+      harnessSupport,
+      registryScope,
+    ] = await (modelModules ??= loadModelModules());
     await loadPinnedRuntimeConfigAsync(async () => ({ config }));
 
-    // Exact pins need provider hooks in their generation; a catalog-only snapshot cannot load them.
     await using lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
       {
         agentId: targetAgentId,
@@ -409,7 +413,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         )
       : undefined;
     if (
-      resolveNativeOwnedRuntimeModel({
+      nativeModel.resolveNativeOwnedRuntimeModel({
         catalog: lease.snapshot.modelCatalog,
         provider,
         modelId: model,
@@ -437,14 +441,11 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
 }
 
 function materializeValidationRoster(config: OpenClawConfig): OpenClawConfig {
-  // Authored mutations need the absent-roster compatibility shape, but explicit
-  // empty or malformed rosters must remain visible to schema repair.
   return hasAgentRosterProperty(config)
     ? config
     : (applyImplicitAgentRosterDefaults(config) as OpenClawConfig);
 }
 
-/** Checks authored mutations before admission, preserving legacy roster alias paths. */
 export async function checkTouchedTextModelRefs(params: {
   config: OpenClawConfigWithLegacyRoster;
   previousConfig?: OpenClawConfigWithLegacyRoster;
@@ -561,8 +562,6 @@ export async function checkTouchedTextModelRefs(params: {
     ]),
   );
   if (modelDependenciesTouched && validationPreviousRosterConfig) {
-    // Compare effective owners independently: an agent can override an alias
-    // even when it inherits the unchanged default reference text.
     const previousRefsByOwner = new Map(
       expandInheritedDefaultRefs(
         validationPreviousRosterConfig,
@@ -574,7 +573,6 @@ export async function checkTouchedTextModelRefs(params: {
       collectTextModelRefs(validationRosterConfig),
     )) {
       const key = scopedModelRefComparisonKey(validationRosterConfig, ref);
-      // Explicitly authored changes already carry their original error/redaction policy.
       if (refsByOwner.has(key)) {
         continue;
       }
@@ -596,8 +594,6 @@ export async function checkTouchedTextModelRefs(params: {
   if (refs.length === 0) {
     return { refsChecked: 0, refsTotal: 0, errors: [] };
   }
-  // A bare fallback cannot be accepted while its inherited provider is env-unresolved;
-  // leave it unchecked until runtime can determine that provider.
   const refsToValidate = refs.filter((ref) => {
     if (!ref.fallback || ref.value.includes("/")) {
       return true;

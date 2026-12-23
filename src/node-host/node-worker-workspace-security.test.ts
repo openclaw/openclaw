@@ -375,7 +375,6 @@ it.runIf(process.platform === "linux")(
       const result = await withNodeWorkerFilesystemCommands(
         { isolation: { bundleRoot, env }, workspaceDir: workspace, homeDir, env },
         async () => {
-          // Replace metadata only after the command owner has prepared its filesystem grants.
           const changed = spawnSync(actor.command, actor.args, { env, encoding: "utf8" });
           expect(changed.status, changed.stderr).toBe(0);
           return await runCommandWithTimeout(["git", "cat-file", "blob", privateBlob], {

@@ -1,5 +1,3 @@
-// Trajectory export keeps Code Mode evidence whole: large or unparseable tool text survives
-// credential redaction, and nested calls appear as standard tool calls under their parent.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +13,7 @@ import { exportTrajectoryBundle } from "./export.js";
 import {
   assistantMessage,
   messageEntry,
+  readEvents,
   sessionHeader,
   userMessage,
 } from "./export.test-helpers.js";
@@ -53,6 +52,8 @@ describe("exportTrajectoryBundle Code Mode evidence", () => {
     });
     expect(envelope.length).toBeGreaterThan(16 * 1024);
     const script = 'const rows = await tools.read({ path: "inbox.json" });\nreturn { rows: [rows';
+    const nestedStartedAt = Date.parse("2026-04-01T05:46:41.500Z");
+    const nestedCompletedAt = Date.parse("2026-04-01T05:46:42.000Z");
     const nested = (
       id: string,
       toolName: string,
@@ -61,7 +62,7 @@ describe("exportTrajectoryBundle Code Mode evidence", () => {
     ) => ({
       type: "message",
       id: `entry-${id}`,
-      timestamp: "2026-04-01T05:46:42.000Z",
+      timestamp: "2026-04-01T05:46:42.250Z",
       message: createNestedToolActivity({
         runId: "run-1",
         scopeId: "scope-1",
@@ -73,8 +74,8 @@ describe("exportTrajectoryBundle Code Mode evidence", () => {
         input,
         result,
         isError: false,
-        startedAt: 1,
-        timestamp: 2,
+        startedAt: nestedStartedAt,
+        timestamp: nestedCompletedAt,
       }),
     });
     const entries = [
@@ -180,9 +181,17 @@ describe("exportTrajectoryBundle Code Mode evidence", () => {
         content: [{ type: "text", text: "accepted" }],
         details: { status: "accepted", childSessionKey: "agent:main:subagent:child" },
         isError: false,
-        timestamp: 2,
+        timestamp: nestedCompletedAt,
       },
     });
+    expect(
+      readEvents(outputDir)
+        .filter((event) => event.entryId === "entry-nested-spawn")
+        .map(({ type, ts }) => ({ type, ts })),
+    ).toEqual([
+      { type: "tool.call", ts: "2026-04-01T05:46:41.500Z" },
+      { type: "tool.result", ts: "2026-04-01T05:46:42.000Z" },
+    ]);
     expect(bundle.events.map((event) => event.type)).not.toContain("message.custom");
   });
 });

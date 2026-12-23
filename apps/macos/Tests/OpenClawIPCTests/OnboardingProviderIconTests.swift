@@ -9,6 +9,7 @@ struct OnboardingProviderIconTests {
         let aliases = [
             ("claude", ["claude-cli", "claude-code", "anthropic"]),
             ("codex", ["codex-cli", "openai"]),
+            ("llama", ["llama-app", "llama-cpp", "llamacpp"]),
             ("kimi", ["kimi-code"]),
             ("xai", ["grok-build", "xai"]),
         ]
@@ -25,12 +26,14 @@ struct OnboardingProviderIconTests {
             OnboardingProviderIcon.resourceURL(for: "xai"))
         #expect(OnboardingProviderIcon.resourceURL(for: "anthropic-vertex") ==
             OnboardingProviderIcon.resourceURL(for: "claude"))
+        #expect(OnboardingProviderIcon.resourceURL(for: "llama-cpp-existing-server") ==
+            OnboardingProviderIcon.resourceURL(for: "llama"))
         #expect(OnboardingProviderIcon.resourceURL(for: "unknown") == nil)
         #expect(OnboardingProviderIcon.resourceURL(for: "unknown-oauth") == nil)
     }
 
     @Test func `every mapped brand has decodable vector artwork`() throws {
-        for brand in ["claude", "codex", "gemini", "ollama", "lmstudio", "pi", "opencode", "kimi", "xai"] {
+        for brand in ["claude", "codex", "gemini", "ollama", "lmstudio", "llama", "pi", "opencode", "kimi", "xai"] {
             let url = try #require(OnboardingProviderIcon.resourceURL(for: brand))
             #expect(url.pathExtension == "svg")
             #expect(try #require(OnboardingProviderIcon.image(for: brand)).isTemplate)

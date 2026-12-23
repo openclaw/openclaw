@@ -9,6 +9,8 @@ import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-su
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createSessionActivitySummaries } from "./session-activity-summaries.js";
 import * as source from "./session-activity-summary-source.js";
@@ -17,10 +19,52 @@ import {
   seedProjectionRow,
   withSessionRowProjectionState,
 } from "./session-row-projection.test-support.js";
+import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 
 afterEach(() => {
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
+});
+
+it("shares inherited utility routes in the published generation until the parent account changes", () => {
+  const cfg = {
+    agents: { defaults: { model: "other/main", utilityModel: { fallbacks: ["fixture/small"] } } },
+  };
+  setRuntimeConfigSnapshot(cfg);
+  const metadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: "fixture",
+        modelCatalog: { providers: { fixture: { defaultUtilityModel: "stale", models: [] } } },
+      },
+    ],
+  });
+  const reads = vi.spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot");
+  const parent = {
+    sessionId: "p",
+    updatedAt: 1,
+    providerOverride: "fixture",
+    modelOverride: "chat",
+    authProfileOverride: "work",
+  };
+  const select = () =>
+    prepareSessionUtilityRoute(
+      cfg,
+      "main",
+      { parentSessionKey: "agent:main:parent" },
+      { readSourceEntry: () => parent },
+    ).ref;
+  withPluginRuntimeGenerationScope({ metadataSnapshot }, () => {
+    const first = select();
+    const second = select();
+    parent.authProfileOverride = "personal";
+    expect([first, second, select(), reads.mock.calls.length]).toEqual([
+      "fixture/small@work",
+      "fixture/small@work",
+      "fixture/small@personal",
+      2,
+    ]);
+  });
 });
 
 it("shares each published utility route across observer events, recap admission, and resident rows", () =>
@@ -190,7 +234,6 @@ it("shares utility routing across the terminal recap queue and its authority che
       expect(completion).toBeDefined();
       completion?.release();
     }
-    // Same-object publication must renew the prepared routes.
     cfg.agents!.defaults!.utilityModel = { fallbacks: ["fixture/replacement"] };
     setRuntimeConfigSnapshot(cfg);
     catalogReads.mockClear();

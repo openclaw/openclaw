@@ -10,6 +10,7 @@ import {
   publicPluginOwnedSdkEntrypoints,
   supportedBundledFacadeSdkEntrypoints,
 } from "./lib/plugin-sdk-entries.mts";
+import { escapeRegExp } from "./lib/regexp.mjs";
 
 const REPO_ROOT = process.cwd();
 const SOURCE_ROOTS = ["src", "extensions", "packages", "scripts", "test", "docs"] as const;
@@ -111,7 +112,6 @@ function repoRelative(file: string): string {
   return relative(REPO_ROOT, file).replaceAll("\\", "/");
 }
 
-// A report process observes one checkout snapshot; JSON/text render modes can share its file reads.
 const workspaceTextFileSourcesByCompatKey = new Map<string, WorkspaceTextFile[]>();
 
 function collectWorkspaceTextFileSources(
@@ -129,7 +129,6 @@ function collectWorkspaceTextFileSources(
         ? extractCompatSurfaceTokens(record)
         : [],
   );
-  // Keep every file either collector can use; Git failure retains the exhaustive scan.
   const matches = tokens
     ? collectWorkspaceTextFilesFromGit([
         "grep",
@@ -268,14 +267,26 @@ function extractCompatSurfaceTokens(record: PluginCompatRecord): string[] {
   return extractCompatTokensFromValues(record.surfaces);
 }
 
-function collectReferenceFiles(files: readonly WorkspaceTextFile[], tokens: readonly string[]) {
+export function collectReferenceFiles(
+  files: readonly WorkspaceTextFile[],
+  tokens: readonly string[],
+) {
+  const matchers = tokens.map((token) =>
+    /^[a-z]\w*(?:\.\w+)+$/u.test(token)
+      ? new RegExp(`(?<![\\w$])${escapeRegExp(token)}(?![\\w$])`, "u")
+      : token,
+  );
   const codeReferenceFiles = new Set<string>();
   const docReferenceFiles = new Set<string>();
   for (const { relativeFile, source } of files) {
     if (relativeFile === "src/plugins/compat/registry.ts") {
       continue;
     }
-    if (!tokens.some((token) => source.includes(token))) {
+    if (
+      !matchers.some((matcher) =>
+        typeof matcher === "string" ? source.includes(matcher) : matcher.test(source),
+      )
+    ) {
       continue;
     }
     if (isDocsFile(relativeFile)) {

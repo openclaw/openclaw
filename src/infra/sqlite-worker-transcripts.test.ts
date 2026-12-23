@@ -31,7 +31,7 @@ import {
 import * as exportOwnership from "../transcripts/store-export-ownership.js";
 import { TranscriptLibraryError } from "../transcripts/store-read.js";
 import { TranscriptsStore, transcriptSessionSelector } from "../transcripts/store.js";
-import { summarizeTranscripts } from "../transcripts/summary.js";
+import { summarizeTranscripts } from "../transcripts/summary.test-helpers.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "../transcripts/types.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as workerAdmission from "./sqlite-worker-operation-admission.js";

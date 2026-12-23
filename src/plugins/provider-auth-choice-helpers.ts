@@ -1,4 +1,3 @@
-// Normalizes provider auth choice metadata from plugin setup surfaces.
 import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord as isPlainRecord } from "@openclaw/normalization-core/record-coerce";
@@ -10,6 +9,7 @@ import {
 import { listAgentEntries, toAgentEntriesRecord } from "../agents/agent-scope-config.js";
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import {
+  modelForConfigWrite,
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
   normalizeAgentModelSelectionForConfig,
@@ -42,11 +42,6 @@ export function resolveProviderMatch(
   );
 }
 
-/**
- * The one auth method matcher for CLI, Gateway and chat sign-in: id, then label, then
- * `device-code` (the shipped `--device-code` flag, v2026.5.18) as a declared device-code
- * sign-in under another method id. Without a requested method, picks the preferred one.
- */
 export async function pickAuthMethod(params: {
   provider: ProviderPlugin;
   requestedMethod?: string;
@@ -63,7 +58,6 @@ export async function pickAuthMethod(params: {
     if (method || requested !== "device-code") {
       return method ?? null;
     }
-    // Manifest metadata names the device-code sign-in; load it only for this alias.
     const [{ resolveManifestDeclaredProviderAuthChoices }, { matchesProviderLoginMethod }] =
       await Promise.all([
         import("./provider-auth-choices.js"),
@@ -153,7 +147,6 @@ function mergeConfigPatch<T>(
       // SAFETY: ID folding keeps the config array's row shape; the config owner validates fields.
       return [...models.values()] as T;
     }
-    // Replacements are sanitized copies; undefined deletes only during object merging.
     return patch.map((entry) => mergeConfigPatch(undefined, entry, false)) as T;
   }
   if (!isPlainRecord(patch)) {
@@ -184,7 +177,6 @@ function mergeConfigPatch<T>(
   return next as T;
 }
 
-/** Fold auth provider rows without defaults; raw source distinguishes edits from copied config. */
 export function normalizeProviderAuthRows<T>(value: T, sourceConfig?: unknown): T {
   if (
     !isPlainRecord(value) ||
@@ -215,7 +207,6 @@ export function normalizeProviderAuthRows<T>(value: T, sourceConfig?: unknown): 
   for (const { key, row, provider } of rows) {
     const duplicate = providers.has(provider);
     changed ||= key !== provider || duplicate;
-    // Canonical source rows win; auth edits replay over unchanged copied fields.
     providers.set(
       provider,
       duplicate
@@ -241,7 +232,6 @@ function normalizeAgentModelConfigForWrite(value: unknown): unknown {
   if (!isPlainRecord(normalized)) {
     return normalized;
   }
-  // Provider patches own their model copy even when normalization changes no values.
   return {
     ...normalized,
     ...(Array.isArray(normalized.fallbacks) ? { fallbacks: [...normalized.fallbacks] } : {}),
@@ -267,7 +257,7 @@ function normalizeAgentModelPolicyForWrite(value: unknown): unknown {
   };
 }
 
-function normalizeProviderCatalogModelIdsForWrite(
+function normalizeProviderCatalogModelsForWrite(
   provider: string,
   providerConfig: ModelProviderConfig,
 ): ModelProviderConfig {
@@ -276,7 +266,8 @@ function normalizeProviderCatalogModelIdsForWrite(
     return providerConfig;
   }
 
-  const nextModels = mapArrayIfChanged(models, (model) => {
+  const nextModels = mapArrayIfChanged(models, (row) => {
+    const model = modelForConfigWrite(provider, row);
     const trimmed = model.id.trim();
     const nextId = trimmed ? normalizeConfiguredProviderCatalogModelId(provider, trimmed) : trimmed;
     return nextId === model.id ? model : Object.assign({}, model, { id: nextId });
@@ -294,7 +285,7 @@ function normalizeModelProviderConfigsForWrite(cfg: OpenClawConfig): OpenClawCon
   let mutated = false;
   const nextProviders = { ...providers };
   for (const [provider, providerConfig] of Object.entries(providers)) {
-    const normalizedProviderConfig = normalizeProviderCatalogModelIdsForWrite(
+    const normalizedProviderConfig = normalizeProviderCatalogModelsForWrite(
       provider,
       normalizeProviderConfigForConfigDefaults({ provider, providerConfig }),
     );
@@ -329,7 +320,6 @@ function normalizeAgentModelFields<
 >(value: T, defaults: boolean): T {
   let next = defaults ? { ...value } : value;
   for (const key of ["model", "models", "modelPolicy"] as const) {
-    // Defaults retain their unconditional copy; agent entries preserve absence and identity.
     if (defaults ? value[key] !== undefined : Object.hasOwn(value, key)) {
       const normalized = AGENT_MODEL_NORMALIZERS[key](value[key]);
       if (defaults || normalized !== value[key]) {
@@ -391,7 +381,6 @@ export function applyProviderAuthConfigPatchWithNormalization(
       ...merged.agents,
       defaults: {
         ...merged.agents?.defaults,
-        // Opt-in replacement for migrations that rename/remove model keys.
         models: mergeConfigPatch({}, patchModels, false) as NonNullable<
           NonNullable<OpenClawConfig["agents"]>["defaults"]
         >["models"],
@@ -413,10 +402,6 @@ export function restoreAgentsDefaultsModel(
   return { ...cfg, agents: { ...cfg.agents, defaults } };
 }
 
-/**
- * Restore `agents.defaults.model`, including its absence, after a provider auth config merge when
- * the user did not pass `--set-default`.
- */
 export function restorePriorAgentsDefaultsModelUnlessOptIn(params: {
   cfg: OpenClawConfig;
   priorAgentsDefaultsModel?: AgentModelConfig;

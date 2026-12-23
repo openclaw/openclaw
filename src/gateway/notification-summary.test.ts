@@ -173,7 +173,6 @@ describe("notification summaries", () => {
         defaults: { utilityModel: { primary: "fixture/first", fallbacks: ["fixture/second"] } },
       },
     } as unknown as OpenClawConfig;
-    // A generous bound: cold module loading in the test worker is not model time.
     const summarize = createNotificationSummarizer({
       getRuntimeConfig: () => chained,
       timeoutMs: 60_000,

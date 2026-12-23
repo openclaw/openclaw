@@ -1,4 +1,3 @@
-// Covers the SQLite WAL-reset corruption safety floor.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -56,7 +55,6 @@ async function withNodeSharedSqliteValue(value: unknown, run: () => Promise<void
     throw new Error("process.config descriptor is unavailable");
   }
   try {
-    // Node freezes process.config.variables, so replace and then restore its exact descriptor.
     Object.defineProperty(process, "config", {
       value: {
         ...process.config,
@@ -75,7 +73,7 @@ function expectedUnsafeSqliteError(version: string, shared: boolean): string {
   const wording = shared ? "uses shared system" : "embeds";
   const remediation = shared
     ? "Upgrade the system SQLite library to one of those safe versions, or use a Node build embedding a safe version."
-    : "Upgrade to Node 24.22.1+ or 26.12.1+ before retrying.";
+    : "Upgrade to Node 24.24.0+ or 26.15.1+ before retrying.";
   return (
     "SQLite support is unavailable or unsafe in this Node runtime. " +
     "OpenClaw requires SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x for WAL safety; " +
@@ -178,7 +176,6 @@ describe("node SQLite locations", () => {
   ])("opens in-memory location %s without creating a disk file", (location) => {
     const open = fs.openSync;
     vi.spyOn(fs, "openSync").mockImplementation((filename, flags, mode) => {
-      // Keep the regression from leaving a literal :memory: file in the checkout.
       if (filename === ":memory:") {
         throw new Error("In-memory SQLite attempted to create a disk file");
       }
@@ -260,7 +257,6 @@ describe("node SQLite safety", () => {
   beforeEach(() => {
     const workerThreads = process.getBuiltinModule("node:worker_threads");
     inheritedAdmission = workerThreads.getEnvironmentData("openclaw.sqliteNativeRuntimeAdmission");
-    // Observe the library independently of the test runner's earlier admission.
     workerThreads.setEnvironmentData("openclaw.sqliteNativeRuntimeAdmission", undefined);
     vi.resetModules();
   });
@@ -464,7 +460,7 @@ const unloadable = () => {
   throw new Error("dlopen failed");
 };
 
-function fixture(overrides: Parameters<typeof mockBunSqliteNativeBoundary>[0] = {}) {
+function fixture(overrides: Parameters<typeof mockBunSqliteNativeBoundary>[0]) {
   const native = mockBunSqliteNativeBoundary(overrides);
   return { ...native, ensure: ensureSqliteLibrarySelected };
 }
@@ -567,7 +563,6 @@ describe("Bun SQLite library selection", () => {
   );
 
   it("reports the real defect of a loadable library that has no file on disk", () => {
-    // Apple's SQLite is served from the dyld shared cache: dlopen succeeds, stat does not.
     const f = fixture({
       exists: () => false,
       probe: () => ({ ...safeProbe, extensionLoadingSupported: false }),
@@ -656,7 +651,6 @@ describe("Bun SQLite library selection", () => {
   });
 
   it("names present candidates a translated process cannot load", () => {
-    // An x64 Bun under Rosetta cannot dlopen the arm64-only Homebrew library.
     const f = fixture({
       exists: (libraryPath) => libraryPath === homebrew,
       probe: (libraryPath) => {

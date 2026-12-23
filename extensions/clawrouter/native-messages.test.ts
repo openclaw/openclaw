@@ -7,7 +7,10 @@ import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-cata
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
+const auth = vi.hoisted(() => ({
+  resolveApiKeyForProvider: vi.fn(),
+  isProviderAuthError: () => false,
+}));
 // mock-isolation: Use only synthetic Router keys; never read real auth stores or credentials.
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => auth);
 import plugin from "./index.js";
@@ -220,7 +223,6 @@ it.each(["removed", "malformed", "explicitly denied legacy"])(
         () => undefined,
         (refusal: unknown) => refusal as Error & { code?: string },
       );
-      // The refusal names the model and the repair, and classifies so fallback skips it.
       expect(error?.message).toBe(
         `${notOffered()}. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
       );
