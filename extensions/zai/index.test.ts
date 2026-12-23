@@ -331,7 +331,9 @@ describe("zai provider plugin", () => {
           },
           direct,
         );
-        expect(binary(undefined, { onPayload: raise })).not.toHaveProperty("reasoning_effort");
+        const switched = binary(undefined, { onPayload: raise });
+        expect(switched).not.toHaveProperty("reasoning_effort");
+        expect(switched).toHaveProperty("thinking.type", "enabled");
       }
     },
   );

@@ -25,7 +25,10 @@ import {
   defaultToolStreamExtraParams,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { fetchZaiUsage } from "openclaw/plugin-sdk/provider-usage";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeLowercaseStringOrEmpty,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { detectZaiEndpoint, type ZaiEndpointId } from "./detect.js";
 import { buildZaiModelDefinition, resolveZaiBaseUrl } from "./model-definitions.js";
 import {
@@ -83,12 +86,17 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           return;
         }
         if (reasoningEffort) {
+          delete payload.enable_thinking;
           if (effort) {
             payload.reasoning_effort = effort;
             delete payload.thinking;
-            delete payload.enable_thinking;
           } else {
             delete payload.reasoning_effort;
+            // The transport may omit the switch or encode a missing option as off.
+            // Keep its replay settings when it already enabled thinking.
+            if (!isRecord(payload.thinking) || payload.thinking.type !== "enabled") {
+              payload.thinking = { type: "enabled" };
+            }
           }
         }
         if (preserveThinking) {

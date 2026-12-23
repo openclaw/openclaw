@@ -155,37 +155,49 @@ it.each([
   },
 );
 
-it("keeps the direct GLM thinking switch when the account has no scalar effort", async () => {
-  const model = makeProviderModelFixture<"openai-completions">({
-    id: "glm-5.2",
-    api: "openai-completions",
-    provider: "zai",
-    baseUrl: "https://api.z.ai/api/paas/v4",
-    reasoning: true,
-    compat: { supportsReasoningEffort: false },
-  });
-  const requests = captureRequests(true);
-  const wrapped = zai.wrapSimpleCompletionStreamFn?.({
-    provider: model.provider,
-    modelId: model.id,
-    model,
-    thinkingLevel: "high",
-    streamFn: streamMocks.streamSimple,
-  });
-  assert(wrapped);
-  const response = await wrapped(
-    model,
-    { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-    { apiKey: "fixture", reasoning: "high" },
-  );
-  expect((await response.result()).stopReason).toBe("stop");
-  expect(requests).toHaveLength(1);
-  const [request] = requests;
-  assert(request);
-  const body: unknown = await request.json();
-  expect(body).toMatchObject({ thinking: { type: "enabled", clear_thinking: false } });
-  expect(body).not.toHaveProperty("reasoning_effort");
-});
+it.each([
+  ["glm-5.2", true, "high", "enabled"],
+  ["glm-5.2", false, "high", "enabled"],
+  ["glm-5.2", false, "off", "disabled"],
+  ["glm-5.3", true, undefined, "enabled"],
+] as const)(
+  "sends a binary switch for %s with direct=%s, level=%s and no scalar effort",
+  async (id, direct, level, type) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      api: "openai-completions",
+      provider: "zai",
+      baseUrl: "https://api.z.ai/api/paas/v4",
+      reasoning: true,
+      compat: { supportsReasoningEffort: false },
+    });
+    const requests = captureRequests(direct);
+    const wrap = direct ? zai.wrapSimpleCompletionStreamFn : zai.wrapStreamFn;
+    const wrapped = wrap?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: level,
+      streamFn: streamMocks.streamSimple,
+    });
+    assert(wrapped);
+    const response = await wrapped(
+      model,
+      { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+      { apiKey: "fixture", reasoning: level },
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toMatchObject({ thinking: { type } });
+    if (direct && level === "high") {
+      expect(body).toMatchObject({ thinking: { clear_thinking: false } });
+    }
+    expect(body).not.toHaveProperty("reasoning_effort");
+  },
+);
 
 it.each([
   { requested: "high", mapped: false, effective: "high" },
