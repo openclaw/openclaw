@@ -13,6 +13,7 @@ import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import type { InternalFollowupRun } from "../auto-reply/reply/queue/types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -727,6 +728,9 @@ test("sessions.create keeps explicit fork settings and validates the inherited m
   ];
   const parentKey = "agent:main:main";
   const pinnedParentKey = "agent:main:pinned-parent";
+  const defaultParentKey = "agent:main:default-parent";
+  const wideParentKey = "agent:main:wide-parent";
+  const existingTargetKey = "agent:main:existing-target";
   const pinnedSelection = {
     providerOverride: "openai",
     modelOverride: "gpt-4.1",
@@ -740,11 +744,31 @@ test("sessions.create keeps explicit fork settings and validates the inherited m
         thinkingLevel: "low",
       }),
       [pinnedParentKey]: sessionStoreEntry("sess-pinned-parent", pinnedSelection),
+      [defaultParentKey]: sessionStoreEntry("sess-default-parent", {
+        ...pinnedSelection,
+        modelOverrideSource: "default",
+        contextWindow: "200k",
+        thinkingLevel: "low",
+      }),
+      [wideParentKey]: sessionStoreEntry("sess-wide-parent", { contextWindow: "1m" }),
+      [existingTargetKey]: sessionStoreEntry("sess-existing-target", {
+        modelProvider: "anthropic",
+        model: "claude-opus-5-6",
+        contextWindow: "200k",
+        contextTokens: 200_000,
+        contextTokensSource: "runtime",
+        contextBudgetStatus: contextBudgetStatusFixture({
+          provider: "anthropic",
+          model: "claude-opus-5-6",
+          sessionId: "sess-existing-target",
+        }),
+      }),
     },
   });
   for (const [sessionKey, sessionId] of [
     [parentKey, "sess-parent"],
     [pinnedParentKey, "sess-pinned-parent"],
+    [defaultParentKey, "sess-default-parent"],
   ] as const) {
     await seedSessionTranscript({
       sessionId,
@@ -802,6 +826,60 @@ test("sessions.create keeps explicit fork settings and validates the inherited m
     pinnedSelection,
   );
   expect(loadSessionEntry({ sessionKey: parentKey, storePath })).toMatchObject({
+    contextWindow: "200k",
+    thinkingLevel: "low",
+  });
+
+  expect(loadSessionEntry({ sessionKey: existingTargetKey, storePath })).toMatchObject({
+    contextWindow: "200k",
+    contextTokens: 200_000,
+    contextTokensSource: "runtime",
+  });
+  const reused = await directSessionReq<CreatedSession>("sessions.create", {
+    key: existingTargetKey,
+    parentSessionKey: wideParentKey,
+    contextWindow: "1m",
+  });
+  expect(reused.ok, JSON.stringify(reused.error)).toBe(true);
+  expect(reused.payload?.entry.contextWindow).toBe("1m");
+  const updated = loadSessionEntry({ sessionKey: existingTargetKey, storePath });
+  for (const entry of [reused.payload?.entry, updated]) {
+    expect
+      .soft(entry?.contextTokens, "changed target must clear context accounting")
+      .toBeUndefined();
+    expect
+      .soft(entry?.contextTokensSource, "changed target must clear context accounting")
+      .toBeUndefined();
+    expect
+      .soft(entry?.contextBudgetStatus, "changed target must clear context accounting")
+      .toBeUndefined();
+  }
+  const followingDefault = await directSessionReq<CreatedSession>("sessions.create", {
+    parentSessionKey: defaultParentKey,
+    fork: true,
+    thinkingLevel: "high",
+    contextWindow: "1m",
+  });
+  expect(
+    followingDefault.ok,
+    `default-following model must use its current default: ${JSON.stringify(followingDefault.error)}`,
+  ).toBe(true);
+  expect(followingDefault.payload).toMatchObject({
+    entry: { modelOverrideSource: "default", thinkingLevel: "high", contextWindow: "1m" },
+    resolved: { modelProvider: "anthropic", model: "claude-opus-5-6" },
+  });
+  const defaultKey = requireNonEmptyString(
+    followingDefault.payload?.key,
+    "default-following child key",
+  );
+  expect(loadSessionEntry({ sessionKey: defaultKey, storePath })).toMatchObject({
+    modelOverrideSource: "default",
+    thinkingLevel: "high",
+    contextWindow: "1m",
+  });
+  expect(loadSessionEntry({ sessionKey: defaultParentKey, storePath })).toMatchObject({
+    ...pinnedSelection,
+    modelOverrideSource: "default",
     contextWindow: "200k",
     thinkingLevel: "low",
   });

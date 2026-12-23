@@ -716,8 +716,11 @@ async function createGatewaySessionInScope(
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
           existingEntry: targetEntry,
-          initialSelection:
-            currentParentSessionEntry && !requestedModel && !params.catalogTarget
+          validationSelection:
+            currentParentSessionEntry &&
+            !requestedModel &&
+            !params.catalogTarget &&
+            (requestedContextWindow || requestedThinkingLevel)
               ? inheritSessionSelection(currentParentSessionEntry)
               : undefined,
           isLabelInUse: () => labelInUse,
