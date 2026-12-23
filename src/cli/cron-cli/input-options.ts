@@ -69,6 +69,9 @@ const INVALID_CRON_TIMEZONE_MESSAGE =
   "Invalid --tz. Use an IANA timezone such as America/New_York.";
 
 export function parseCronTimezoneOption(value: unknown): string | undefined {
+  if (typeof value === "string" && !value.trim()) {
+    throw new CronCliError("--tz must not be blank");
+  }
   const timezone = normalizeOptionalString(value);
   if (timezone && !resolveTimezone(timezone)) {
     throw new CronCliError(INVALID_CRON_TIMEZONE_MESSAGE);
