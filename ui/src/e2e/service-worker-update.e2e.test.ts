@@ -432,6 +432,15 @@ describe("Control UI service-worker production update E2E", () => {
         const draft =
           mode === "chat" ? "keep my draft through the missed update" : '{ "count": 2 }';
         await editor.fill(draft);
+        await gateway.deferNext("health");
+        await evaluateControlUiContext(page, (application) => {
+          const client = application.gateway.snapshot.client;
+          if (!client) {
+            throw new Error("Gateway client is unavailable");
+          }
+          void client.request("health").catch(() => undefined);
+        });
+        await gateway.waitForRequest("health");
         await page.evaluate(() => sessionStorage.setItem("test-missed-activation", "1"));
         await server.replaceBuild(nextDir, previousDir);
         swapped = true;
@@ -439,6 +448,7 @@ describe("Control UI service-worker production update E2E", () => {
           await (await navigator.serviceWorker.getRegistration())?.update();
         });
         await waitForActiveWorkerBuild(page, buildB);
+        await gateway.resolveDeferred("health");
         expect((await gateway.getRequests("connect")).at(-1)?.params).toMatchObject({
           client: { buildId: buildA },
         });
@@ -494,6 +504,7 @@ describe("Control UI service-worker production update E2E", () => {
         }
         throw error;
       } finally {
+        await gateway.resolveDeferred("health");
         await context.close();
         if (swapped) {
           await server.replaceBuild(previousDir, nextDir);
