@@ -58,7 +58,10 @@ describe("sessions_create", () => {
 
   it("creates an unsupervised session from a channel turn with visible-spawn authority", async () => {
     const registerRun = vi.fn();
-    const result = await createFromChannel({ message: "draft the notes" }, { registerRun });
+    const result = await createFromChannel(
+      { message: "draft the notes", projectId: "widget" },
+      { registerRun },
+    );
 
     expect(result.details).toEqual({
       sessionKey: "agent:main:dashboard:created",
@@ -68,7 +71,11 @@ describe("sessions_create", () => {
     });
     const [method, params, creation] = hoisted.inProcessCreationMock.mock.calls[0] ?? [];
     expect(method).toBe("sessions.create");
-    expect(params).toMatchObject({ task: "draft the notes" });
+    expect(params).toMatchObject({
+      task: "draft the notes",
+      projectId: "widget",
+      worktree: true,
+    });
     expect(params).not.toHaveProperty("parentSessionKey");
     expect(params).not.toHaveProperty("spawnDepth");
     expect(creation).toMatchObject({

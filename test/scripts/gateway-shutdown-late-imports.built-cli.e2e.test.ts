@@ -47,6 +47,7 @@ it.skipIf(process.platform === "win32")(
       env: {
         NODE_OPTIONS: `--import=${probe}`,
         OPENCLAW_TEST_LATE_IMPORT_LOG: log,
+        OPENCLAW_NIX_MODE: undefined,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
       },
     });
@@ -57,13 +58,17 @@ it.skipIf(process.platform === "win32")(
         const logs = instance?.logs();
         expect(logs).toMatch(/startup (?:phase|trace): post-ready\.startup-maintenance \d/u);
         expect(logs).toContain("Session registry maintenance completed");
+        expect(existsSync(`${log}.plugin-maintenance-read`)).toBe(true);
       },
       { timeout: 60_000, interval: 250 },
     );
     const child = instance.child;
     await instance.stopGateway();
 
-    expect(child?.exitCode).toBe(0);
+    expect(
+      { exitCode: child?.exitCode, signalCode: child?.signalCode },
+      instance.logs().slice(-8_000),
+    ).toEqual({ exitCode: 0, signalCode: null });
     expect(existsSync(`${log}.sigterm`)).toBe(true);
     const lines = (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean);
     expect(lateChunkImports(lines)).toEqual([]);

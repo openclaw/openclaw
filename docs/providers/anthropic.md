@@ -146,15 +146,20 @@ the direct API.
 
     ### Billing and `claude -p`
 
-    Agent SDK, `claude -p`, and third-party app usage draw from the signed-in
-    subscription's usage limits; the separate monthly Agent SDK credit is paused.
-    Console/API-key logins use pay-as-you-go billing. Anthropic can change this, so
-    check `claude auth status` and `/status` when billing matters. See Anthropic's
-    [CLI reference](https://code.claude.com/docs/en/cli-usage),
-    [Agent SDK with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan),
-    [Pro or Max plan](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-or-max-plan),
-    [Team or Enterprise plan](https://support.claude.com/en/articles/11845131-using-claude-code-with-your-team-or-enterprise-plan),
-    and [Manage Claude Code costs](https://code.claude.com/docs/en/costs).
+    Anthropic [counts `claude -p` and Agent SDK usage toward your plan limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+    when you sign in with your Claude plan. If Anthropic treats a Claude CLI request as
+    [third-party use](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account),
+    it may charge you for extra usage instead (checked December 23, 2026).
+
+    You may see this HTTP 400 error in Claude CLI.
+
+    > Third-party apps now draw from your extra usage, not your plan limits. Add more at claude.ai/settings/usage and keep going.
+
+    To continue at extra cost, open [Settings → Usage](https://claude.ai/settings/usage)
+    in Claude, turn on **Usage credits**, and [add funds](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans).
+
+    Check `claude auth status` and `/status` to see which account you're using.
+    Console and API key logins use [API billing](https://code.claude.com/docs/en/costs).
 
     For shared production automation, use an Anthropic API key.
 
@@ -317,7 +322,9 @@ Approve the node pairing update when a node first offers these commands. On a
 [multi-user](/concepts/multi-user) Gateway, non-admins see only sessions adopted by
 their own profile. Discovery reads at most 64 MiB across 10,000 files, then reports
 `DISCOVERY_TRUNCATED`; search by exact session ID to find older sessions. API clients
-use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read`).
+use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read` for
+Gateway-local sessions; paired-node Claude sessions invoke node commands and require
+`operator.write`).
 
 To continue a Gateway-local `claude-cli` session, type in its composer
 (`sessions.catalog.continue`, `operator.write`). OpenClaw copies up to 200 items or
