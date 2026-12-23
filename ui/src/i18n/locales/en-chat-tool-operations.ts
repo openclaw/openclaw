@@ -142,6 +142,8 @@ const enChatToolOperations = {
       selectingTools: "Selecting tools",
       selectedTools: "Selected tools",
       selectTools: "Select tools",
+      operationPreview: "Preview: {action}",
+      openChildChat: "Open child chat",
       searchingTools: "Searching tools",
       searchedTools: "Searched tools",
       searchTools: "Search tools",

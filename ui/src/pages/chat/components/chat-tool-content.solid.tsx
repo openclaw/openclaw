@@ -1,10 +1,10 @@
 import { createSignal, Show } from "solid-js";
 import { isMarkdownBlockArtText } from "../../../components/markdown-text.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
+import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerChatToolLabelsEnglish);
+registerEnglishCatalog(registerChatToolContentEnglish);
 
 export function RawOutputToggle(props: {
   text: string;

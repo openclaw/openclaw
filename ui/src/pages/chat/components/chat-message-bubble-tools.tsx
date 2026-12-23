@@ -4,7 +4,7 @@ import { createMemo, For, lazy, merge, Show } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
+import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
@@ -25,7 +25,7 @@ import type { ToolCardOptions } from "./chat-tool-card-types.ts";
 import { ChatToolCard, ToolApprovalReviews } from "./chat-tool-cards.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
-registerEnglishCatalog(registerChatToolContentEnglish);
+registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
   export: "StandaloneToolRow",
