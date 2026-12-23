@@ -24,7 +24,8 @@ export function isWSL2Sync(): boolean {
 // wslpath ships with WSL and knows both the drive mount root and the distro's \\wsl.localhost share.
 export function convertWslPath(direction: "toLinux" | "toWindows", value: string): string | null {
   try {
-    const converted = execFileSync("wslpath", [direction === "toLinux" ? "-u" : "-w", value], {
+    const flag = direction === "toLinux" ? "-u" : "-w";
+    const converted = execFileSync("/bin/wslpath", [flag, value], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2_000,

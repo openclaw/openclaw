@@ -192,7 +192,7 @@ describe("browser support and launch", () => {
       vi.stubEnv("DISPLAY", ":0");
       detect.mockImplementation(async (binary) => binary === rundll32);
       execFile.mockImplementation((file: string, args: readonly string[]) => {
-        if (file !== "wslpath") {
+        if (file !== "/bin/wslpath") {
           return "";
         }
         if (args[0] === "-u" && args[1] === "C:\\Windows\\System32\\rundll32.exe") {
