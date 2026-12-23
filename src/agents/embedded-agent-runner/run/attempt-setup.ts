@@ -63,7 +63,7 @@ import {
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
 } from "../tool-result-truncation.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
 import { buildLoopPromptCacheInfo } from "./attempt-context-engine-helpers.js";
 import { resolveModelPromptText } from "./attempt-llm-boundary.js";
@@ -88,11 +88,10 @@ type PreparedProviderRuntimePluginHandle = ProviderRuntimePluginHandle & {
 
 export type EmbeddedAttemptSetup = Awaited<ReturnType<typeof prepareEmbeddedAttemptSetup>>;
 
-export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptParams) {
+export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInternalParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.initialize");
-  const providerThinkingLevel = mapThinkingLevelForProvider(params.thinkLevel, params.model);
-  const agentCoreThinkingLevel = mapThinkingLevel(providerThinkingLevel);
-  const proactiveSubagentOrchestration = params.thinkLevel === "ultra";
+  const thinking =
+    params.preparedThinking ?? prepareEmbeddedThinking(params.thinkLevel, params.model);
   ensureGlobalUndiciEnvProxyDispatcher();
   ensureGlobalUndiciDispatcherStreamTimeouts({
     timeoutMs: Math.max(params.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
@@ -212,7 +211,7 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
   prepStages.mark("workspace-sandbox");
 
   return {
-    agentCoreThinkingLevel,
+    ...thinking,
     ...workspace,
     emitCorePluginToolStageSummary,
     emitPrepStageSummary,
@@ -222,8 +221,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     recordPrepWait: (name: string, startedAt: number) => {
       prepWaits.set(name, Math.max(0, Date.now() - startedAt));
     },
-    proactiveSubagentOrchestration,
-    providerThinkingLevel,
   };
 }
 

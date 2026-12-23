@@ -273,6 +273,7 @@ included here because they use different APIs.
 
 Agent runs and standalone completions use the same model-specific thinking
 controls, including Token Plan tool-choice and reasoning-replay requirements.
+Use [`/think`](/tools/thinking) to choose an effort your current model supports.
 
 `qwen4-max` supports `off`, `low`, `high`, and `xhigh`, with `high` as
 the default. `minimal` maps to `low`, `medium` to `high`, and `max` to
@@ -281,9 +282,18 @@ the default. `minimal` maps to `low`, `medium` to `high`, and `max` to
 [Qwen4-Max API reference](https://help.aliyun.com/zh/model-studio/qwen4-max).
 
 `qwen3.8-max` and `qwen3.8-flash` support `off`, `low`, `medium`, and `xhigh`
-thinking, with `xhigh` as the default. `minimal` maps to `low`; `high` and `max`
-map to `xhigh`. This applies to Standard and Token Plan. Both models support
-131,072 output tokens. OpenClaw preserves returned reasoning in its separate
+thinking, with `xhigh` as the default.
+On the bundled Qwen 3.8 models, `/think max` is an alias for `/think xhigh`.
+Both send `xhigh`. The menu also includes `ultra` for OpenClaw's planning and
+verification mode.
+
+OpenClaw rejects `/think high` and keeps your previous setting. If you switch
+to Qwen 3.8 with `high` already saved, OpenClaw uses `medium` and keeps `high`
+for when you switch back.
+
+Integrations that pass `high` directly to the Qwen 3.8 plugin request `xhigh`.
+Both Qwen 3.8 models support 131,072 output tokens.
+OpenClaw preserves returned reasoning in its separate
 `reasoning_content` replay field during tool use, rather than placing it in
 visible answer text.
 

@@ -96,9 +96,15 @@ subscription page base URL and that the key starts with `tp-`.
 
 ## Reasoning models
 
-The MiMo V2.5 and V2.6 text models support the
-[`/think` directive](/tools/thinking) with levels `off`, `minimal`, `low`,
-`medium`, `high`, `xhigh`, and `max` (default `high`).
+For MiMo V2.5 and V2.6 text models, use [`/think`](/tools/thinking) to choose
+an effort. The default is `high`.
+
+By default, OpenClaw sends MiMo the same `high` hint for `minimal`, `low`,
+`medium`, and `high`. For `xhigh` and `max`, OpenClaw sends `max`.
+Switching models keeps your saved effort.
+
+If your account allows neither hint, OpenClaw still asks MiMo to reason.
+Send `/think off` to disable that mode.
 
 ## Text-to-speech
 
