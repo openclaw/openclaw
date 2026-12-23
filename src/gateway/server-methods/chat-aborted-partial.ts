@@ -3,6 +3,7 @@ import type { Result } from "@openclaw/normalization-core/result";
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
+import { withSessionControlRead } from "../../config/sessions/session-transcript-worker-resources.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -30,7 +31,10 @@ export async function prepareChatAbortSessionSnapshot(
   params: Parameters<typeof loadGatewaySessionEntryReadOnlyInWorker>[0],
 ): Promise<ChatAbortSessionSnapshot> {
   try {
-    return { ok: true, value: await loadGatewaySessionEntryReadOnlyInWorker(params) };
+    return {
+      ok: true,
+      value: await withSessionControlRead(() => loadGatewaySessionEntryReadOnlyInWorker(params)),
+    };
   } catch (error) {
     return { ok: false, error };
   }

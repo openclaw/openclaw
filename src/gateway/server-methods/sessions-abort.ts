@@ -15,6 +15,7 @@ import {
 import { captureDormantSubagentStop } from "../../agents/subagents/dormant-stop.js";
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { withSessionControlRead } from "../../config/sessions/session-transcript-worker-resources.js";
 import { resolveExistingAgentSessionStoreTargetsAsync } from "../../config/sessions/targets-runtime.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -192,15 +193,14 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     timing?.mark("loadSession");
     const existingTargets = configuredTarget
       ? []
-      : await resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId);
+      : await withSessionControlRead(() =>
+          resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId),
+        );
     const stableTargetOwner = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
     const loadedSession =
       configuredTarget || existingTargets.length > 0
-        ? await withGatewaySessionEntry(
-            key,
-            { agentId: targetAgentId },
-            (selected) => selected,
-            cfg,
+        ? await withSessionControlRead(() =>
+            withGatewaySessionEntry(key, { agentId: targetAgentId }, (selected) => selected, cfg),
           )
         : undefined;
     const canonicalKey =
