@@ -6,6 +6,7 @@ import {
 import { SessionWorktreeLifecycleError } from "../../agents/worktrees/errors.js";
 import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "../../config/sessions/lifecycle.js";
 import { ARCHIVE_UNDO_CHANGED } from "../../config/sessions/session-archive-undo.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { AgentDeletionPendingError } from "../../sessions/session-agent-work-admission.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
@@ -21,6 +22,13 @@ export function unexpectedPatchError(key: string, error: unknown): ErrorShape {
   }
   if (error instanceof Error && error.message === ARCHIVE_UNDO_CHANGED) {
     return errorShape(ErrorCodes.INVALID_REQUEST, ARCHIVE_UNDO_CHANGED);
+  }
+  if (error instanceof SqliteSessionMutationConflictError) {
+    return errorShape(
+      ErrorCodes.UNAVAILABLE,
+      "The session changed before the update could be saved. Refresh the session and retry.",
+      { retryable: true },
+    );
   }
   if (error instanceof AgentDeletionPendingError) {
     return errorShape(ErrorCodes.UNAVAILABLE, error.message);
