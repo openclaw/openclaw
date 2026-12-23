@@ -6,6 +6,7 @@ import type {
   CliBackendLiveSessionCloseReason,
   CliBackendLiveSessionHandle,
 } from "../../plugins/cli-backend.types.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
@@ -47,7 +48,7 @@ const starting = new Set<AbortSignal>();
 const waiters: Array<{
   signal: AbortSignal;
   foreground: boolean;
-  ready: PromiseWithResolvers<void>;
+  ready: Deferred;
 }> = [];
 
 function hasFreeSlot(): boolean {
@@ -65,7 +66,7 @@ function admitWaitingStarts(): void {
     }
     const index = waiters.findIndex((entry) => entry.foreground);
     const [next] = waiters.splice(Math.max(0, index), 1);
-    if (!next.signal.aborted) {
+    if (next && !next.signal.aborted) {
       starting.add(next.signal);
       next.ready.resolve();
     }
@@ -88,7 +89,7 @@ export async function prepareCliLiveSessionStart(
   const entry = {
     signal,
     foreground: resolveModelCallUrgency(context.params) === "foreground",
-    ready: Promise.withResolvers<void>(),
+    ready: createDeferredCore(),
   };
   waiters.push(entry);
   admitWaitingStarts();

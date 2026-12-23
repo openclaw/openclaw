@@ -1,5 +1,5 @@
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import type {
@@ -308,7 +308,8 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual([]);
     stopped.controller.abort();
     await expect(stopped.run).rejects.toMatchObject({ name: "AbortError" });
-    const last = busy[15];
+    const last = busy.at(-1);
+    assert(last);
     await runTurn(owner, () => vi.spyOn(last.handle, "isIdle").mockReturnValue(true), {
       liveSession: true,
       useResume: true,
@@ -318,17 +319,34 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual(["first", "second", "internal"]);
   });
 
-  it("keeps the overall deadline while waiting for a live session", async () => {
+  it("bounds a child waiting for the CLI slot held by its waiting parent by the child deadline", async () => {
     vi.useFakeTimers();
-    const { context: owner } = await createExecution();
-    fillLiveSessions(owner);
-    const { context } = await createExecution({ timeoutMs: 250 });
+    const { context: parent } = await createExecution();
+    const owners = fillLiveSessions(parent);
+    const holder = owners.at(-1);
+    assert(holder);
+    const { context: child } = await createExecution({ timeoutMs: 250 });
+    child.params.spawnedBy = parent.params.sessionKey;
+    child.params.sessionKey = "agent:main:subagent:waiting";
     const execute = vi.fn(async function* () {
       yield SUCCESS_RESULT;
     });
-    const waiting = runPlugin(context, execute, { liveSession: true, noOutputTimeoutMs: 100 });
+    const joined = createDeferred();
+    const waiting = runTurn(
+      parent,
+      async () => {
+        const result = runPlugin(child, execute, { liveSession: true, noOutputTimeoutMs: 100 });
+        joined.resolve();
+        return await result;
+      },
+      { liveSession: true, useResume: true },
+    );
+    await joined.promise;
     await vi.advanceTimersByTimeAsync(250);
     await expect(waiting).resolves.toMatchObject({ reason: "overall-timeout" });
+    expect(holder.close).not.toHaveBeenCalled();
+    holder.handle.close("idle");
+    await vi.advanceTimersByTimeAsync(0);
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -341,7 +359,9 @@ describe("plugin-owned CLI execution host boundary", () => {
     });
     const waiting = runPlugin(context, execute, { liveSession: true });
     hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
-    busy[0].handle.close("abort");
+    const [first] = busy;
+    assert(first);
+    first.handle.close("abort");
     await expect(waiting).rejects.toMatchObject({ code: "cli_live_session_host_memory" });
     expect(execute).not.toHaveBeenCalled();
     hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
