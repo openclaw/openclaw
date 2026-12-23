@@ -20,6 +20,7 @@ import {
   isQwenTokenPlanDeepSeekV4ModelId,
   isQwenTokenPlanGlmModelId,
   isQwenTokenPlanThinkingOnlyModelId,
+  QWEN_38_THINKING_LEVEL_IDS,
   QWEN_DEFAULT_MODEL_REF,
   QWEN_CN_BASE_URL,
   QWEN_GLOBAL_BASE_URL,
@@ -28,7 +29,7 @@ import {
   QWEN_TOKEN_PLAN_DEFAULT_MODEL_REF,
   QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID,
   QWEN_TOKEN_PLAN_PROVIDER_ID,
-  resolveQwen4MaxDefault,
+  resolveQwenDefault,
   resolveQwenTokenPlanBaseUrl,
   supportsQwenTokenPlanGlmMaxThinking,
 } from "./models.js";
@@ -252,21 +253,23 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
 
 function resolveQwenThinkingProfile(ctx: ProviderDefaultThinkingPolicyContext) {
   const { modelId } = ctx;
+  const embedded =
+    ctx.agentRuntime === "openclaw" && (ctx.api == null || ctx.api === "openai-completions");
   if (isQwen4MaxModelId(modelId)) {
     return {
       levels: QWEN_THINKING_LEVEL_IDS.map((id) => ({ id })),
       defaultLevel:
-        (ctx.agentRuntime === "openclaw" && (ctx.api == null || ctx.api === "openai-completions")
-          ? resolveQwen4MaxDefault(ctx.provider, modelId)
-          : undefined) ?? ("high" as const),
+        (embedded ? resolveQwenDefault(ctx.provider, modelId) : undefined) ?? ("high" as const),
     };
   }
-  return isQwen38ModelId(modelId)
-    ? {
-        levels: (["off", "low", "medium", "xhigh"] as const).map((id) => ({ id })),
-        defaultLevel: "xhigh" as const,
-      }
-    : undefined;
+  if (!isQwen38ModelId(modelId)) {
+    return undefined;
+  }
+  return {
+    levels: QWEN_38_THINKING_LEVEL_IDS.map((id) => ({ id })),
+    defaultLevel:
+      (embedded ? resolveQwenDefault(ctx.provider, modelId) : undefined) ?? ("xhigh" as const),
+  };
 }
 
 export default defineSingleProviderPluginEntry({
