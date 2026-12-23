@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   SessionActorAuthority,
   SessionActorReceipt,
+  SessionActorCommitObserver,
   SessionActorReducer,
 } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
@@ -14,9 +15,12 @@ import type { InternalSessionEntry as SessionEntry } from "../../config/sessions
 import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
 import { logVerbose } from "../../globals.js";
 import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
+
+const chargedTurns = new WeakSet<ReplyOperation>();
 
 export async function withAgentTurnCompletion<T>(
   params: {
@@ -35,6 +39,7 @@ export async function withAgentTurnCompletion<T>(
   if (!storePath || !sessionKey || !entry) {
     return consume(undefined);
   }
+  const moved = getBackgroundSessionOperation(operation);
   const writer = params.writer ?? entry;
   const expected = {
     sessionId: writer.sessionId,
@@ -60,7 +65,7 @@ export async function withAgentTurnCompletion<T>(
             !current ||
             current.sessionId !== expected.sessionId ||
             current.lifecycleRevision !== expected.lifecycleRevision ||
-            current.activeWriterRunId !== expected.writerRunId
+            (!moved && current.activeWriterRunId !== expected.writerRunId)
           ) {
             throw new Error("Terminal accounting session changed");
           }
@@ -73,7 +78,19 @@ export async function withAgentTurnCompletion<T>(
         let next = snapshot.entry!;
         const reducers: SessionActorReducer[] = [];
         for (const preparation of prepared) {
-          const reducer = typeof preparation === "function" ? preparation(next) : preparation;
+          let reducer = typeof preparation === "function" ? preparation(next) : preparation;
+          if (moved && reducer?.kind !== "goal-usage" && reducer?.kind !== "goal-continuation") {
+            continue;
+          }
+          if (reducer?.kind === "goal-usage") {
+            if (chargedTurns.has(operation) || !next.goal) {
+              continue;
+            }
+            reducer = {
+              ...reducer,
+              admitted: { ...reducer.admitted, tokensUsed: next.goal.tokensUsed },
+            };
+          }
           if (reducer) {
             reducers.push(reducer);
             next = reduceSessionActorEntry(next, [reducer]);
@@ -109,7 +126,7 @@ export async function withAgentTurnCompletion<T>(
           finished = true;
           await refresh();
           let { reducers } = project();
-          const recap = params.activitySummaryCompletion?.take();
+          const recap = moved ? undefined : params.activitySummaryCompletion?.take();
           let activitySummary = recap?.signal.aborted ? undefined : recap?.summary;
           if (reducers.length === 0 && !pendingFinalDelivery && !activitySummary) {
             return snapshot.entry!;
@@ -124,19 +141,33 @@ export async function withAgentTurnCompletion<T>(
               }
             },
           };
+          const observer: SessionActorCommitObserver<unknown> = {
+            committed({ receipt }) {
+              committed.receipt = receipt;
+              if (activitySummary && receipt.postimage.entry) {
+                params.activitySummaryCompletion?.committed(receipt.postimage.entry);
+              }
+            },
+          };
           const commit = () =>
-            runSessionActorCommand(actor, authority, async (current) => {
+            runSessionActorCommand<unknown>(actor, authority, async (current) => {
               snapshot = current ?? actor.snapshot(authority) ?? (await actor.read(authority));
               ({ reducers } = project());
               if (recap?.signal.aborted) {
                 activitySummary = undefined;
               }
+              const command = {
+                commandId: randomUUID(),
+                phaseId: `complete:${operationKey}`,
+                expected: actor.target.database.kind === "memory" ? undefined : snapshot.version,
+                reducers,
+              };
+              if (moved) {
+                return actor.patch(command, completionAuthority, observer);
+              }
               return actor.completeTurn(
                 {
-                  commandId: randomUUID(),
-                  phaseId: `complete:${operationKey}`,
-                  expected: actor.target.database.kind === "memory" ? undefined : snapshot.version,
-                  reducers,
+                  ...command,
                   activitySummary,
                   bookkeeping: {
                     sessionId: expected.sessionId,
@@ -147,14 +178,7 @@ export async function withAgentTurnCompletion<T>(
                   pendingFinalDelivery,
                 },
                 completionAuthority,
-                {
-                  committed: (receipt) => {
-                    committed.receipt = receipt.receipt;
-                    if (activitySummary && receipt.receipt.postimage.entry) {
-                      params.activitySummaryCompletion?.committed(receipt.receipt.postimage.entry);
-                    }
-                  },
-                },
+                observer,
               );
             });
           let outcome = await commit();
@@ -163,6 +187,9 @@ export async function withAgentTurnCompletion<T>(
             outcome = await commit();
           }
           if (committed.receipt) {
+            if (reducers.some((reducer) => reducer.kind === "goal-usage")) {
+              chargedTurns.add(operation);
+            }
             snapshot = committed.receipt.postimage;
             params.publish(snapshot.entry!);
           }

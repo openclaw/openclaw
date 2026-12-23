@@ -52,7 +52,7 @@ export async function finalizeReplyAgentRun(
       agentId: context.followupRun.run.agentId,
       storePath: context.storePath,
       sessionKey: context.sessionKey,
-      entry: deliveredInBackground ? undefined : context.activeSessionEntry,
+      entry: context.activeSessionEntry,
       writer: context.execution.sessionWriter,
       operation: context.replyOperation,
       activitySummaryCompletion: context.activitySummaryCompletion,

@@ -81,7 +81,7 @@ function setTerminalReply(
   }
 }
 
-it("charges a budgeted Goal once per settled turn even when context stays flat", async () => {
+it("charges overlapping Goal admissions once per turn even when context stays flat", async () => {
   const fixture = await createFixture();
   const { context } = fixture;
   const sessionKey = context.sessionKey!;
@@ -127,7 +127,9 @@ it("charges a budgeted Goal once per settled turn even when context stays flat",
     }
     context.runId = "poems-" + index;
     context.activeSessionEntry = await fixture.patch({ activeWriterRunId: context.runId });
-    context.admittedGoalBudget = captureSessionGoalBudget(context.activeSessionEntry.goal);
+    context.admittedGoalBudget = captureSessionGoalBudget(
+      index === 1 ? goal : context.activeSessionEntry.goal,
+    );
     await settle();
     const row = fixture.read();
     expect(row).toMatchObject({ totalTokens: 20_000, totalTokensFresh: true });
