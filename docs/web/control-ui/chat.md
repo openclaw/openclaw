@@ -154,8 +154,10 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 Models marked **Audio input** in the model picker can listen to a recording. Drop a WAV or
 MP3 file into Chat or New session. Files that exceed the normal attachment limits are
-rejected. For uploads within those limits, Chat sends the recordings as [ordinary files](/nodes/audio)
-if the model does not support audio or the recordings total more than 16 MiB.
+rejected. Within those limits, messages with uploaded audio but no microphone clip use
+[ordinary file handling](/nodes/audio) if the model does not support audio or the recordings
+total more than 16 MiB. If the message includes a microphone clip, Chat rejects the entire
+message when the combined audio exceeds 16 MiB.
 
 To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
 default):
@@ -163,10 +165,10 @@ default):
 - **Record audio** starts a clip. **Send** it while recording, stop to review it first, or press **Escape** to discard it.
 - If the model does not support audio, you get **Dictation** instead, which turns speech into text you can edit.
 
-The model gets the sound and your typed text, not the captions. Choose who creates captions
+With audio input, the model gets the sound and your typed text, not the captions. Choose who creates captions
 in **Settings → Talk → Voice notes**. **Automatic** can use a local transcriber.
 
-Recordings in one message are limited to 16 MiB in total. Providers can have lower limits.
+Providers can set lower audio limits.
 Older clips may be left out of later requests. If a clip may not have been sent, it stays playable but is
 not included with later messages; send it again if you need it.
 
