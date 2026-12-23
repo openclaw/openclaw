@@ -4,6 +4,7 @@ import {
   formatUnsupportedNodeVersionMessage,
   SUPPORTED_NODE_VERSIONS,
 } from "../../node-version.mjs";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { resolveNodeRuntimeInfo } from "../daemon/runtime-paths.js";
@@ -74,7 +75,11 @@ export async function collectNodeRuntimeFindings(
           fixHint: owner
             ? formatInstallOwnerMessage(owner)
             : securityWarning
-              ? "Upgrade the service Node.js runtime, then refresh the managed Gateway runtime selection and restart it. Compatible older Node remains usable."
+              ? [
+                  `After upgrading Node, run \`${formatRecoveryCommand("openclaw gateway install --runtime node")}\` to switch the managed Gateway service to it and restart.`,
+                  `If Doctor still reports the old version, or you pinned the service runtime, pin the new Node instead: \`${formatRecoveryCommand('openclaw gateway install --runtime-path "<absolute-path-to-node>"')}\`.`,
+                  "For an externally managed service, have its deployment owner update the launcher. Compatible older Node remains usable.",
+                ].join("\n")
               : [
                   ...(runtime.capabilityError ? [runtime.capabilityError] : []),
                   formatUnsupportedNodeVersionMessage(runtime.version),
