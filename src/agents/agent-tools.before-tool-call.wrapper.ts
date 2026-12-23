@@ -96,6 +96,7 @@ import {
   normalizeCodeModeExecBeforeHookParams,
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
+import { prepareContinuationRouteClearance } from "./continuation-route-clearance.js";
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
 import { rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
@@ -491,6 +492,15 @@ export function wrapToolWithBeforeToolCallHook(
                 }
               : onUpdate;
           const args = [toolCallId, executeParams, signal, reportUpdate, ...executionArgs];
+          const claimToolName = tool.name || "tool";
+          const routeHint = {
+            agentId: inputContext?.agentId,
+            sessionKey: inputContext?.sessionKey,
+            turnRunId: inputContext?.runId,
+          };
+          const routeClearance = isProvenReadOnlyTool(claimToolName)
+            ? undefined
+            : await prepareContinuationRouteClearance(routeHint, signal);
           const invoke = () =>
             runWithBoundAgentToolSourceExecutionScope(tool, () => {
               signal?.throwIfAborted();
@@ -508,18 +518,14 @@ export function wrapToolWithBeforeToolCallHook(
               assertGatewayToolPolicy(executeParams);
               admitExecution?.();
               onImplementationStart?.();
-              const claimToolName = tool.name || "tool";
               const continuationClaim = isProvenReadOnlyTool(claimToolName)
                 ? undefined
                 : claimActiveContinuationEffect({
                     effectKind: "tool",
                     conflictScopeKey: `tool:${claimToolName}`,
                     payload: { toolName: claimToolName, args: executeParams },
-                    routeHint: {
-                      agentId: inputContext?.agentId,
-                      sessionKey: inputContext?.sessionKey,
-                      turnRunId: inputContext?.runId,
-                    },
+                    routeHint,
+                    routeClearance,
                   });
               recordToolExecutionStarted(toolCallId, ctx?.runId);
               liveness = startToolExecutionLiveness(
