@@ -90,7 +90,7 @@ function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
   return before.maxInvitedAccess !== after.maxInvitedAccess;
 }
 
-const uncomparedLimits = (role: GatewayOperatorRoleDefinition) => ({
+const uncomparedLimits = (role: Omit<GatewayOperatorRoleDefinition, "scopes">) => ({
   ...role,
   scopes: undefined,
   agents: undefined,
