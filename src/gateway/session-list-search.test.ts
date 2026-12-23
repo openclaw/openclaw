@@ -369,7 +369,10 @@ test("keeps model search vocabulary until a subagent run adds a model", () => {
   }
   expect(preparations).toHaveBeenCalledOnce();
   change(run("second", "fixture/second-model"));
+  using runScans = vi.spyOn(subagentRuns.inputs.runs, "values");
   expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
+  expect(runScans).toHaveBeenCalledOnce();
   expect(reader.modelSearchMayMatch("second-model")).toBe(true);
   expect(preparations).toHaveBeenCalledTimes(2);
 });

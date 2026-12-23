@@ -447,7 +447,13 @@ try {
         return [name, { samples: sorted.length, cpuP50Ms: at(0.5), cpuP95Ms: at(0.95) }];
       }),
     );
-    console.log(JSON.stringify({ toolSearch: report, shape, hostLoad: loadavg() }));
+    console.log(
+      JSON.stringify({
+        toolSearch: { query: "unique miss", ...report },
+        shape,
+        hostLoad: loadavg(),
+      }),
+    );
   }
   const results = [];
   const golden: Record<string, string> = {};

@@ -198,12 +198,17 @@ export function createSessionRowModelFactsReader(params: {
         (scope?.pluginRegistry === registry ? scope?.declaredProviderOwners : undefined) ??
           (registry && getPluginRuntimeLoadContextState(registry)?.declaredProviderOwners),
       ];
+      const reusable = searchVocabulary?.dependencies.every(
+        (value, index) => value === dependencies[index],
+      );
       if (
-        !searchVocabulary ||
-        dependencies.some((value, index) => value !== searchVocabulary!.dependencies[index]) ||
-        (searchVocabulary.subagentRevision !== subagentRevision &&
-          !searchVocabulary.matches.coversRuns(subagentInputs))
+        reusable &&
+        searchVocabulary!.subagentRevision !== subagentRevision &&
+        !searchVocabulary!.matches.coversRuns(subagentInputs)
       ) {
+        searchVocabulary = undefined;
+      }
+      if (!searchVocabulary || !reusable) {
         if (mode === "prepared-only") {
           return true;
         }
