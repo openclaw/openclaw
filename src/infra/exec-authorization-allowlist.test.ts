@@ -8,6 +8,7 @@ import {
   makeExecApprovalsTempDir,
 } from "./exec-approvals-test-helpers.js";
 import {
+  buildCwdBoundHashedArgPattern,
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
@@ -142,6 +143,33 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect((await evaluate("sed -nf ./one -f ./three input", options)).allowlistSatisfied).toBe(
       false,
     );
+  });
+
+  it("keeps a saved mawk grant bound to its arguments and cwd under AWKPATH", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "mawk");
+    const argv = [pattern, "-f", "one.awk", "-f", "two.awk", "input.txt"];
+    const env = { ...makePathEnv(cwd), AWKPATH: makeExecApprovalsTempDir() };
+    const allowlist = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(argv, cwd) }];
+    const command = argv.join(" ");
+    const options = { cwd, env, allowlist };
+    expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    expect(
+      (await evaluate(command.replace("one.awk", "./one.awk"), options)).allowlistSatisfied,
+    ).toBe(false);
+    expect((await evaluate(command, { ...options, cwd: env.AWKPATH })).allowlistSatisfied).toBe(
+      false,
+    );
+  });
+
+  it("keeps AWKPATH protection for a mawk alias of gawk", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    fs.symlinkSync(makeExecutable(cwd, "gawk"), path.join(cwd, "mawk"));
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern: "*" }] };
+    const command = "mawk -f one.awk -f two.awk input.txt";
+    expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    const env = { ...options.env, AWKPATH: makeExecApprovalsTempDir() };
+    expect((await evaluate(command, { ...options, env })).allowlistSatisfied).toBe(false);
   });
 
   it("matches literal gawk includes only with an applicable explicit grant", async () => {

@@ -173,7 +173,12 @@ async function commandSegmentFromStep(
   const zshEquals = Boolean(assignment && step.zshEquals);
   const sourceAt = (index: number) => step.argvSource?.[index];
   const offset = step.argv.length - argv.length;
+  const mawkSegment =
+    shell === "mawk" && !context.unknownInheritedEnv
+      ? await commandSegmentFromArgv(step.argv, context)
+      : undefined;
   const selection = resolveProgramFile(argv, shell, {
+    resolvedExecutable: path.basename(mawkSegment?.resolution?.execution.resolvedRealPath ?? ""),
     changedAwkPath: step.changedAwkPath,
     expands: (index) =>
       hasUnquotedShellExpansionSource(sourceAt(offset + index) ?? "", step.zshEquals),
@@ -212,7 +217,7 @@ async function commandSegmentFromStep(
         context,
         step.argv,
       )
-    : await commandSegmentFromArgv(step.argv, context);
+    : (mawkSegment ?? (await commandSegmentFromArgv(step.argv, context)));
   segment.raw = step.text;
   if (step.unresolvedHandler) {
     segment.nestedInlineEval = {

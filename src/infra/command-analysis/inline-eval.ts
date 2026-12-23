@@ -425,6 +425,7 @@ export function resolveProgramFile(
   executable: string,
   context: {
     sourceArgv: string[];
+    resolvedExecutable?: string;
     env?: NodeJS.ProcessEnv;
     unknownInheritedEnv?: boolean;
     prelude?: string;
@@ -439,6 +440,7 @@ export function resolveProgramFile(
     return null;
   }
   const awk = spec.names.includes("awk");
+  const searchesAwkPath = awk && (executable !== "mawk" || context.resolvedExecutable !== "mawk");
   let program: { index: number; file: string } | null = null;
   let backupSuffix = -1;
   let multiple = false;
@@ -542,7 +544,7 @@ export function resolveProgramFile(
       return "ambiguous";
     }
     if (
-      awk &&
+      searchesAwkPath &&
       !file.includes("/") &&
       (context.changedAwkPath ||
         context.unknownInheritedEnv ||
