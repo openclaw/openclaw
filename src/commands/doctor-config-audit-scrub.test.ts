@@ -1,13 +1,19 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   configAuditScrubToHealthFinding,
   configAuditScrubToRepairEffect,
   detectConfigAuditScrubIssue,
   maybeScrubConfigAuditLog,
 } from "./doctor-config-audit-scrub.js";
+
+const mocks = vi.hoisted(() => ({ note: vi.fn() }));
+
+// mock-isolation: Capture Doctor notices without writing to the real terminal.
+vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: mocks.note }));
 
 let tempRoot: string | null = null;
 
@@ -70,4 +76,60 @@ describe("detectConfigAuditScrubIssue", () => {
       target: auditPath,
     });
   });
+
+  it.each([
+    [undefined, undefined, "openclaw doctor --fix"],
+    ["work", undefined, "openclaw --profile work doctor --fix"],
+    ["default", undefined, "openclaw --profile default doctor --fix"],
+    ["dev", undefined, "openclaw --profile dev doctor --fix"],
+    [undefined, "demo", "openclaw --container demo doctor --fix"],
+  ])(
+    "keeps the selected profile or container in the fix hint (profile=%s, container=%s)",
+    async (profile, container, expected) => {
+      const auditPath = path.join(os.tmpdir(), ".openclaw", "logs", "config-audit.jsonl");
+      const result = { scanned: 1, rewritten: 1, skipped: 0, aborted: false, auditPath };
+
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () => {
+        const finding = configAuditScrubToHealthFinding(result);
+        expect(finding.fixHint).toContain(`\`${expected}\``);
+      });
+    },
+  );
+
+  it.each([
+    [undefined, undefined, "openclaw doctor --fix"],
+    ["work", undefined, "openclaw --profile work doctor --fix"],
+    ["dev", undefined, "openclaw --profile dev doctor --fix"],
+    [undefined, "demo", "openclaw --container demo doctor --fix"],
+  ])(
+    "keeps the selected profile or container in the scrub notice (profile=%s, container=%s)",
+    async (profile, container, expected) => {
+      const home = await makeHome();
+      const auditPath = path.join(home, ".openclaw", "logs", "config-audit.jsonl");
+      await fs.mkdir(path.dirname(auditPath), { recursive: true, mode: 0o700 });
+      const record = {
+        ts: "2026-05-02T00:03:48.471Z",
+        argv: ["node", "openclaw.mjs", "config", "set", "x", "xoxb-bad-token-1234567890abcdef"],
+        execArgv: [],
+      };
+      await fs.writeFile(auditPath, `${JSON.stringify(record)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+
+      await maybeScrubConfigAuditLog({
+        shouldRepair: false,
+        env: {
+          OPENCLAW_STATE_DIR: path.join(home, ".openclaw"),
+          ...(profile !== undefined ? { OPENCLAW_PROFILE: profile } : {}),
+          ...(container !== undefined ? { OPENCLAW_CONTAINER_HINT: container } : {}),
+        } as NodeJS.ProcessEnv,
+      });
+
+      expect(mocks.note).toHaveBeenCalledWith(
+        expect.stringContaining(`\`${expected}\``),
+        "Config audit",
+      );
+    },
+  );
 });
