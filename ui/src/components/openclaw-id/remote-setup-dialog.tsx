@@ -6,6 +6,7 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import {
@@ -15,6 +16,7 @@ import {
 } from "../../lib/openclaw-id/account.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import {
+  canSetUpRemoteAccess,
   distinguishMembers,
   prepareRemoteSetup,
   supportsOwnerKit,
@@ -31,10 +33,15 @@ import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { ReconnectPeople } from "./reconnect-people.tsx";
 import { RecoveryKitForm } from "./recovery-kit-form.tsx";
 import { RecoveryKitPanel } from "./recovery-kit-panel.tsx";
+import { profileNotice, SetupProfileNotice, type ProfileNotice } from "./setup-profile-notice.tsx";
 registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerOpenClawIdEnglish);
 function upgradeFailure(error: unknown) {
   switch (openClawIdErrorCode(error)) {
+    case "linked_elsewhere":
+      return "profilePage.openclawId.linkedElsewhere";
+    case "profile_linked":
+      return "profilePage.openclawId.profileLinked";
     case "upgrade_requires_https":
       return "openclawId.remoteRequiresHttps";
     case "upgrade_members_changed":
@@ -144,6 +151,7 @@ export function showRemoteSetupDialog(options: Options) {
       const [approval, setApproval] = createSignal<RemoteSetupApproval>();
       const [excluded, setExcluded] = createSignal(new Set<string>());
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
+      const [profile, setProfile] = createSignal<ProfileNotice | null>(null);
       const [saved, setSaved] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
@@ -205,6 +213,8 @@ export function showRemoteSetupDialog(options: Options) {
         gateway.snapshot.client === client &&
         gateway.connectionRevision === revision &&
         readGatewayOperatorAccess(gateway.snapshot).canAdmin;
+      const usesDeviceCode = options.status.accountSignIn === "device";
+      const dialogLifetime = new AbortController();
       let account: OpenClawIdSignedIn;
       let enrollmentCode: string;
       let checkAccount: () => void;
@@ -324,7 +334,7 @@ export function showRemoteSetupDialog(options: Options) {
         setStatus(next);
         setMessage(next.upgrade?.reason ?? "");
         const state = next.upgrade?.state;
-        if (next.channel !== "local_operator") {
+        if (!canSetUpRemoteAccess(next)) {
           modal.finish(false);
           return;
         }
@@ -370,7 +380,10 @@ export function showRemoteSetupDialog(options: Options) {
             );
             return;
           }
-          const snapshot = await client.request<FormerPeople | null>("openclawId.formerPeople", {});
+          const snapshot =
+            next.channel === "local_operator"
+              ? await client.request<FormerPeople | null>("openclawId.formerPeople", {})
+              : null;
           if (!current()) {
             return;
           }
@@ -520,7 +533,7 @@ export function showRemoteSetupDialog(options: Options) {
         setPrepared(undefined);
         setApproval(undefined);
         try {
-          await client.request("openclawId.authority", {
+          const result = await client.request<{ profileLink?: string }>("openclawId.authority", {
             ...proof,
             ...(setup && upgrade() && members().length
               ? {
@@ -534,6 +547,9 @@ export function showRemoteSetupDialog(options: Options) {
             enrollmentCode,
           });
           attempt = false;
+          if (usesDeviceCode) {
+            setProfile(profileNotice(result.profileLink ?? null));
+          }
         } catch (error) {
           if (!current()) {
             return;
@@ -587,6 +603,7 @@ export function showRemoteSetupDialog(options: Options) {
             attempt = true;
             options.attempt(upgrading);
           },
+          () => (usesDeviceCode ? { idToken: account.idToken } : {}),
         );
         attempt = true;
         setPrepared(setup);
@@ -596,7 +613,22 @@ export function showRemoteSetupDialog(options: Options) {
         setAwaitingPopup(true);
         let signedIn: OpenClawIdSignedIn;
         try {
-          signedIn = await signInWithOpenClawId({ client, basePath });
+          if (usesDeviceCode) {
+            const { showDeviceSignInDialog } = await retryControlUiImport(
+              () => import("./device-sign-in-dialog.tsx"),
+            );
+            const done = await showDeviceSignInDialog({
+              client,
+              basePath,
+              signal: AbortSignal.any([dialogLifetime.signal, ...(signal ? [signal] : [])]),
+            });
+            if (!done) {
+              return;
+            }
+            signedIn = done.signedIn;
+          } else {
+            signedIn = await signInWithOpenClawId({ client, basePath });
+          }
         } catch (error) {
           if (current() && (canRecover() || step() === "expired")) {
             setMessage(t("openclawId.error_signIn"));
@@ -743,6 +775,7 @@ export function showRemoteSetupDialog(options: Options) {
         const events = gateway.subscribeEvents(onEvent);
         void run(() => reconcile(options.status, options.interrupted));
         return () => {
+          dialogLifetime.abort();
           stop();
           events();
         };
@@ -1030,6 +1063,16 @@ export function showRemoteSetupDialog(options: Options) {
                 </Match>
                 <Match when={step() === "done"}>
                   <strong>{hostname()}</strong>
+                  <Show when={profile()}>
+                    {(notice) => (
+                      <SetupProfileNotice
+                        notice={notice()}
+                        client={client}
+                        active={current}
+                        onChange={setProfile}
+                      />
+                    )}
+                  </Show>
                 </Match>
               </Switch>
             </div>

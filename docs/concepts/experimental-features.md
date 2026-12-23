@@ -170,6 +170,19 @@ Through a personal sign-in, setup also tries to [link OpenClaw ID to your profil
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
 
+With [v2 selected](/gateway/config-gateway#openclaw-id-protocol), the same people can do the first setup. Upgrading a v1 claw and resetting remote access still need a local connection.
+
+- Open the Control UI over HTTPS. Browsers cannot create the recovery kit on a plain `http://` address, except on localhost.
+- Sign in with your own OpenClaw ID. Setup refuses one that is linked to another profile, or a different one from the ID already linked to yours.
+
+#### Set up a server without a personal sign-in
+
+If you cannot use a personal sign-in, forward the Gateway port over SSH. This counts as a local connection.
+
+1. On your computer, run `ssh -N -L 18789:127.0.0.1:18789 user@gateway-host`. Use your Gateway's port on both sides, because the link in the next step includes it.
+2. On the Gateway host, run `openclaw dashboard --no-open`.
+3. Open the link it prints in your computer's browser, then turn on remote access.
+
 ### Sign in with OpenClaw ID
 
 Where sign-in works depends on how the Control UI reaches the Gateway:

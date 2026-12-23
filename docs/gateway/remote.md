@@ -60,7 +60,7 @@ Gateway token or password, and each keeps its own permissions:
 
 - OpenClaw ID connections use the device's owner, operator, or viewer role. Viewers are read-only. Members cannot manage People.
 - Tailscale Serve and Cloudflare Access users keep their Gateway permissions. A proxy on `127.0.0.1` does not make them the local owner.
-- To turn on remote access, connect directly on the Gateway host, not through a proxy. After that, an OpenClaw ID owner device can also manage People, owner devices, and invites.
+- To turn on remote access, sign in as an admin through a personal sign-in such as Tailscale Serve or Cloudflare Access, or [connect locally](/concepts/experimental-features#set-up-a-server-without-a-personal-sign-in). After that, an OpenClaw ID owner device can also manage People, owner devices, and invites.
 - To link or unlink your OpenClaw ID in **Settings → Profile → Identity**, sign in another way, such as Tailscale.
 
 <Warning>

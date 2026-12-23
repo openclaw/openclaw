@@ -12,6 +12,10 @@ import {
   type BindingRequest,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { OpenClawIdStatusResult } from "./types.ts";
+
+export const canSetUpRemoteAccess = (status: OpenClawIdStatusResult) =>
+  status.channel === "local_operator" || status.remoteAccessSetup === "personal_admin";
 
 export type FormerPeople = {
   ownerDevices: { label: string; state: "waiting" | "reconnected" }[];
@@ -75,9 +79,11 @@ export async function prepareRemoteSetup(
   expected: Pick<Target, "accountId" | "hostname" | "audience">,
   guard: () => void,
   started: () => void,
+  credential: () => { idToken?: string } = () => ({}),
 ) {
   const target = await client.request<Target>("openclawId.authority", {
     action: "setup_key",
+    ...credential(),
     hostname: expected.hostname,
   });
   started();
@@ -124,6 +130,7 @@ export async function prepareRemoteSetup(
         expiresAtMs: number;
       }>("openclawId.authority", {
         action: "setup_prepare",
+        ...credential(),
         keys: { ownerKey, rootPin: context.rootPin, recoveryKey },
       });
       const plan = await prepareClawBinding({
