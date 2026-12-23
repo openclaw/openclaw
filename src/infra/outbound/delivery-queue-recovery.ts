@@ -1152,9 +1152,17 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
+  const now = Date.now();
+  const eligibility = isDeliveryRecoveryRetryEligible(entry, now);
   if (!decision.bypassBackoff && !eligibility.eligible) {
-    opts.order?.defer(entry);
+    const waitingForReview =
+      entry.preparedMessageId &&
+      !entry.recoveryState &&
+      (entry.availableAt ?? 0) > now &&
+      (entry.connectionRetryAt ?? 0) <= now;
+    if (!waitingForReview) {
+      opts.order?.defer(entry);
+    }
     if (context.kind === "startup") {
       context.summary.deferredBackoff += 1;
     }
