@@ -630,7 +630,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             evaluation,
           }).routeProjection,
         ).runtimeEntry;
-        return { evaluation, entry: projected };
+        return { evaluation, entry: projected, sourceEntry: runtimeEntry };
       };
     },
     runtimeChoices(

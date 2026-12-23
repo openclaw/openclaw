@@ -1452,6 +1452,34 @@ EOF
 
   defineInstallerNpmConfigContract(installerContract);
 
+  it.each([
+    { flags: "", destination: "checkout" },
+    { flags: "--git-dir '/explicit git target'", destination: "/explicit git target" },
+  ])("previews the effective Git destination: $destination", ({ flags, destination }) => {
+    const result = runInstallShell(
+      `source "${SCRIPT_PATH}"
+       curl() { exit 91; }
+       wget() { exit 91; }
+       install_openclaw_from_git() { exit 92; }
+       check_existing_openclaw() { return 1; }
+       parse_args --runtime node --install-method git --dry-run --no-prompt ${flags}
+       main`,
+      {
+        OPENCLAW_GIT_DIR: undefined,
+        OPENCLAW_DRY_RUN: undefined,
+        OPENCLAW_INSTALL_METHOD: undefined,
+        TERM: "dumb",
+      },
+    );
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const output = stripVTControlCharacters(result.stdout);
+    expect(output).toContain(
+      `Git directory: ${destination === "checkout" ? process.cwd() : destination}\n`,
+    );
+    expect(output).toContain("Dry run complete (no changes made)");
+  });
+
   it("uses OPENCLAW_HOME for git defaults", () => {
     const tmp = tempDirs.make("openclaw-install-home-");
     const osHome = join(tmp, "os-home");
@@ -2327,16 +2355,19 @@ EOF
     },
   );
 
-  it("installs Homebrew lazily before macOS Git installs", () => {
-    const result = runSuccessfulInstall(`${strictInstaller}
+  it("installs Git through Homebrew when the macOS Git stub fails", () => {
+    runSuccessfulInstall(`${strictInstaller}
       OS=macos
-      install_homebrew() { echo "install_homebrew"; }
-      run_quiet_step() { echo "run_quiet_step:$*"; return 0; }
-      install_git
+      real_git="$(type -P git)"
+      ln -s "$(type -P false)" "$HOME/git"
+      PATH="$HOME/bin:$HOME:$PATH"
+      install_homebrew() { mkdir "$HOME/bin"; }
+      brew() { [[ "$*" == "install git" ]] && ln -s "$real_git" "$HOME/bin/git"; }
+      INSTALL_METHOD=npm check_git
+      INSTALL_METHOD=git
+      check_git || install_git
+      git --version
     `);
-    expect(result.stdout).toMatch(
-      /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
-    );
   });
 
   it("stops when npm is missing even if Node.js is compatible", () => {

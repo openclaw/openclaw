@@ -847,6 +847,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providerCapabilities,
         usageRefreshAt,
       };
+      if (includeProfileIdentity) {
+        result.sharedApiKeyProviders = sharedStore
+          ? "all"
+          : Object.keys(cfg.models?.providers ?? {}).map(normalizeProviderId);
+      }
       try {
         const personal = await readPersonalAccountStatus(options, now);
         Object.assign(result, personal);

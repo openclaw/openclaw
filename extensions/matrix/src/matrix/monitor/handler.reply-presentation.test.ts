@@ -278,6 +278,18 @@ function pairingHarness(
 }
 
 describe("matrix monitor handler pairing", () => {
+  it("retries a paired DM without caching a failed read or requesting pairing", async () => {
+    const error = new Error("approval list unavailable");
+    const f = pairingHarness({
+      readAllowFromStore: vi.fn(async () => ["@user:example.org"]).mockRejectedValueOnce(error),
+    });
+
+    await expect(f.send("$message")).rejects.toBe(error);
+    await f.send("$message");
+    expect(f.upsertPairingRequest).not.toHaveBeenCalled();
+    expect(f.runPrepared).toHaveBeenCalledOnce();
+  });
+
   it("does not send pairing reminders when the pending queue is full", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-01T10:00:00.000Z"));

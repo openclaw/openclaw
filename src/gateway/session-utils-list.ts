@@ -689,6 +689,7 @@ export function prepareProjectedSessionList(params: {
   metadataPrepared?: boolean;
   searchIdentities?: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>>;
   personalPins?: ReadonlyMap<string, number> | null;
+  deviceFilter?: SessionListFilterParams["deviceFilter"];
   visibility?: WeakMap<object, boolean>;
   pageOnly?: boolean;
   modelSearchMayMatch?: (search: string) => boolean;
@@ -739,6 +740,7 @@ export function prepareProjectedSessionList(params: {
     ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
   const filters: SessionListFilterParams = {
     ...prepared,
+    deviceFilter: params.deviceFilter,
     entries:
       ignoreSharedPins && personalPinRank && personalPins?.size
         ? function* (archived) {
@@ -903,7 +905,7 @@ export async function listProjectedSessions(params: {
         ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
         : undefined,
   };
-  return projection.withSelectionPreparation(async () => {
+  return projection.withSelectionPreparation(async (deviceFilter) => {
     const dirtyRowCount = projection.dirtyRowCount;
     const materializedBefore = projection.materializedCount;
     diagnostics?.mark("materialize");
@@ -944,6 +946,7 @@ export async function listProjectedSessions(params: {
           return match;
         };
         const list = prepareProjectedSessionList({
+          deviceFilter,
           projection,
           opts,
           key: exactKey,
@@ -971,7 +974,7 @@ export async function listProjectedSessions(params: {
             }),
           );
         const selection =
-          exactKey === undefined && !pageOnly
+          exactKey === undefined && !pageOnly && !deviceFilter
             ? presentation.select(
                 opts,
                 select,
@@ -1170,5 +1173,5 @@ export async function listProjectedSessions(params: {
         await yieldSessionListWork();
       }
     }
-  });
+  }, opts.environmentId);
 }
