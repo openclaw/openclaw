@@ -4,6 +4,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
+import { logWarn } from "../../logger.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
@@ -33,6 +34,7 @@ export type BlockReplyPipeline = {
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
   getSourceRecovery?: (payload: ReplyPayload) => readonly BlockReplySource[] | undefined;
+  getUnattemptedRemainder?: (payload: ReplyPayload) => string | undefined;
   hasSentExactPayload?: (payload: ReplyPayload) => boolean;
   isFinalPayloadRetryBlocked?: (payload: ReplyPayload) => boolean;
   getSentMediaUrls: () => readonly string[];
@@ -297,6 +299,7 @@ export function createBlockReplyPipeline(params: {
     terminal: boolean;
     messageStart?: number;
     terminalDeliveryConfirmed?: true;
+    dispatched?: true;
   };
   const blockAttemptsByMessage = new Map<number | undefined, BlockAttempt[]>();
   let bufferedAssistantMessageIndex: number | undefined;
@@ -365,6 +368,7 @@ export function createBlockReplyPipeline(params: {
         if (aborted) {
           return false;
         }
+        attempt.dispatched = true;
         attempt.outcome = "failed-deliver";
         attempt.pending = true;
         return await runAbortableTimeout(
@@ -410,7 +414,7 @@ export function createBlockReplyPipeline(params: {
       .catch((err: unknown) => {
         if (timeoutSignal?.aborted) {
           aborted = true;
-          logVerbose(
+          logWarn(
             `block reply delivery timed out after ${timeoutMs}ms; skipping remaining block replies to preserve ordering`,
           );
           return;
@@ -535,6 +539,19 @@ export function createBlockReplyPipeline(params: {
   const normalizeSource = (text: string) => text.replace(/\s+/g, "");
   const combinedSource = (attempts: BlockAttempt[]) =>
     normalizeSource(attempts.map((attempt) => attempt.sourceText).join(""));
+  const stripNormalizedPrefix = (text: string, prefix: string): string | undefined => {
+    let cursor = 0;
+    for (const expected of prefix) {
+      while (cursor < text.length && /\s/u.test(text[cursor] ?? "")) {
+        cursor += 1;
+      }
+      if (cursor >= text.length || text[cursor] !== expected) {
+        return undefined;
+      }
+      cursor += 1;
+    }
+    return text.slice(cursor).replace(/^\s+/u, "");
+  };
   const hasAttempt = (
     predicate: (attempt: BlockAttempt) => boolean,
     minimumAssistantMessageIndex?: number,
@@ -600,6 +617,32 @@ export function createBlockReplyPipeline(params: {
         }
       }
       return false;
+    },
+    getUnattemptedRemainder: (payload) => {
+      const reply = resolveSendableOutboundReplyParts(payload);
+      const text = reply.trimmedText;
+      if (!text || hasOutboundReplyContent({ ...payload, text: undefined })) {
+        return undefined;
+      }
+      for (const attempts of matchingTerminalAttempts(payload)) {
+        const terminal = attempts.filter((attempt) => attempt.terminal);
+        const reached = terminal.findLast((attempt) => attempt.dispatched);
+        if (!reached) {
+          continue;
+        }
+        const attemptedPrefix = combinedSource(terminal.slice(0, terminal.indexOf(reached) + 1));
+        const attemptedLen = attemptedPrefix.length;
+        const remaining = stripNormalizedPrefix(text, attemptedPrefix);
+        if (
+          attemptedLen > 0 &&
+          remaining !== undefined &&
+          remaining.replace(/\s+/g, "").length > 0 &&
+          remaining !== text
+        ) {
+          return remaining;
+        }
+      }
+      return undefined;
     },
     hasSentPayload: (payload) => {
       const payloadKey = createIndexedBlockReplyContentKey(payload);

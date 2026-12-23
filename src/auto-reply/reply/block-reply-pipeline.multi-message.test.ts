@@ -1,8 +1,13 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { waitForAbortSignal as waitForAbort } from "../../infra/abort-signal.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
 import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function blockFor(
   text: string,
@@ -94,6 +99,40 @@ it.each([false, true])(
     expect(replyPayloads).toEqual([expect.objectContaining({ text: "Same answer" })]);
   },
 );
+
+it("delivers the never-attempted suffix after a timed-out block aborts streaming", async () => {
+  vi.useFakeTimers();
+  const sent: string[] = [];
+  let callCount = 0;
+  const pipeline = createBlockReplyPipeline({
+    onBlockReply: async (payload, options) => {
+      callCount += 1;
+      if (payload.text) {
+        sent.push(payload.text);
+      }
+      if (callCount === 2) {
+        await waitForAbort(options?.abortSignal);
+      }
+    },
+    timeoutMs: 1,
+  });
+
+  pipeline.enqueue(blockFor("First paragraph.", 1));
+  pipeline.enqueue(blockFor("Second paragraph.", 1));
+  pipeline.enqueue(blockFor("Third paragraph.", 1));
+  const flushing = pipeline.flush({ force: true });
+  await vi.advanceTimersByTimeAsync(1);
+  await flushing;
+
+  expect(sent).toEqual(["First paragraph.", "Second paragraph."]);
+  expect(pipeline.isAborted()).toBe(true);
+
+  const { replyPayloads } = await finalPayloads(
+    pipeline,
+    "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.",
+  );
+  expect(replyPayloads).toEqual([expect.objectContaining({ text: "Third paragraph." })]);
+});
 
 it("retries a later message's unsent answer that matches an earlier delivered message", async () => {
   let sends = 0;

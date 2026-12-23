@@ -302,6 +302,10 @@ export async function buildReplyPayloads(params: {
       return payload;
     }
     if (params.blockReplyPipeline?.isFinalPayloadRetryBlocked?.(payload)) {
+      const remainder = params.blockReplyPipeline.getUnattemptedRemainder?.(payload);
+      if (remainder) {
+        return copyReplyPayloadMetadata(payload, { ...payload, text: remainder });
+      }
       return null;
     }
     const reply = resolveSendableOutboundReplyParts(payload);
