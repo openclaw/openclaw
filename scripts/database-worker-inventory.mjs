@@ -909,6 +909,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
+        operations: ["readUnconditionalReportParent"],
+        binding: "tail",
+        evidence:
+          "Only the prepare command in session-accessor.sqlite-transcript-reports.worker.ts reaches this lookup through prepareTranscriptReportSelection with an empty customTypes list. The assistant path and the typed legacy output path skip it.",
+      },
+      {
+        tier: "W",
         operations: ["readTranscriptReportEvent"],
         evidence:
           "The report kernel calls this reader only through prepareTranscriptReportSelection and appendAbortedSessionTranscriptPartialInTransaction, invoked by session-accessor.sqlite-transcript-reports.worker.ts. The other caller is readSessionTranscriptMaintenance, invoked only by session-transcript-hydration-read.worker.ts. The host report facade uses only prepareCustomTranscriptReport serialization.",
