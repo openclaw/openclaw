@@ -32,6 +32,7 @@ import {
   assertHostnameAllowedWithPolicy,
   closeDispatcher,
   createPinnedDispatcher,
+  createTrackedPinnedDispatcher,
   matchesHostnameAllowlist,
   resolveSsrFPolicyForUrl,
   resolvePinnedHostnameWithPolicy,
@@ -577,15 +578,22 @@ async function fetchWithSsrFGuardInternal(
           dispatcherLease = params.dispatcherPool.acquire({
             key,
             createDispatcher: (onOriginDispatcher) =>
-              createPinnedDispatcher(
-                pinned,
-                familyConnect ? { mode: "direct", connect: familyConnect } : undefined,
-                policyForUrl,
-                timeoutMs,
-                streamTimeoutMs,
-                undefined,
-                onOriginDispatcher ? { onOriginDispatcher } : undefined,
-              ),
+              onOriginDispatcher
+                ? createTrackedPinnedDispatcher(
+                    pinned,
+                    familyConnect ? { mode: "direct", connect: familyConnect } : undefined,
+                    policyForUrl,
+                    timeoutMs,
+                    streamTimeoutMs,
+                    onOriginDispatcher,
+                  )
+                : createPinnedDispatcher(
+                    pinned,
+                    familyConnect ? { mode: "direct", connect: familyConnect } : undefined,
+                    policyForUrl,
+                    timeoutMs,
+                    streamTimeoutMs,
+                  ),
           });
           dispatcher = dispatcherLease
             ? dispatcherLease.dispatcher

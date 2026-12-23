@@ -41,20 +41,28 @@ export function loadUndiciGlobalDispatcherDeps(): UndiciGlobalDispatcherDeps {
 export function createHttp1Agent(
   options?: UndiciAgentOptions,
   timeoutMs?: number,
-  lifecycle?: { onOriginDispatcher?: (dispatcher: import("undici").Dispatcher) => void },
 ): import("undici").Agent {
   const { Agent } = loadUndiciRuntimeDeps();
-  const agentOptions = buildHttp1AgentOptions(options, timeoutMs);
-  if (lifecycle?.onOriginDispatcher === undefined || options?.factory !== undefined) {
-    return withUndiciErrorDiagnostics(new Agent(agentOptions));
+  return withUndiciErrorDiagnostics(new Agent(buildHttp1AgentOptions(options, timeoutMs)));
+}
+
+export function createHttp1AgentWithOriginTracking(
+  options: UndiciAgentOptions,
+  timeoutMs: number | undefined,
+  onOriginDispatcher: (dispatcher: import("undici").Dispatcher) => void,
+): import("undici").Agent {
+  const { Agent } = loadUndiciRuntimeDeps();
+  if (options.factory !== undefined) {
+    return withUndiciErrorDiagnostics(new Agent(buildHttp1AgentOptions(options, timeoutMs)));
   }
-  const onOriginDispatcher = lifecycle.onOriginDispatcher;
   const factory = (origin: string | URL, childOptions: import("undici").Agent.Options) => {
     const child = createUndiciOriginDispatcher(origin, childOptions);
     onOriginDispatcher(child);
     return child;
   };
-  return withUndiciErrorDiagnostics(new Agent({ ...agentOptions, factory }));
+  return withUndiciErrorDiagnostics(
+    new Agent({ ...buildHttp1AgentOptions(options, timeoutMs), factory }),
+  );
 }
 
 function isSocksProxy(uri: string | undefined): boolean {

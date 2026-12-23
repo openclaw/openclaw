@@ -7,6 +7,7 @@ import {
 } from "./proxy/active-proxy-state.js";
 import {
   createHttp1Agent,
+  createHttp1AgentWithOriginTracking,
   createHttp1EnvHttpProxyAgent,
   createHttp1ProxyAgent,
 } from "./undici-runtime.js";
@@ -234,17 +235,22 @@ it.each([
 });
 it("notifies the origin dispatcher callback for each default-factory child", () => {
   const seen: unknown[] = [];
-  const agent = createHttp1Agent(undefined, undefined, {
-    onOriginDispatcher: (child) => seen.push(child),
-  }) as unknown as MockAgent;
+  const agent = createHttp1AgentWithOriginTracking({}, undefined, (child) =>
+    seen.push(child),
+  ) as unknown as MockAgent;
   const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
   expect(seen).toEqual([child]);
 });
 
-it("does not wrap the factory without a callback", () => {
-  const agent = createHttp1Agent() as unknown as MockAgent;
-  const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
-  expect(child).toBeInstanceOf(MockClient);
+it("tracks through a custom factory only as pass-through", () => {
+  const customFactory = vi.fn(() => new MockClient("x", {}));
+  const seen: unknown[] = [];
+  const agent = createHttp1AgentWithOriginTracking({ factory: customFactory }, undefined, (child) =>
+    seen.push(child),
+  ) as unknown as MockAgent;
+  expect(agent.options?.factory).toBe(customFactory);
+  agent.createOriginDispatcher({ connections: 1 });
+  expect(seen).toEqual([]);
 });
 
 it("passes a caller-supplied origin factory through without wrapping it", () => {

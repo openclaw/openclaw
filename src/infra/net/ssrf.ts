@@ -23,6 +23,7 @@ import type { EnvHttpProxyAgentProxyOptions } from "./proxy-env.js";
 import { hasTrustedHostPodmanGatewayLinkLocalExemption } from "./ssrf-trusted-host-linklocal-exemptions.js";
 import {
   createHttp1Agent,
+  createHttp1AgentWithOriginTracking,
   createHttp1EnvHttpProxyAgent,
   createHttp1ProxyAgent,
 } from "./undici-runtime.js";
@@ -624,7 +625,6 @@ export function createPinnedDispatcher(
   timeoutMs?: number,
   streamTimeoutMs?: number,
   envProxyOptions?: EnvHttpProxyAgentProxyOptions,
-  lifecycle?: { onOriginDispatcher?: (dispatcher: Dispatcher) => void },
 ): Dispatcher {
   const lookup = resolvePinnedDispatcherLookup(pinned, policy?.pinnedHostname, ssrfPolicy);
   const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
@@ -633,7 +633,6 @@ export function createPinnedDispatcher(
     return createHttp1Agent(
       { ...streamTimeouts, connect: withPinnedLookup(lookup, policy?.connect) },
       timeoutMs,
-      lifecycle,
     );
   }
 
@@ -658,6 +657,23 @@ export function createPinnedDispatcher(
       requestTls,
     },
     timeoutMs,
+  );
+}
+
+export function createTrackedPinnedDispatcher(
+  pinned: PinnedHostname,
+  policy: { mode: "direct"; connect?: Record<string, unknown> } | undefined,
+  ssrfPolicy: SsrFPolicy | undefined,
+  timeoutMs: number | undefined,
+  streamTimeoutMs: number | undefined,
+  onOriginDispatcher: (dispatcher: Dispatcher) => void,
+): Dispatcher {
+  const lookup = resolvePinnedDispatcherLookup(pinned, policy?.pinnedHostname, ssrfPolicy);
+  const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
+  return createHttp1AgentWithOriginTracking(
+    { ...streamTimeouts, connect: withPinnedLookup(lookup, policy?.connect) },
+    timeoutMs,
+    onOriginDispatcher,
   );
 }
 
