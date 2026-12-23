@@ -415,7 +415,7 @@ export async function listClaudeSessionCatalog(params: {
           });
           return Object.assign({}, common, parseCatalogPage(unwrapNodePayload(raw)));
         })
-        .catch((error) =>
+        .catch((error: unknown) =>
           Object.assign({}, common, {
             error: createNodeInvokeFailedError(error),
           }),

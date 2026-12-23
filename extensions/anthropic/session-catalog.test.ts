@@ -2186,10 +2186,10 @@ describe("Claude session catalog", () => {
 
   function makeGatewayInvokeError(
     code: string,
-    message: string,
+    errorMessage: string,
     details?: Record<string, unknown>,
   ) {
-    return Object.assign(new Error(message), {
+    return Object.assign(new Error(errorMessage), {
       name: "GatewayClientRequestError",
       code,
       gatewayCode: code,
