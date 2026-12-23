@@ -4160,6 +4160,36 @@ describe("gateway Gmail hot reload handlers", () => {
 });
 
 describe("gateway plugin hot reload handlers", () => {
+  it("returns bare status when plugin reload supplies no runtime receipt", async () => {
+    const { applyHotReload } = createReloadHandlersForTest({
+      reloadPlugins: async () => makePluginReloadResult({ runtime: undefined }),
+    });
+    await expect(applyHotReload(createPluginReloadPlan(), {})).resolves.toBe("applied");
+  });
+
+  it("rejects the retired model gate when fallback config publication fails", async () => {
+    const { applyHotReload } = createReloadHandlersForTest();
+    const failure = new Error("publication refused");
+    await expect(
+      applyHotReload(
+        createPluginReloadPlan(),
+        {},
+        {
+          ...makePublication(),
+          publish: async () => {
+            throw failure;
+          },
+        },
+      ),
+    ).rejects.toBe(failure);
+    const gate = hoisted.markPreparedModelRuntimeSnapshotsStale.mock.results[0]?.value;
+    expect(gate).toBeDefined();
+    expect(hoisted.rejectPendingPreparedModelRuntimeReplacement).toHaveBeenCalledWith(
+      gate,
+      failure,
+    );
+  });
+
   it("skips channel work when the candidate env adds a skip flag", async () => {
     const envKey = "OPENCLAW_SKIP_PROVIDERS";
     const previousValue = process.env[envKey];
@@ -4476,6 +4506,71 @@ describe("deferred channel reload lifecycle cancellation", () => {
       await oldReload;
     }
   });
+
+  it.each(["plugin", "gateway"])(
+    "publishes before draining held replies (%s commit)",
+    async (owner) => {
+      const channels = makeChannels();
+      const held = createDeferred();
+      const refreshing = createDeferred();
+      const draining = createDeferred();
+      const logReload = createInfoWarnErrorLogger();
+      logReload.warn.mockImplementation((message: string) => {
+        if (message.includes("deferring until")) {
+          draining.resolve();
+        }
+      });
+      hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async () => {
+        refreshing.resolve();
+        await held.promise;
+      });
+      const { applyHotReload, getDeferredChannelReloads } = createTestHandlers(
+        makeChannelLogger(),
+        channels,
+        {
+          logReload,
+          reloadPlugins: async (params) => {
+            params
+              .prepareConfigEffects({ pluginIds: new Set(["notes"]), channels: new Set() })
+              .retire();
+            if (owner === "plugin") {
+              await params.commitRuntime();
+            }
+            return makePluginReloadResult({ activeChannels: new Set(["whatsapp"]) });
+          },
+        },
+      );
+      vi.useFakeTimers();
+      hoisted.activeAgentRunCount.value = 1;
+      const reload = applyHotReload(
+        { ...createPluginReloadPlan(), restartChannels: new Set(["whatsapp"]) },
+        {},
+        makePublication(),
+      );
+      try {
+        expect(
+          await Promise.race([
+            refreshing.promise.then(() => "refresh"),
+            draining.promise.then(() => "drain"),
+            reload.then(() => "done"),
+          ]),
+        ).toBe("refresh");
+        expect(getDeferredChannelReloads?.()).toEqual([]);
+        held.resolve();
+        await Promise.race([draining.promise, reload]);
+        expect(getDeferredChannelReloads?.()).toEqual([
+          { channel: "whatsapp", publicationPending: false },
+        ]);
+        expectCalls(0, channels.stop, channels.start);
+      } finally {
+        held.resolve();
+        hoisted.activeAgentRunCount.value = 0;
+        await vi.advanceTimersByTimeAsync(500);
+        await reload;
+      }
+      expectCalls(1, channels.stop, channels.start);
+    },
+  );
 
   it("cancels committed active-work deferral and releases model readers on shutdown", async () => {
     const logChannels = makeChannelLogger();
