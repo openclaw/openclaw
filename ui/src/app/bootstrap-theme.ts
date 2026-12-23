@@ -36,7 +36,8 @@ function subscribeMediaQuery(query: string, onChange: () => void): () => void {
 
 function applyThemePresentation(
   settings: UiPreferences,
-  catalogTheme?: CatalogTheme | null,
+  catalogTheme: CatalogTheme | null | undefined,
+  viewer: ApplicationGateway["snapshot"]["selfUser"],
 ): "light" | "dark" {
   const root = globalThis.document?.documentElement;
   const dynamic = settings.theme.includes("/");
@@ -44,7 +45,10 @@ function applyThemePresentation(
     dynamic && catalogTheme === undefined && root?.dataset.themeId === settings.theme
       ? document.getElementById("openclaw-custom-theme")?.dataset
       : undefined;
-  const pending = boot && boot.bootScope === settingsKeyForGateway(settings.gatewayUrl);
+  const pending =
+    boot &&
+    boot.bootScope === settingsKeyForGateway(settings.gatewayUrl) &&
+    (!boot.bootProfile || viewer === undefined || boot.bootProfile === viewer?.id);
   const effectiveTheme = dynamic && !catalogTheme && !pending ? "claw" : settings.theme;
   const fixedMode = pending && boot.fixedMode;
   const mode =
@@ -153,7 +157,7 @@ export function createApplicationTheme(
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
-        resolvedMode: applyThemePresentation(presentation, catalogTheme),
+        resolvedMode: applyThemePresentation(presentation, catalogTheme, gateway.snapshot.selfUser),
       };
       if (preferencesPublished) {
         listeners.publish();

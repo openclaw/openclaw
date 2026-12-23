@@ -98,6 +98,14 @@ export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
   state.chatInputRecall = undefined;
 }
 
+export function cancelChatInputRecall(state: ChatInputHistoryState) {
+  const recall = activeChatInputRecall(state);
+  if (recall && (recall.sessionId ?? null) === (state.currentSessionId ?? null)) {
+    Object.assign(state, recall.draft);
+  }
+  resetChatInputHistoryNavigation(state);
+}
+
 export function clearSubmittedChatInput(state: ChatDraftWithRecall) {
   const recall = activeChatInputRecall(state);
   const previousRecall = recall && recall.index >= 0 ? recall : undefined;
@@ -183,6 +191,7 @@ export function handleChatInputHistoryKey(
   state: ChatInputHistoryState,
   input: ChatInputHistoryKeyInput,
   read?: (round: ChatInputRecall, index: number) => Promise<boolean> | null,
+  canRecall = !state.chatLoading,
 ): boolean | Promise<boolean> {
   const recall = activeChatInputRecall(state);
   if (recall !== state.chatInputRecall) {
@@ -195,7 +204,7 @@ export function handleChatInputHistoryKey(
     recall.pending = undefined;
   }
   if (
-    state.chatLoading ||
+    !canRecall ||
     input.modified ||
     input.selectionStart !== input.selectionEnd ||
     (input.selectionStart !== 0 && (up || input.selectionEnd !== state.chatMessage.length)) ||

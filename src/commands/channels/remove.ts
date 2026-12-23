@@ -4,6 +4,7 @@ import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/ind
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import { formatCliCommand, formatRecoveryCommand } from "../../cli/command-format.js";
 import {
+  formatChannelPluginNotInstalledMessage,
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
@@ -74,6 +75,11 @@ export async function channelsRemoveCommand(
         const readOnlyPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
           includeSetupFallbackPlugins: true,
         });
+        const inspect = `Run ${formatRecoveryCommand("openclaw channels list")} to check this profile.`;
+        if (readOnlyPlugins.length === 0) {
+          await prompter.outro(`No channels available to remove. ${inspect}`);
+          return;
+        }
         const selectedChannel = await prompter.select({
           message: "Channel",
           options: readOnlyPlugins.map((plugin) => ({
@@ -88,6 +94,10 @@ export async function channelsRemoveCommand(
           readOnlyPlugins.find((plugin) => plugin.id === selectedChannel) ??
           getChannelPlugin(selectedChannel);
         const ids = readOnlyPlugin?.config.listAccountIds(cfg) ?? [];
+        if (ids.length === 0) {
+          await prompter.outro(`No accounts available to remove for this channel. ${inspect}`);
+          return;
+        }
         accountId = resolveRemovalAccountId(
           await prompter.select({
             message: "Account",
@@ -130,7 +140,7 @@ export async function channelsRemoveCommand(
       if (!plugin) {
         runtime.error(
           resolvedPluginState?.catalogEntry
-            ? `Channel plugin "${resolvedPluginState.catalogEntry.id}" is not installed. Run ${formatCliCommand(`openclaw channels add --channel ${resolvedPluginState.catalogEntry.id}`)} first.`
+            ? formatChannelPluginNotInstalledMessage({ id: resolvedPluginState.catalogEntry.id })
             : formatUnknownChannelMessage({ channel: resolvedChannel }),
         );
         runtime.exit(1);

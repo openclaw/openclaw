@@ -49,6 +49,7 @@ import type {
   SessionListModelFactsLookup,
   SessionListTargetLookup,
 } from "./session-list-target.js";
+import type { SessionDeviceFilter } from "./session-row-placement-projection.types.js";
 import type {
   SessionActorProfileIdentity,
   SessionListActiveRunProjector,
@@ -97,6 +98,7 @@ export type SessionEntrySelection = Omit<SessionListFilteredEntries, "ownerEntri
 
 export type SessionListFilterParams = {
   pageOnly?: boolean;
+  deviceFilter?: SessionDeviceFilter;
   cfg: OpenClawConfig;
   entries: (archived: SessionsListParams["archived"]) => Iterable<SessionEntryPair>;
   entriesSorted?: boolean;
@@ -696,6 +698,9 @@ export function filterSessionEntries(
     ) {
       continue;
     }
+    if (params.deviceFilter && !params.deviceFilter.matches(entry)) {
+      continue;
+    }
     if (spawnedBy) {
       if (storeKey === "unknown" || storeKey === "global") {
         continue;
@@ -827,14 +832,13 @@ export function filterSessionEntries(
     }
     if (
       ownerSessionCounts &&
+      !selection.isSubagent &&
       entry.archivedAt === undefined &&
       effectiveOwner?.identity?.type === "profile"
     ) {
       const profileId = effectiveOwner.identity.id;
       const counts = ownerSessionCounts.get(profileId) ?? { profileId, open: 0, running: 0 };
-      if (!selection.isSubagent) {
-        counts.open += 1;
-      }
+      counts.open += 1;
       ownerSessionProfiles!.set(key, profileId);
       ownerSessionCounts.set(profileId, counts);
     }
@@ -895,6 +899,7 @@ export function filterSessionEntries(
     }
   }
 
+  params.deviceFilter?.assertReady();
   const facet =
     opts.includePeople && !facetsOnly && !profileRows && !params.collectPeopleCandidates
       ? projectSessionPeopleFacet(people, selectedProfileId)

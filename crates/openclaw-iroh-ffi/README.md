@@ -53,15 +53,15 @@ The only relay map entry is the supplied relay, with iroh's Minimal preset.
 All relay connections require protocol v3. Deploy iroh-relay 1.6.0 or newer
 with its public `relay_urls` configured before upgrading native clients.
 
-| Handle             | Operations                                                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Endpoint`         | `id()`, `boundSockets()`, async `connect(endpointId, alpn, relayUrl, directAddrs, cancel)`, async `accept()`, async `watchHomeRelay()`, async `shutdown()`     |
-| `Connection`       | `remoteId()`, `tlsExporterBinding()`, async `openBi(cancel)` / `acceptBi(cancel)`, `setMaxConcurrentBiStreams(count)`, `close(code, reason)`, async `closed()` |
-| `BiStream`         | `send: SendStream`, `recv: RecvStream`                                                                                                                         |
-| `SendStream`       | async `write(data)`, `finish()`, `reset(code)`                                                                                                                 |
-| `RecvStream`       | async `read(max)`, `stop(code)`                                                                                                                                |
-| `HomeRelayWatcher` | async `next()`                                                                                                                                                 |
-| `CancelToken`      | `CancelToken()` constructor, `cancel()` (idempotent; passed to `connect`, `openBi`, `acceptBi`)                                                                |
+| Handle             | Operations                                                                                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Endpoint`         | `id()`, `boundSockets()`, async `connect(endpointId, alpn, relayUrl, directAddrs, cancel)`, async `accept()`, async `watchHomeRelay()`, async `shutdown()`                            |
+| `Connection`       | `remoteId()`, `receivedDatagrams()`, `tlsExporterBinding()`, async `openBi(cancel)` / `acceptBi(cancel)`, `setMaxConcurrentBiStreams(count)`, `close(code, reason)`, async `closed()` |
+| `BiStream`         | `send: SendStream`, `recv: RecvStream`                                                                                                                                                |
+| `SendStream`       | async `write(data)`, `finish()`, `reset(code)`                                                                                                                                        |
+| `RecvStream`       | async `read(max)`, `stop(code)`                                                                                                                                                       |
+| `HomeRelayWatcher` | async `next()`                                                                                                                                                                        |
+| `CancelToken`      | `CancelToken()` constructor, `cancel()` (idempotent; passed to `connect`, `openBi`, `acceptBi`)                                                                                       |
 
 IDs are bare lowercase hex (without `iroh:`); direct addresses are numeric socket
 addresses, not hostnames. Stream bytes are Swift `Data` / Kotlin `ByteArray`; u32

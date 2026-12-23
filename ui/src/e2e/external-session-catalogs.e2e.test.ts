@@ -484,6 +484,10 @@ suite.define(() => {
         const activePane = page.locator(
           "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
         );
+        const talkKeys = async () =>
+          (await gateway.getRequests("talk.catalog")).map(
+            ({ params }) => (params as { sessionKey?: string }).sessionKey,
+          );
         const composer = () => activePane.locator(".agent-chat__composer-combobox > textarea");
         const navigate = async (agentId: string, catalog = true) => {
           await evaluateControlUiContext(
@@ -529,6 +533,18 @@ suite.define(() => {
         );
         await exactText(activePane, "other native transcript").waitFor();
         await assertOwner("other");
+        await activePane.getByRole("button", { name: "Dictation" }).click();
+        await page
+          .getByText("Dictation isn’t available in external sessions.", { exact: true })
+          .waitFor();
+        await activePane.getByRole("button", { name: "Microphone input" }).click();
+        await page.getByText("Microphone input", { exact: true }).last().waitFor();
+        expect(
+          await page.getByText(/No (realtime voice|transcription) provider is configured/).count(),
+        ).toBe(0);
+        await page.keyboard.press("Escape");
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        expect((await talkKeys()).some((key) => key?.includes(":catalog:"))).toBe(false);
         await expect
           .poll(() =>
             sidebar
@@ -613,6 +629,7 @@ suite.define(() => {
           text: "Other continuation completed",
         });
         await exactText(activePane.locator("p"), "Other continuation completed").waitFor();
+        await expect.poll(talkKeys).toContain("agent:other:adopted-native");
         const adoptedRow = sidebar.locator('[data-session-key="agent:other:adopted-native"]');
         await navigate("other", false);
         await adoptedRow.locator("a").click();

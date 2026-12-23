@@ -117,12 +117,22 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     ],
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
+  const tabbed = { ...legacy, sessionKey: "agent:main:tabbed" };
+  const colon = { ...legacy, sessionKey: "agent:main:colon" };
+  const period = { ...legacy, sessionKey: "agent:main:period" };
+  const stamp = new Date(legacy.updatedAt).toISOString();
   await f.service.save_page(
     {
       requestId: randomUUID(),
       type: "note",
       title: "Knowledge scribe checkpoint · Learn from conversations",
-      body: "- Session `" + legacy.sessionKey + "` — " + new Date(legacy.updatedAt).toISOString(),
+      body: [
+        `- Session \`${legacy.sessionKey}\` — ${stamp}`,
+        `- Session \`${tabbed.sessionKey}\`\t${stamp}`,
+        `${colon.sessionKey}:\t${stamp}`,
+        `${period.sessionKey}.\t${stamp}`,
+        "x".repeat(9400),
+      ].join("\n"),
     },
     f.owner,
   );
@@ -130,17 +140,21 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const sources = [{ sessionKey: input.sessionKey, updatedAt }];
   const newerListing = { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] };
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
-  expect(await f.service.plan_conversations({ sources: [...sources, legacy] }, f.owner)).toEqual({
-    pending: [input.sessionKey],
-    covered: [{ ...legacy, through: legacy.updatedAt }],
-  });
-  expect(
-    await f.service.plan_conversations({ sources: [{ ...legacy, updatedAt }] }, f.owner),
-  ).toEqual({
-    pending: [legacy.sessionKey],
-    covered: [],
-    previousCursors: [{ sessionKey: legacy.sessionKey, through: legacy.updatedAt }],
-  });
+  for (const previous of [legacy, tabbed, colon, period]) {
+    expect(
+      await f.service.plan_conversations({ sources: [...sources, previous] }, f.owner),
+    ).toEqual({
+      pending: [input.sessionKey],
+      covered: [{ ...previous, through: previous.updatedAt }],
+    });
+    expect(
+      await f.service.plan_conversations({ sources: [{ ...previous, updatedAt }] }, f.owner),
+    ).toEqual({
+      pending: [previous.sessionKey],
+      covered: [],
+      previousCursors: [{ sessionKey: previous.sessionKey, through: previous.updatedAt }],
+    });
+  }
   await expect(
     f.service.finish_conversation(
       { ...input, sessionKey: legacy.sessionKey, through: legacy.updatedAt },
@@ -180,10 +194,27 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
       { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
     ],
   });
-  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
+  const previousCursors = [
+    { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
+  ];
+  f.owner.tool.toolBindings = {
+    knowledge_conversation_inventory: () => ({
+      sources: [],
+      outstanding: [input.sessionKey],
+      previousCursors,
+      batchLimit: 7,
+    }),
+  };
+  expect(await reopened.plan_conversations({ sources: [] }, f.owner)).toMatchObject({
+    pending: [input.sessionKey],
+    previousCursors,
+  });
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
-  expect(again).toEqual({ ...result, alreadyPublished: true });
+  const { checkpointReceipt, ...replay } = again;
+  expect(replay).toEqual({ ...result, alreadyPublished: true });
+  expect(checkpointReceipt?.items?.map((item) => item.key)).toEqual(["checkpoint"]);
   await expect(
     f.remember([{ kind: "fact", text: "A different claim." }], { requestId: result.requestId }),
   ).rejects.toThrow("different payload");
@@ -192,7 +223,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     covered: [{ ...coveredWindow, updatedAt: updatedAt + 1 }],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
-  expect(await reopened.finish_conversation(input, f.owner)).toEqual(again);
+  expect(await reopened.finish_conversation(input, f.owner)).toEqual(replay);
   await expect(
     reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
   ).rejects.toThrow("No published receipt");
@@ -208,6 +239,35 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
   expect(checkpoint).toContain("agent:main:quiet");
+  const chats = Array.from({ length: 18 }, (_, i) => ({
+    sessionKey: `agent:main:batch-${i}`,
+    createdAt: updatedAt + i,
+    updatedAt: updatedAt + i,
+  }));
+  for (const [start, end] of [
+    [0, 8],
+    [8, 16],
+    [16, 18],
+  ] as const) {
+    if (start <= 9) {
+      chats[9]!.updatedAt += 100;
+    }
+    const inventory = chats.slice(0, start === 0 ? 17 : 18).toReversed();
+    f.owner.tool.toolBindings = {
+      knowledge_conversation_inventory: () => ({ sources: inventory, batchLimit: 8 }),
+      knowledge_finish_conversation: (key: string) =>
+        inventory.find((row) => row.sessionKey === key)?.updatedAt,
+    };
+    const plan = await reopened.plan_conversations({ sources: [] }, f.owner);
+    expect(plan.pending).toEqual(chats.slice(start, end).map((row) => row.sessionKey));
+    expect(plan.remaining).toBe(inventory.length - end);
+    for (const sessionKey of plan.pending) {
+      await reopened.finish_conversation(
+        { sessionKey, through: input.through, lessons: [] },
+        f.owner,
+      );
+    }
+  }
 });
 
 it.each([

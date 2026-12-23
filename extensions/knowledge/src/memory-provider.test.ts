@@ -250,7 +250,7 @@ it("index failure is not empty success and late backend results are fenced", asy
   await expect(provider.search({ query: "Orchid" })).rejects.toThrow(/revoked/);
 });
 
-it("queued result release revalidates authority, cancellation and service incarnation", async () => {
+it("service startup preserves health reads while revocation, cancellation and stop retire them", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Orchid note");
   const { provider } = await f.open();
@@ -264,12 +264,23 @@ it("queued result release revalidates authority, cancellation and service incarn
   controller.abort();
   await expect(lease.health()).rejects.toThrow();
   await lease.close();
-  const old = (await g.open()).provider;
+  const statusContext = {
+    ...g.context,
+    authority: { kind: "operator", connId: "status-reader", scopes: ["operator.read"] },
+  };
+  const old = (await g.open(statusContext, "main", "status")).provider;
   const lifecycle = g.services.find((s: any) => s.id === "knowledge:live-state");
+  afterTest(() => lifecycle.stop());
+  const health = old.health();
+  await lifecycle.start();
+  expect((await health).status).toBe("ready");
   lifecycle.stop();
   lifecycle.start();
-  afterTest(() => lifecycle.stop());
   await expect(old.health()).rejects.toThrow(/reloaded/);
+  await old.close();
+  const fresh = (await g.open(statusContext, "main", "status")).provider;
+  expect((await fresh.health()).status).toBe("ready");
+  await fresh.close();
 });
 
 it("cursor preserves query/scope/snapshot and revision fences reject stale reads", async () => {
