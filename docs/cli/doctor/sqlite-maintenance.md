@@ -273,6 +273,79 @@ folder.
 
 If you upgrade again, run `inspect` and `dry-run` before importing.
 
+## Historical upgrade plan recovery
+
+Older OpenClaw releases used a copy-and-swap work tree under
+`<state-dir>/.upgrade-<version>-<id>/plan.json` during state upgrades. Current
+releases do not create those work trees and refuse to replay them automatically:
+Gateway startup, public `openclaw doctor` entry points, and `openclaw update`
+candidate preflight inspect the selected state root at admission and exit with a
+`HOLD:` refusal before opening, repairing, or renaming any database. The release
+launcher also refuses to start the Gateway, roll back a failed trial, or finish
+an interrupted release switch. Other CLI commands stay available, including
+`openclaw gateway stop` and `openclaw backup restore`.
+
+Follow this offline procedure when that hold triggers:
+
+1. **Keep all writers stopped and inhibit relaunch.** Do not start the Gateway,
+   rerun `openclaw update`, or attempt to force or re-run historical
+   copy-and-swap replay. Observing no process once is not a relaunch interlock:
+   keep your service supervisor from starting another Gateway, Doctor, or SQLite
+   maintenance writer throughout recovery.
+2. **Preserve the whole affected set and failed generation untouched.** Keep
+   `<state-dir>/.upgrade-*` (including `plan.json` and any staged files), the
+   complete shared-state database family (`<state-dir>/state/openclaw.sqlite`
+   plus any `-wal`, `-shm`, and `-journal` sidecars), every configured/registered
+   agent database family (default `agents/<id>/agent/openclaw-agent.sqlite` as
+   well as any external `agentDir` or configured store paths, each with all
+   `-wal`, `-shm`, and `-journal` sidecars), any `.pre-<appVersion>` preserved
+   files or staged config replacements beside external destinations, and the
+   complete failed generation. Do not delete `.upgrade-*` to silence the hold,
+   do not manually rename staged files over live databases, and do not overlay
+   the frozen evidence tree.
+3. **Inspect the plan read-only.** Read `<state-dir>/.upgrade-*/plan.json` as
+   data with a read-only viewer (for example `cat` or `jq`) to record
+   `appVersion` and the listed `ops` (`live`, `kind`, and optional `next`, which
+   is absent for `remove`). Do not execute it or use its paths as rename
+   instructions. The fence also triggers `HOLD:` on a non-regular entry, an
+   unreadable or malformed `plan.json`, or a state-directory listing/permission
+   error (such as `EACCES`); in those cases record the exact I/O, permission, or
+   parse error and preserve the raw evidence rather than assuming a regular
+   readable `plan.json` exists.
+4. **Recover via one of two distinct offline routes, then verify before restarting.**
+   Neither route can manufacture an earlier consistent state from a historical
+   plan, and the two routes are not interchangeable. Preserve the failed
+   generation separately before activating any recovered root:
+   - **Offline archive activation (product backup route):** run
+     `openclaw backup restore <archive> --target <fresh-directory>` to verify
+     and extract a pre-incident archive into a **fresh, empty staging
+     directory** outside live state and agent roots. That command refuses live
+     or non-empty targets and performs **staging only** — it does not activate
+     the installation. Then follow the offline activation steps in
+     [Backup](/cli/backup) (`docs/cli/backup.md`) to select the verified state,
+     config, and agent assets from `manifest.json` and swap them into place
+     offline. Note that archive verification checks archive contents and
+     integrity, not that all original writers were stopped, that the archive
+     predates the incident, or that a legacy archive without an inventory
+     captured every database.
+   - **Stopped-set-image undo (deployment owner's bound-image route):** where
+     your deployment uses a bound stopped-set image (for example the deployment
+     owner's `STOPPED-SET-IMAGE.md` runbook with a matching cutover journal and
+     image manifest digest), follow that runbook's scoped restore workflow to
+     undo the covered scope offline while retaining displaced files separately.
+     A stopped-set image restores only its bound covered scope (excluding
+     unspecified bulk trees) and is not a generic whole-installation archive.
+   - **Verify before restarting:** do not restart the Gateway until the selected
+     recovery root is verified complete, passes offline SQLite integrity checks
+     (`PRAGMA integrity_check`), and is free of pending `.upgrade-*` historical
+     intent.
+5. **Escalate privately if no verified backup or bound image exists.** Leave the
+   affected state root frozen and contact your deployment operator or OpenClaw
+   maintainers privately with the minimum necessary diagnostics (the exact
+   `HOLD:` message, `.upgrade-*` directory listing, and read-only `plan.json`
+   metadata). Do not post raw state contents, session transcripts, credentials,
+   or deployment-identifying paths in a public issue.
+
 ## Related
 
 - [`openclaw doctor`](/cli/doctor)

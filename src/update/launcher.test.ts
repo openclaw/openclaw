@@ -352,15 +352,7 @@ describe("resident update launcher", () => {
     await fs.writeFile(later, "later user data");
     const applied = path.join(state, ".upgraded-new-build.json");
     await fs.writeFile(applied, JSON.stringify({ ops: [{ kind: "add", live: later }] }));
-    const work = path.join(state, ".upgrade-new-build-old");
-    await fs.mkdir(work);
-    const plan = path.join(work, "plan.json");
-    await fs.writeFile(
-      plan,
-      JSON.stringify({ ops: [{ kind: "add", live: later, next: path.join(work, "consumed") }] }),
-    );
-    const createdAt =
-      Math.max((await fs.stat(applied)).ctimeMs, (await fs.stat(work)).ctimeMs) + 2000;
+    const createdAt = (await fs.stat(applied)).ctimeMs + 2000;
     const trial = await pending(prefix);
     await switchLink(trial.target, prefix);
     await writeTrial({ ...trial, phase: "trial", attempts: 2, createdAt }, prefix);
@@ -370,7 +362,139 @@ describe("resident update launcher", () => {
 
     expect(await fs.readFile(later, "utf8")).toBe("later user data");
     expect(await fs.stat(applied)).toBeDefined();
-    expect(await fs.stat(plan)).toBeDefined();
+  });
+
+  it("refuses with HOLD before retirePlans consumes a pending historical .upgrade-*/plan.json", async () => {
+    const { state, prefix, launcher } = await fixture("process.exit(78);");
+    const later = path.join(state, "runtime-created.sqlite");
+    await fs.writeFile(later, "later user data");
+    const work = path.join(state, ".upgrade-new-build-hold");
+    await fs.mkdir(work);
+    const plan = path.join(work, "plan.json");
+    await fs.writeFile(
+      plan,
+      JSON.stringify({
+        appVersion: "2026.11.10",
+        ops: [{ kind: "add", live: later, next: path.join(work, "consumed") }],
+      }),
+    );
+    const planBefore = await fs.readFile(plan);
+    const trial = await pending(prefix);
+    await switchLink(trial.target, prefix);
+    await writeTrial({ ...trial, phase: "trial", attempts: 2, createdAt: Date.now() }, prefix);
+
+    const run = start(launcher);
+    const [code] = await once(run.child, "close");
+    expect(code).not.toBe(0);
+    expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+    expect(run.stdout()).not.toContain("OLD");
+    expect(await fs.readFile(plan)).toEqual(planBefore);
+    expect(await fs.readFile(later, "utf8")).toBe("later user data");
+  });
+
+  it("refuses with HOLD before pending-trial switch, trial mutation, or candidate execution", async () => {
+    const { state, prefix, launcher } = await fixture("console.log('CANDIDATE_RAN'); ready();");
+    const work = path.join(state, ".upgrade-new-build-pending");
+    await fs.mkdir(work);
+    await fs.writeFile(
+      path.join(work, "plan.json"),
+      JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
+    );
+    const trialBefore = await pending(prefix);
+    const slotBefore = await fs.realpath(path.join(prefix, "openclaw"));
+
+    const run = start(launcher);
+    const [code] = await once(run.child, "close");
+    expect(code).not.toBe(0);
+    expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+    expect(run.stdout()).not.toContain("CANDIDATE_RAN");
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(slotBefore);
+    expect(await readTrial(prefix)).toEqual(trialBefore);
+  });
+
+  it.each([
+    ["backup", "restore", "archive.tar.gz", "--target", "fresh"],
+    ["gateway", "stop"],
+  ])("runs %s %s while a historical plan is held", async (...args) => {
+    const { state, prefix, launcher } = await fixture("process.exit(78);");
+    const plan = path.join(state, ".upgrade-new-build-hold", "plan.json");
+    await fs.mkdir(path.dirname(plan));
+    await fs.writeFile(plan, JSON.stringify({ appVersion: "2026.11.10", ops: [] }));
+    const trialBefore = await pending(prefix);
+
+    const run = start(launcher, args);
+    const [code] = await once(run.child, "close");
+
+    expect(run.stderr()).toBe("");
+    expect(run.stdout()).toContain(`ENTRY ${JSON.stringify(args)}`);
+    expect(code).toBe(0);
+    expect(await fs.readFile(plan, "utf8")).toContain("2026.11.10");
+    expect(await readTrial(prefix)).toEqual(trialBefore);
+  });
+
+  it.each([
+    { held: "installation", config: "", starts: true },
+    { held: "installation", config: "the trial's", starts: false },
+    { held: "selected", config: "", starts: false },
+  ])(
+    "another state directory with $config config and a held $held root starts: $starts",
+    async ({ held, config, starts }) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      const other = path.join(state, "other");
+      const plan = path.join(
+        held === "selected" ? other : state,
+        ".upgrade-new-build-hold",
+        "plan.json",
+      );
+      await fs.mkdir(path.dirname(plan), { recursive: true });
+      const planBefore = JSON.stringify({ appVersion: "2026.11.10", ops: [] });
+      await fs.writeFile(plan, planBefore);
+      const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+      await writeTrial(trial, prefix);
+      const slotBefore = await fs.realpath(path.join(prefix, "openclaw"));
+
+      const run = start(launcher, undefined, undefined, {
+        HOME: state,
+        OPENCLAW_HOME: "",
+        OPENCLAW_PROFILE: "",
+        OPENCLAW_STATE_DIR: other,
+        OPENCLAW_CONFIG_PATH: config && trial.config,
+      });
+      if (starts) {
+        await output(run.child, "READY", run.stdout);
+        expect(run.stdout()).toContain("READY null");
+        run.child.kill();
+        await run.exited;
+      } else {
+        const [code] = await once(run.child, "close");
+        expect(code).toBe(1);
+        expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+        expect(run.stdout()).not.toContain("OLD");
+      }
+      expect(await readTrial(prefix)).toEqual(trial);
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(slotBefore);
+      expect(await fs.readFile(plan, "utf8")).toBe(planBefore);
+    },
+  );
+
+  it("refuses to finish an interrupted release switch while a historical plan is held", async () => {
+    const { state, prefix, launcher } = await fixture("process.exit(78);");
+    const work = path.join(state, ".upgrade-new-build-hold");
+    await fs.mkdir(work);
+    await fs.writeFile(
+      path.join(work, "plan.json"),
+      JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
+    );
+    const waiting = path.join(prefix, ".openclaw.release-link-1-1");
+    await fs.rename(path.join(prefix, "openclaw"), waiting);
+
+    const run = start(launcher, ["status"]);
+    const [code] = await once(run.child, "close");
+
+    expect(code).toBe(1);
+    expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+    expect(run.stdout()).not.toContain("ENTRY");
+    expect((await fs.lstat(waiting)).isSymbolicLink()).toBe(true);
   });
 
   it("replays a manifest restore after an image rename was already completed", async () => {

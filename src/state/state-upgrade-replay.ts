@@ -1,10 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { acquireGatewayLock } from "../infra/gateway-lock.js";
-import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
-import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
-import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
-import { APPLIED_UPGRADE_PREFIX, UPGRADE_WORK_PREFIX } from "./state-upgrade-receipts.js";
+import { resolveStateDir } from "../config/paths.js";
+import { hasErrnoCode } from "../infra/errno.js";
+import { UPGRADE_WORK_PREFIX } from "./state-upgrade-receipts.js";
 
 type UpgradeOp = {
   live: string;
@@ -12,135 +10,156 @@ type UpgradeOp = {
   kind: "replace" | "add" | "remove";
 };
 
-type UpgradePlan = { appVersion: string; ops: UpgradeOp[] };
+type UpgradePlan = { appVersion?: string; ops?: UpgradeOp[] };
 
-function fsyncPath(pathname: string, directory = false): void {
-  let fd: number | undefined;
+type HistoricalPlanInspection =
+  | { kind: "readable"; dir: string; planPath: string; appVersion: string }
+  | { kind: "unreadable"; dir: string; planPath: string; reason: string };
+
+const MANUAL_OFFLINE_RECOVERY_DOC =
+  "docs/cli/doctor/sqlite-maintenance.md#historical-upgrade-plan-recovery";
+
+function inspectHistoricalPlanWorkDir(workDir: string): HistoricalPlanInspection | undefined {
+  const planPath = path.join(workDir, "plan.json");
+  let entryStat: fs.Stats | undefined;
   try {
-    fd = fs.openSync(pathname, directory ? "r" : "r+");
-    fs.fsyncSync(fd);
+    entryStat = fs.lstatSync(workDir, { throwIfNoEntry: false });
   } catch (error) {
-    // SAFETY: node:fs throws Error instances; only optional fields are read.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (!(directory && (code === "EISDIR" || code === "EPERM" || code === "EACCES"))) {
-      throw error;
-    }
-  } finally {
-    if (fd !== undefined) {
-      fs.closeSync(fd);
-    }
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: error instanceof Error ? error.message : String(error),
+    };
   }
-}
-
-function readPlan(workDir: string): UpgradePlan | undefined {
-  try {
-    // SAFETY: shipped writePlan is the writer of this historical file format.
-    return JSON.parse(fs.readFileSync(path.join(workDir, "plan.json"), "utf8")) as UpgradePlan;
-  } catch {
+  if (!entryStat || entryStat.isFile()) {
     return undefined;
   }
-}
-
-function isSymlinkAt(pathname: string): boolean {
+  if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) {
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: "upgrade work entry is not a regular directory",
+    };
+  }
+  let stat: fs.Stats | undefined;
   try {
-    return fs.lstatSync(pathname).isSymbolicLink();
-  } catch {
-    return false;
+    stat = fs.lstatSync(planPath, { throwIfNoEntry: false });
+  } catch (error) {
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: error instanceof Error ? error.message : String(error),
+    };
   }
-}
-
-function preserve(live: string, preserved: string): void {
-  let stat: fs.Stats;
+  if (!stat) {
+    return undefined;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: "plan.json is present but not a regular file",
+    };
+  }
+  let raw: string;
   try {
-    stat = fs.lstatSync(live);
-  } catch {
-    return;
+    raw = fs.readFileSync(planPath, "utf8");
+  } catch (error) {
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: error instanceof Error ? error.message : String(error),
+    };
   }
-  if (fs.existsSync(preserved) || isSymlinkAt(preserved)) {
-    return;
-  }
-  if (stat.isSymbolicLink()) {
-    fs.symlinkSync(fs.readlinkSync(live), preserved);
-  } else {
-    fs.linkSync(live, preserved);
+  try {
+    // SAFETY: shipped writePlan is the writer of this historical file format.
+    const parsed = JSON.parse(raw) as UpgradePlan | null;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.ops)) {
+      return {
+        kind: "unreadable",
+        dir: workDir,
+        planPath,
+        reason: "plan.json does not contain a valid ops array",
+      };
+    }
+    return {
+      kind: "readable",
+      dir: workDir,
+      planPath,
+      appVersion: typeof parsed.appVersion === "string" ? parsed.appVersion : "unknown",
+    };
+  } catch (error) {
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
-function mkdirLike(live: string, shadow: string): void {
-  if (fs.existsSync(live)) {
-    return;
+export function inspectPendingHistoricalUpgradePlanHold(stateDir: string): string | undefined {
+  try {
+    fs.lstatSync(stateDir);
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    return `HOLD: Cannot inspect ${stateDir} for historical interrupted state upgrade plans (${error instanceof Error ? error.message : String(error)}). Activation stays stopped; see ${MANUAL_OFFLINE_RECOVERY_DOC}.`;
   }
-  mkdirLike(path.dirname(live), path.dirname(shadow));
-  fs.mkdirSync(live);
-  fs.chmodSync(live, fs.statSync(shadow).mode & 0o7777);
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(stateDir);
+  } catch (error) {
+    return `HOLD: Cannot inspect ${stateDir} for historical interrupted state upgrade plans (${error instanceof Error ? error.message : String(error)}). Activation stays stopped; see ${MANUAL_OFFLINE_RECOVERY_DOC}.`;
+  }
+  const findings: HistoricalPlanInspection[] = [];
+  for (const entry of entries.toSorted()) {
+    if (!entry.startsWith(UPGRADE_WORK_PREFIX)) {
+      continue;
+    }
+    const workDir = path.join(stateDir, entry);
+    const inspected = inspectHistoricalPlanWorkDir(workDir);
+    if (inspected) {
+      findings.push(inspected);
+    }
+  }
+  if (findings.length === 0) {
+    return undefined;
+  }
+  const described = findings
+    .map((item) =>
+      item.kind === "readable"
+        ? `${item.dir} (appVersion=${item.appVersion})`
+        : `${item.planPath} (unreadable: ${item.reason})`,
+    )
+    .join(", ");
+  return `HOLD: Historical interrupted copy-and-swap state upgrade plan(s) found (${described}). In-product live database replacement is disabled for this pilot; activation stays stopped with all cached handles untouched and all plan/recovery files preserved. Stop and inhibit relaunch of ALL state-directory users and follow ${MANUAL_OFFLINE_RECOVERY_DOC}.`;
 }
 
-function applyPlan(plan: UpgradePlan): void {
-  const directories = new Set<string>();
-  const ordered = [
-    ...plan.ops.filter((op) => op.kind === "remove"),
-    ...plan.ops.filter((op) => op.kind !== "remove"),
-  ];
-  for (const op of ordered) {
-    directories.add(path.dirname(op.live));
-    if (op.next && fs.existsSync(op.next)) {
-      retireSqliteDatabaseAdmissionForPath(op.live);
-      retireSqliteDatabaseAdmissionForPath(op.next);
-    }
-    if (op.kind !== "add" && !/-shm$|\.seal$/u.test(op.live)) {
-      preserve(op.live, `${op.live}.pre-${plan.appVersion}`);
-    }
-    if (op.kind === "remove") {
-      fs.rmSync(op.live, { force: true });
-    } else if (op.next && (fs.existsSync(op.next) || isSymlinkAt(op.next))) {
-      mkdirLike(path.dirname(op.live), path.dirname(op.next));
-      fs.renameSync(op.next, op.live);
-    }
+export function assertNoPendingHistoricalUpgradePlanHold(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const historicalHold = inspectPendingHistoricalUpgradePlanHold(
+    path.resolve(resolveStateDir(env)),
+  );
+  if (historicalHold) {
+    throw new Error(historicalHold);
   }
-  for (const directory of directories) {
-    fsyncPath(directory, true);
-  }
-}
-
-function retainAppliedPlan(stateDir: string, plan: UpgradePlan): void {
-  const file = path.join(stateDir, `${APPLIED_UPGRADE_PREFIX}${plan.appVersion}.json`);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(plan), { mode: 0o600 });
-  fs.renameSync(`${file}.tmp`, file);
 }
 
 export async function replayInterruptedStateUpgrade(
-  env: NodeJS.ProcessEnv,
+  _env: NodeJS.ProcessEnv,
   stateDir: string,
-  log: { info: (message: string) => void },
+  _log: { info: (message: string) => void },
 ): Promise<void> {
-  if (!fs.existsSync(stateDir)) {
-    return;
-  }
-  const workDirs = fs
-    .readdirSync(stateDir)
-    .filter((entry) => entry.startsWith(UPGRADE_WORK_PREFIX))
-    .map((entry) => path.join(stateDir, entry));
-  if (!workDirs.some((dir) => readPlan(dir))) {
-    return;
-  }
-  const lock = await acquireGatewayLock({ env, databaseAccess: "none", allowInTests: true });
-  try {
-    await lock?.run(async () => {
-      await closeOpenClawStateDatabaseAsync();
-      await closeOpenClawAgentDatabasesAsync();
-      for (const dir of workDirs) {
-        const plan = readPlan(dir);
-        if (!plan) {
-          continue;
-        }
-        lock.assertCurrent();
-        applyPlan(plan);
-        retainAppliedPlan(stateDir, plan);
-        fs.rmSync(dir, { recursive: true, force: true });
-        log.info(`Finished an interrupted state upgrade to ${plan.appVersion}.`);
-      }
-    });
-  } finally {
-    await lock?.release();
+  const historicalHold = inspectPendingHistoricalUpgradePlanHold(stateDir);
+  if (historicalHold) {
+    throw new Error(historicalHold);
   }
 }

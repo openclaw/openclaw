@@ -57,6 +57,7 @@ vi.mock("./attach-launcher.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./attach-launcher.js")>()),
   attachLauncher: mocks.attach,
 }));
+import { UPGRADE_WORK_PREFIX } from "../state/state-upgrade-receipts.js";
 import { isManagedReleaseLauncher, writeLauncher } from "./launcher.js";
 import { publishAppRelease } from "./publish-app.js";
 import {
@@ -125,6 +126,43 @@ async function publishTrial(env: NodeJS.ProcessEnv) {
   }
   return trial;
 }
+
+it.each(["pending", "trial", "restoring"] as const)(
+  "refuses publishAppRelease with HOLD when a historical upgrade plan exists even for a matching-build %s trial",
+  async (phase) => {
+    state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-hold-"));
+    const env = { ...process.env, OPENCLAW_STATE_DIR: state };
+    const prefix = resolvePrefix(env);
+    mocks.root = path.join(state, "runtime/new-build/lib/node_modules/openclaw");
+    const serving = path.join(state, "runtime/old-build/lib/node_modules/openclaw");
+    const release = path.join(prefix, "releases/new-build/openclaw");
+    await Promise.all([serving, release].map((dir) => fs.mkdir(dir, { recursive: true })));
+    await fs.symlink(path.relative(prefix, serving), path.join(prefix, "openclaw"));
+    const existing: Trial = {
+      v: 2,
+      runId: "f3b0dfd0-263f-4ed5-b809-fab5661ad036",
+      phase,
+      target: path.relative(prefix, release),
+      previous: path.relative(prefix, serving),
+      version: VERSION,
+      buildId: "new-build",
+      attempts: 0,
+      createdAt: 0,
+    };
+    await writeTrial(existing, prefix);
+
+    const workDir = path.join(state, `${UPGRADE_WORK_PREFIX}2026.11.10-app`);
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.writeFile(
+      path.join(workDir, "plan.json"),
+      JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
+    );
+
+    await expect(publishAppRelease(env)).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
+    expect(mocks.check).not.toHaveBeenCalled();
+    expect(await readTrial(prefix)).toEqual(existing);
+  },
+);
 
 async function seedPublication(converted = false) {
   state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-"));

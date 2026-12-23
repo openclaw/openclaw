@@ -61,6 +61,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { parsePackageOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { withArtifactPreservingStateReads } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { inspectPendingHistoricalUpgradePlanHold } from "../../state/state-upgrade-replay.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   captureTargetDatabaseSchemaContext,
@@ -205,6 +206,23 @@ async function inspectUpdateAdmission(
             ? `Run npm i -g ${quoteCliArg(manualSpec.raw)} manually because the installed updater cannot stage packages of this size.`
             : "Install the requested package manually because the installed updater cannot stage packages of this size.",
         );
+      }
+      const historicalHold = inspectPendingHistoricalUpgradePlanHold(
+        path.resolve(resolveStateDir(env)),
+      );
+      if (historicalHold) {
+        refuse("historical-upgrade-plan", "historical-upgrade-plan-hold", historicalHold);
+        return {
+          protocol: UPDATE_ADMISSION_PROTOCOL,
+          verdict: "refuse",
+          reasons,
+          warnings,
+          facts: {
+            candidateVersion,
+            installedVersion,
+            checks: Array.from(checks, ([name, check]) => ({ name, ...check })),
+          },
+        };
       }
       let databaseContext:
         | Awaited<ReturnType<typeof captureTargetDatabaseSchemaContext>>

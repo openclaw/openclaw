@@ -80,6 +80,11 @@ function attemptKey(trial, n) {
   return JSON.stringify([trial.runId, trial.target, trial.buildId, n]);
 }
 function rollback(trial, reason) {
+  const historicalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+  if (historicalHold) {
+    console.error(historicalHold);
+    process.exit(1);
+  }
   const replay = trial.phase === "restoring";
   const manifest = readRestoreManifest(trial, replay);
   if (!replay) {
@@ -137,6 +142,13 @@ function startRule(trial) {
 }
 
 if (!gatewayRun) {
+  const historicalHold = fs.lstatSync(slot, { throwIfNoEntry: false })
+    ? undefined
+    : inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+  if (historicalHold) {
+    console.error(historicalHold);
+    process.exit(1);
+  }
   finishSwitch();
   process.argv[1] = path.join(slot, "dist", "entry.js");
   // Before activation the slot can still select the entry currently awaiting this launcher.
@@ -190,14 +202,28 @@ if (!gatewayRun) {
     return canonical(selection.stateDir) === canonical(path.dirname(prefix)) ? trial : null;
   }
 
+  function inspectStartupHold() {
+    const installation = path.dirname(prefix);
+    const selected = selection ? selection.stateDir : installation;
+    const changesInstallation = canonical(selected) === canonical(installation) ||
+      !fs.lstatSync(slot, { throwIfNoEntry: false }) || readOwnTrial();
+    return (changesInstallation && inspectPendingHistoricalUpgradePlanHoldLauncher(installation)) ||
+      inspectPendingHistoricalUpgradePlanHoldLauncher(selected);
+  }
+
   async function start() {
-    try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
-    catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
-    finishSwitch();
     // Loaded lazily: only a Gateway run needs the embedded resolver.
     selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
       .then(({ run }) => run() ?? false)
       .catch(() => false);
+    const historicalHold = inspectStartupHold();
+    if (historicalHold) {
+      console.error(historicalHold);
+      process.exit(1);
+    }
+    try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
+    catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
+    finishSwitch();
     const owned = readOwnTrial();
     const switching = owned?.phase === "pending";
     const trial = startRule(owned);
