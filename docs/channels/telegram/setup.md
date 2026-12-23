@@ -102,7 +102,9 @@ openclaw pairing approve telegram <CODE>
     - disable privacy mode via `/setprivacy`, or
     - make the bot a group admin.
 
-    After toggling privacy mode, remove and re-add the bot in each group so Telegram applies the change.
+    With privacy mode on, a plain `@<bot_username>` message may not reach the bot. Commands addressed to it, such as `/status@<bot_username>`, and replies to its messages do.
+
+    You do not need to restart the Gateway after changing privacy mode. If group messages still do not arrive, remove and re-add the bot in that group.
 
   </Accordion>
 

@@ -361,7 +361,7 @@ Bindings route channel messages. `systemAgent`, `talk.agentId`, and each automat
     - Create one bot per agent with BotFather and copy each token.
     - Tokens live in `channels.telegram.accounts.<id>.botToken` (default account can use `TELEGRAM_BOT_TOKEN`).
     - For several bots in one Telegram group, invite each bot and mention the one that should answer.
-    - Turn off BotFather Privacy Mode for each group bot (`/setprivacy` -> Disable), then remove and re-add the bot.
+    - Turn off BotFather Privacy Mode for each group bot (`/setprivacy` -> Disable). If messages still do not arrive, remove and re-add the bot.
     - Allow groups with `channels.telegram.groups`. Use `groupPolicy: "open"` only for groups you trust.
     - Put sender user IDs in `groupAllowFrom`. Group and supergroup IDs belong in `channels.telegram.groups`.
 

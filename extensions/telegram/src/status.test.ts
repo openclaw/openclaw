@@ -90,15 +90,59 @@ describe("collectTelegramStatusIssues", () => {
     }
   });
 
-  it.each([
-    ["privacy mode already disabled", { ok: true, bot: { canReadAllGroupMessages: true } }, false],
-    ["privacy mode enabled", { ok: true, bot: { canReadAllGroupMessages: false } }, true],
-    ["privacy mode unknown", { ok: true, bot: { canReadAllGroupMessages: null } }, true],
-    ["failed probe", { ok: false, bot: { canReadAllGroupMessages: true } }, true],
-    ["no probe", undefined, true],
-  ])("warns about unmentioned groups with %s: %s", (_name, probe, warns) => {
-    const issues = collectIssues({ allowUnmentionedGroups: true, probe });
-    expect(issues.some((issue) => /privacy mode/.test(issue.message))).toBe(warns);
+  const probe = (canReadAllGroupMessages: boolean | null, ok = true) => ({
+    ok,
+    bot: { canReadAllGroupMessages },
+  });
+  const audit = (...statuses: string[]) => ({
+    groups: statuses.map((status, index) => ({ chatId: `-100${index}`, ok: true, status })),
+  });
+  const privacyOn = /privacy mode is on for this bot/;
+  const privacyUnknown = /could not check whether Telegram privacy mode is on/;
+  it.each<[string, Partial<ChannelAccountSnapshot>, RegExp | undefined]>([
+    ["requireMention=false, privacy off", { probe: probe(true) }, undefined],
+    ["requireMention=false, privacy on", { probe: probe(false) }, privacyOn],
+    [
+      "requireMention=true, privacy off",
+      { allowUnmentionedGroups: false, probe: probe(true) },
+      undefined,
+    ],
+    [
+      "requireMention=true, privacy on",
+      { allowUnmentionedGroups: false, probe: probe(false) },
+      undefined,
+    ],
+    ["privacy missing from the probe", { probe: probe(null) }, privacyUnknown],
+    ["a failed probe", { probe: probe(false, false) }, privacyUnknown],
+    ["no probe", {}, privacyUnknown],
+    [
+      "an admin bot in every group",
+      { probe: probe(false), audit: audit("administrator", "administrator") },
+      undefined,
+    ],
+    [
+      "an admin bot in only some groups",
+      { probe: probe(false), audit: audit("administrator", "member") },
+      privacyOn,
+    ],
+    [
+      "an admin bot with a wildcard group",
+      {
+        probe: probe(false),
+        audit: { ...audit("administrator"), hasWildcardUnmentionedGroups: true },
+      },
+      privacyOn,
+    ],
+    [
+      "an admin bot with an unresolved group",
+      { probe: probe(false), audit: { ...audit("administrator"), unresolvedGroups: 1 } },
+      privacyOn,
+    ],
+  ])("gives the right privacy guidance for %s", (_name, snapshot, expected) => {
+    const messages = collectIssues({ allowUnmentionedGroups: true, ...snapshot })
+      .map((issue) => issue.message)
+      .filter((message) => message.includes("privacy mode"));
+    expect(messages).toEqual(expected ? [expect.stringMatching(expected)] : []);
   });
 
   it("checks privacy mode per account", () => {

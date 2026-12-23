@@ -35,11 +35,24 @@ function appendTelegramRuntimeError(message: string, lastError: unknown): string
   return error ? `${message}: ${error}` : message;
 }
 
-function privacyModeDisabled(probe: unknown): boolean {
+function readCanReadAllGroupMessages(probe: unknown): boolean | undefined {
   if (!isRecord(probe) || probe.ok !== true || !isRecord(probe.bot)) {
-    return false;
+    return undefined;
   }
-  return probe.bot.canReadAllGroupMessages === true;
+  const value = probe.bot.canReadAllGroupMessages;
+  return typeof value === "boolean" ? value : undefined;
+}
+
+// Telegram delivers every group message to admin bots, even with privacy mode on.
+function isAdminInEveryUnmentionedGroup(audit: unknown): boolean {
+  return (
+    isRecord(audit) &&
+    audit.hasWildcardUnmentionedGroups !== true &&
+    !asFiniteNumber(audit.unresolvedGroups) &&
+    Array.isArray(audit.groups) &&
+    audit.groups.length > 0 &&
+    audit.groups.every((group) => isRecord(group) && group.status === "administrator")
+  );
 }
 
 export function collectTelegramStatusIssues(
@@ -103,12 +116,24 @@ export function collectTelegramStatusIssues(
         }
       }
 
-      if (account.allowUnmentionedGroups === true && !privacyModeDisabled(account.probe)) {
-        addIssue(
-          "config",
-          "Config allows unmentioned group messages (requireMention=false). Telegram Bot API privacy mode will block most group messages unless disabled.",
-          "In BotFather run /setprivacy → Disable for this bot (then restart the gateway).",
-        );
+      if (
+        account.allowUnmentionedGroups === true &&
+        !isAdminInEveryUnmentionedGroup(account.audit)
+      ) {
+        const canReadAllGroupMessages = readCanReadAllGroupMessages(account.probe);
+        if (canReadAllGroupMessages === false) {
+          addIssue(
+            "config",
+            "Config allows unmentioned group messages (requireMention=false), but Telegram privacy mode is on for this bot. Telegram withholds most messages in groups where the bot is not an admin.",
+            "In BotFather run /setprivacy → Disable for this bot, or make it an admin in those groups. If messages still do not arrive, remove and re-add the bot.",
+          );
+        } else if (canReadAllGroupMessages === undefined) {
+          addIssue(
+            "config",
+            "Config allows unmentioned group messages (requireMention=false), but OpenClaw could not check whether Telegram privacy mode is on for this bot.",
+            `Run: ${formatCliCommand("openclaw channels status --probe")} to check. If privacy mode is on, disable it with /setprivacy in BotFather or make the bot a group admin.`,
+          );
+        }
       }
 
       const audit = account.audit;

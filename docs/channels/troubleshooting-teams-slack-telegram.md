@@ -102,8 +102,9 @@ Slack accepted `processing` but rejected the final `active` update. Enable [verb
 
 ### Bot does not respond to non mention group messages
 
-- With `requireMention=false`, disable privacy mode: BotFather `/setprivacy` → Disable, then remove and re-add the bot to the group.
-- `openclaw channels status` warns when config expects unmentioned group messages.
+- With `requireMention=false`, disable privacy mode (BotFather `/setprivacy` → Disable) or make the bot a group admin. If messages still do not arrive, remove and re-add the bot.
+- If `/status@<bot_username>` works but `@<bot_username> ping` does not, check [privacy mode](/channels/telegram/setup#privacy-mode-and-group-visibility).
+- `openclaw channels status --probe` checks privacy mode and warns when it blocks messages your config expects.
 - `openclaw channels status --probe` checks explicit numeric group IDs; it cannot check membership for the wildcard `"*"`.
 - Quick session test: `/activation always`.
 
