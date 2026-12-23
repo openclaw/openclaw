@@ -412,11 +412,7 @@ public enum OpenClawChatGatewayPayloadCodec {
         case .seqGap:
             return .seqGap
         case .health:
-            guard let payload = frame.payload else { return nil }
-            let ok = (try? GatewayPayloadDecoding.decode(
-                payload,
-                as: OpenClawGatewayHealthOK.self))?.ok ?? true
-            return .health(ok: ok)
+            return frame.payload.map { _ in .health(ok: decode(OpenClawGatewayHealthOK.self)?.ok ?? true) }
         case .chat:
             let event = self.chatDelta(frame.payload) ?? decode(OpenClawChatEventPayload.self)
             return event.map(OpenClawChatTransportEvent.chat)
