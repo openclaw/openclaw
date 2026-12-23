@@ -37,6 +37,11 @@ import { startUpdateRunWatcher } from "./update-run-watcher.js";
 vi.mock("../sessions/session-upstream-monitor.js", () => ({
   startSessionUpstreamMonitor: () => ({ stop() {} }),
 }));
+// The boot fence opens on a real timer that this test's scheduler clock never fires.
+vi.mock("../state/continuation-settlement-boot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/continuation-settlement-boot.js")>()),
+  waitForContinuationBootFenceReady: async () => {},
+}));
 vi.mock("../infra/session-delivery-queue-runtime.js", () => ({
   startSessionDeliveryRuntime: () => async () => {},
   schedulePendingSessionDeliveries: async () => {},

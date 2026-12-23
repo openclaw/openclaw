@@ -35,6 +35,7 @@ const runtimeServiceMocks = vi.hoisted(() => {
     })),
     countPendingDeliveryQueueEntries: vi.fn(async () => 0),
     drainPendingDeliveries: vi.fn<DrainPendingDeliveries>(async () => undefined),
+    waitForContinuationBootFenceReady: vi.fn(async () => {}),
     recoverPendingProducedSessionDeliveries: vi.fn(async () => undefined),
     recoverPendingContinuationDelegates: vi.fn(async () => ({
       sessions: 0,
@@ -126,6 +127,12 @@ vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOrig
   ...(await importOriginal<typeof import("../auto-reply/continuation/custody/custody-store.js")>()),
   whenContinuationCustodyReady: async () => undefined,
   pruneContinuationRecords: async () => ({ deletedRecordIds: [] }),
+}));
+
+// mock-isolation: Outbound recovery starts at once here; the boot fence has its own cases.
+vi.mock("../state/continuation-settlement-boot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/continuation-settlement-boot.js")>()),
+  waitForContinuationBootFenceReady: runtimeServiceMocks.waitForContinuationBootFenceReady,
 }));
 
 vi.mock("./channel-health-monitor.js", () => ({
@@ -222,6 +229,7 @@ export function resetRuntimeServiceMocks() {
   runtimeServiceMocks.countPendingDeliveryQueueEntries.mockReset().mockResolvedValue(0);
   runtimeServiceMocks.drainPendingDeliveries.mockReset();
   runtimeServiceMocks.drainPendingDeliveries.mockResolvedValue(undefined);
+  runtimeServiceMocks.waitForContinuationBootFenceReady.mockReset().mockResolvedValue(undefined);
   runtimeServiceMocks.recoverPendingProducedSessionDeliveries.mockClear();
   runtimeServiceMocks.deliverQueuedSessionDelivery.mockClear();
   runtimeServiceMocks.settleQueuedSessionDelivery.mockClear();

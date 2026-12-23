@@ -430,6 +430,36 @@ describe("server-runtime-services", () => {
     );
   });
 
+  it.each(["finishes", "fails"] as const)(
+    "holds outbound recovery until the continuation boot %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const fence = await vi.importActual<
+        typeof import("../state/continuation-settlement-boot.js")
+      >("../state/continuation-settlement-boot.js");
+      hoisted.waitForContinuationBootFenceReady.mockImplementation(
+        fence.waitForContinuationBootFenceReady,
+      );
+      const { log } = activateScheduledServicesForTest();
+      await vi.dynamicImportSettled();
+      expect(hoisted.waitForContinuationBootFenceReady).toHaveBeenCalledOnce();
+      expect(hoisted.recoverPendingDeliveries).not.toHaveBeenCalled();
+
+      if (outcome === "finishes") {
+        fence.completeContinuationBootFenceGate();
+        await waitForFast(() => expect(hoisted.recoverPendingDeliveries).toHaveBeenCalledOnce());
+        return;
+      }
+      fence.failContinuationBootFenceGate(new Error("continuation boot failed"));
+      await waitForFast(() =>
+        expect(log.error).toHaveBeenCalledWith(
+          "Delivery recovery failed: Error: continuation boot failed",
+        ),
+      );
+      expect(hoisted.recoverPendingDeliveries).not.toHaveBeenCalled();
+    },
+  );
+
   it("diagnoses legacy state once and leaves an empty outbound queue idle until enqueue", async () => {
     vi.useFakeTimers();
     const log = createLog();
