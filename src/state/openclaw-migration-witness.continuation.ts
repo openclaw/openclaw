@@ -1,17 +1,27 @@
-// Continuation's recipient authority in migration witnesses, split from
+// Continuation's own agent schema steps in migration witnesses, split from
 // openclaw-migration-witness.ts to keep that file under its line cap.
+import {
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  AGENT_CONTINUATION_LINEAGE_TABLES,
+} from "./openclaw-agent-continuation-lineage-schema.js";
 import {
   AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   RECIPIENT_AUTHORITY_TABLE,
 } from "./openclaw-agent-recipient-authority-schema.js";
 
-/** Upstream's empty companion tables, then continuation's recipient-authority step (49). */
+/** Columns continuation's steps add to a retained table. */
+export const CONTINUATION_SESSION_NODE_COLUMNS = ["owner_lineage_id"] as const;
+
+/** Upstream's empty companion tables, then recipient authority (49) and continuation lineage (50). */
 export function withAdditiveTables(
   upstream: readonly (readonly [string, number])[],
 ): Map<string, number> {
   return new Map([
     ...upstream,
     [RECIPIENT_AUTHORITY_TABLE, AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION],
+    ...AGENT_CONTINUATION_LINEAGE_TABLES.map(
+      (table) => [table, AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION] as const,
+    ),
   ]);
 }
 
