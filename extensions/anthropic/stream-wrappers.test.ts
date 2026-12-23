@@ -49,6 +49,7 @@ function captureStream({
   extraParams = {},
   policy = {},
   payload = {},
+  tools,
 }: {
   wrap?: WrapperFactory;
   model?: Partial<Parameters<StreamFn>[0]>;
@@ -56,9 +57,10 @@ function captureStream({
   extraParams?: Record<string, unknown>;
   policy?: Pick<
     ProviderWrapStreamFnContext,
-    "config" | "nativeWebSearchAllowedByToolPolicy" | "sourceApi"
+    "config" | "nativeWebSearchAllowedByToolPolicy" | "isNativeWebFetchAllowed" | "sourceApi"
   >;
   payload?: Record<string, unknown>;
+  tools?: Parameters<StreamFn>[1]["tools"];
 }) {
   const captured: Captured = {};
   const base: StreamFn = (target, _context, opts) => {
@@ -75,7 +77,7 @@ function captureStream({
         extraParams,
         ...policy,
       } as never);
-  void wrapper?.(target, {} as never, options);
+  void wrapper?.(target, { messages: [], tools }, options);
   return captured;
 }
 
@@ -110,6 +112,33 @@ describe("anthropic stream wrappers", () => {
       }).payload?.tools,
     ).toEqual([fetch, hosted]);
   });
+
+  it.each([
+    [true, true, undefined, true],
+    [false, true, undefined, false],
+    [true, false, undefined, false],
+    [true, true, { provider: "firecrawl" }, false],
+    [true, true, { enabled: false }, false],
+  ] as const)(
+    "admits hosted fetch with policy %s, local tool %s, config %j",
+    (allowed, visible, fetchConfig, expected) => {
+      const hostedTypes = new Set<string>();
+      const options = { apiKey: "fixture", openclawCodeModeAllowedHostedToolTypes: hostedTypes };
+      captureStream({
+        options,
+        policy: {
+          config: { tools: { web: { fetch: fetchConfig } } },
+          isNativeWebFetchAllowed: () => allowed,
+          nativeWebSearchAllowedByToolPolicy: true,
+        },
+        tools: visible
+          ? [{ name: "web_fetch", description: "Fetch a URL", parameters: { type: "object" } }]
+          : [],
+      });
+      expect(hostedTypes.has("web_fetch_20250910")).toBe(expected);
+      expect(hostedTypes.has("web_search_20250305")).toBe(true);
+    },
+  );
 
   it("does not add or admit search on a tool-free Messages model", () => {
     const allowed = new Set<string>();

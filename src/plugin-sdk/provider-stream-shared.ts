@@ -1,4 +1,8 @@
-import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
+import {
+  ANTHROPIC_HOSTED_FETCH_TYPE,
+  restorePausedSearchReplay,
+  withAnthropicHostedFetch,
+} from "@openclaw/ai/internal/anthropic";
 import {
   resolveOpenAIReasoningEffortForModel,
   type OpenAIResponsesOptions,
@@ -276,6 +280,30 @@ export function createPayloadPatchStreamWrapper(
 type HostedSearchPredicate = NonNullable<
   NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
 >;
+
+export function createAnthropicHostedWebFetchWrapper(
+  baseStreamFn: StreamFn | undefined,
+  shouldPatch: HostedSearchPredicate,
+  limits?: Parameters<typeof withAnthropicHostedFetch>[1],
+): StreamFn {
+  const underlying = baseStreamFn ?? streamSimple;
+  return (
+    model,
+    context,
+    options?: Parameters<StreamFn>[2] &
+      Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
+  ) => {
+    if (
+      !supportsModelTools(model) ||
+      !context.tools?.some((tool) => tool.name === "web_fetch") ||
+      !shouldPatch({ model, context, options })
+    ) {
+      return underlying(model, context, options);
+    }
+    options?.openclawCodeModeAllowedHostedToolTypes?.add(ANTHROPIC_HOSTED_FETCH_TYPE);
+    return underlying(model, withAnthropicHostedFetch(context, limits), options);
+  };
+}
 
 export function createAnthropicHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,

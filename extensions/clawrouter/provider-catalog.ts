@@ -94,6 +94,7 @@ type RouteMetadata = {
   serviceTiers?: string[];
   permittedServiceTiers?: string[];
   hostedWebSearch?: true;
+  hostedWebFetch?: true;
   openCode?: ReturnType<typeof selectOpenCodeProxyOffer>;
 };
 
@@ -170,10 +171,12 @@ function parseCatalogInput(
   return input.length > 0 ? input : ["text"];
 }
 
-function admitsHostedWebSearch(admission: Record<string, unknown> | undefined): boolean {
+function admitsHostedTool(
+  admission: Record<string, unknown> | undefined,
+  name: "web_search" | "web_fetch",
+): boolean {
   return (
-    admission?.version === "clawrouter.hosted-tool-admission.v1" &&
-    admission.web_search === "admitted"
+    admission?.version === "clawrouter.hosted-tool-admission.v1" && admission[name] === "admitted"
   );
 }
 
@@ -244,7 +247,7 @@ function parseCatalogProvider(value: unknown): CatalogProvider | undefined {
           offer.route === "/v1/responses" &&
           offer.eligible === true &&
           typeof offer.modelId === "string" &&
-          admitsHostedWebSearch(admission)
+          admitsHostedTool(admission, "web_search")
           ? [offer.modelId]
           : [];
       }),
@@ -280,6 +283,7 @@ function buildRoutedModel(
   const pricing = asOptionalRecord(row?.pricing);
   const native = asOptionalRecord(row?.nativeCapabilities);
   let hostedWebSearchAdmitted = false;
+  let hostedWebFetchAdmitted = false;
   let api: NonNullable<ModelDefinitionConfig["api"]>;
   let baseUrl: string;
   let upstreamModel: string | undefined;
@@ -426,11 +430,14 @@ function buildRoutedModel(
       }
       endpoint = messages.endpoint;
       baseUrl = messages.url.slice(0, -"/v1/messages".length);
-      hostedWebSearchAdmitted =
+      if (
         provider.id === "anthropic" &&
         endpoint === "messages" &&
-        messages.url === `${rootUrl}/v1/native/anthropic/v1/messages` &&
-        admitsHostedWebSearch(messages.hostedToolAdmission);
+        messages.url === `${rootUrl}/v1/native/anthropic/v1/messages`
+      ) {
+        hostedWebSearchAdmitted = admitsHostedTool(messages.hostedToolAdmission, "web_search");
+        hostedWebFetchAdmitted = admitsHostedTool(messages.hostedToolAdmission, "web_fetch");
+      }
     } else {
       const legacyRoute = provider.routes.find(
         (route) =>
@@ -468,11 +475,11 @@ function buildRoutedModel(
     native?.version === "clawrouter.native-capabilities.v1" && endpoint
       ? asOptionalRecord(asOptionalRecord(native.endpoints)?.[endpoint])
       : undefined;
-  const hostedWebSearch =
-    hostedWebSearchAdmitted &&
+  const hostedTools =
     Array.isArray(endpointFacts?.hostedTools) &&
-    endpointFacts.hostedTools.every((tool) => typeof tool === "string") &&
-    endpointFacts.hostedTools.includes("web_search");
+    endpointFacts.hostedTools.every((tool) => typeof tool === "string")
+      ? endpointFacts.hostedTools
+      : [];
   const endpointMaxTokens = asPositiveSafeInteger(endpointFacts?.maxOutputTokens);
   const pricingMaxTokens = asPositiveSafeInteger(pricing?.defaultMaxOutputTokens);
 
@@ -586,7 +593,12 @@ function buildRoutedModel(
         baseUrl,
         ...(openCode ? { openCode } : {}),
         ...(upstreamModel ? { upstreamModel } : {}),
-        ...(hostedWebSearch ? { hostedWebSearch: true } : {}),
+        ...(hostedWebSearchAdmitted && hostedTools.includes("web_search")
+          ? { hostedWebSearch: true }
+          : {}),
+        ...(hostedWebFetchAdmitted && hostedTools.includes("web_fetch")
+          ? { hostedWebFetch: true }
+          : {}),
         ...(permittedTiers ? { permittedServiceTiers: permittedTiers } : {}),
         ...(provider.id === "openai" && api === "openai-responses" && serviceTiers?.length
           ? { serviceTiers }

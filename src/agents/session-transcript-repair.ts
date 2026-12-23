@@ -10,11 +10,13 @@ import {
   extractToolCallsFromAssistant,
   isToolUseResultPairingCanonical,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { ANTHROPIC_CLIENT_FETCH_NAME } from "../../packages/ai/src/providers/anthropic-hosted-fetch.js";
 import {
   agentMessageToolReplayAdapter,
   createCompletedToolCallPredicateWithAdapter,
   isAllowedToolCallName,
   normalizeAllowedToolNames,
+  normalizeStoredFetchCalls,
   replayToolResultIds,
   type ReplayToolResultUpdate,
   type ToolReplayAdapter,
@@ -117,6 +119,7 @@ export function collectFollowingToolResults(
 function sanitizeToolCallInputsWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
+  normalizeMessage: (message: Message) => Message,
   options?: ToolCallInputRepairOptions,
 ): Message[] {
   let changed = false;
@@ -132,7 +135,9 @@ function sanitizeToolCallInputsWithAdapter<Message, Block>(
     ? new Set<string>()
     : undefined;
 
-  for (const [index, message] of messages.entries()) {
+  for (const [index, original] of messages.entries()) {
+    const message = normalizeMessage(original);
+    changed ||= message !== original;
     if (!adapter.valid(message)) {
       changed = true;
       continue;
@@ -247,7 +252,12 @@ export function sanitizeToolCallInputs(
   messages: AgentMessage[],
   options?: ToolCallInputRepairOptions,
 ): AgentMessage[] {
-  return sanitizeToolCallInputsWithAdapter(messages, agentMessageToolReplayAdapter, options);
+  return sanitizeToolCallInputsWithAdapter(
+    messages,
+    agentMessageToolReplayAdapter,
+    normalizeStoredFetchCalls,
+    options,
+  );
 }
 
 function sanitizeToolUseResultPairingWithAdapter<Message, Block>(
@@ -307,9 +317,11 @@ function repairToolUseResultPairingWithAdapter<Message, Block>(
     }
     if (normalizeName) {
       const toolName =
-        normalizeOptionalString(facts.name) ??
-        normalizeOptionalString(name) ??
-        (typeof facts.name === "string" ? "unknown" : undefined);
+        name === "web_fetch" && facts.name === ANTHROPIC_CLIENT_FETCH_NAME
+          ? name
+          : (normalizeOptionalString(facts.name) ??
+            normalizeOptionalString(name) ??
+            (typeof facts.name === "string" ? "unknown" : undefined));
       if (toolName && toolName !== facts.name) {
         update.toolName = toolName;
       }

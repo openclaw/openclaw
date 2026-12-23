@@ -113,6 +113,37 @@ describe("agentLoop streaming updates", () => {
     },
   );
 
+  it("forwards hosted fetch activity without executing or persisting a client call", async () => {
+    const execute = vi.fn(async () => ({ content: [], details: {} }));
+    const message = makeAssistantMessage([{ type: "text", text: "Done." }]);
+    const stream = createAssistantMessageEventStream();
+    stream.push({ type: "start", partial: makeAssistantMessage([]) });
+    const activity = {
+      type: "provider_tool_activity",
+      toolName: "web_fetch",
+      toolCallId: "srvtoolu_fetch",
+    } as const;
+    stream.push({ ...activity, status: "running" });
+    stream.push({ ...activity, status: "completed" });
+    stream.push({ type: "done", reason: "stop", message });
+    const run = captureAgentLoop(
+      [user()],
+      { systemPrompt: "", messages: [], tools: [{ ...makeTool("web_fetch"), execute }] },
+      config,
+      undefined,
+      () => stream,
+    );
+    const events = await collectEvents(run);
+    expect(
+      events.flatMap((e) => (e.type === "message_update" ? [e.assistantMessageEvent] : [])),
+    ).toEqual([
+      { ...activity, status: "running" },
+      { ...activity, status: "completed" },
+    ]);
+    expect(execute).not.toHaveBeenCalled();
+    expect((await run.result).map((msg) => msg.role)).toEqual(["user", "assistant"]);
+  });
+
   it("does not execute tool calls from a max-token-truncated assistant turn", async () => {
     const execute = vi.fn(async () => ({ content: [], details: {} }));
     const contexts: Context[] = [];

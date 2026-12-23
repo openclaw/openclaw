@@ -25,7 +25,10 @@ import {
   sanitizeToolCallIdsForCloudCodeAssist,
   type ToolCallIdMode,
 } from "../../tool-call-id.js";
-import { createCompletedToolCallPredicate } from "../../tool-call-shared.js";
+import {
+  createCompletedToolCallPredicate,
+  normalizeStoredFetchCalls,
+} from "../../tool-call-shared.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { isRunnerToolCallBlock, type RunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
@@ -100,7 +103,11 @@ function sanitizeReplayToolCallInputs(
       ))(block),
     );
 
-  for (const [index, message] of messages.entries()) {
+  for (const [index, original] of messages.entries()) {
+    const message = normalizeStoredFetchCalls(original);
+    if (message !== original) {
+      out ??= messages.slice(0, index);
+    }
     if (!message) {
       out ??= messages.slice(0, index);
       continue;

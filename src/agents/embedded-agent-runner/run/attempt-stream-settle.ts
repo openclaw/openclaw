@@ -388,6 +388,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   sandbox?: SandboxContext | null;
   codeModeControlsEnabled: boolean;
   preparedRequesterPolicy: NativeWebSearchToolPolicyParams["preparedRequesterPolicy"];
+  isNativeWebFetchAllowed?: () => boolean;
   getDeferredToolEntries?: () => readonly { name: string }[] | undefined;
   providerPromptState: {
     state: ProviderPromptState;
@@ -792,6 +793,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         fallbackActive: attempt.fallbackActive,
         auth,
         nativeWebSearchPolicyContext,
+        isNativeWebFetchAllowed: input.isNativeWebFetchAllowed,
       },
     ),
   );

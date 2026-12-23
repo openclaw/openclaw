@@ -81,6 +81,30 @@ it("keeps only explicitly allowed hosted tools alongside visible client function
   expect(() => assertSurface(payload, visible, hostedTypes)).not.toThrow();
 });
 
+it("only admits the projected fetch pair when both the canonical tool and hosted type are allowed", () => {
+  const type = "web_fetch_20250910";
+  const server = { type, name: "web_fetch" };
+  const local = { name: "web_fetch", input_schema: { type: "object" } };
+  const alias = { ...local, name: "openclaw_web_fetch" };
+  for (const admitted of [false, true]) {
+    for (const permitted of [false, true]) {
+      const payload = payloadWith(
+        local,
+        alias,
+        server,
+        { ...server, type: "web_fetch_future" },
+        { ...server, input_schema: {} },
+      );
+      filterTools(
+        payload,
+        permitted ? new Set(["web_fetch"]) : new Set(),
+        admitted ? new Set([type]) : new Set(),
+      );
+      expect(payload.tools).toEqual(permitted ? (admitted ? [alias, server] : [local]) : []);
+    }
+  }
+});
+
 it("requires the admitted Anthropic search type and its server tool name", () => {
   const type = "web_search_20250305";
   const search = { type, name: "web_search", max_uses: 2 };

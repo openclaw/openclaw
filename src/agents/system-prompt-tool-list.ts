@@ -1,3 +1,4 @@
+import { ANTHROPIC_HOSTED_FETCH_GUIDANCE } from "../../packages/ai/src/providers/anthropic-hosted-fetch.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { buildOpenClawToolFallbackText } from "./prompt-surface.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
@@ -90,6 +91,7 @@ export function buildSystemPromptToolingSection(params: {
   promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   webSearchUnconfigured?: boolean;
+  hostedWebFetch?: boolean;
   mcpServerInstructions?: readonly McpServerInstruction[];
 }): string[] {
   const {
@@ -114,11 +116,13 @@ export function buildSystemPromptToolingSection(params: {
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),
           "A Tools section in AGENTS.md guides usage. It never makes a tool available.",
-          ...(availableTools.has("web_fetch")
-            ? [
-                "Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.",
-              ]
-            : []),
+          ...(params.hostedWebFetch
+            ? [ANTHROPIC_HOSTED_FETCH_GUIDANCE]
+            : availableTools.has("web_fetch")
+              ? [
+                  "Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.",
+                ]
+              : []),
           ...(mcpServerInstructions.length > 0
             ? [
                 "",

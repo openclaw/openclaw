@@ -403,6 +403,22 @@ describe("sanitizeToolCallInputs legacy block filtering", () => {
 });
 
 describe("sanitizeToolCallInputs allowed-name filtering", () => {
+  it("repairs the historical Anthropic wire alias and its paired result to the canonical tool", () => {
+    const alias = "openclaw_web_fetch";
+    const messages = castAgentMessages([
+      {
+        ...sparseAssistant([toolCall("local", alias)]),
+        provider: "clawrouter",
+        api: "anthropic-messages",
+      },
+      textToolResult("local", alias, "document"),
+    ]);
+    const normalized = sanitizeToolCallInputs(messages, { allowedToolNames: ["web_fetch"] });
+    expect(sanitizeToolUseResultPairing(normalized)).toMatchObject([
+      { content: [{ name: "web_fetch" }] },
+      { toolName: "web_fetch" },
+    ]);
+  });
   it.each([false, true])("preserves completed removed tools (signed thinking: %s)", (signed) => {
     const assistant = sparseAssistant([
       ...(signed

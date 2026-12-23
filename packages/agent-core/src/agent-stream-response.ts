@@ -383,6 +383,16 @@ export async function streamAgentResponse(
               break;
             }
 
+            case "provider_tool_activity":
+              if (partialMessage) {
+                await emit({
+                  type: "message_update",
+                  assistantMessageEvent: event,
+                  message: { ...remainingFragment(partialMessage) },
+                });
+              }
+              break;
+
             case "text_start":
             case "text_delta":
             case "text_end":

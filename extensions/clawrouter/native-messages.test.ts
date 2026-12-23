@@ -15,7 +15,7 @@ const auth = vi.hoisted(() => ({
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => auth);
 import plugin from "./index.js";
 import { ClawRouterCatalogRefusal } from "./provider-catalog.js";
-import { resolveNativeWebSearch } from "./provider-policy-api.js";
+import { resolveNativeWebFetch, resolveNativeWebSearch } from "./provider-policy-api.js";
 
 const providerId = "cloudflare-ai-gateway";
 const upstream = "claude-sonnet-4-6";
@@ -73,9 +73,9 @@ function catalog() {
 }
 type Catalog = ReturnType<typeof catalog>;
 
-function searchCatalog(
+function hostedCatalog(
   hostedTools: unknown,
-  admission?: string,
+  admission?: { web_search?: string; web_fetch?: string },
   id = "anthropic",
   upstreamId = upstream,
 ) {
@@ -93,7 +93,7 @@ function searchCatalog(
     Object.assign(row.offers[0], {
       hostedToolAdmission: {
         version: "clawrouter.hosted-tool-admission.v1",
-        web_search: admission,
+        ...admission,
       },
     });
   }
@@ -414,31 +414,114 @@ it("retains a single normalized provider's exact native Messages offer", async (
 });
 afterEach(() => vi.unstubAllEnvs());
 
+const admitted = { web_search: "admitted", web_fetch: "admitted" };
+const bothTools = ["web_search", "web_fetch"];
 it.each([
-  ["admitted", ["web_search"], "admitted", true],
-  ["other Messages provider", ["web_search"], "admitted", false, providerId],
-  ["no model facts", undefined, "admitted", false],
-  ["malformed model facts", [true, "web_search"], "admitted", false],
-  ["no offer admission", ["web_search"], undefined, false],
-  ["pricing required", ["web_search"], "pricing_required", false],
+  ["both admitted", bothTools, admitted, true, true],
+  ["only search declared", ["web_search"], admitted, true, false],
+  ["only fetch declared", ["web_fetch"], admitted, false, true],
+  ["only search admitted", bothTools, { web_search: "admitted" }, true, false],
+  ["only fetch admitted", bothTools, { web_fetch: "admitted" }, false, true],
+  ["other Messages provider", bothTools, admitted, false, false, providerId],
+  ["no model facts", undefined, admitted, false, false],
+  ["malformed model facts", [true, ...bothTools], admitted, false, false],
+  ["no offer admission", bothTools, undefined, false, false],
+  [
+    "pricing required",
+    bothTools,
+    { web_search: "pricing_required", web_fetch: "pricing_required" },
+    false,
+    false,
+  ],
 ] as const)(
-  "qualifies native Messages search: %s",
-  async (_label, hostedTools, admission, expected, upstreamProvider?: string) => {
-    const body = searchCatalog(hostedTools, admission, upstreamProvider);
+  "qualifies native Messages hosted tools: %s",
+  async (
+    _label,
+    hostedTools,
+    admission,
+    searchExpected,
+    fetchExpected,
+    upstreamProvider?: string,
+  ) => {
+    const body = hostedCatalog(hostedTools, admission, upstreamProvider);
     await fixture(
       async ({ prepare }) => {
         const { provider, id: modelId, api, baseUrl, params: modelParams } = await prepare();
         const route = { provider, modelId, api, baseUrl, modelParams };
-        expect(resolveNativeWebSearch(route)).toBe(expected);
-        expect(resolveNativeWebSearch({ ...route, baseUrl: "https://elsewhere.invalid" })).toBe(
-          false,
-        );
+        const otherRoute = { ...route, baseUrl: "https://elsewhere.invalid" };
+        expect(resolveNativeWebSearch(route)).toBe(searchExpected);
+        expect(resolveNativeWebFetch(route)).toBe(fetchExpected);
+        expect(resolveNativeWebSearch(otherRoute)).toBe(false);
+        expect(resolveNativeWebFetch(otherRoute)).toBe(false);
       },
       body,
       body.providers[0].models[0].id,
     );
   },
 );
+
+it("sends hosted fetch only alongside its admitted local fallback, independently of search", async () => {
+  const body = hostedCatalog(bothTools, admitted);
+  const row = body.providers[0];
+  await fixture(
+    async ({ provider, prepare, seen }) => {
+      const model = await prepare();
+      const local = {
+        name: "web_fetch",
+        description: "Fetch a URL",
+        parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+      };
+      for (const [fetch, tools, expectedTools] of [
+        [
+          { maxChars: 4000, maxCharsCap: 800 },
+          [local],
+          [
+            expect.objectContaining({
+              type: "web_fetch_20250910",
+              name: "web_fetch",
+              max_content_tokens: 200,
+            }),
+            expect.objectContaining({ name: "openclaw_web_fetch", input_schema: local.parameters }),
+          ],
+        ],
+        [
+          { provider: "firecrawl" },
+          [local],
+          [expect.objectContaining({ name: "web_fetch", input_schema: local.parameters })],
+        ],
+        [{ enabled: false }, [], []],
+        [{}, [], []],
+      ] as const) {
+        const stream = provider.wrapStreamFn?.({
+          provider: model.provider,
+          modelId: model.id,
+          nativeWebSearchAllowedByToolPolicy: true,
+          config: { tools: { web: { fetch } } },
+          streamFn: streamSimple,
+        });
+        if (!stream) {
+          throw new Error("missing registered Messages stream hook");
+        }
+        const result = await stream(
+          model,
+          { messages: [{ role: "user", content: "Hello", timestamp: 0 }], tools: [...tools] },
+          { apiKey: "synthetic-router-key", maxTokens: 64 },
+        );
+        expect((await result.result()).stopReason).toBe("stop");
+        const request = seen.at(-1);
+        expect(request?.path).toBe(row.offers[0].route);
+        const expected = [
+          expect.objectContaining({ type: "web_search_20250305", name: "web_search" }),
+          ...expectedTools,
+        ];
+        expect(request?.body).toHaveProperty("tools", expect.arrayContaining(expected));
+        expect(request?.body).toHaveProperty("tools.length", expected.length);
+      }
+    },
+    body,
+    row.models[0].id,
+  );
+});
 
 it.each([
   ["wrapStreamFn", true, undefined, true, true],
@@ -452,7 +535,7 @@ it.each([
 ] as const)(
   "%s applies the Messages search decision (allowed %s, config %j, inject %s, supportsTools %s)",
   async (hook, allowed, search, inject, supportsTools, routePath?: string) => {
-    const body = searchCatalog(["web_search"], "admitted");
+    const body = hostedCatalog(["web_search"], { web_search: "admitted" });
     const row = body.providers[0];
     if (routePath) {
       row.routes[0].path = routePath;
@@ -671,7 +754,7 @@ it("preserves genuinely absent legacy offer metadata", async () => {
 
 it("binds hosted Messages policy and replay to the resolved target of an opaque alias", async () => {
   const upstreamId = "claude-sonnet-5-5";
-  const body = searchCatalog(["web_search"], "admitted", "anthropic", upstreamId);
+  const body = hostedCatalog(["web_search"], { web_search: "admitted" }, "anthropic", upstreamId);
   const row = body.providers[0];
   const modelId = "anthropic/team-sonnet";
   row.models[0].id = row.offers[0].modelId = modelId;
@@ -768,7 +851,7 @@ it("binds hosted Messages policy and replay to the resolved target of an opaque 
 
 it("resumes a paused hosted search through the Agent with signed thinking and no synthetic user turn", async () => {
   const upstreamId = "claude-sonnet-5";
-  const body = searchCatalog(["web_search"], "admitted", "anthropic", upstreamId);
+  const body = hostedCatalog(["web_search"], { web_search: "admitted" }, "anthropic", upstreamId);
   const row = body.providers[0];
   const modelId = row.models[0].id;
   const blocks = [

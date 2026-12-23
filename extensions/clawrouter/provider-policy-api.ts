@@ -20,17 +20,34 @@ export function isResponseModelEquivalent(params: ProviderResponseModelEquivalen
   return upstream.length > 0 && params.responseModelId === upstream;
 }
 
+function hostedRoute(ctx: ProviderNativeWebSearchPolicyContext) {
+  const route = asOptionalRecord(ctx.modelParams?.[CLAWROUTER_ROUTE_METADATA_KEY]);
+  return ctx.provider === "clawrouter" &&
+    route &&
+    route.api === ctx.api &&
+    route.baseUrl === ctx.baseUrl
+    ? route
+    : undefined;
+}
+
+export function resolveNativeWebFetch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
+  const fetch = ctx.config?.tools?.web?.fetch;
+  return (
+    fetch?.enabled !== false &&
+    !fetch?.provider?.trim() &&
+    !fetch?.ssrfPolicy?.blockedHostnames?.length &&
+    ctx.api === "anthropic-messages" &&
+    hostedRoute(ctx)?.hostedWebFetch === true
+  );
+}
+
 export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
   const searchProvider = ctx.config?.tools?.web?.search?.provider?.trim().toLowerCase();
-  const route = asOptionalRecord(ctx.modelParams?.[CLAWROUTER_ROUTE_METADATA_KEY]);
   return (
-    ctx.provider === "clawrouter" &&
     ctx.config?.tools?.web?.search?.enabled !== false &&
     (!searchProvider || searchProvider === "auto" || searchProvider === "openai") &&
     (ctx.api === "openai-responses" || ctx.api === "anthropic-messages") &&
-    route?.api === ctx.api &&
-    route.baseUrl === ctx.baseUrl &&
-    route.hostedWebSearch === true
+    hostedRoute(ctx)?.hostedWebSearch === true
   );
 }
 

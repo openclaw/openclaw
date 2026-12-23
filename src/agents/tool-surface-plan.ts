@@ -5,6 +5,7 @@ import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
+import { supportsNativeWebFetch } from "./native-web-fetch.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
@@ -17,7 +18,9 @@ export type AgentToolSurfacePlanParams = {
   agentId?: string;
   sessionKey?: string;
   forceDirectMessageTool: boolean;
-  model?: { id?: string; api?: string; compat?: unknown; toolSearchMode?: "tools" | false };
+  model?: NonNullable<Parameters<typeof supportsNativeWebFetch>[1]> & {
+    toolSearchMode?: "tools" | false;
+  };
   modelProvider?: string;
   modelId?: string;
   codeModeOverride?: boolean | "auto";
@@ -163,6 +166,14 @@ export function applyAgentToolSurfaceCatalog({
   const directToolNames = codeModeControlsEnabled
     ? ["message", "ask_user"]
     : ["message", "ask_user", "progress_card"];
+  if (
+    catalogParams.tools.some(
+      (tool) => tool.name === "web_fetch" && isAgentToolExecutionAvailable(tool),
+    ) &&
+    supportsNativeWebFetch(catalogParams.config, model)
+  ) {
+    directToolNames.push("web_fetch");
+  }
   // Policy can admit search without dispatch. Don't hide direct tools behind
   // a compact profile when the model would have no way to invoke them.
   const deferOptional =

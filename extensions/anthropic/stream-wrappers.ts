@@ -8,6 +8,7 @@ import {
   applyAnthropicPayloadPolicyToParams,
   resolveAnthropicFastMode,
   composeProviderStreamWrappers,
+  createAnthropicHostedWebFetchWrapper,
   createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createPayloadPatchStreamWrapper,
@@ -24,7 +25,7 @@ import {
   supportsAnthropicPriorityTier,
   type AnthropicServiceTier,
 } from "./fast-mode-policy.js";
-import { resolveNativeWebSearch } from "./native-web-search-policy.js";
+import { resolveNativeWebFetch, resolveNativeWebSearch } from "./native-web-search-policy.js";
 
 const log = createSubsystemLogger("anthropic-stream");
 
@@ -273,15 +274,20 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
           )
       : undefined,
   );
-  return createAnthropicHostedWebSearchWrapper(
+  const route = (model: Parameters<StreamFn>[0]) => ({
+    config: ctx.config,
+    provider: model.provider,
+    api: ctx.sourceApi ?? model.api,
+    baseUrl: model.baseUrl,
+  });
+  const search = createAnthropicHostedWebSearchWrapper(
     createAnthropicThinkingPrefillWrapper(wrapped),
     ctx.nativeWebSearchAllowedByToolPolicy,
-    ({ model }) =>
-      resolveNativeWebSearch({
-        config: ctx.config,
-        provider: model.provider,
-        api: ctx.sourceApi ?? model.api,
-        baseUrl: model.baseUrl,
-      }),
+    ({ model }) => resolveNativeWebSearch(route(model)),
+  );
+  return createAnthropicHostedWebFetchWrapper(
+    search,
+    ({ model }) => ctx.isNativeWebFetchAllowed?.() !== false && resolveNativeWebFetch(route(model)),
+    ctx.config?.tools?.web?.fetch,
   );
 }

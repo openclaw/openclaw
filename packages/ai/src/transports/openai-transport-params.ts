@@ -4,6 +4,10 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { getAiTransportHost } from "../host.js";
 import type { CodeModeToolSurfaceObservation } from "../provider-options.js";
 import {
+  ANTHROPIC_CLIENT_FETCH_NAME,
+  ANTHROPIC_HOSTED_FETCH_TYPE,
+} from "../providers/anthropic-hosted-fetch.js";
+import {
   clampOpenAIPromptCacheKey,
   resolveOpenAIPromptCacheLifetimeMs,
 } from "../providers/openai-prompt-cache.js";
@@ -56,15 +60,28 @@ function readCodeModePayloadToolIdentity(
     return undefined;
   }
   const type = readToolPayloadField(tool, "type");
-  const anthropicSearch = type === "web_search_20250305";
+  const anthropicHostedName =
+    type === "web_search_20250305"
+      ? "web_search"
+      : type === ANTHROPIC_HOSTED_FETCH_TYPE
+        ? "web_fetch"
+        : undefined;
   const allowedHosted = typeof type === "string" && allowedHostedToolTypes?.has(type);
-  if (anthropicSearch && !allowedHosted) {
+  if (
+    typeof type === "string" &&
+    type.startsWith("web_fetch_") &&
+    (type !== ANTHROPIC_HOSTED_FETCH_TYPE || !visibleToolNames.has("web_fetch"))
+  ) {
+    return false;
+  }
+  if (anthropicHostedName && !allowedHosted) {
     return false;
   }
   if (allowedHosted) {
     try {
-      const invalidDescriptor = anthropicSearch
-        ? readToolPayloadField(tool, "name") !== "web_search" || Object.hasOwn(tool, "input_schema")
+      const invalidDescriptor = anthropicHostedName
+        ? readToolPayloadField(tool, "name") !== anthropicHostedName ||
+          Object.hasOwn(tool, "input_schema")
         : Object.hasOwn(tool, "name");
       if (
         invalidDescriptor ||
@@ -80,6 +97,18 @@ function readCodeModePayloadToolIdentity(
     return `hosted:${type}`;
   }
   const name = readCodeModePayloadToolName(tool);
+  if (allowedHostedToolTypes?.has(ANTHROPIC_HOSTED_FETCH_TYPE)) {
+    if (name === "web_fetch") {
+      return false;
+    }
+    if (name === ANTHROPIC_CLIENT_FETCH_NAME) {
+      return type === undefined &&
+        isRecord(readToolPayloadField(tool, "input_schema")) &&
+        visibleToolNames.has("web_fetch")
+        ? "client:web_fetch"
+        : false;
+    }
+  }
   return typeof name === "string" && isCodeModeModelVisibleToolName(name, visibleToolNames)
     ? `client:${name}`
     : undefined;

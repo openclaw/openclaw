@@ -1,13 +1,13 @@
 import type { ProviderNativeWebSearchPolicyContext } from "openclaw/plugin-sdk/provider-model-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveNativeWebSearch } from "./provider-policy-api.js";
+import { resolveNativeWebFetch, resolveNativeWebSearch } from "./provider-policy-api.js";
 
 const direct: ProviderNativeWebSearchPolicyContext = {
   provider: "anthropic",
   api: "anthropic-messages",
 };
 
-describe("Anthropic hosted web search", () => {
+describe("Anthropic hosted web tools", () => {
   beforeEach(() => vi.stubEnv("ANTHROPIC_BASE_URL", undefined));
   afterEach(() => vi.unstubAllEnvs());
 
@@ -15,6 +15,7 @@ describe("Anthropic hosted web search", () => {
     "uses the official Messages endpoint (%s)",
     (baseUrl) => {
       expect(resolveNativeWebSearch({ ...direct, baseUrl })).toBe(true);
+      expect(resolveNativeWebFetch({ ...direct, baseUrl })).toBe(true);
     },
   );
 
@@ -27,6 +28,17 @@ describe("Anthropic hosted web search", () => {
     expect(
       resolveNativeWebSearch({ ...direct, config: { tools: { web: { search: { provider } } } } }),
     ).toBe(expected);
+  });
+
+  it.each([
+    { enabled: false },
+    { provider: "firecrawl" },
+    { provider: "auto" },
+    { ssrfPolicy: { blockedHostnames: ["private.example"] } },
+  ])("disables hosted fetch for fetch config %j without changing search", (fetch) => {
+    const route = { ...direct, config: { tools: { web: { fetch } } } };
+    expect(resolveNativeWebFetch(route)).toBe(false);
+    expect(resolveNativeWebSearch(route)).toBe(true);
   });
 
   it("honors the global off switch", () => {
@@ -48,11 +60,13 @@ describe("Anthropic hosted web search", () => {
     { baseUrl: "http://api.anthropic.com" },
   ])("leaves other routes managed (%j)", (override) => {
     expect(resolveNativeWebSearch({ ...direct, ...override })).toBe(false);
+    expect(resolveNativeWebFetch({ ...direct, ...override })).toBe(false);
   });
 
   it("uses the same environment fallback as the transport", () => {
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://proxy.example/v1");
     expect(resolveNativeWebSearch(direct)).toBe(false);
+    expect(resolveNativeWebFetch(direct)).toBe(false);
     expect(resolveNativeWebSearch({ ...direct, baseUrl: "https://api.anthropic.com" })).toBe(true);
   });
 });

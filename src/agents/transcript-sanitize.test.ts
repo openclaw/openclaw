@@ -33,6 +33,18 @@ const toolCall = (command = "API_TOKEN=sk-abcdef1234567890xyz") => ({
   arguments: { command },
 });
 
+it("canonicalizes the Anthropic fetch alias without rewriting unrelated routes or arguments", () => {
+  const block = {
+    ...toolCall(),
+    name: "openclaw_web_fetch",
+    arguments: { url: "openclaw_web_fetch" },
+  };
+  expect(sanitizeAssistant([block], anthropicRoute)).toHaveProperty("content", [
+    { ...block, name: "web_fetch" },
+  ]);
+  expect(sanitizeAssistant([block])).toHaveProperty("content", [block]);
+});
+
 it("preserves secret-shaped text, tool arguments, details, and sender metadata", () => {
   const source = "API_TOKEN = computeToken()\nAPI_KEY=sk-abcdef1234567890xyz";
   const messages = [

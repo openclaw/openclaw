@@ -8,6 +8,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { calculateCost } from "../model-utils.js";
 import { providerToolResultObserver, type AnthropicOptions } from "../provider-options.js";
+import { ANTHROPIC_HOSTED_FETCH_TYPE } from "../providers/anthropic-hosted-fetch.js";
 import {
   usesClaudeStreamingRefusalContract,
   mapAnthropicStopReason,
@@ -47,9 +48,10 @@ import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-pa
 import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
 import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
 import {
-  createSearchCollector,
+  createHostedWebCollector,
   pendingSearchUses,
-  saveSearchReplay,
+  saveHostedWebReplay,
+  type HostedWebTool,
 } from "./anthropic-search-replay.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
@@ -95,7 +97,8 @@ type SentAnthropicRequest = {
   built: Awaited<ReturnType<typeof buildAnthropicRequest>>;
   events: AsyncIterable<object> | Iterable<object>;
   maxTokens: number;
-  hostedSearch: boolean;
+  hosted: Set<HostedWebTool>;
+  history: MessageCreateParams["messages"];
 };
 
 function canOmitRejectedSearch(body: MessageCreateParams): boolean {
@@ -181,7 +184,18 @@ export async function runAnthropicStreamLifecycle(params: {
           delete wireBody.tool_choice;
         }
       }
-      const hostedSearch = wireBody.tools?.some(isMessagesWebSearchTool) === true;
+      const hosted = new Set<HostedWebTool>();
+      for (const tool of wireBody.tools ?? []) {
+        if (isMessagesWebSearchTool(tool)) {
+          hosted.add("web_search");
+        } else if (
+          "type" in tool &&
+          tool.type === ANTHROPIC_HOSTED_FETCH_TYPE &&
+          tool.name === "web_fetch"
+        ) {
+          hosted.add("web_fetch");
+        }
+      }
       sentMessages = wireBody.messages.length;
       if (!retry.speed) {
         delete wireBody.speed;
@@ -198,11 +212,12 @@ export async function runAnthropicStreamLifecycle(params: {
           built,
           events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
           maxTokens: wireBody.max_tokens,
-          hostedSearch,
+          hosted,
+          history: wireBody.messages,
         };
       } catch (error) {
         if (
-          hostedSearch &&
+          hosted.has("web_search") &&
           retry.search &&
           !prepared.options?.signal?.aborted &&
           isWebSearchDisabledError(error) &&
@@ -226,7 +241,7 @@ export async function runAnthropicStreamLifecycle(params: {
         throw error;
       }
     };
-    const { billingModel, prepared, built, events, maxTokens, hostedSearch } = await send({
+    const { billingModel, prepared, built, events, maxTokens, hosted, history } = await send({
       version: true,
       speed: true,
       search: true,
@@ -268,14 +283,27 @@ export async function runAnthropicStreamLifecycle(params: {
       try {
         const blocks: AnthropicStreamBlock[] = output.content;
         const observer = providerToolResultObserver.get(options);
-        const createHostedSearch = () =>
-          hostedSearch
-            ? createSearchCollector(() => {
-                observedSearch = true;
-                observer?.({ toolName: "web_search", resultContentSource: "network" });
+        const createCollector = () =>
+          hosted.size
+            ? createHostedWebCollector({
+                admitted: hosted,
+                history,
+                onFetchActivity: (toolCallId, status) =>
+                  eventSink.push({
+                    type: "provider_tool_activity",
+                    toolName: "web_fetch",
+                    toolCallId,
+                    status,
+                  }),
+                onNetworkResult: (toolName) => {
+                  if (toolName === "web_search") {
+                    observedSearch = true;
+                  }
+                  observer?.({ toolName, resultContentSource: "network" });
+                },
               })
             : undefined;
-        let search = createHostedSearch();
+        let web = createCollector();
         const blockIndexes = new Map<number, number>();
         const toolArgumentPreviewSchedules = new WeakMap<
           Extract<AnthropicStreamBlock, { type: "toolCall" }>,
@@ -414,7 +442,7 @@ export async function runAnthropicStreamLifecycle(params: {
             if (fallbackBoundary) {
               sawFallbackBoundary = true;
               refusalBuffer?.discard();
-              search = createHostedSearch();
+              web = createCollector();
               sealedToolCalls.length = 0;
               blockIndexes.clear();
               pendingThinkingSignatures.clear();
@@ -435,7 +463,7 @@ export async function runAnthropicStreamLifecycle(params: {
               continue;
             }
             pendingThinkingSignatures.delete(index);
-            if (search?.start(index, blocks.length, contentBlock)) {
+            if (web?.start(index, blocks.length, contentBlock)) {
               continue;
             }
             if (
@@ -474,7 +502,7 @@ export async function runAnthropicStreamLifecycle(params: {
               blockIndexes.set(index, contentIndex);
               if (block.type === "text" && Array.isArray(contentBlock.citations)) {
                 for (const citation of contentBlock.citations) {
-                  search?.cite(contentIndex, citation);
+                  web?.cite(contentIndex, citation);
                 }
               }
               emitContentStart(block.type, contentIndex, delta);
@@ -564,7 +592,7 @@ export async function runAnthropicStreamLifecycle(params: {
               delta?.type === "input_json_delta" &&
               typeof delta.partial_json === "string"
             ) {
-              search?.input(eventIndex, delta.partial_json);
+              web?.input(eventIndex, delta.partial_json);
             }
             if (index === undefined) {
               continue;
@@ -578,7 +606,7 @@ export async function runAnthropicStreamLifecycle(params: {
               continue;
             }
             if (block?.type === "text" && delta?.type === "citations_delta") {
-              search?.cite(index, delta.citation);
+              web?.cite(index, delta.citation);
               continue;
             }
             if (
@@ -634,7 +662,7 @@ export async function runAnthropicStreamLifecycle(params: {
               eventIndex === undefined ? undefined : pendingThinkingSignatures.get(eventIndex);
             if (eventIndex !== undefined) {
               pendingThinkingSignatures.delete(eventIndex);
-              search?.stop(eventIndex);
+              web?.stop(eventIndex);
             }
             const index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             const block = index === undefined ? undefined : blocks[index];
@@ -656,7 +684,7 @@ export async function runAnthropicStreamLifecycle(params: {
               sealedToolCalls.push({ block, contentIndex: index });
             } else {
               if (block.type === "text") {
-                const suffix = search?.finishText(index, block.text);
+                const suffix = web?.finishText(index, block.text);
                 if (suffix) {
                   appendContentDelta(block, index, suffix);
                 }
@@ -758,14 +786,14 @@ export async function runAnthropicStreamLifecycle(params: {
             partial: output,
           });
         }
-        if (search) {
+        if (web) {
           if (terminalStopReason === "pause_turn") {
-            if (!search.entries.length && !output.content.length) {
-              throw new Error("Anthropic paused hosted search without any content to continue");
+            if (!web.entries.length && !output.content.length) {
+              throw new Error("Anthropic paused hosted web tools without any content to continue");
             }
             output.endTurn = false;
           }
-          saveSearchReplay(output, search.entries, model, options);
+          saveHostedWebReplay(output, web.entries, hosted.has("web_fetch"), model, options);
         }
         refusalBuffer?.flush();
       } finally {

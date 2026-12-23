@@ -33,6 +33,7 @@ import {
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
 import type { PreparedModelProfile } from "../../model-profile.types.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
+import { supportsNativeWebFetch } from "../../native-web-fetch.js";
 import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
@@ -466,6 +467,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       skillsPrompt: params.skillsPrompt,
       codeModeActive: params.codeModeActive,
       webSearchUnconfigured: params.webSearchUnconfigured?.(),
+      hostedWebFetch: supportsNativeWebFetch(
+        attempt.transportConfig ?? attempt.config,
+        attempt.model,
+      ),
       docsPath: openClawReferences.docsPath ?? undefined,
       sourcePath: openClawReferences.sourcePath ?? undefined,
       workspaceNotes: params.bootstrap.workspaceNotes.length

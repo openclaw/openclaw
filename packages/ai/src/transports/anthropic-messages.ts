@@ -25,6 +25,11 @@ import { preparedRequestSuffix } from "../provider-options.js";
 import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-options.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
+  ANTHROPIC_CLIENT_FETCH_NAME,
+  ANTHROPIC_HOSTED_FETCH_GUIDANCE,
+  readAnthropicHostedFetch,
+} from "../providers/anthropic-hosted-fetch.js";
+import {
   applyClaudeRequestContract,
   requiresClaudeAdaptiveThinking,
   requiresClaudeBetweenToolsThinking,
@@ -248,13 +253,18 @@ export async function buildAnthropicRequest(
   let toolProjection: AnthropicToolProjection | undefined;
   let eagerToolInputStreaming = false;
   const supportsTools = model.compat?.supportsTools !== false;
+  const hostedFetch = readAnthropicHostedFetch(context);
+  const toWireName = (name: string) =>
+    hostedFetch && name === "web_fetch"
+      ? ANTHROPIC_CLIENT_FETCH_NAME
+      : isOAuthToken
+        ? toClaudeCodeToolName(name)
+        : name;
   if (supportsTools && context.tools) {
     const tools = context.tools;
     eagerToolInputStreaming =
       !managed && (model.compat?.supportsEagerToolInputStreaming ?? model.provider !== "fireworks");
-    toolProjection = projectAnthropicTools(tools, (name) =>
-      isOAuthToken ? toClaudeCodeToolName(name) : name,
-    );
+    toolProjection = projectAnthropicTools(tools, toWireName);
   }
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
@@ -435,7 +445,7 @@ export async function buildAnthropicRequest(
           blocks.push({
             type: "tool_use",
             id: block.id,
-            name: isOAuthToken ? toClaudeCodeToolName(block.name) : block.name,
+            name: toWireName(block.name),
             input: managed
               ? coerceTransportToolCallArguments(block.arguments)
               : (block.arguments ?? {}),
@@ -557,6 +567,7 @@ export async function buildAnthropicRequest(
     model.baseUrl,
     model.input.includes("image"),
     isOAuthToken,
+    Boolean(hostedFetch),
     allowReasoningContentReplay,
     allowEmptySignature,
     replayThinkingEnabled,
@@ -679,10 +690,16 @@ export async function buildAnthropicRequest(
   if (toolProjection && toolProjection.tools.length > 0) {
     generationParams.tools = toolProjection.tools.map((tool) => ({
       name: tool.wireName,
-      description: tool.description,
+      description:
+        hostedFetch && tool.originalName === "web_fetch"
+          ? ANTHROPIC_HOSTED_FETCH_GUIDANCE
+          : tool.description,
       input_schema: tool.inputSchema,
       ...(eagerToolInputStreaming ? { eager_input_streaming: true } : {}),
     }));
+    if (hostedFetch && toolProjection.tools.some((tool) => tool.originalName === "web_fetch")) {
+      generationParams.tools.push({ ...hostedFetch });
+    }
   }
 
   if (mandatoryAdaptiveThinking || model.reasoning || supportsClaudeAdaptiveThinking(model)) {

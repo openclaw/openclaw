@@ -149,6 +149,28 @@ describe("system prompt inventory snapshots", () => {
     },
   );
 
+  it.each([
+    { hostedWebFetch: true, toolNames: ["web_fetch"], shown: true },
+    { hostedWebFetch: false, toolNames: ["web_search", "web_fetch"], shown: false },
+    { hostedWebFetch: true, toolNames: [], shown: false },
+  ])(
+    "only names the wire alias on hosted fetch turns (%j)",
+    ({ hostedWebFetch, toolNames, shown }) => {
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/workspace",
+        hostedWebFetch,
+        toolNames,
+      });
+      expect(prompt.includes("`openclaw_web_fetch`")).toBe(shown);
+      if (shown) {
+        expect(prompt).toContain("public URLs already present in the conversation");
+        expect(prompt).toContain("Never send internal URLs to hosted fetch");
+        expect(prompt).toContain("Report a fetch policy denial without retrying");
+        expect(prompt).not.toContain("Use OpenClaw's `web_fetch` for localhost");
+      }
+    },
+  );
+
   it("renders the fresh-install prompt", async () => {
     await expect(buildAgentSystemPrompt(freshParams)).toMatchFileSnapshot(
       `${SNAPSHOT_DIR}/fresh.txt`,
