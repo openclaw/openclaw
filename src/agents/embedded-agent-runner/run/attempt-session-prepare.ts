@@ -345,7 +345,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         // An internal continuation reads saved session mail in place; merging would repeat it.
         const savedMail =
           attempt.skipPreparedUserTurnMessage === true &&
-          orphanProvenance?.kind === "inter_session";
+          orphanProvenance?.sourceTool === "sessions_send";
         if (
           reconciledCurrentUser ||
           preserveUnansweredUser ||
