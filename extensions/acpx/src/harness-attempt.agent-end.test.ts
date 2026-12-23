@@ -3563,6 +3563,61 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
+  it.each(["onPermissionRequest", "onElicitation", "steerTurn", undefined])(
+    "holds a split quota notice and keeps it as the reply after a request or follow-up: %s",
+    async (asked) => {
+      let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+      await captureActiveRun((registered) => {
+        handle = registered;
+      });
+      const chunks = [`${quota} Resets in 40s.`, "\nError", " ID: ab12-3456"];
+      streamMock.createElicitationHandler.mockReset().mockReturnValue(vi.fn());
+      streamMock.consume.mockImplementation(
+        async (params: {
+          onPromptStarted?: (started: { authoritative: boolean }) => Promise<void> | void;
+          onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+          turn: Record<string, (request: unknown, context: unknown) => Promise<unknown>>;
+        }) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          if (asked === "steerTurn") {
+            await handle?.messageInjectionV2?.queueMessageAsync?.(
+              "Also this",
+              { userTurnTranscriptRecorder: makeRecorder() },
+              {
+                assertCurrent: () => {},
+                prepareCurrent: async () => {},
+                compatAssertCurrent: () => {},
+              },
+              "source-bound",
+            );
+          } else if (asked) {
+            await params.turn[asked]?.({ raw: { toolCall: {} } }, {});
+          }
+          for (const text of chunks) {
+            await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = Object.assign(makeRuntime(), {
+        getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+        steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+          request.assertActive?.();
+        }),
+      });
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const onPartialReply = vi.fn();
+      const input = makeInput({ onPartialReply, permissionMode: "full" });
+      const result = await runAttempt(input, runtime, ["fixture"], "antigravity");
+      expect(result).toMatchObject(
+        asked
+          ? { terminal: { kind: "ok" }, assistantTexts: [chunks.join("")] }
+          : { terminal: { kind: "failed", error: { status: 429 } }, assistantTexts: [] },
+      );
+      expect(onPartialReply).toHaveBeenCalledTimes(asked ? 1 : 0);
+    },
+  );
+
   it("continues the same chat once and keeps the error out of the reply", async () => {
     const { result, history, shown } = await runBackendErrorTurn([
       "--antigravity",

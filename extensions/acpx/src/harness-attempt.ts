@@ -137,6 +137,7 @@ const CONTAINED_HOST_OWNED_TOOLS = [
 ];
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_QUOTA_PENDING = /(?:^|\n)⚠ ?Individual quota reached\.[^\n]*(?:\n\s*[^\n]*)?$/;
 const AGY_QUOTA =
   /(?:^|\n)⚠ ?(Individual quota reached\. Please upgrade your subscription to increase your limits\. Resets in ((?:\d+[dhms])+)\.)(?:\s+Error ID:[^\n]*)?\s*$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
@@ -575,6 +576,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
+  let interacted = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -606,7 +608,7 @@ export async function runAcpHarnessAttempt(params: {
       return joinedText();
     }
     const joined = joinedText().trimEnd();
-    const notice = AGY_QUOTA.exec(joined) ?? AGY_NOTICE.exec(joined);
+    const notice = AGY_QUOTA_PENDING.exec(joined) ?? AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
     }
@@ -744,6 +746,7 @@ export async function runAcpHarnessAttempt(params: {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
           submitting = true;
+          interacted = true;
         },
       });
       if (deadline) {
@@ -1583,6 +1586,7 @@ export async function runAcpHarnessAttempt(params: {
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      interacted = true;
       replaySafe = false;
       // Prefer the exact tool name when the agent sends one: Antigravity titles
       // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
@@ -1720,6 +1724,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive,
       onPermissionRequest,
       onElicitation: (request, context) => {
+        interacted = true;
         replaySafe = false;
         return awaitUser(() => elicit(request, context));
       },
@@ -1905,7 +1910,7 @@ export async function runAcpHarnessAttempt(params: {
       if (
         !notice ||
         (!backend &&
-          ((body !== AGY_VERIFICATION_REQUIRED && !resetsIn) ||
+          ((body !== AGY_VERIFICATION_REQUIRED && (!resetsIn || interacted)) ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
       ) {

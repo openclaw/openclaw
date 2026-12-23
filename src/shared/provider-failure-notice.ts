@@ -65,12 +65,15 @@ export function resolveProviderFailureNotice(
     resetAt > nowMs + 60_000
   ) {
     try {
+      const timeZone = options.timeZone ?? "UTC";
+      const day = new Intl.DateTimeFormat("en", { timeZone });
       const reset = new Intl.DateTimeFormat(options.locale ?? "en", {
-        ...(resetAt >= nowMs + 86_400_000 && ({ month: "short", day: "numeric" } as const)),
+        ...(day.format(resetAt) !== day.format(nowMs) &&
+          ({ month: "short", day: "numeric" } as const)),
         hour: "numeric",
         minute: "2-digit",
         timeZoneName: "short",
-        timeZone: options.timeZone ?? "UTC",
+        timeZone,
       }).format(resetAt);
       deadline = " until " + reset;
     } catch {}

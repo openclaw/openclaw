@@ -116,11 +116,14 @@ describe("provider failure projection", () => {
       resolveProviderFailureNotice(failure, { names, nowMs, locale: "en-US", timeZone: "UTC" })
         .sentence,
     ).toBe("Example Router is rate limiting Example Model until 2:00 AM UTC.");
-    const dayAway = { ...failure, rateLimitResetAt: nowMs + 86_400_000 };
     expect(
-      resolveProviderFailureNotice(dayAway, { names, nowMs, locale: "en-US", timeZone: "UTC" })
-        .sentence,
-    ).toBe("Example Router is rate limiting Example Model until Nov 26, 1:00 AM UTC.");
+      resolveProviderFailureNotice(failure, {
+        names,
+        nowMs: nowMs - 7_200_000,
+        locale: "en-US",
+        timeZone: "UTC",
+      }).sentence,
+    ).toBe("Example Router is rate limiting Example Model until Nov 25, 2:00 AM UTC.");
     expect(
       resolveProviderFailureNotice(failure, { names, nowMs: nowMs + 3_600_000 }).sentence,
     ).toBe("Example Router is rate limiting Example Model.");
