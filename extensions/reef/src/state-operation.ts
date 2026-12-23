@@ -63,11 +63,16 @@ export function requestReefReview(
       ? undefined
       : { approved: current.approved, approvalDigest: key };
   }
-  if (tx.entries(store).length >= maxEntries) {
-    if (review.direction === "inbound") {
+  const entries = tx.entries<ReefReviewRecord>(store);
+  if (entries.length >= maxEntries) {
+    const completed = entries.filter(({ value }) => value.approved !== undefined);
+    if (completed.length > maxEntries / 2 && completed[0]) {
+      tx.delete(store, completed[0].key);
+    } else if (review.direction === "inbound") {
       return { approved: false, approvalDigest: key };
+    } else {
+      throw new ReefReviewCapacityError();
     }
-    throw new ReefReviewCapacityError();
   }
   tx.set(store, key, recipient ? { review, recipient } : { review });
   return undefined;

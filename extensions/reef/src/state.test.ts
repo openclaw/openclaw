@@ -560,28 +560,29 @@ describe("Reef SQLite state", () => {
     );
   });
 
-  it("deduplicates concurrent reviews and preserves decisions at capacity", async () => {
+  it("deduplicates concurrent reviews and keeps the newest half of decisions at capacity", async () => {
     const sql = observeHostDataSql();
-    const store = new ReviewApprovalStore(runtime, 1);
+    const store = new ReviewApprovalStore(runtime, 2);
 
     const first = reviewRequest("first", "1".repeat(64));
     const second = reviewRequest("second", "2".repeat(64));
+    const third = reviewRequest("third", "3".repeat(64));
 
     await expect(Promise.all([store.request(first), store.request(first)])).resolves.toEqual([
       undefined,
       undefined,
     ]);
     await store.decide(first.approvalDigest, false);
+    await store.request(second);
+    await store.decide(second.approvalDigest, true);
+    await store.request(third);
     await expectReefStateOperationError(
-      store.request(second),
+      store.request(first),
       "Reef’s review list is full.",
       "ReefReviewCapacityError",
     );
-    await expect(store.request(first)).resolves.toEqual({
-      approved: false,
-      approvalDigest: first.approvalDigest,
-    });
-    await expect(store.list()).resolves.toEqual([]);
+
+    await expect(store.list()).resolves.toEqual([third]);
     assertNoHostSql(sql.calls);
   });
 });

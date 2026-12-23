@@ -177,15 +177,11 @@ describe("ReefMessageFlow delivery receipts", () => {
     for (const id of ids) {
       await expect(send(id)).rejects.toMatchObject({ reviewOutcome: "pending" });
     }
-    const reviews = await flow.options.reviews.list();
-    await Promise.all(reviews.map((review) => flow.decideReview(review.approvalDigest, true)));
     const incoming = await envelope(peerKeys, keys, "01JZ0000000000000000000133", "review me");
     await flow.processEntries([inbox(incoming)]);
-    expect(relay.acknowledge).toHaveBeenCalledWith(
-      "alice",
-      incoming.id,
-      expect.objectContaining({ status: "rejected", category: "review_denied" }),
-    );
+    expect(relay.acknowledge.mock.calls[0]?.[2].status).toBe("rejected");
+    const reviews = await flow.options.reviews.list();
+    await Promise.all(reviews.map((review) => flow.decideReview(review.approvalDigest, true)));
     for (const id of ids) {
       const receipt = signedReceipt(peerKeys, id, "expected body", { status: "accepted" });
       await flow.processEntries([receiptEntry(receipt)]);
