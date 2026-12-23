@@ -4,14 +4,18 @@ import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts
 import { displayChatHistory, type ChatItemsFacts } from "./chat-thread-facts.ts";
 import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-items.ts";
+import { transcriptRunId } from "./chat-thread-run-identity.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
 type RenderChatItem = ReturnType<typeof buildChatItems>[number];
 type SameChatItem = (previous: RenderChatItem, next: RenderChatItem) => boolean;
 export type PrependFacts = ChatItemsFacts & { sourceKeys?: Map<string | null, number> };
 
-function isIdleTranscript(input: BuildChatItemsProps): boolean {
+function canPrepend(input: BuildChatItemsProps): boolean {
   return (
-    input.stream === null &&
+    (input.stream === null
+      ? !input.runWorking && !input.runActive
+      : input.runActive === true && Boolean(input.runId) && input.streamStartedAt !== null) &&
     input.toolMessages.length === 0 &&
     input.streamSegments.length === 0 &&
     !input.reasoning?.items.length &&
@@ -20,8 +24,6 @@ function isIdleTranscript(input: BuildChatItemsProps): boolean {
     !input.guardianNotices?.length &&
     !input.compactionStatus &&
     !input.subagentWait &&
-    !input.runWorking &&
-    !input.runActive &&
     !input.questionPrompts?.some((prompt) => prompt.status !== "pending")
   );
 }
@@ -59,13 +61,13 @@ export function prependOlderChatItems(
   input: BuildChatItemsProps,
   inputOrder: ChatInputOrderState,
   same: SameChatItem,
-): { head: RenderChatItem[]; retainedFrom: number; facts: PrependFacts } | null {
+) {
   const { messages: retained, facts, items: retainedItems } = previous;
   const added = input.messages.length - retained.length;
   if (
     !facts.history ||
     added <= 0 ||
-    !isIdleTranscript(input) ||
+    !canPrepend(input) ||
     retained.some((message, index) => message !== input.messages[added + index])
   ) {
     return null;
@@ -96,6 +98,16 @@ export function prependOlderChatItems(
     return null;
   }
   const pageHistory = history.slice(0, pageLength);
+  if (
+    input.stream !== null &&
+    pageHistory.some(
+      (message) =>
+        transcriptRunId(message) === input.runId ||
+        persistedSteerTargetRunId(message) === input.runId,
+    )
+  ) {
+    return null;
+  }
   const sourceKeys = (facts.sourceKeys ??= countSourceKeys(facts.history));
   const pageKeys = countSourceKeys(pageHistory);
   if ([...pageKeys.keys()].some((key) => sourceKeys.has(key))) {
@@ -130,6 +142,29 @@ export function prependOlderChatItems(
   const pageMessages = new Set(pageHistory);
   const headMessages = new Set(retained.slice(0, cuts[1]));
   const head = after.slice(0, start);
+  let live: { offset: number; item: Extract<RenderChatItem, { kind: "stream" }> } | undefined;
+  if (input.stream !== null) {
+    const working = input.runWorking && !input.runFinalizing;
+    const offset = working ? -2 : -1;
+    const prior = retainedItems.at(offset);
+    const current = after.at(offset);
+    if (
+      prior?.kind !== "stream" ||
+      !prior.isStreaming ||
+      prior.runId !== input.runId ||
+      current?.kind !== "stream" ||
+      !current.isStreaming ||
+      current.key !== prior.key ||
+      current.startedAt !== input.streamStartedAt ||
+      prior.startedAt !== input.streamStartedAt ||
+      (working &&
+        (!same(retainedItems.at(-1)!, after.at(-1)!) ||
+          retainedItems.at(-1)?.kind !== "reading-indicator"))
+    ) {
+      return null;
+    }
+    live = { offset, item: { ...prior, text: current.text } };
+  }
   const archived = input.archiveNotice?.key;
   const count = (counts: ReadonlyMap<string, number> | undefined, runId: string) =>
     counts?.get(runId) ?? 0;
@@ -196,6 +231,7 @@ export function prependOlderChatItems(
   }
   return {
     head,
+    live,
     retainedFrom: turn.index,
     facts: {
       ...facts,

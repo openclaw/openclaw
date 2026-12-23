@@ -460,6 +460,11 @@ export function buildCachedChatItems(
     added > 0 &&
     added < input.messages.length &&
     input.messages[added] === previous.messages[0] &&
+    (input.stream === null
+      ? previous.stream === null
+      : cached.liveStream &&
+        !cached.liveStream.onset &&
+        !cached.liveStream.ownedCanvas.some((entry) => entry.runId === input.runId)) &&
     sameChatItemsStructuralInput(previous, { ...input, messages: previous.messages })
       ? loadedPrependRuntime()?.prependOlderChatItems(
           { messages: previous.messages, items: cached.items, facts: cached.facts },
@@ -485,6 +490,12 @@ export function buildCachedChatItems(
   cached.facts = prepended?.facts ?? facts;
   cached.input = input;
   cached.items = items;
+  if (prepended?.live && cached.liveStream) {
+    cached.liveStream.index = items.length + prepended.live.offset;
+    items[cached.liveStream.index] = prepended.live.item;
+    recordChatItemsGeneration(cached);
+    return items;
+  }
   const onset = cached.facts.streamOnset;
   const liveStreamIndex = onset
     ? items.findIndex((item) => item.kind === "reading-indicator" && item.key === onset.key)

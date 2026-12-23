@@ -18,6 +18,7 @@ import {
 import { waitForControlUiGatewayReady } from "../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
 import { createControlUiPaneRuntimeTestAdapterScript } from "../ui/src/test-helpers/control-ui-pane-runtime.test-support.ts";
+import { startHistoryStream } from "./bench-control-ui-history-stream.ts";
 import { parseBenchmarkInteger, summarizeBenchmarkTimings } from "./lib/benchmark-harness.mts";
 import {
   formatCpuTables,
@@ -40,6 +41,8 @@ const { values } = parseArgs({
     "profile-branch-phase": { type: "string", default: "" },
     "compare-bundle-dir": { type: "string" },
     pairs: { type: "string", default: "1" },
+    "selected-stream": { type: "boolean", default: false },
+    "hold-page": { type: "boolean", default: false },
     messages: { type: "string", default: "30000" },
     pages: { type: "string", default: "0" },
     "early-pages": { type: "string", default: "5" },
@@ -58,7 +61,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--scenario depth|branch-demand --variant baseline|candidate] [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--scenario depth|branch-demand --variant baseline|candidate] [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--selected-stream] [--hold-page] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
   );
   process.exit(0);
 }
@@ -87,6 +90,8 @@ if (
 const integer = (flag: keyof typeof values, min: number, max: number) =>
   parseBenchmarkInteger(String(values[flag]), `--${flag}`, min, max);
 const options = {
+  selectedStream: values["selected-stream"],
+  holdPage: values["hold-page"],
   pairs: integer("pairs", 1, 100),
   messages: integer("messages", 10, 1_000_000),
   pages: integer("pages", 0, 10_000),
@@ -125,8 +130,12 @@ const output = path.resolve(
   values.output ??
     `.artifacts/control-ui-history-depth/${new Date().toISOString().replaceAll(":", "-")}`,
 );
+if (options.selectedStream && values.scenario !== "depth") {
+  throw new Error("--selected-stream requires the depth scenario");
+}
 const sessionKey = "agent:main:history-depth-proof";
 const branchKeys = Array.from({ length: 4 }, (_, index) => `agent:main:branch-demand-${index}`);
+const streamPrompt = "Describe the next steps in parts.";
 const viewport = { width: 1440, height: 900 };
 const wheelDeltaY = -1_000_000;
 const wheelAttempts = 3;
@@ -141,6 +150,15 @@ type BenchPane = HTMLElement & {
   historyIntentTimer: number | null;
   state?: {
     chatMessages: unknown[];
+    chatRunId: string | null;
+    chatStream: string | null;
+    client: {
+      request: (
+        method: string,
+        params: { cursor?: string },
+        ...rest: unknown[]
+      ) => Promise<unknown>;
+    };
   };
 };
 type ProbeResult = {
@@ -151,10 +169,16 @@ type ProbeResult = {
   wheelToIdleMs: number | null;
   longTasks: { count: number; totalMs: number; maxMs: number };
   renderedRows: number;
+  frameGapMs: number;
+  lineShiftPx: number | null;
+  selectionKept: boolean | null;
+  streamChars: number;
 };
 type ProbeWindow = typeof window & {
   historyDepthProbe: {
     arm: () => void;
+    held: () => boolean;
+    release: () => void;
     state: () => { started: boolean; idle: boolean };
     result: () => ProbeResult;
   };
@@ -172,6 +196,9 @@ function seedTranscript(count: number, label: string, baseTime: number) {
   for (let turn = 0; messages.length < count; turn += 1) {
     const topic = topics[turn % topics.length]!;
     const file = files[(turn * 7) % files.length]!;
+    if (options.holdPage && turn % 40 === 12) {
+      push({ role: "system", content: "Review checkpoint reached." });
+    }
     push({
       role: "user",
       content: [
@@ -215,6 +242,7 @@ function seedTranscript(count: number, label: string, baseTime: number) {
     }
     push({
       role: "assistant",
+      ...(options.holdPage && turn % 8 === 4 ? { openclawDelivery: { replyToCurrent: true } } : {}),
       content: [
         {
           type: "text",
@@ -433,95 +461,189 @@ async function waitForHistoryQuiet(
 }
 
 async function installProbe(page: Page) {
-  await page.evaluate(() => {
-    const pane = document.querySelector<BenchPane>(
-      "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
-    )!;
-    const longTasks: Array<{ start: number; end: number }> = [];
-    new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) {
-        longTasks.push({ start: entry.startTime, end: entry.startTime + entry.duration });
-      }
-    }).observe({ type: "longtask", buffered: true });
-    type Sample = {
-      first: unknown;
-      before: number;
-      wheels: number;
-      wheelAt?: number;
-      changeAt?: number;
-      idleAt?: number;
-    };
-    let current: Sample | undefined;
-    const started = (sample: Sample) =>
-      sample.changeAt !== undefined ||
-      pane.state!.chatMessages[0] !== sample.first ||
-      pane.loadingOlder ||
-      pane.historyIntentTimer !== null;
-    pane.addEventListener(
-      "wheel",
-      (event) => {
-        if (current && !started(current)) {
-          current.wheelAt = event.timeStamp;
-          current.wheels += 1;
+  await page.evaluate(
+    ({ holdPage, selectedStream }) => {
+      const pane = document.querySelector<BenchPane>(
+        "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
+      )!;
+      const longTasks: Array<{ start: number; end: number }> = [];
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          longTasks.push({ start: entry.startTime, end: entry.startTime + entry.duration });
         }
-      },
-      { capture: true, passive: true },
-    );
-    (window as ProbeWindow).historyDepthProbe = {
-      arm() {
-        const sample: Sample = {
-          first: pane.state!.chatMessages[0],
-          before: pane.state!.chatMessages.length,
-          wheels: 0,
-        };
-        current = sample;
-        let quietFrames = 0;
-        const tick = () => {
-          const now = performance.now();
-          if (sample.changeAt === undefined && pane.state!.chatMessages[0] !== sample.first) {
-            sample.changeAt = now;
+      }).observe({ type: "longtask", buffered: true });
+      type Sample = {
+        frameGapMs: number;
+        anchor?: { range: Range; top: number; text: string; key: string; source: string };
+        streamChars: number;
+        first: unknown;
+        before: number;
+        wheels: number;
+        wheelAt?: number;
+        changeAt?: number;
+        idleAt?: number;
+      };
+      let current: Sample | undefined;
+      function* lines() {
+        const thread = pane.querySelector(".chat-thread")!;
+        const walker = document.createTreeWalker(thread, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const key = node.parentElement?.closest<HTMLElement>(
+            ".chat-virtual-row:not([data-prepared-row])",
+          )?.dataset.virtualRowKey;
+          const source = node.textContent;
+          if (
+            !key ||
+            !source ||
+            source.trim().length < 8 ||
+            !node.parentElement?.closest(".chat-text")
+          ) {
+            continue;
           }
-          if (sample.changeAt !== undefined) {
-            quietFrames =
-              !pane.loadingOlder && pane.historyIntentTimer === null ? quietFrames + 1 : 0;
-            if (quietFrames >= 2) {
-              sample.idleAt = now;
-              return;
+          const range = document.createRange();
+          range.setStart(node, 0);
+          range.setEnd(node, 8);
+          yield { range, key, source };
+        }
+      }
+      function lineShift(anchor: Sample["anchor"]) {
+        if (anchor) {
+          for (const line of lines()) {
+            if (line.key === anchor.key && line.source === anchor.source) {
+              return line.range.getBoundingClientRect().top - anchor.top;
             }
           }
+        }
+        return null;
+      }
+      let release: (() => void) | undefined;
+      if (holdPage) {
+        const client = pane.state!.client;
+        const request = client.request.bind(client);
+        client.request = async (method, params, ...rest) => {
+          const result = await request(method, params, ...rest);
+          if (method === "chat.history" && params.cursor) {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          return result;
+        };
+      }
+      const started = (sample: Sample) =>
+        sample.changeAt !== undefined ||
+        pane.state!.chatMessages[0] !== sample.first ||
+        pane.loadingOlder ||
+        pane.historyIntentTimer !== null;
+      pane.addEventListener(
+        "wheel",
+        (event) => {
+          if (current && !started(current)) {
+            current.wheelAt = event.timeStamp;
+            current.wheels += 1;
+          }
+        },
+        { capture: true, passive: true },
+      );
+      (window as ProbeWindow).historyDepthProbe = {
+        held: () => Boolean(release),
+        release() {
+          if (!current || !release) {
+            throw new Error("No earlier page held");
+          }
+          const box = pane.querySelector(".chat-thread")!.getBoundingClientRect();
+          let distance = Infinity;
+          for (const { range, key, source } of lines()) {
+            const { top, bottom } = range.getBoundingClientRect();
+            const delta = Math.abs(top - box.top - box.height / 2);
+            if (top > box.top && bottom < box.bottom && delta < distance) {
+              current.anchor = { range, top, text: range.toString(), key, source };
+              distance = delta;
+            }
+          }
+          if (!current.anchor) {
+            throw new Error("No readable history line");
+          }
+          const selection = window.getSelection()!;
+          selection.removeAllRanges();
+          selection.addRange(current.anchor.range);
+          current.streamChars = pane.state!.chatStream?.length ?? 0;
+          if (selectedStream && (!pane.state!.chatRunId || !current.streamChars)) {
+            throw new Error("Selected chat is not streaming");
+          }
+          release();
+          release = undefined;
+        },
+        arm() {
+          if (holdPage) {
+            window.getSelection()?.removeAllRanges();
+          }
+          const sample: Sample = {
+            frameGapMs: 0,
+            streamChars: pane.state!.chatStream?.length ?? 0,
+            first: pane.state!.chatMessages[0],
+            before: pane.state!.chatMessages.length,
+            wheels: 0,
+          };
+          current = sample;
+          let quietFrames = 0;
+          let lastFrame = performance.now();
+          const tick = () => {
+            const now = performance.now();
+            sample.frameGapMs = Math.max(sample.frameGapMs, now - lastFrame);
+            lastFrame = now;
+            if (sample.changeAt === undefined && pane.state!.chatMessages[0] !== sample.first) {
+              sample.changeAt = now;
+            }
+            if (sample.changeAt !== undefined) {
+              quietFrames =
+                !pane.loadingOlder && pane.historyIntentTimer === null ? quietFrames + 1 : 0;
+              if (quietFrames >= 2) {
+                sample.idleAt = now;
+                return;
+              }
+            }
+            requestAnimationFrame(tick);
+          };
           requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
-      },
-      state: () => ({
-        started: current !== undefined && started(current),
-        idle: current?.idleAt !== undefined,
-      }),
-      result() {
-        const sample = current!;
-        const start = sample.wheelAt ?? Infinity;
-        const end = performance.now();
-        const durations = longTasks
-          .filter((task) => task.end >= start && task.start <= end)
-          .map((task) => task.end - task.start);
-        const elapsed = (at: number | undefined) =>
-          at !== undefined && sample.wheelAt !== undefined ? at - sample.wheelAt : null;
-        return {
-          before: sample.before,
-          after: pane.state!.chatMessages.length,
-          wheels: sample.wheels,
-          wheelToChangeMs: elapsed(sample.changeAt),
-          wheelToIdleMs: elapsed(sample.idleAt),
-          longTasks: {
-            count: durations.length,
-            totalMs: durations.reduce((sum, value) => sum + value, 0),
-            maxMs: Math.max(0, ...durations),
-          },
-          renderedRows: pane.querySelectorAll(".chat-virtual-row").length,
-        };
-      },
-    };
-  });
+        },
+        state: () => ({
+          started: current !== undefined && started(current),
+          idle: current?.idleAt !== undefined,
+        }),
+        result() {
+          const sample = current!;
+          const start = sample.wheelAt ?? Infinity;
+          const end = performance.now();
+          const durations = longTasks
+            .filter((task) => task.end >= start && task.start <= end)
+            .map((task) => task.end - task.start);
+          const elapsed = (at: number | undefined) =>
+            at !== undefined && sample.wheelAt !== undefined ? at - sample.wheelAt : null;
+          return {
+            frameGapMs: sample.frameGapMs,
+            lineShiftPx: lineShift(sample.anchor),
+            selectionKept: sample.anchor
+              ? window.getSelection()?.toString() === sample.anchor.text
+              : null,
+            streamChars: (pane.state!.chatStream?.length ?? 0) - sample.streamChars,
+            before: sample.before,
+            after: pane.state!.chatMessages.length,
+            wheels: sample.wheels,
+            wheelToChangeMs: elapsed(sample.changeAt),
+            wheelToIdleMs: elapsed(sample.idleAt),
+            longTasks: {
+              count: durations.length,
+              totalMs: durations.reduce((sum, value) => sum + value, 0),
+              maxMs: Math.max(0, ...durations),
+            },
+            renderedRows: pane.querySelectorAll(".chat-virtual-row").length,
+          };
+        },
+      };
+    },
+    { holdPage: options.holdPage, selectedStream: options.selectedStream },
+  );
 }
 
 async function startProfiler(page: Page) {
@@ -538,6 +660,7 @@ async function startProfiler(page: Page) {
 }
 
 type PageRecord = ProbeResult & {
+  arrivalScriptMs?: number | null;
   page: number;
   profiled: boolean;
   scriptMs: number | null;
@@ -804,11 +927,13 @@ async function runSample(params: {
   sampleDir: string;
   branchTarget?: string;
   client?: Awaited<ReturnType<typeof acquireGatewayTestClient>>;
+  live?: { key: string; start: () => Promise<void>; advance: () => string };
 }) {
   const { owner, bundle, sampleDir } = params;
-  const targetKey = params.branchTarget ?? sessionKey;
+  const targetKey = params.branchTarget ?? params.live?.key ?? sessionKey;
   await mkdir(sampleDir, { recursive: true });
   const handoff = await cliJson(owner, ["dashboard", "--json"]);
+  await params.live?.start();
   const baseUrl = `http://127.0.0.1:${owner.port}/`;
   // Session routes do not move assets; map profiles against the served bundle.
   const profileSource = {
@@ -839,7 +964,7 @@ async function runSample(params: {
       ),
     );
     rpc = trackHistoryRpc(page, {
-      sessionKeys: values.scenario === "branch-demand" ? branchKeys : [sessionKey],
+      sessionKeys: values.scenario === "branch-demand" ? branchKeys : [targetKey],
       trackBranches: values.scenario === "branch-demand",
       traceEvents: values.scenario === "branch-demand",
     });
@@ -902,6 +1027,20 @@ async function runSample(params: {
     const throttle = await page.context().newCDPSession(page);
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: options.cpuThrottle });
     await installProbe(page);
+    const waitForStream = (text: string) =>
+      page.waitForFunction(
+        (expected) => {
+          const state = document.querySelector<BenchPane>(
+            "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
+          )?.state;
+          return state?.chatRunId && state.chatStream?.trim() === expected;
+        },
+        text,
+        { timeout: 60000 },
+      );
+    if (params.live) {
+      await waitForStream("Part 1.");
+    }
     const loadedCount = () =>
       pane.evaluate((element) => (element as BenchPane).state!.chatMessages.length);
     const initialMessages = await loadedCount();
@@ -930,7 +1069,22 @@ async function runSample(params: {
             async () => (await probeState()).started,
           );
       }
+      let arrival;
       if (started) {
+        if (options.holdPage) {
+          await page.waitForFunction(() => (window as ProbeWindow).historyDepthProbe.held(), null, {
+            timeout: 10000,
+          });
+          if (index > 1) {
+            await page.mouse.wheel(0, 4800);
+          }
+          await sleep(options.settleMs);
+          arrival = await startEngineMeasurement(page, "chromium", { trace: false });
+          await page.evaluate(() => (window as ProbeWindow).historyDepthProbe.release());
+        }
+        if (params.live) {
+          await waitForStream(params.live.advance());
+        }
         await page.waitForFunction(
           () => (window as ProbeWindow).historyDepthProbe.state().idle,
           null,
@@ -938,6 +1092,7 @@ async function runSample(params: {
         );
         await waitForHistoryQuiet(page, rpc.inFlight, options.settleMs);
       }
+      const arrivalMetrics = await arrival?.stop();
       const profile = await stopProfiler?.();
       const { metrics } = await measurement.stop();
       const endedAt = Date.now();
@@ -946,6 +1101,7 @@ async function runSample(params: {
         page: index,
         profiled,
         ...probe,
+        arrivalScriptMs: arrivalMetrics?.metrics.scriptMs,
         scriptMs: metrics.scriptMs,
         taskMs: metrics.taskMs,
         layoutMs: metrics.layoutMs,
@@ -1226,6 +1382,7 @@ for (const key of ["OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"
 }
 let stopInjection: (() => Promise<void>) | undefined;
 let setupClient: Awaited<ReturnType<typeof acquireGatewayTestClient>> | undefined;
+let stream: Awaited<ReturnType<typeof startHistoryStream>> | undefined;
 try {
   const workspace = owner.state.path("workspace");
   for (let index = 0; index < options.skills; index += 1) {
@@ -1244,9 +1401,16 @@ try {
   }
   let served = bundles[0]!.label;
   await rename(stagedRoot(served), servedRoot);
+  stream = options.selectedStream ? await startHistoryStream() : undefined;
   const config = {
+    models: stream?.models,
     agents: {
-      defaults: { workspace },
+      defaults: {
+        workspace,
+        ...(stream
+          ? { model: "fixture/history", timeoutSeconds: 3600, compaction: { enabled: false } }
+          : {}),
+      },
       entries: { main: { workspace, identity: { name: "History depth assistant" } } },
     },
     gateway: {
@@ -1291,12 +1455,7 @@ try {
     { length: options.otherSessions },
     (_, index) => `agent:main:history-depth-other-${index}`,
   );
-  for (const [key, count] of [
-    ...(values.scenario === "branch-demand" ? branchKeys : [sessionKey]).map(
-      (branchKey) => [branchKey, options.messages] as const,
-    ),
-    ...otherKeys.map((other) => [other, otherSessionMessages] as const),
-  ]) {
+  const seedSession = async (key: string, count: number, selected: boolean) => {
     const created = await client.request("sessions.create", {
       key,
       agentId: "main",
@@ -1305,20 +1464,31 @@ try {
     if (created.ok !== true) {
       throw new Error(`sessions.create failed for ${key}`);
     }
+    const controlledTail = selected && (stream || options.holdPage);
     const messages = seedTranscript(
-      count,
-      key === sessionKey ? "Depth" : "Other",
+      controlledTail ? count - 1 : count,
+      selected ? "Depth" : "Other",
       1_780_000_000_000,
     );
+    if (controlledTail && !stream) {
+      messages.push({ message: { role: "user", content: streamPrompt, timestamp: Date.now() } });
+    }
     for (let offset = 0; offset < messages.length; offset += 2_000) {
       await appendTranscriptMessages(
         { agentId: "main", sessionKey: key, sessionId: String(created.sessionId), env: owner.env },
         { config, messages: messages.slice(offset, offset + 2_000) },
       );
     }
+  };
+  if (!stream && values.scenario === "depth") {
+    await seedSession(sessionKey, options.messages, true);
+  }
+  for (const other of otherKeys) {
+    await seedSession(other, otherSessionMessages, false);
   }
   if (values.scenario === "branch-demand") {
     for (const key of branchKeys) {
+      await seedSession(key, options.messages, false);
       const history = await client.request<{ messages: Array<Record<string, unknown>> }>(
         "chat.history",
         {
@@ -1351,6 +1521,39 @@ try {
     otherSessions: options.otherSessions,
   });
   console.log(`[history-depth] Seeded transcripts in ${String(gateway.seedMs)} ms`);
+
+  const runDepth = async (bundle: (typeof bundles)[number], sampleDir: string) => {
+    if (!stream) {
+      return runSample({ owner, bundle, sampleDir });
+    }
+    const key = `${sessionKey}-${randomUUID()}`;
+    await seedSession(key, options.messages, true);
+    const runId = randomUUID();
+    let started = false;
+    try {
+      return await runSample({
+        owner,
+        bundle,
+        sampleDir,
+        live: {
+          key,
+          start: async () => {
+            started = true;
+            await client.request("chat.send", {
+              sessionKey: key,
+              message: streamPrompt,
+              idempotencyKey: runId,
+            });
+          },
+          advance: stream.advance,
+        },
+      });
+    } finally {
+      if (started) {
+        await client.request("chat.abort", { sessionKey: key, runId });
+      }
+    }
+  };
 
   if (otherKeys.length > 0) {
     const injection = {
@@ -1414,7 +1617,7 @@ try {
         }
         const result = branchSamples
           ? { pages: [], branchSamples, verification: { ok: true, complete: true } }
-          : await runSample({ owner, bundle, sampleDir });
+          : await runDepth(bundle, sampleDir);
         samples.push({
           label: bundle.label,
           pair: pair + 1,
@@ -1448,6 +1651,7 @@ try {
   }
 } finally {
   try {
+    await stream?.close();
     await stopInjection?.();
     hostLoad.end = loadavg();
     report.finishedAt = new Date().toISOString();
