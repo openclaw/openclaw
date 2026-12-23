@@ -8,6 +8,7 @@ const presentationText = (max: number) =>
 export const ClawHubReleasePresentationSchema = z.object({
   packageName: z.string().min(1),
   version: z.string().min(1),
+  manifestVersion: z.string().min(1).optional(),
   displayName: presentationText(256),
   shortDescription: presentationText(2_048),
   longDescription: presentationText(16_384),

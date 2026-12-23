@@ -4,11 +4,13 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import { inspectPlugin } from "../../lib/plugins/capability-consent-error.ts";
 import {
   loadPluginDiscoveryDetail,
   type PluginCatalogItem,
   type PluginDiscoveryDetailResult,
   type PluginMutationResult,
+  type PluginsInspectResult,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -55,19 +57,22 @@ export function createPluginPromptLaunch(host: {
   const isClawHubBundle = (
     catalog: PluginDiscoveryDetailResult | null | undefined,
     installed?: PluginCatalogItem,
+  ) => catalog?.plugin.catalog.family === "bundle-plugin" && Boolean(installed?.clawhubPackage);
+  const matchesInstalledRelease = (
+    catalog: PluginDiscoveryDetailResult,
+    installed: PluginCatalogItem,
   ) =>
-    catalog?.plugin.catalog.family === "bundle-plugin" &&
-    Boolean(installed?.clawhubPackage) &&
-    installed?.clawhubPackage === catalog.detail.packageName;
-  const installedPrompts = (installed: PluginCatalogItem) => {
-    const inspection = host.state.detail?.inspection;
-    return (
-      installed.recommendedPrompts ??
-      (inspection?.plugin.id === installed.id && inspection.plugin.version === installed.version
-        ? inspection.overview?.recommendedPrompts
-        : undefined)
-    );
-  };
+    installed.clawhubPackage === catalog.detail.packageName &&
+    Boolean(installed.version) &&
+    installed.version === catalog.detail.selectedRelease?.version;
+  const installedPrompts = (
+    installed: PluginCatalogItem,
+    inspection = host.state.detail?.inspection,
+  ) =>
+    installed.recommendedPrompts ??
+    (inspection?.plugin.id === installed.id && inspection.plugin.version === installed.version
+      ? inspection.overview?.recommendedPrompts
+      : undefined);
   const findInstalled = (
     catalog: PluginDiscoveryDetailResult | null | undefined,
     pluginId = catalog?.plugin.local.installed ? catalog.plugin.local.pluginId : undefined,
@@ -326,6 +331,8 @@ export function createPluginPromptLaunch(host: {
       resolving = controller;
       host.publish();
       let catalog: PluginDiscoveryDetailResult;
+      let inspection: PluginsInspectResult | undefined;
+      let prompt: string | undefined;
       try {
         catalog = await loadPluginDiscoveryDetail(scope.client, catalogId, controller.signal);
         const local = findInstalled(catalog);
@@ -333,6 +340,7 @@ export function createPluginPromptLaunch(host: {
           isCurrent() &&
           catalog.plugin.id === catalogId &&
           isClawHubBundle(catalog, local) &&
+          local?.clawhubPackage === catalog.detail.packageName &&
           local?.version &&
           catalog.detail.selectedRelease?.version !== local.version
         ) {
@@ -343,6 +351,37 @@ export function createPluginPromptLaunch(host: {
             local.version,
           );
         }
+        if (!isCurrent() || catalog.plugin.id !== catalogId) {
+          return;
+        }
+        if (catalog.detail.remoteError) {
+          reportLookupFailure();
+          return;
+        }
+        if (catalog.detail.origin !== "clawhub") {
+          return;
+        }
+        const encoder = new TextEncoder();
+        prompt = catalog.detail.recommendedPrompts?.find(
+          (text) => bytesToHex(sha256(encoder.encode(text))) === example,
+        );
+        const installed = findInstalled(catalog);
+        if (
+          prompt &&
+          installed &&
+          isClawHubBundle(catalog, installed) &&
+          matchesInstalledRelease(catalog, installed) &&
+          !installedPrompts(installed)
+        ) {
+          const read = await inspectPlugin(scope.client, installed.id);
+          if (
+            read.plugin.installed &&
+            read.source?.kind === "clawhub" &&
+            read.source.packageName === catalog.detail.packageName
+          ) {
+            inspection = read;
+          }
+        }
       } catch {
         reportLookupFailure();
         return;
@@ -352,28 +391,13 @@ export function createPluginPromptLaunch(host: {
           host.publish();
         }
       }
-      if (!isCurrent() || catalog.plugin.id !== catalogId) {
-        return;
-      }
-      if (catalog.detail.remoteError) {
-        reportLookupFailure();
-        return;
-      }
-      if (catalog.detail.origin !== "clawhub") {
-        return;
-      }
-      const encoder = new TextEncoder();
-      const prompt = catalog.detail.recommendedPrompts?.find(
-        (text) => bytesToHex(sha256(encoder.encode(text))) === example,
-      );
-      if (prompt) {
+      if (isCurrent() && prompt) {
         const installed = findInstalled(catalog);
         if (
           installed &&
           isClawHubBundle(catalog, installed) &&
-          (!installed.version ||
-            installed.version !== catalog.detail.selectedRelease?.version ||
-            !installedPrompts(installed)?.includes(prompt))
+          (!matchesInstalledRelease(catalog, installed) ||
+            !installedPrompts(installed, inspection)?.includes(prompt))
         ) {
           return;
         }

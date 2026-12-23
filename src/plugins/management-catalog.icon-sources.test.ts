@@ -80,8 +80,23 @@ it("uses the owned exact release URL with the installed file as fallback without
   expect(catalog.loadConfiguredHostedOfficialExternalPluginCatalogEntries).not.toHaveBeenCalled();
 });
 
-it.each([undefined, { ...release, version: "2.0.0" }, { ...release, packageName: "@other/maps" }])(
-  "uses only local files for a missing or mismatched release presentation (%j)",
+it("retains the installed file and offers only the recorded release for a legacy receipt", async () => {
+  const legacy = { ...receipt, clawhubReleasePresentation: undefined };
+  const remote = { kind: "clawhub", baseUrl, packageName, version };
+  expect(await sources(legacy)).toEqual([file, remote]);
+  expect(await sources(legacy, { file: false })).toEqual([remote]);
+  expect(await sources(legacy, { file: false, version: "2.0.0" })).toEqual([]);
+  expect(
+    await sources({ ...legacy, spec: "clawhub:@example/maps@2.0.0" }, { file: false }),
+  ).toEqual([]);
+  expect(catalog.loadConfiguredHostedOfficialExternalPluginCatalogEntries).not.toHaveBeenCalled();
+});
+
+it.each([
+  { ...release, version: "2.0.0" },
+  { ...release, packageName: "@other/maps" },
+])(
+  "uses only local files for a mismatched release presentation (%j)",
   async (clawhubReleasePresentation) => {
     const installRecord = { ...receipt, clawhubReleasePresentation };
     expect(await sources(installRecord)).toEqual([

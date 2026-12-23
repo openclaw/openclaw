@@ -187,6 +187,33 @@ describe("ClawHub branding through the public icon route", () => {
   });
 
   it.each([
+    [packageName, "1.0.0", 200],
+    [packageName, "2.0.0", 404],
+    [packageName, undefined, 404],
+    ["@other/calendar", "1.0.0", 404],
+  ] as const)(
+    "serves a legacy receipt only for the exact current package and release: %s@%s",
+    async (name, latestVersion, status) => {
+      mocks.resolveIconSource.mockResolvedValue([{ ...source, version: "1.0.0" }]);
+      mocks.fetchMetadata.mockImplementation(async () =>
+        Response.json({
+          package: { name, family: "bundle-plugin", latestVersion, icon: packageUrl },
+          owner: { image: publisherUrl },
+        }),
+      );
+      const response = await request();
+      expect(response.status).toBe(status);
+      expectPublicMetadataRequest();
+      expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
+        status === 200 ? [packageUrl] : [],
+      );
+      if (status === 200) {
+        expect(response.headers.get("cache-control")).toBe("private, no-cache");
+      }
+    },
+  );
+
+  it.each([
     [null, "publisher"],
     [`/api/v1/skill-icons/${"a".repeat(64)}`, "publisher"],
     [packageUrl, "publisher"],

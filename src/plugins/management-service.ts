@@ -347,7 +347,9 @@ export const listManagedPlugins = withManagedPluginCache(
           normalizedPluginId,
           Boolean(
             resolvePluginIconSource({ metadata, pluginId: record.pluginId }) ||
-            (presentation.clawhubBundle ? presentation.releaseIconUrl : remoteIcon),
+            (presentation.clawhubBundle
+              ? presentation.releaseIconUrl || presentation.legacyRelease
+              : remoteIcon),
           ),
         );
         if (record.origin !== "bundled" && remoteIcon) {
@@ -636,6 +638,19 @@ export const inspectManagedPlugin = withManagedPluginCache(
         enabled &&
         manifest?.providerAuthChoices?.length &&
         hasProviderModelSignIn({ ...params, pluginId, env, metadataSnapshot: metadata });
+      const recommendedPrompts =
+        presentation.recommendedPrompts ??
+        (presentation.legacyRelease
+          ? await fetchClawHubPluginDetail({
+              ...presentation.legacyRelease,
+              skipAuth: true,
+              signal: AbortSignal.timeout(5_000),
+            }).then(
+              (detail) =>
+                detail.family === "bundle-plugin" ? detail.recommendedPrompts : undefined,
+              () => undefined,
+            )
+          : undefined);
       return {
         ok: true,
         plugin: {
@@ -650,7 +665,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...summary,
         declared,
         components: projectInstalledPluginComponents({ manifest, declared, config: params.config }),
-        overview: readInstalledPluginOverview(manifest, presentation.recommendedPrompts),
+        overview: readInstalledPluginOverview(manifest, recommendedPrompts),
         credentials: manifest
           ? resolvePluginCredentialDescriptors(manifest).map((descriptor) =>
               inspectPluginCredentialPresence(params.config, descriptor, env),

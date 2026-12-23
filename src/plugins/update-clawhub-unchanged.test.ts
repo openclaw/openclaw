@@ -1,9 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  parsePluginInstallRecordMap,
+  serializePluginInstallRecordMap,
+} from "../config/plugin-install-record-map.js";
 import * as artifacts from "../infra/clawhub-artifacts.js";
 import * as packages from "../infra/clawhub-packages.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { readInstalledClawHubPresentation } from "./clawhub-release-presentation.js";
 import { clawHubSecurityResponse, clawHubVersionMetadata } from "./clawhub.test-fixtures.js";
 import {
   createClawHubArchiveFactory,
@@ -205,6 +210,58 @@ it("keeps the registry version and presentation when the upgraded bundle omits i
       },
     });
     expect(result.outcomes[0]).toMatchObject({ status: "updated", nextVersion: version });
+  });
+});
+
+it("binds a release to the registry version even when its bundle declares an older version", async () => {
+  await withPluginState("clawhub-override-display", async (state) => {
+    const { config, installPath } = await prepareBundle(state);
+    const version = "1.2.5";
+    const manifestVersion = "1.2.3";
+    const entries = bundleEntries(manifestVersion);
+    const { integrity } = await mockRelease(entries, version, { officialBundle: true });
+    vi.mocked(packages.fetchClawHubPackageVersion).mockResolvedValue({
+      package: { name: "demo", displayName: "Latest", family: "bundle-plugin" },
+      version: {
+        version,
+        createdAt: 0,
+        changelog: "",
+        pluginManifestSummary: {
+          presentation: { displayName: "Pinned override" },
+          recommendedPrompts: ["Find places."],
+        },
+      },
+    });
+    const result = await updateNpmInstalledPlugins({
+      config,
+      onCapabilityConsent: acceptCapabilities,
+    });
+    const saved = parsePluginInstallRecordMap(
+      JSON.parse(serializePluginInstallRecordMap(result.config.plugins?.installs ?? {})),
+    )?.demo;
+    expect(saved).toMatchObject({ version, integrity });
+    expect(await fs.readFile(path.join(installPath, bundleManifest), "utf8")).toBe(
+      entries[bundleManifest],
+    );
+    const read = (local: string, packageVersion = local) =>
+      readInstalledClawHubPresentation({
+        record: { origin: "global", format: "bundle", packageVersion },
+        manifest: { version: local },
+        installRecord: saved,
+      });
+    expect(read(manifestVersion)).toMatchObject({
+      version,
+      displayName: "Pinned override",
+      recommendedPrompts: ["Find places."],
+    });
+    expect(read(manifestVersion, version)?.displayName).toBe("Pinned override");
+    expect(read(manifestVersion, "1.2.2")).toBeUndefined();
+    expect(read(version)).toBeUndefined();
+    expect(read("1.2.2")).toBeUndefined();
+    const check = await updateNpmInstalledPlugins({ config: result.config, dryRun: true });
+    expect(check.outcomes).toMatchObject([
+      { status: "unchanged", currentVersion: version, nextVersion: version },
+    ]);
   });
 });
 

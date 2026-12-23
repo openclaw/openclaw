@@ -437,6 +437,50 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it("shows the inspected legacy release prompt and opens its desktop link without sending", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const legacy = { ...installed, recommendedPrompts: undefined };
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: {
+        ...responses(legacy),
+        "plugins.list": inventory([legacy]),
+        "plugins.inspect": {
+          ...calendarInspection,
+          plugin: legacy,
+          overview: { recommendedPrompts: [prompts[1]] },
+        },
+        "plugins.catalog.get": {
+          cases: [
+            {
+              match: { id: calendarDiscoveryPlugin.id, version: legacy.version },
+              response: publishedRelease(legacy.version, [prompts[1]]),
+            },
+            {
+              match: { id: calendarDiscoveryPlugin.id },
+              response: publishedRelease("2.0.0", [prompts[0]]),
+            },
+          ],
+        },
+      },
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      const displayed = recommendation(page);
+      await displayed.first().waitFor();
+      expect(
+        await displayed
+          .locator(".plugin-recommended-prompts__text > span:last-child")
+          .allTextContents(),
+      ).toEqual([prompts[1]]);
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      await expectUnsent(page, gateway, prompts[1]);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
   it.each(["install", "enable", "cancel", "failure", "policy", "supersede"] as const)(
     "uses the existing activation flow for a desktop prompt handoff: %s",
     async (outcome) => {

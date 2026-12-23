@@ -10,7 +10,7 @@ import {
   fetchClawHubPluginVersionCategories,
 } from "../infra/clawhub-plugin-catalog.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
-import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import { isExactRegistryVersion, parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import {
   isInstalledClawHubBundle,
@@ -83,6 +83,7 @@ export type ManagedPluginClawHubIconSource = {
   kind: "clawhub";
   baseUrl: string;
   packageName: string;
+  version?: string;
 };
 
 type ManagedPluginIconCandidate =
@@ -159,6 +160,11 @@ export async function resolvePluginIconSources(params: {
   const manifest = metadata.byPluginId.get(pluginId);
   const installed = { record, manifest, installRecord };
   if (isInstalledClawHubBundle(installed)) {
+    const legacy = resolveLegacyInstalledClawHubRelease(installed);
+    if (legacy) {
+      sources.push({ kind: "clawhub", ...legacy });
+      return sources;
+    }
     const iconUrl = readInstalledClawHubPresentation(installed)?.iconUrl;
     return iconUrl || file
       ? [
@@ -572,6 +578,38 @@ function resolveInstalledOfficialCatalogEntry(params: {
 
 type PluginIndexRecord = PluginMetadataSnapshot["index"]["plugins"][number];
 
+function resolveLegacyInstalledClawHubRelease(params: {
+  record: PluginIndexRecord;
+  manifest?: PluginManifestRecord;
+  installRecord?: PluginInstallRecord;
+}) {
+  const { record, manifest, installRecord } = params;
+  const version = installRecord?.version;
+  const packageName = installRecord?.clawhubPackage;
+  if (
+    !isInstalledClawHubBundle(params) ||
+    installRecord?.clawhubReleasePresentation ||
+    installRecord?.clawhubFamily === "code-plugin" ||
+    !installRecord?.clawhubUrl ||
+    !packageName ||
+    !version ||
+    !isExactRegistryVersion(version) ||
+    (manifest?.version && manifest.version !== version) ||
+    (record.packageVersion && record.packageVersion !== version)
+  ) {
+    return undefined;
+  }
+  const spec = parseClawHubPluginSpec(installRecord.resolvedSpec ?? installRecord.spec ?? "");
+  if (
+    spec &&
+    (spec.name !== packageName ||
+      (spec.version && isExactRegistryVersion(spec.version) && spec.version !== version))
+  ) {
+    return undefined;
+  }
+  return { baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl), packageName, version };
+}
+
 export function resolveInstalledPluginPresentation(params: {
   record: PluginIndexRecord;
   manifest?: PluginManifestRecord;
@@ -579,9 +617,10 @@ export function resolveInstalledPluginPresentation(params: {
   hostedListingAuthoritative: boolean;
   installRecord?: PluginInstallRecord;
 }) {
-  const { record, manifest, installRecord } = params;
+  const { record, manifest } = params;
   const clawhubBundle = isInstalledClawHubBundle(params);
   const release = readInstalledClawHubPresentation(params);
+  const legacyRelease = resolveLegacyInstalledClawHubRelease(params);
   const listing =
     !clawhubBundle && params.hostedListingAuthoritative ? params.officialEntry : undefined;
   const manifestName = manifest?.name !== record.packageName ? manifest?.name : undefined;
@@ -592,15 +631,14 @@ export function resolveInstalledPluginPresentation(params: {
   const description =
     release?.shortDescription ?? normalizeOptionalString(listing?.description) ?? localDescription;
   const version =
-    record.packageVersion ??
-    manifest?.version ??
-    (clawhubBundle ? installRecord?.version : undefined);
+    release?.version ?? legacyRelease?.version ?? record.packageVersion ?? manifest?.version;
   return {
     plugin: { name, ...(description ? { description } : {}), ...(version ? { version } : {}) },
     longDescription: release?.longDescription,
     recommendedPrompts: release?.recommendedPrompts ?? manifest?.recommendedPrompts,
     clawhubBundle,
     releaseIconUrl: release?.iconUrl,
+    legacyRelease,
   };
 }
 

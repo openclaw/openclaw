@@ -305,6 +305,13 @@ async function loadPluginIcon(
         if (value.package.name !== source.packageName) {
           throw new Error("ClawHub plugin icon response changed the requested package identity.");
         }
+        if (
+          source.version &&
+          (value.package.family !== "bundle-plugin" ||
+            value.package.latestVersion !== source.version)
+        ) {
+          continue;
+        }
         const owner = value.owner;
         if (owner != null && !isRecord(owner)) {
           throw new Error("Malformed ClawHub plugin icon response: expected an owner object.");
@@ -459,7 +466,11 @@ export async function handlePluginIconHttpRequest(
     res,
     image: icon,
     cacheControl:
-      Array.isArray(pluginIcon) && pluginIcon.some((source) => source.kind === "clawhub-release")
+      Array.isArray(pluginIcon) &&
+      pluginIcon.some(
+        (source) =>
+          source.kind === "clawhub-release" || (source.kind === "clawhub" && source.version),
+      )
         ? "private, no-cache"
         : undefined,
     filename: faviconHostname

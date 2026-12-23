@@ -78,8 +78,10 @@ export function readInstalledClawHubPresentation(
     !isInstalledClawHubBundle(params) ||
     installRecord.clawhubPackage !== release.packageName ||
     installRecord.version !== release.version ||
-    (record.packageVersion && record.packageVersion !== release.version) ||
-    (manifest?.version && manifest.version !== release.version)
+    (record.packageVersion &&
+      record.packageVersion !== release.version &&
+      record.packageVersion !== release.manifestVersion) ||
+    (manifest?.version && manifest.version !== (release.manifestVersion ?? release.version))
   ) {
     return undefined;
   }

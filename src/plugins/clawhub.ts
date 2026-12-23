@@ -898,7 +898,12 @@ export async function installPluginFromClawHub(
             artifactFormat: "zip",
           } satisfies Partial<ClawHubPluginInstallRecordFields>);
     const expectedTarballName = normalizeOptionalString(versionState.clawpack?.npmTarballName);
-    const resolvedVersion = installResult.version ?? versionState.version;
+    const resolvedVersion =
+      clawhubFamily === "bundle-plugin"
+        ? versionState.version
+        : (installResult.version ?? versionState.version);
+    const presentation = versionState.presentation;
+    const manifestVersion = installResult.version;
     return {
       ...installResult,
       ...(clawhubFamily === "bundle-plugin" ? { version: resolvedVersion } : {}),
@@ -911,9 +916,13 @@ export async function installPluginFromClawHub(
         clawhubPackage: canonicalPackageName,
         clawhubFamily,
         clawhubChannel: pkg.channel,
-        ...(versionState.presentation &&
-        (!installResult.version || installResult.version === versionState.version)
-          ? { clawhubReleasePresentation: versionState.presentation }
+        ...(presentation
+          ? {
+              clawhubReleasePresentation:
+                manifestVersion && manifestVersion !== resolvedVersion
+                  ? { ...presentation, manifestVersion }
+                  : presentation,
+            }
           : {}),
         version: resolvedVersion,
         integrity: archive.integrity,
