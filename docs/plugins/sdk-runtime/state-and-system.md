@@ -471,10 +471,10 @@ keys from a second writable store when this write evicts rows. Writes outside
 `writeStores` and Promise results are rejected. Any failure rolls back the whole
 operation.
 
-Put operation entrypoints at the plugin package root as `*-operation-api.ts`
-(or compiled JavaScript). Refer to them by file name, including `.js` names for
-TypeScript sources; paths and URLs are rejected. The plugin build includes them
-automatically.
+Put `*-operation-api.ts` files at the package root for a TypeScript entry. For
+compiled JavaScript, put operation files beside the entry that uses them. Refer
+to them by file name, including `.js` names for TypeScript sources; paths and
+URLs are rejected. See [packing requirements](/cli/plugins/authoring#feature-scaffold-and-artifacts).
 
 An empty `writeStores` array makes the operation read-only and noncreating.
 Supply `missingValue` to return a value (including `undefined`) when the

@@ -70,6 +70,7 @@ The browser source is declared in `package.json` under `openclaw.controlUi`. Plu
 `plugins pack` works for tool, feature, and hand-written native plugins:
 
 - It validates the built project and bundles its dependencies. The archive has no install scripts.
+- For plugin state operations, use named ESM exports. Put `*-operation-api.ts` files at the package root for a TypeScript entry, or `*-operation-api.js` beside the compiled JavaScript entry that uses them. The packer includes these files even when the entry loads them by name.
 - The default file is `<plugin-id>.tgz` in the project root (`@author__tools.tgz` for a scoped id). Use `--out <file.tgz>` to change it. The file must not exist yet.
 - Skills must be in their own subdirectory, not the package root. A helper that uses package import mappings needs its `package.json` in the skill directory.
 - `--json` returns the path, SHA-256 digest, and the `plugin_activate_artifact` request.

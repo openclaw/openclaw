@@ -125,11 +125,11 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     throw cause;
   }
   const outputs = result.metafile.outputs;
-  for (const { entryPoint } of Object.values(outputs)) {
+  for (const [output, { entryPoint }] of Object.entries(outputs)) {
     if (
       backend &&
       entryPoint &&
-      pluginStateOperationStem(basename(entryPoint)) &&
+      pluginStateOperationStem(basename(output)) &&
       result.metafile.inputs[entryPoint]?.format === "cjs"
     ) {
       throwExpectedCliError(
@@ -163,12 +163,17 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
         : "Control UI builds must bundle their browser dependencies.",
     );
   }
+  const separateSetup =
+    isRecord(options.entryPoints) && Object.hasOwn(options.entryPoints, "setup/setup");
   for (const file of result.outputFiles) {
+    const knownFamily = !separateSetup || ["index.js", "setup.js"].includes(basename(file.path));
     if (
       file.path.endsWith(".js") &&
       hasUnbundledDynamicImport(
         parse(file.text, { ecmaVersion: "latest", sourceType: "module" }),
-        backend ? (stem) => outputPaths.get(resolve(dirname(file.path), `${stem}.js`)) : undefined,
+        backend && knownFamily
+          ? (stem) => outputPaths.get(resolve(dirname(file.path), `${stem}.js`))
+          : undefined,
         (specifier) =>
           (backend && isPluginBundleHostImport(specifier)) ||
           ((specifier.startsWith("./") || specifier.startsWith("../")) &&
@@ -230,12 +235,12 @@ function hasUnbundledDynamicImport(
       const properties = current.arguments[1].properties;
       const name = literalProperty(properties, "moduleName");
       const handlerName = literalProperty(properties, "exportName");
-      if (name === null || handlerName === null || handlerName === "") {
-        throwExpectedCliError(
-          "Plugin state operations require moduleName and a nonempty exportName.",
-        );
-      }
-      if (name !== undefined) {
+      if (typeof name === "string" && name.includes("-operation-api")) {
+        if (handlerName === null || handlerName === "") {
+          throwExpectedCliError(
+            "Plugin state operations require moduleName and a nonempty exportName.",
+          );
+        }
         const stem = pluginStateOperationStem(name);
         if (!stem) {
           throwExpectedCliError(
