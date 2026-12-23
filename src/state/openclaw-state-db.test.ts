@@ -879,6 +879,7 @@ describe("openclaw state database", () => {
           "Replaced retained task indexes with ordered cron history indexes (v24)",
           "Removed redundant replay and skill indexes and narrowed the lease-owner index (v27)",
           "Migrated released starter tables and provenance to canonical Template names (v36)",
+          "Continuation same-owner lineage and atomic settlement state tables (v43)",
         ],
         warnings: [],
       });
@@ -1073,6 +1074,7 @@ describe("openclaw state database", () => {
       "Replaced retained task indexes with ordered cron history indexes (v24)",
       "Removed redundant replay and skill indexes and narrowed the lease-owner index (v27)",
       "Migrated released starter tables and provenance to canonical Template names (v36)",
+      "Continuation same-owner lineage and atomic settlement state tables (v43)",
     ]);
 
     const migrated = openOpenClawStateDatabase(options);
@@ -1292,6 +1294,7 @@ describe("openclaw state database", () => {
       "Removed redundant replay and skill indexes and narrowed the lease-owner index (v27)",
       "Migrated released starter tables and provenance to canonical Template names (v36)",
       "Confirmed worker-loss predecessor metadata (v42)",
+      "Continuation same-owner lineage and atomic settlement state tables (v43)",
     ]);
 
     const migrated = openOpenClawStateDatabase(options);
@@ -1384,6 +1387,7 @@ describe("openclaw state database", () => {
       requester_session_key: runPayload.requesterSessionKey,
       requester_store_path: requesterStorePath,
       maintenance_protected: null,
+      owner_lineage_id: null,
       created_at: 200,
       payload_json: JSON.stringify(runPayload),
     });
@@ -1794,6 +1798,7 @@ describe("openclaw state database", () => {
       "Removed redundant replay and skill indexes and narrowed the lease-owner index (v27)",
       "Migrated released starter tables and provenance to canonical Template names (v36)",
       "Confirmed worker-loss predecessor metadata (v42)",
+      "Continuation same-owner lineage and atomic settlement state tables (v43)",
     ]);
 
     const migrated = openOpenClawStateDatabase(options);
