@@ -2935,9 +2935,12 @@ warn_shell_path_missing_dir() {
         return 0
     fi
 
-    if [[ -z "$shadowing_claw" && -n "${NVM_DIR:-}" && "$dir" == "$NVM_DIR"/versions/node/*/bin ]]; then
-        local version="${dir%/bin}"
+    local version=""
+    if [[ -n "${NVM_DIR:-}" && "$dir" == "$NVM_DIR"/versions/node/*/bin ]]; then
+        version="${dir%/bin}"
         version="${version##*/}"
+    fi
+    if [[ -z "$shadowing_claw" && -n "$version" ]]; then
         ui_info "OpenClaw was installed under nvm Node.js ${version}"
         echo "  For this shell and future shells, run: nvm use ${version}"
         echo "  Shell profiles were not changed."
@@ -2989,6 +2992,11 @@ warn_shell_path_missing_dir() {
             printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
             ;;
     esac
+    if [[ -n "$shadowing_claw" && -n "$version" ]]; then
+        echo "  For new terminals, load nvm after any startup file line that adds ${shadowing_claw%/*}."
+        echo "  The new install is available when nvm uses Node.js ${version}."
+        return 0
+    fi
     if [[ -n "$shadowing_claw" ]]; then
         echo "  For future shells, add the command for your shell at the end of its startup file, after any line that adds ${shadowing_claw%/*}."
         return 0
