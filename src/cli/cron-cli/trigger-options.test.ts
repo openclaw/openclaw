@@ -138,7 +138,6 @@ it.each`
   ${{ session: "main", "system-event": "wakeup", channel: "telegram" }} | ${"require an agentTurn job or a non-main command or script job with delivery"}
   ${{ "stream-cwd": "/new-stream", "on-exit-cwd": "/repo" }}            | ${"--on-exit-cwd requires --on-exit"}
   ${{ "on-exit": "pwd", "on-exit-cwd": "   " }}                         | ${"--on-exit-cwd must not be blank"}
-  ${{ "stream-cwd": "   " }}                                            | ${"--stream-cwd must not be blank"}
   ${{ "on-exit": "./watch.sh", every: "5m" }}                           | ${"Choose at most one schedule change"}
   ${{ "stream-batch-ms": "100", tz: "UTC" }}                            | ${"not valid with stream schedule edits"}
 `(
