@@ -804,15 +804,19 @@ Discovery session reaches the claw origin or Gateway.
    base64url of SHA-256 of the random ASCII `verifier`) and, for reset continuation
    only, the identifier below. Keep invitation secrets, reset codes, device material
    and kits at the claw origin.
-2. Bind this handoff to independent OIDC state. Use a separate nonce and PKCE verifier,
-   `prompt=login&max_age=0` and the account host's registered `/auth/callback`. Validate
-   the response and immediately use the new ID token, never a cached or refreshed session.
+2. Bind this handoff to independent OIDC state. Use a separate nonce and PKCE verifier
+   and the account host's registered `/auth/callback`. Send `prompt=login&max_age=0` for
+   every flow except `member` and `join`. Validate the response and use the new ID token,
+   never a cached or refreshed session. For those two, an active issuer session is enough,
+   unless the person signed out on this browser. Before minting a ticket, show the claw and
+   the signed-in account, and wait for the person to confirm or choose another account
+   (`prompt=login&max_age=0`). A link alone must never send a request or accept an invitation.
 3. From that exact account `Origin`, call Discovery `POST /v2/origin-tickets` with
-   `Authorization: Bearer <fresh ID token>` and `{hostname, flow, state, challenge,
+   `Authorization: Bearer <new ID token>` and `{hostname, flow, state, challenge,
    requestId?, operationId?}` → `{ticket, origin, expiresAt}`. Discovery verifies the
-   token and active sign-in, resolves the exact live v2 hostname to one claw ID, derives
-   its HTTPS origin and checks the account against the flow below. Reject reserved, unknown, ambiguous or
-   retired names. Store only a hash of the opaque ticket, bound to that claw ID,
+   token and active sign-in, applies the flow's `freshUntil` below, resolves the exact
+   live v2 hostname to one claw ID, derives its HTTPS origin and checks the account against
+   the flow below. Reject reserved, unknown, ambiguous or retired names. Store only a hash of the opaque ticket, bound to that claw ID,
    hostname and origin, the verified account, email and verification status, issuer
    `sid`, `iat`, `auth_time` and `exp`, flow, state and challenge. The ticket expires
    at the earlier of 60 seconds after minting and `freshUntil`.
@@ -837,8 +841,11 @@ current access and logout status on every call. Check the actual request ID, met
 and approver against that scope, not just the route. `expiresAt` and `freshUntil` are
 Unix seconds. The session expires 15 minutes after redemption and cannot be renewed.
 For every fresh call Discovery rejects requests at or after `freshUntil`, the earlier
-of the original `exp` and `auth_time + 300` from the verified ID token. Neither minting
-nor redemption restarts that clock. Record the original `auth_time` for reset approval.
+of the original `exp` and `auth_time + 300` from the verified ID token. For `member`
+and `join` only, it is the earlier of `exp` and `expiresAt`: both grant nothing until
+the owner compares the code and approves. A raw ID token still needs a recent `auth_time`
+for every fresh call, including `askOwner`. Neither minting nor redemption restarts that
+clock. Record the original `auth_time` for reset approval.
 Ordinary calls may finish after freshness expires, but never after session expiry or logout.
 
 | `flow`      | Required account                            | Fresh calls                                                                                 | Session calls                                                                        |
@@ -854,7 +861,7 @@ Enrollment follow-up means reading the challenge, submitting device proof (plus 
 proof for `kit`), cancelling or polling the matching enrollment. Only `member` can set
 `askOwner`. For `join`, Discovery matches the verified account to the signed target,
 supplies verified email when available and rechecks the session on result reads. After
-session expiry, sign in again to resume the existing pending join request.
+session expiry, return through the account host to resume the existing pending join request.
 Never accept the derived bearer for setup, account unlink, v1,
 another claw, session renewal or any unlisted operation. Native raw-token calls and
 ordinary account sessions retain their existing permissions.
@@ -985,9 +992,10 @@ settles or expires.
 
 A member's request can outlast the 15-minute browser session. If the session ends while the
 page is polling for the owner's approval, polling stops and the page says the request is
-still open. If it ends earlier, the page asks for a new sign-in. Either way, the request,
-its code and its deadline don't change. Until that deadline, the same browser can redeem a new `member`
-ticket and continue the saved request: read the challenge, submit proof or read the result.
+still open. If it ends earlier, the page says the sign-in expired. Either way, continuing
+returns to the account host, where an active issuer session is enough, and the request, its
+code and its deadline don't change. Until that deadline, the same browser can redeem a new
+`member` ticket and continue the saved request: read the challenge, submit proof or read the result.
 It doesn't create another request. The owner may approve while the page isn't polling, but
 enrollment completes only after the device has submitted its proof. If the owner's
 approval expires first, the owner approves again.
