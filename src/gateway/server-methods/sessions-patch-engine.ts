@@ -16,6 +16,8 @@ import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/sessio
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { IDLE_ARCHIVE_BUSY } from "../../config/sessions/session-idle-archive.js";
+import { shouldPreserveArchiveChild } from "../../config/sessions/session-subagent-archive.js";
+import { prepareSessionMaintenancePreservation } from "../../config/sessions/store-maintenance-preserve.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
@@ -281,6 +283,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
               const first = group[0]!;
               const idle = first.archivePreparation?.drain.idleArchive;
               if (
+                first.fullPatch.archived === true &&
                 first.fullPatch.requireIdle &&
                 (!idle ||
                   idle.targets[0]?.sessionKey !== first.canonicalKey ||
@@ -314,12 +317,24 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   selection.release?.();
                 }
               };
+              let preservation:
+                | Awaited<ReturnType<typeof prepareSessionMaintenancePreservation>>
+                | undefined;
               try {
                 const selectedSessionKeys = group.flatMap((target) => [
                   target.key,
                   target.canonicalKey,
                   ...target.initialTarget.storeKeys,
                 ]);
+                const helpers = idle?.targets.slice(1) ?? [];
+                preservation = helpers.length
+                  ? await prepareSessionMaintenancePreservation(first.storePath, {
+                      env: storage?.env,
+                    })
+                  : undefined;
+                for (const helper of helpers) {
+                  selectedSessionKeys.push(helper.sessionKey);
+                }
                 const archiveTransitions = new Map<number, ArchiveTransition>();
                 const afterLifecycleCommit: Array<() => void> = [];
                 const originalGuards = group.map(({ index }) =>
@@ -673,6 +688,36 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       });
                     }
                   }
+                  const archivedAt = replacements[0]?.entry.archivedAt;
+                  const snapshot = preservation;
+                  if (snapshot && archivedAt !== undefined) {
+                    for (const { sessionKey } of helpers) {
+                      const current = workingStore[sessionKey];
+                      if (!current || current.archivedAt !== undefined) {
+                        continue;
+                      }
+                      const preserve = () =>
+                        shouldPreserveArchiveChild(
+                          snapshot,
+                          first.targetAgentId,
+                          sessionKey,
+                          current,
+                        );
+                      if (preserve()) {
+                        continue;
+                      }
+                      commitGuards.add(() =>
+                        preserve()
+                          ? unexpectedPatchError(first.key, new Error(IDLE_ARCHIVE_BUSY))
+                          : undefined,
+                      );
+                      replacements.push({
+                        sessionKey,
+                        previousSessionKeys: [],
+                        entry: { ...current, archivedAt },
+                      });
+                    }
+                  }
                   return {
                     replacements,
                     archiveReceipts,
@@ -738,6 +783,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   };
                 }
               } finally {
+                preservation?.dispose();
                 releaseRuntimeSelections();
                 groupTiming?.finish();
               }

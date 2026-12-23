@@ -69,7 +69,7 @@ function laneKey(agentId: string, sessionKey: string) {
 }
 
 export function hasBatchedSessionEvent(agentId: string, sessionKey: string): boolean {
-  return Boolean(lanes.get(laneKey(agentId, sessionKey))?.length);
+  return lanes.has(laneKey(agentId, sessionKey));
 }
 
 export function enqueueBatchedSessionEventForHost(

@@ -25,13 +25,31 @@ const ARCHIVE_PAGE_SIZE = 32;
 type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
 type ArchiveChild = SessionEntrySummary & { parentKey: string };
 
-type PreserveChild = (agentId: string, sessionKey: string, sessionId: string) => boolean;
-
-async function archiveSubagentEntries(
-  scope: ArchiveScope,
-  children: readonly ArchiveChild[],
-  preserveChild?: PreserveChild,
+export function shouldPreserveArchiveChild(
+  preservation: Awaited<ReturnType<typeof prepareSessionMaintenancePreservation>>,
+  agentId: string,
+  sessionKey: string,
+  current: SessionEntry,
 ) {
+  const snapshot = preservation.refreshCandidates([sessionKey]);
+  return (
+    current.pinnedAt !== undefined ||
+    current.pluginOwnerId !== undefined ||
+    current.delivery?.kind === "external" ||
+    snapshot.archivingDeferred === true ||
+    listChatRunningSessions({ agentId, sessionKey }).length > 0 ||
+    shouldPreserveMaintenanceEntry({
+      key: sessionKey,
+      entry: current,
+      preserveKeys: resolveSessionMaintenancePreserveKeys({
+        snapshot,
+        store: { [sessionKey]: current },
+      }),
+    })
+  );
+}
+
+async function archiveSubagentEntries(scope: ArchiveScope, children: readonly ArchiveChild[]) {
   if (children.length === 0) {
     return 0;
   }
@@ -44,25 +62,8 @@ async function archiveSubagentEntries(
     for (const { sessionKey, entry, parentKey } of children) {
       scope.signal?.throwIfAborted();
       const target = { ...scope, sessionKey };
-      const isProtected = (current: SessionEntry) => {
-        const snapshot = preservation.refreshCandidates([sessionKey]);
-        return (
-          preserveChild?.(scope.agentId, sessionKey, current.sessionId) ||
-          current.pinnedAt !== undefined ||
-          current.pluginOwnerId !== undefined ||
-          current.delivery?.kind === "external" ||
-          snapshot.archivingDeferred === true ||
-          listChatRunningSessions(target).length > 0 ||
-          shouldPreserveMaintenanceEntry({
-            key: sessionKey,
-            entry: current,
-            preserveKeys: resolveSessionMaintenancePreserveKeys({
-              snapshot,
-              store: { [sessionKey]: current },
-            }),
-          })
-        );
-      };
+      const isProtected = (current: SessionEntry) =>
+        shouldPreserveArchiveChild(preservation, scope.agentId, sessionKey, current);
       let candidate: SessionEntry | undefined;
       const archivedAt = Date.now();
       try {
@@ -152,12 +153,11 @@ export async function visitArchiveDescendants(params: {
 export async function archiveSubagentDescendants(params: {
   cfg: OpenClawConfig;
   root: { agentId: string; sessionKey: string };
-  preserveChild?: PreserveChild;
 }): Promise<void> {
   await visitArchiveDescendants({
     ...params,
     visit: async (store, children) => {
-      await archiveSubagentEntries(store, children, params.preserveChild);
+      await archiveSubagentEntries(store, children);
     },
   });
 }

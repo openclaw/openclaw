@@ -15,7 +15,6 @@ import {
   IDLE_ARCHIVE_BUSY,
   type IdleArchiveGuard,
 } from "../../config/sessions/session-idle-archive.js";
-import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
 import { visitArchiveDescendants } from "../../config/sessions/session-subagent-archive.js";
 import {
@@ -29,6 +28,7 @@ import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../sessions/session-controller.lifecycle.js";
 import { waitForReplyOperationOwnerSettlement } from "../../sessions/session-controller.settlement.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import {
   findChatAbortDrainBlocker,
@@ -192,7 +192,12 @@ export async function prepareIdleSessionArchive(
     root: { agentId, sessionKey },
     visit: async (store, children) => {
       params.authorize?.();
-      if (store.agentId !== agentId || store.storePath !== params.storePath) {
+      if (
+        store.storePath !== params.storePath ||
+        children.some(
+          (child) => (parseAgentSessionKey(child.sessionKey)?.agentId ?? store.agentId) !== agentId,
+        )
+      ) {
         throw new SessionLifecycleDrainError(
           errorShape(
             ErrorCodes.UNAVAILABLE,
@@ -237,17 +242,13 @@ async function prepareIdleCheck(params: SessionLifecycleParams) {
   const {
     buildSubagentSessionListReadIndex,
     hasLiveRequesterChildWait,
-    isSubagentRunLive,
-    isSubagentRunQueued,
+    getSubagentChildControllerSessionKey,
   } = await import("../../agents/subagents/registry/subagent-registry-read.js");
   const { prepareSubagentSessionListReadCache } =
     await import("../../agents/subagents/registry/subagent-registry-state.js");
   const { context, sessionId, sessionKeys, agentId, storePath } = params;
-  const [{ placement }, queued] = await Promise.all([
+  const [{ placement }] = await Promise.all([
     readLifecyclePlacement(params),
-    sessionId
-      ? readSessionQueuedInputPage({ agentId, storePath, sessionKey: params.sessionKey, sessionId })
-      : undefined,
     prepareSubagentSessionListReadCache(),
   ]);
   params.authorize?.();
@@ -279,8 +280,14 @@ async function prepareIdleCheck(params: SessionLifecycleParams) {
           },
           { now: Date.now() },
         ) ||
-        isSubagentRunLive(own) ||
-        isSubagentRunQueued(own) ||
+        Boolean(
+          getSubagentChildControllerSessionKey(key, {
+            sessionId,
+            lifecycleRevision: params.session?.ok
+              ? params.session.value.entry?.lifecycleRevision
+              : undefined,
+          }),
+        ) ||
         own?.pauseReason === "sessions_yield" ||
         index.countActiveDescendantRuns(key) > 0 ||
         index
@@ -318,7 +325,7 @@ async function prepareIdleCheck(params: SessionLifecycleParams) {
     ) ||
     hasHelperWork();
   params.authorize?.();
-  if (queued?.rows.length || hasAuthoritativeWork()) {
+  if (hasAuthoritativeWork()) {
     throw new SessionLifecycleDrainError(
       errorShape(
         ErrorCodes.UNAVAILABLE,

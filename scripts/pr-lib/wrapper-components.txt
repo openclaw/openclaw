@@ -3049,6 +3049,7 @@ src/config/sessions/session-entry-read-facts.ts
 src/config/sessions/session-entry-selection.ts
 src/config/sessions/session-entry-usage.ts
 src/config/sessions/session-history-visibility.ts
+src/config/sessions/session-idle-archive.ts
 src/config/sessions/session-memory-targets-policy.ts
 src/config/sessions/session-message-cut-content.ts
 src/config/sessions/session-message-cut-plan.ts
