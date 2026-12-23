@@ -433,6 +433,16 @@ const enPluginManagement = {
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
     noDiscoveryResults: "No plugins found.",
     noDiscoveryResultsHint: "Try a different search or choose another filter.",
+    filters: {
+      label: "Filter plugins",
+      labelActive: "Filter plugins, {count} active",
+      capabilities: "Capabilities",
+      matchAll: "Matches all selected",
+      searchCapabilities: "Search capabilities",
+      noCapabilities: "No capabilities match “{query}”.",
+      officialOnly: "Official only",
+      clear: "Clear filters",
+    },
     capabilityVerificationUnavailable:
       "Results may be incomplete. ClawHub could not verify every plugin’s capabilities.",
     retryCapabilityCheck: "Retry capability check",

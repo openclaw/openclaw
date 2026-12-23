@@ -10,10 +10,9 @@ import type {
   PluginDiscoveryEntry,
   PluginDiscoveryResult,
 } from "../../lib/plugins/index.ts";
-import type { PluginDiscoveryIntent, PluginDiscoverySelection } from "./discovery-selection.ts";
+import type { PluginDiscoverySelection } from "./discovery-selection.ts";
 import { createOverviewPreviews } from "./plugin-overview-previews.ts";
 
-export type { PluginDiscoveryIntent };
 export type PluginDiscoveryState = PluginDiscoverySelection & {
   result: PluginDiscoveryResult | null;
   readonly hasCurrentResult: boolean;
@@ -427,13 +426,17 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     updateQuery(query: string): void {
       const previousQuery = state.query.trim();
       const nextQuery = query.trim();
+      const official = state.intent === "official";
+      const filtered = official || Boolean(state.capabilities);
       const resetFilters =
         Boolean(nextQuery) &&
-        (state.intent !== "all" || (!state.capabilities && state.category !== null));
+        ((state.intent !== "all" && !official) || (!filtered && state.category !== null));
       state.query = query;
       if (nextQuery) {
-        state.intent = "all";
-        if (!state.capabilities) {
+        if (!official) {
+          state.intent = "all";
+        }
+        if (!filtered) {
           state.category = null;
         }
       }

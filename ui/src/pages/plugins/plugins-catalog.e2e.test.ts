@@ -61,8 +61,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         },
       });
       await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
-      const remove = page.getByRole("button", { name: "Remove web-fetch" });
-      await remove.waitFor();
+      await page.getByRole("button", { name: "Filter plugins, 1 active", exact: true }).waitFor();
       const resume = page.getByRole("button", {
         name: scenario === "rate-limited" ? "Try again" : "Show more",
         exact: true,
@@ -91,7 +90,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         );
         await resume.click();
       } else if (scenario === "unsupported") {
-        await remove.click();
+        await page.getByRole("button", { name: "Clear filters", exact: true }).click();
       } else {
         await gateway.setMethodResponse("plugins.catalog.browse", { items: [later] });
         await page.getByRole("button", { name: "Retry capability check", exact: true }).click();
@@ -156,7 +155,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
     await captureScreenshot(page, "all-section-after.png", "content");
   });
 
-  it("removes a linked web capability without losing the category", async () => {
+  it("clears a linked web capability from the filter menu by keyboard without losing the category", async () => {
     const items = [
       ["Page Reader", "Fetch the contents of a web page."],
       ["Site Finder", "Search for pages across the web."],
@@ -181,17 +180,37 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
     await page.getByRole("link", { name: "Page Reader", exact: true }).waitFor();
     const searchOnly = page.getByRole("link", { name: "Site Finder", exact: true });
     expect(await searchOnly.count()).toBe(0);
-    const remove = page.getByRole("button", { name: "Remove web-fetch" });
-    await remove.waitFor();
+    const filtered = page.getByRole("button", { name: "Filter plugins, 1 active", exact: true });
+    await filtered.waitFor();
+    expect(await page.getByRole("button", { name: "Remove web-fetch" }).count()).toBe(0);
     await captureScreenshot(page, "web-fetch-after.png", "viewport");
     const reads = (await gateway.getRequests("plugins.list")).length;
     expect(reads).toBeGreaterThan(0);
-    await remove.click();
+
+    await filtered.focus();
+    await page.keyboard.press("Enter");
+    const fetching = page.getByRole("menuitemcheckbox", { name: "Web fetching", exact: true });
+    await fetching.waitFor();
+    expect(await fetching.getAttribute("aria-checked")).toBe("true");
+    const focusedItem = () =>
+      page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+    await expect.poll(focusedItem).toBe("Search capabilities");
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focusedItem).toBe("Web fetching");
+    await captureScreenshot(page, "web-fetch-filter-menu-after.png", "viewport");
+    await page.keyboard.press("Enter");
     await searchOnly.waitFor();
     expect(new URL(page.url()).search).toBe("?category=web");
+    await expect.poll(() => fetching.getAttribute("aria-checked")).toBe("false");
+    await page.keyboard.press("Escape");
+    const unfiltered = page.getByRole("button", { name: "Filter plugins", exact: true });
+    await unfiltered.waitFor();
+    await expect.poll(() => unfiltered.getAttribute("aria-expanded")).toBe("false");
+    expect(await unfiltered.evaluate((button) => button === document.activeElement)).toBe(true);
     expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
+
     await page.goBack();
-    await remove.waitFor();
+    await filtered.waitFor();
     expect(await searchOnly.count()).toBe(0);
     expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
   });

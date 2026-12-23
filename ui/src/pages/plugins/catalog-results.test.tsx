@@ -98,6 +98,67 @@ describe("renderPluginCatalogResults", () => {
     expect(props.onLoadMore).toHaveBeenCalledOnce();
   });
 
+  it("shows filters only through results and offers to clear them when nothing matches", async () => {
+    const installed = {
+      ...plugin("installed"),
+      local: {
+        present: true,
+        installed: true,
+        enabled: true,
+        state: "enabled" as const,
+        pluginId: "installed",
+        action: "manage" as const,
+      },
+    };
+    const props = baseProps({
+      intent: "official",
+      capabilities: "web-fetch",
+      result: { items: [installed] },
+      inventory: [
+        {
+          id: "installed",
+          name: "Installed plugin",
+          catalogId: "installed",
+          kind: ["tool"],
+          origin: "global",
+          installed: true,
+          enabled: true,
+          state: "enabled",
+        },
+      ],
+    });
+    const { container, ui } = await mount(props);
+    const pressed = () =>
+      [...container.querySelectorAll('button[aria-pressed="true"]')].map((chip) =>
+        chip.textContent?.trim(),
+      );
+    expect(pressed()).toEqual(["All"]);
+    expect(container.textContent).not.toContain("web-fetch");
+    ui.node('[data-plugin-id="installed"]').not.toBeNull();
+
+    update(container, { ...props, capabilities: undefined });
+    await waitForSolid(() => ui.node('[data-plugin-id="installed"]').not.toBeNull());
+
+    update(container, { ...props, result: { items: [] } });
+    await waitForSolid(() =>
+      expect(container.textContent).toContain(i18n.t("pluginsPage.noDiscoveryResults")),
+    );
+    const clear = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Clear filters",
+    );
+    clear?.click();
+    expect(props.onClearFilters).toHaveBeenCalledOnce();
+
+    update(container, { ...props, intent: "all", capabilities: undefined, result: { items: [] } });
+    await waitForSolid(() =>
+      expect(
+        Array.from(container.querySelectorAll("button")).some(
+          (button) => button.textContent === "Clear filters",
+        ),
+      ).toBe(false),
+    );
+  });
+
   it("keeps first installed catalog matches current without replacing their cards", async () => {
     const installed: PluginCatalogItem = {
       id: "installed",

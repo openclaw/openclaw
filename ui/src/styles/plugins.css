@@ -156,6 +156,116 @@
   }
 }
 
+.plugins-hub-header .hub-page-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.plugin-filter-menu {
+  display: inline-flex;
+  flex: none;
+}
+
+.plugin-filter-menu__trigger {
+  position: relative;
+}
+
+.plugin-filter-menu__trigger > .oc-menu-item__label {
+  display: flex;
+  justify-content: center;
+}
+
+.plugins-hub-header
+  .plugin-filter-menu__trigger.btn.btn--icon:is(
+    .plugin-filter-menu__trigger--active,
+    [aria-expanded="true"]
+  ) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.plugin-filter-menu__count {
+  position: absolute;
+  top: -3px;
+  inset-inline-end: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.oc-menu.plugin-filter-menu__panel {
+  --oc-overlay-max-width: min(320px, calc(100dvw - 16px));
+
+  width: min(300px, calc(100dvw - 16px));
+  background: var(--bg-elevated);
+}
+
+.plugin-filter-menu__hint {
+  color: var(--text-tertiary);
+}
+
+.plugin-filter-menu__search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin-block: 2px 4px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+
+  &:focus-within {
+    border-color: var(--border-strong);
+  }
+
+  & > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+  }
+
+  & input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--text-strong);
+    font: inherit;
+    font-size: var(--control-ui-text-sm);
+
+    &::placeholder {
+      color: var(--text-tertiary);
+    }
+  }
+}
+
+.plugin-filter-menu__list {
+  max-height: min(288px, calc(var(--oc-overlay-available-height, 100dvh) - 176px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.plugin-filter-menu__empty {
+  padding: 10px 8px;
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+}
+
 .plugin-catalog-results {
   display: grid;
   gap: var(--space-4);

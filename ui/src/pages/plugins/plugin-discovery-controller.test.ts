@@ -295,7 +295,7 @@ it("counts only settled manual searches across refresh, filters and connection i
     items: [entry(1)],
     nextCursor: "unsupported-search-page",
   }));
-  await discovery.select({ intent: "official", category: null });
+  await discovery.select({ intent: "trending", category: null });
   request.mockClear();
   discovery.updateQuery("m");
   expect(read().intent).toBe("all");
@@ -328,7 +328,7 @@ it("counts only settled manual searches across refresh, filters and connection i
   await discovery.refresh();
   await discovery.select({ intent: "all", category: "memory" });
   await vi.advanceTimersByTimeAsync(0);
-  await discovery.select({ intent: "official", category: null });
+  await discovery.select({ intent: "trending", category: null });
   await vi.advanceTimersByTimeAsync(0);
   await settleQuery(discovery, "");
   for (const [, params] of request.mock.calls) {
@@ -348,6 +348,35 @@ it("counts only settled manual searches across refresh, filters and connection i
   discovery.disconnect();
   await vi.advanceTimersByTimeAsync(250);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps the Official filter and its category while searching", async () => {
+  vi.useFakeTimers();
+  const { discovery, request, read } = setup([], async () => ({ items: [entry(1)] }));
+  await discovery.select({ intent: "official", category: "web", capabilities: "web-fetch" });
+  request.mockClear();
+
+  await settleQuery(discovery, "reader");
+
+  expect(read()).toMatchObject({ intent: "official", category: "web", capabilities: "web-fetch" });
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "plugins.catalog.browse",
+    {
+      intent: "official",
+      category: "web",
+      capabilities: "web-fetch",
+      query: "reader",
+      pageSize: 100,
+      searchSource: "openclaw-control-ui",
+    },
+    expect.anything(),
+  );
+
+  await discovery.select({ intent: "official", category: "web" });
+  request.mockClear();
+  await settleQuery(discovery, "readers");
+  expect(read()).toMatchObject({ intent: "official", category: "web" });
+  expect(request.mock.lastCall?.[1]).toMatchObject({ intent: "official", category: "web" });
 });
 
 it("restores the loaded overview immediately when clearing search and retires late results", async () => {
