@@ -13,9 +13,17 @@ import {
   signReceipt,
 } from "../protocol/index.js";
 import type { ReefMessageFlow } from "./flow.js";
-import { allow, createFlow, peerTrust, resetFlowStoresForTests } from "./flow.test-helpers.js";
+import {
+  allow,
+  createFlow,
+  envelope,
+  inbox,
+  peerTrust,
+  resetFlowStoresForTests,
+} from "./flow.test-helpers.js";
 import { reefPeerIdentity } from "./friend-types.js";
 import { processReefInboxEntriesInOrder, ReefReceiptNotifier } from "./owner-notice.js";
+import { ReviewApprovalStore } from "./state.js";
 import type { InboxEntry } from "./types.js";
 
 const schedulers: ReturnType<typeof createTestPluginServiceScheduler>[] = [];
@@ -159,17 +167,25 @@ describe("Reef receipt read durability", () => {
 });
 
 describe("ReefMessageFlow delivery receipts", () => {
-  it("settles identical reviewed turns by their own IDs without resending", async () => {
-    const { flow, relay, stores, peerKeys } = await createFlow({
+  it("settles identical reviewed turns by ID even after rejecting a new review at capacity", async () => {
+    const { flow, relay, stores, peerKeys, keys } = await createFlow({
       verdicts: [{ ...allow, decision: "review" }],
     });
     const ids = ["01JZ0000000000000000000131", "01JZ0000000000000000000132"];
+    flow.options.reviews = new ReviewApprovalStore(stores.runtime, ids.length);
     const send = (messageId: string) => flow.send("alice", "expected body", { messageId });
     for (const id of ids) {
       await expect(send(id)).rejects.toMatchObject({ reviewOutcome: "pending" });
     }
-    const reviews = await stores.reviews.list();
+    const reviews = await flow.options.reviews.list();
     await Promise.all(reviews.map((review) => flow.decideReview(review.approvalDigest, true)));
+    const incoming = await envelope(peerKeys, keys, "01JZ0000000000000000000133", "review me");
+    await flow.processEntries([inbox(incoming)]);
+    expect(relay.acknowledge).toHaveBeenCalledWith(
+      "alice",
+      incoming.id,
+      expect.objectContaining({ status: "rejected", category: "review_denied" }),
+    );
     for (const id of ids) {
       const receipt = signedReceipt(peerKeys, id, "expected body", { status: "accepted" });
       await flow.processEntries([receiptEntry(receipt)]);

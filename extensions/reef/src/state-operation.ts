@@ -64,6 +64,9 @@ export function requestReefReview(
       : { approved: current.approved, approvalDigest: key };
   }
   if (tx.entries(store).length >= maxEntries) {
+    if (review.direction === "inbound") {
+      return { approved: false, approvalDigest: key };
+    }
     throw new ReefReviewCapacityError();
   }
   tx.set(store, key, recipient ? { review, recipient } : { review });
