@@ -238,6 +238,63 @@ it("qualifies the community fallback when the official app search filled its win
   expect(reply?.text).toContain("Review a community package");
 });
 
+it.each([
+  ["official", "official", "catalog"],
+  ["official", "empty", "catalog"],
+  ["official", "community", "catalog"],
+  ["official", "error", "catalog"],
+  ["empty", "official", "semantic"],
+  ["empty", "empty", "none"],
+  ["empty", "community", "community"],
+  ["empty", "error", "unavailable"],
+  ["error", "official", "semantic"],
+  ["error", "empty", "unavailable"],
+  ["error", "community", "unavailable"],
+  ["error", "error", "unavailable"],
+] as const)(
+  "checks official skill discovery: catalog %s, semantic %s → %s",
+  async (catalog, semantic, expected) => {
+    const outage = new ClawHubRequestError({ path: "/search", status: 503, body: "Unavailable" });
+    if (catalog === "error") {
+      registry.officialSkills.mockRejectedValue(outage);
+    } else if (catalog === "official") {
+      registry.officialSkills.mockResolvedValue({ items: [skill("Backup", "catalog", true)] });
+    }
+    if (semantic === "error") {
+      registry.skills.mockRejectedValue(outage);
+    } else if (semantic !== "empty") {
+      registry.skills.mockResolvedValue([
+        skill(
+          "Backup",
+          semantic === "official" ? "semantic" : "community",
+          semantic === "official",
+        ),
+      ]);
+    }
+    const { recommendations, reply } = await search(
+      { query: "postgres backups", kind: "skill" },
+      undefined,
+      "/workspace",
+    );
+    expect(registry.officialSkills).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ officialOnly: true, skipAuth: true }),
+    );
+    expect(registry.skills).toHaveBeenCalledTimes(catalog === "official" ? 0 : 1);
+    if (expected === "none" || expected === "unavailable") {
+      expect(recommendations).toEqual([]);
+      expect(reply?.text).toContain(
+        expected === "none" ? "No ClawHub skill match" : "recommendations are unavailable",
+      );
+      expect(reply?.text).not.toContain("no official");
+    } else {
+      expect(recommendations).toMatchObject([
+        { id: `@${expected}/backup`, official: expected !== "community" },
+      ]);
+      expect(reply?.text?.includes("no official")).toBe(expected === "community");
+    }
+  },
+);
+
 it("offers a semantic official skill before any community package when the official listing search misses", async () => {
   registry.plugins.mockImplementation(async ({ intent }) => ({
     items: intent === "official" ? [] : [{ ...remotePlugin, isOfficial: false }],

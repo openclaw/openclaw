@@ -265,33 +265,41 @@ export async function resolveClawHubRecommendations(
         local,
       );
     };
-    const skillOptions = { ...access, query, limit: SKILL_SEARCH_LIMIT };
-    let semanticMatches: ClawHubSkillSearchResult[] | undefined;
+    let communitySkills: ClawHubSkillSearchResult[] = [];
     const skills = async (official: boolean) => {
-      const eligible = (entries: ClawHubSkillSearchResult[]) =>
+      if (!official) {
+        return skillCards(communitySkills, params);
+      }
+      const options = { ...access, query, limit: SKILL_SEARCH_LIMIT };
+      const eligible = (entries: ClawHubSkillSearchResult[], verified: boolean) =>
         entries
           .filter(
             (entry) =>
-              (entry.official === true) === official &&
+              (entry.official === true) === verified &&
               !entry.installOnly &&
               CLAWHUB_SKILL_REFERENCE.test(entry.installRef),
           )
           .slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
-      if (official) {
-        const catalog = await fetchClawHubSkillCatalog({
-          ...skillOptions,
-          officialOnly: true,
-        }).catch(() => undefined);
-        if (!catalog) {
-          return undefined;
-        }
-        const matches = eligible(catalog.items);
-        if (matches.length) {
-          return skillCards(matches, params);
-        }
+      const catalog = await fetchClawHubSkillCatalog({ ...options, officialOnly: true }).catch(
+        () => undefined,
+      );
+      const listed = eligible(catalog?.items ?? [], true);
+      if (listed.length) {
+        return skillCards(listed, params);
       }
-      semanticMatches ??= await searchClawHubSkills(skillOptions).catch(() => undefined);
-      return semanticMatches && skillCards(eligible(semanticMatches), params);
+      const semantic = await searchClawHubSkills(options).catch(() => undefined);
+      if (!semantic) {
+        return undefined;
+      }
+      const matches = eligible(semantic, true);
+      if (matches.length) {
+        return skillCards(matches, params);
+      }
+      if (!catalog) {
+        return undefined;
+      }
+      communitySkills = eligible(semantic, false);
+      return [];
     };
     const wanted = app ? "plugin" : (request.kind ?? "plugin or skill");
     for (const official of [true, false]) {
