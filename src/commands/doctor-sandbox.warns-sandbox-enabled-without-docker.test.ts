@@ -6,6 +6,7 @@ import { DEFAULT_SANDBOX_IMAGE } from "../agents/sandbox/constants.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { withMockedPlatform as onPlatform } from "../test-utils/vitest-spies.js";
@@ -84,19 +85,38 @@ describe("sandbox health", () => {
   const expectNote = (message: string) =>
     expect(note).toHaveBeenCalledWith(expect.stringContaining(message), "Sandbox");
 
+  const defaultCliEnv = { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined };
+
   it.each(["non-main", "off"] as const)(
     "reports unavailable Docker with sandbox mode %s",
     async (mode) => {
       runExec.mockRejectedValue(new Error("Docker not installed"));
-      await maybeRepairSandboxImages(createSandboxConfig(mode), mockRuntime, mockPrompter);
+      await withEnvAsync(defaultCliEnv, () =>
+        maybeRepairSandboxImages(createSandboxConfig(mode), mockRuntime, mockPrompter),
+      );
       if (mode === "off") {
         expect(note).not.toHaveBeenCalled();
       } else {
         expectNote('mode: "non-main") but Docker is not available');
-        expectNote("openclaw config set agents.defaults.sandbox.mode off");
+        expectNote("- Disable sandbox mode: openclaw config set agents.defaults.sandbox.mode off");
       }
     },
   );
+
+  it.each([
+    [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+    [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+    [{ OPENCLAW_PROFILE: "dev" }, "--profile dev"],
+    [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+  ])("targets the active CLI context in the sandbox disable hint for %j", async (env, flags) => {
+    runExec.mockRejectedValue(new Error("Docker not installed"));
+    await withEnvAsync({ ...defaultCliEnv, ...env }, () =>
+      maybeRepairSandboxImages(createSandboxConfig("all"), mockRuntime, mockPrompter),
+    );
+    expectNote(
+      `- Disable sandbox mode: openclaw ${flags} config set agents.defaults.sandbox.mode off`,
+    );
+  });
 
   it("follows an agent's own sandbox mode when the defaults leave it off (#201988)", async () => {
     const cfg: OpenClawConfig = {
@@ -261,10 +281,8 @@ describe("sandbox health", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const warnings = await maybeRepairSandboxImages(
-      createSandboxConfig("non-main"),
-      mockRuntime,
-      mockPrompter,
+    const warnings = await withEnvAsync(defaultCliEnv, () =>
+      maybeRepairSandboxImages(createSandboxConfig("non-main"), mockRuntime, mockPrompter),
     );
     expect(warnings).toEqual([
       expect.stringContaining(`Sandbox base image missing: ${DEFAULT_SANDBOX_IMAGE}`),

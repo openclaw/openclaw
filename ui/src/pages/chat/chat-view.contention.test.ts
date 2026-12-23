@@ -108,18 +108,36 @@ it("waits for startup progress rather than claiming preparation before the first
   ).toContain("sr-only");
 });
 
-it.each(["submitting", "sending", "waiting-model"] as const)(
-  "awaits %s without Stop",
-  async (sendState) => {
-    const container = renderChatView({
-      runActive: false,
-      canAbort: false,
-      stream: null,
-      queue: [
-        { id: "pending-send", sessionKey: "main", text: "Continue", createdAt: 1, sendState },
-      ],
-    });
-    await waitForSolid(() => expect(workingStatus(container)).toContain("Working"));
-    expect(container.querySelector(".chat-send-btn--stop")).toBeNull();
-  },
-);
+it("does not claim work while a send waits on session settings", async () => {
+  const container = renderChatView({
+    runActive: false,
+    canAbort: false,
+    stream: null,
+    queue: [
+      {
+        id: "pending-send",
+        sessionKey: "main",
+        text: "Continue",
+        createdAt: 1,
+        sendState: "waiting-model",
+        sendSubmittedAtMs: 1,
+      },
+    ],
+  });
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-group.user")?.textContent).toContain("Continue"),
+  );
+  expect(container.querySelector(".chat-working-indicator")).toBeNull();
+  expect(container.querySelector(".chat-queue__item")).toBeNull();
+});
+
+it.each(["submitting", "sending"] as const)("awaits %s without Stop", async (sendState) => {
+  const container = renderChatView({
+    runActive: false,
+    canAbort: false,
+    stream: null,
+    queue: [{ id: "pending-send", sessionKey: "main", text: "Continue", createdAt: 1, sendState }],
+  });
+  await waitForSolid(() => expect(workingStatus(container)).toContain("Working"));
+  expect(container.querySelector(".chat-send-btn--stop")).toBeNull();
+});

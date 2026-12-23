@@ -104,9 +104,13 @@ const browserEntry = (image = "openclaw-sandbox-browser:trixie-slim") => ({
   ...entry("browser-1", "coder", { image }),
   cdpPort: 9222,
 });
-function cacheBrowser() {
-  const cached = { containerName: "browser-1", bridge: { server: {} } as never };
-  BROWSER_BRIDGES.set("agent:coder:main", cached);
+function cacheBrowser(key: string | DisposableStack = "agent:coder:main") {
+  const cached = {
+    scopeKey: typeof key === "string" ? key : "agent:coder:main",
+    containerName: "browser-1",
+    bridge: { server: {} } as never,
+  };
+  BROWSER_BRIDGES.set(key, cached);
   return cached;
 }
 function expectBrowserRetained(cached: ReturnType<typeof cacheBrowser>) {
@@ -668,6 +672,9 @@ it.each(["prune", "management"] as const)(
       entries: [{ ...browserEntry("stale-entry-image"), backendId: undefined }],
     });
     const cached = cacheBrowser();
+    using lifetime = new DisposableStack();
+    const finished = cacheBrowser(lifetime);
+    lifetime.dispose();
     const remove = () =>
       mode === "prune"
         ? maybePruneSandboxes(pruneConfig)
@@ -682,21 +689,23 @@ it.each(["prune", "management"] as const)(
       await expect(remove()).rejects.toThrow("bridge cleanup failed");
     }
     expectBrowserRetained(cached);
+    expect(BROWSER_BRIDGES.get(lifetime)).toBe(finished);
     const order: string[] = [];
     for (const [name, mock] of [
       ["bridge", bridgeMocks.stopBrowserBridgeServer],
       ["runtime", backendMocks.removeRuntime],
       ["registry", registryMocks.removeBrowserRegistryEntry],
     ] as const) {
-      mock.mockImplementationOnce(async () => {
+      mock.mockImplementation(async () => {
         order.push(name);
       });
     }
     using clock = vi.spyOn(Date, "now");
     clock.mockReturnValue(Date.now() + 6 * 60 * 1000);
     await expect(remove()).resolves.toBeUndefined();
-    expect(order).toEqual(["bridge", "runtime", "registry"]);
+    expect(order).toEqual(["bridge", "bridge", "runtime", "registry"]);
     expect(BROWSER_BRIDGES.has("agent:coder:main")).toBe(false);
+    expect(BROWSER_BRIDGES.has(lifetime)).toBe(false);
     expect(backendMocks.removeRuntime).toHaveBeenCalledOnce();
     expect(registryMocks.removeBrowserRegistryEntry).toHaveBeenCalledOnce();
     if (mode === "management") {

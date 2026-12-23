@@ -4,6 +4,7 @@ import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend
 import {
   stopCachedBrowserBridgesForContainer,
   stopCachedBrowserBridge,
+  type BrowserBridgeKey,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
 import {
@@ -125,7 +126,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   database: { path: string; env: NodeJS.ProcessEnv; assertCurrent: () => void };
   engine: SandboxContainerEngine;
   id: string | null;
-  bridges: ReadonlyArray<readonly [string, CachedBrowserBridge]>;
+  bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
@@ -189,9 +190,9 @@ export async function removeSandboxRuntimeGeneration(params: {
     }
   };
   await assertAbsent();
-  for (const [sessionKey, bridge] of params.bridges) {
+  for (const [key, bridge] of params.bridges) {
     assertCurrent();
-    await stopCachedBrowserBridge(sessionKey, bridge, assertCurrent);
+    await stopCachedBrowserBridge(key, bridge, assertCurrent);
     await revalidateGeneration();
     assertCurrent();
   }

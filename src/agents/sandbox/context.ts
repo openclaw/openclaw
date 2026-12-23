@@ -413,6 +413,7 @@ async function resolveSandboxContextWithAuthority(
                   ssrfPolicy: resolvedBrowserConfig?.ssrfPolicy,
                   withWorkspace: localWorkspace?.provision,
                   guard,
+                  lifetime,
                   assertCurrent: localWorkspace?.assertCurrent ?? ownedParams.assertCurrent,
                 })
               : null;

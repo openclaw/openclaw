@@ -1,6 +1,9 @@
 {
   "id": "runway",
   "categories": ["media"],
+  "homepage": "https://dev.runway.com/",
+  "privacyPolicyUrl": "https://runway.com/privacy-policy",
+  "termsOfServiceUrl": "https://runway.com/terms-of-use",
   "activation": {
     "onStartup": false
   },

@@ -35,6 +35,7 @@ import {
 } from "./model-input.js";
 import {
   materializeConfiguredProviderModelRows,
+  recordDefaultedInput,
   recordDefaultedReasoning,
   recordModelThinkingDefaults,
 } from "./model-provider-rows.js";
@@ -410,6 +411,9 @@ export function applyModelDefaults(
         }
         if (typeof raw.reasoning !== "boolean" && catalogModel?.reasoning === undefined) {
           recordDefaultedReasoning(result);
+        }
+        if (raw.input === undefined) {
+          recordDefaultedInput(result);
         }
         return result;
       });

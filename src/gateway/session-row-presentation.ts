@@ -930,7 +930,7 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
-      partitionsAvailable?: boolean,
+      sharePartitions?: boolean,
       // Computed only once the request can use the cache: it may build the model vocabulary.
       readSearchIdentity?: () => string | undefined,
     ) {
@@ -960,8 +960,7 @@ export function prepareProjectedSessionPresentation(
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const sharedPartitions =
-          partitionsAvailable &&
-          !opts.search &&
+          sharePartitions &&
           !activityFacetRevision &&
           !opts.includeOwnerSessionCounts &&
           publicationState !== undefined;

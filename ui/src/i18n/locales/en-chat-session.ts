@@ -12,7 +12,6 @@ const enChatSession = {
       contextWindow: "Couldn’t change the context window. Try again. {error}",
       accessProgram: "Couldn’t change the access program. Try again. {error}",
     },
-    savedConversation: "{status} · Saved conversation",
     sessionAutomation: {
       everyDuration: "Every {duration}",
       onceAt: "{day} at {time}",
@@ -215,6 +214,7 @@ const enChatSession = {
       copyPath: en.chat.workspaceFiles.copyPath,
     },
     pendingInputs: {
+      steering: "Steering…",
       sendNow: "Send now",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
