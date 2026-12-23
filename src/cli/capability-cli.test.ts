@@ -2096,8 +2096,8 @@ describe("capability cli", () => {
     { enabled: true, provider: "nosuch" },
   ])("rejects fetch preflight ($enabled, $provider)", async ({ enabled, provider }) => {
     mocks.loadConfig.mockReturnValue({ tools: { web: { fetch: { enabled } } } });
-    const { listWebFetchProviders } = await import("../web-fetch/runtime.js");
-    vi.mocked(listWebFetchProviders).mockReturnValue([]);
+    const { resolveWebFetchDefinition } = await import("../web-fetch/runtime.js");
+    vi.mocked(resolveWebFetchDefinition).mockReturnValue(null);
     const args = cliOptions({ url: "https://example.com", provider, json: true });
     const run = runCapability("web", "fetch", ...args);
     await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
@@ -2115,7 +2115,7 @@ describe("capability cli", () => {
     {
       action: "fetch",
       config: { tools: { web: { fetch: { enabled: true } } } },
-      args: ["--url", "https://example.com", "--format", "text"],
+      args: ["--url", "https://93.184.216.34/article", "--format", "text"],
     },
   ])(
     "resolves selected web $action provider SecretRefs before execution",
@@ -2137,24 +2137,23 @@ describe("capability cli", () => {
       const search = await import("../web-search/runtime.js");
       const fetch = await import("../web-fetch/runtime.js");
       const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
-      const execute = vi.fn(async () => ({
-        content: [],
-        details: { text: "ok", externalContent: { provider: "firecrawl" } },
-      }));
+      vi.mocked(createWebFetchTool).mockClear();
+      const execute = vi.fn(async () => ({ text: "provider-owned result" }));
       if (action === "search") {
         vi.mocked(search.runWebSearch).mockResolvedValueOnce({
           provider: "firecrawl",
           result: { results: [] },
         });
       } else {
-        vi.mocked(fetch.listWebFetchProviders).mockReturnValueOnce([
-          createWebFetchTestProvider({
-            id: "firecrawl",
-            pluginId: "firecrawl",
-            credentialPath: keyPath,
-          }),
-        ]);
-        vi.mocked(createWebFetchTool).mockReturnValueOnce({ execute } as never);
+        const provider = createWebFetchTestProvider({
+          id: "firecrawl",
+          pluginId: "firecrawl",
+          credentialPath: keyPath,
+        });
+        vi.mocked(fetch.resolveWebFetchDefinition).mockReturnValueOnce({
+          provider,
+          definition: { description: "selected", parameters: {}, execute },
+        });
       }
       await runCap("infer", "web", action, ...args, "--provider", "firecrawl", "--json");
       expect(targets).toHaveBeenCalledWith(config, { providerId: "firecrawl" });
@@ -2173,20 +2172,50 @@ describe("capability cli", () => {
           args: { query: "ping", count: 3, limit: 3 },
         });
       } else {
-        expect(createWebFetchTool).toHaveBeenCalledWith({
+        expect(createWebFetchTool).not.toHaveBeenCalled();
+        expect(fetch.resolveWebFetchDefinition).toHaveBeenCalledWith({
           config: {
             ...resolvedConfig,
             tools: { web: { fetch: { enabled: true, provider: "firecrawl" } } },
           },
         });
         expect(execute).toHaveBeenCalledExactlyOnceWith(
-          "infer-web-fetch",
-          { url: "https://example.com", extractMode: "text" },
-          undefined,
+          { url: "https://93.184.216.34/article", extractMode: "text" },
+          { signal: undefined },
         );
+        expect(firstJsonOutput()).toMatchObject({
+          provider: "firecrawl",
+          outputs: [{ result: { text: "provider-owned result" } }],
+        });
       }
     },
   );
+
+  it("does not send a direct-only target to an explicitly named fetch provider", async () => {
+    const { resolveWebFetchDefinition } = await import("../web-fetch/runtime.js");
+    const execute = vi.fn(async () => ({ text: "unused" }));
+    vi.mocked(resolveWebFetchDefinition).mockReturnValueOnce({
+      provider: createWebFetchTestProvider({
+        id: "reader",
+        pluginId: "reader",
+        credentialPath: "",
+      }),
+      definition: { description: "selected", parameters: {}, execute },
+    });
+    await expect(
+      runCapability(
+        "web",
+        "fetch",
+        "--provider",
+        "reader",
+        "--url",
+        "http://localhost/document",
+        "--json",
+      ),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("This target cannot be sent to a web fetch provider");
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   it("includes capabilitiesByModel in infer image providers output", async () => {
     const h3Capabilities = {

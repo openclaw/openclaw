@@ -27,7 +27,6 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../../infra/net/hostname.js";
 import {
-  isBlockedHostnameOrIp,
   resolvePinnedHostnameWithPolicy,
   SsrFBlockedError,
   type LookupFn,
@@ -49,6 +48,7 @@ import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { isRecord } from "../../utils.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { extractReadableContent } from "../../web-fetch/content-extractors.runtime.js";
+import { isDirectOnlyHostname } from "../../web-fetch/public-target.js";
 import { resolveWebProviderConfig } from "../../web/provider-runtime-shared.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.types.js";
 import { stringEnum } from "../schema/string-enum.js";
@@ -230,15 +230,6 @@ function resolveFetchHeaders(fetch?: WebFetchConfig): Record<string, string> | u
     .map(({ name, value }) => [name, value] as const)
     .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
-}
-
-function isDirectOnlyHostname(host: string, policy?: SsrFPolicy): boolean {
-  return (
-    (!host.includes(".") && !isIP(host)) ||
-    /(?:^|\.)(?:ts\.net|home\.arpa|lan|localdomain)$/.test(host) ||
-    isBlockedHostnameOrIp(host) ||
-    Boolean(policy?.allowedHostnames?.some((trusted) => normalizeHostname(trusted) === host))
-  );
 }
 
 function unreadablePageNextStep(

@@ -210,7 +210,7 @@ openclaw infer web providers --json
 ```
 
 Both `search` and `fetch` accept `--provider <id>`. `search` also accepts
-`--limit <n>`, and `fetch` accepts `--format <format>`. `web providers` lists the
+`--limit <n>`, and `fetch` accepts `--format <format>`. With `fetch --provider <id>`, the named provider handles the public URL directly and returns its own result. Omit the flag to use the guarded built-in fetcher first and a configured provider only as fallback. `web providers` lists the
 available, configured, and selected providers.
 
 ## Embedding
