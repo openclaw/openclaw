@@ -270,7 +270,7 @@ struct OpenClawIDV2OwnerToolsTests {
                 "expiresAtMs": .integer(Int64(Date().timeIntervalSince1970 * 1000) + 60000),
                 "keys": channel.device.keys, "scopeDigest": .string(channel.scopeDigest), "recoveryKey": .string(""),
                 "challenge": .string(Self.digest), "predecessorRevision": .integer(2),
-                "predecessorDigest": .string(Self.digest), "peerKey": .string(fixture.join.peerKey),
+                "predecessorDigest": .string(channel.scopeDigest), "peerKey": .string(fixture.join.peerKey),
             ]
             let digest = OpenClawIDV2Device.enrollmentDigest(request)
             let code = try JSON.string(OpenClawIDV2Enrollment.comparisonCode(digest))
