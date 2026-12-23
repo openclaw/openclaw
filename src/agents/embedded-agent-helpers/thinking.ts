@@ -2,11 +2,8 @@ import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-cat
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
-import {
-  projectOpenAICompletionsEffort,
-  resolveOpenAIRequestReasoning,
-  resolveOpenAICompletionsSwitchOnly,
-} from "../../../packages/ai/src/providers/openai-request-reasoning.js";
+import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
+import { prepareOpenAICompletionsReasoning } from "../../../packages/ai/src/transports/openai-completions-params.js";
 import {
   ALL_THINKING_LEVELS,
   THINKING_LEVEL_RANKS,
@@ -25,6 +22,7 @@ export function pickFallbackThinkingLevel(params: {
   thinkingExplicit?: boolean;
   model?: Parameters<typeof resolveOpenAIRequestReasoning>[0];
   attempted: Set<ThinkLevel>;
+  retryOnLevel?: ThinkLevel;
   canRetry?: (level: ThinkLevel) => boolean;
 }): ThinkLevel | undefined {
   // A structured error can name the rejected parameter only in the envelope.
@@ -60,10 +58,8 @@ export function pickFallbackThinkingLevel(params: {
     resolveOpenAIThinkingApi(params.responseApi) ?? resolveOpenAIThinkingApi(params.model?.api);
   const selected = api ? params.model : undefined;
   const model = api && selected && api !== selected.api ? { ...selected, api } : selected;
-  const switchOnly =
-    api === "openai-completions" &&
-    model &&
-    resolveOpenAICompletionsSwitchOnly(model, { thinkingExplicit: params.thinkingExplicit });
+  const completions = model && prepareOpenAICompletionsReasoning(model, params.thinkingExplicit);
+  const switchOnly = completions?.switchOnly;
   const binary = switchOnly === "always";
   const wireEffort = (level: ThinkLevel) => {
     if (!model || !isProviderThinkLevel(level)) {
@@ -82,9 +78,7 @@ export function pickFallbackThinkingLevel(params: {
       return "on";
     }
     const value = effort ?? option ?? level;
-    return normalizeOpenAIReasoningEffort(
-      api === "openai-completions" ? projectOpenAICompletionsEffort(model, value) : value,
-    );
+    return normalizeOpenAIReasoningEffort(completions?.projectEffort(value) ?? value);
   };
   const attempted = new Set(Array.from(params.attempted, wireEffort));
   if (!requiresReasoning && !supported.length) {
@@ -111,12 +105,16 @@ export function pickFallbackThinkingLevel(params: {
       // A scalar provider may name an effort "extra-high" or "on". Match
       // literal identifiers first and reserve switch aliases for switches.
       const exact = normalizeOpenAIReasoningEffort(value);
-      if (
-        attempted.has(exact) ||
-        candidates.some(({ effort }) => effort === exact) ||
-        /^(?:on|enabled?)$/iu.test(value)
-      ) {
+      if (attempted.has(exact) || candidates.some(({ effort }) => effort === exact)) {
         return exact;
+      }
+      if (/^(?:on|enabled?)$/iu.test(value)) {
+        // A provider switch can be represented by a logical tier. Honor
+        // literal scalar mappings first and never invent a tier on a proxy.
+        const alias = completions && params.retryOnLevel;
+        return alias && candidates.some((c) => c.level === alias && c.effort === alias)
+          ? alias
+          : exact;
       }
       // Responses can advertise logical off while accepting only "none".
       if (exact === "off" && candidates.some((c) => c.level === "off" && c.effort === "none")) {

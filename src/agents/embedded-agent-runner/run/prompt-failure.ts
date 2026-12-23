@@ -72,7 +72,7 @@ export async function handleEmbeddedPromptFailure(input: {
     Partial<
       Pick<
         ReturnType<PreparedRuntime["snapshot"]>,
-        "thinking" | "canRetryThinkingLevel" | "effectiveModel"
+        "thinking" | "canRetryThinkingLevel" | "retryOnLevel" | "effectiveModel"
       >
     >;
   terminal: Pick<
@@ -282,6 +282,7 @@ export async function handleEmbeddedPromptFailure(input: {
           attempted: runtime.attemptedThinking,
           model: runtime.effectiveModel,
           canRetry: runtime.canRetryThinkingLevel,
+          retryOnLevel: runtime.retryOnLevel,
         });
   if (fallbackThinking) {
     log.warn(

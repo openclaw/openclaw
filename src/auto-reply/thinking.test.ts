@@ -48,6 +48,14 @@ function thinkingModel(entry: Omit<ThinkingCatalogEntry, "provider" | "id"> = {}
 }
 const baseLevels = ["off", "minimal", "low", "medium", "high"];
 
+it("never treats a custom display label as a provider switch", () => {
+  const params = thinkingModel({
+    reasoning: true,
+    compat: { thinkingLevels: ["off", "low"], thinkingLevelLabels: { low: "on" } },
+  });
+  expect(prepareThinkingPolicy(params).retryOnLevel).toBeUndefined();
+});
+
 it("uses one provider result for the default, explicit selection and retry eligibility", () => {
   const params = thinkingModel({ reasoning: true });
   const catalogResolver = vi.fn(() => params.catalog[0]);

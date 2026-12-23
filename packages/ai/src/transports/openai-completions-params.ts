@@ -1,4 +1,5 @@
 import type { CacheRetention } from "@openclaw/llm-core";
+import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringChars,
@@ -22,7 +23,6 @@ import {
   supportsOpenAITemperature,
 } from "../providers/openai-reasoning-effort.js";
 import {
-  projectOpenAICompletionsEffort,
   resolveOpenAIRequestReasoning,
   resolveOpenAISimpleReasoningEffort,
   resolveOpenAICompletionsSwitchOnly,
@@ -53,6 +53,7 @@ import {
 import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
+  isNativeOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -76,6 +77,35 @@ const OPENAI_COMPLETIONS_INPUT_TOKEN_SAFETY_MARGIN = 1.25;
 const OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE = 8_000;
 const OPENAI_COMPLETIONS_VIDEO_CHAR_ESTIMATE = 96_000;
 const MIN_USEFUL_OUTPUT_TOKENS = 16;
+
+// Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
+// Keep the model's max capability for requests routed to Responses.
+// https://github.com/QwenLM/qwen-code/issues/18200
+function projectOpenAICompletionsEffort(
+  model: Pick<OpenAIModeModel, "id" | "provider"> & { baseUrl?: string },
+  effort: string,
+): string {
+  return effort === "max" &&
+    isNativeOpenAIEndpoint(model) &&
+    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
+    ? "xhigh"
+    : effort;
+}
+
+// A managed tool turn can leave Chat Completions for Responses. Only
+// apply this encoder's switch and effort rules to a request it sent.
+export function prepareOpenAICompletionsReasoning(
+  model: Parameters<typeof resolveOpenAIRequestReasoning>[0],
+  thinkingExplicit?: boolean,
+) {
+  if (resolveOpenAIThinkingApi(model.api) !== "openai-completions") {
+    return undefined;
+  }
+  return {
+    switchOnly: resolveOpenAICompletionsSwitchOnly(model, { thinkingExplicit }),
+    projectEffort: (effort: string) => projectOpenAICompletionsEffort(model, effort),
+  };
+}
 
 function estimateJsonChars(value: unknown, fallback: number): number {
   try {

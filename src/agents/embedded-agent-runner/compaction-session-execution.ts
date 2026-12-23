@@ -445,19 +445,21 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             ? failure.error.requestFailures
             : [{ message: formatErrorMessage(failure.error) }];
         let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
+        const policy = () =>
+          (retryPolicy ??= prepareThinkingPolicy({
+            provider: effectiveModel.provider,
+            model: effectiveModel.id,
+            catalogResolver: () => effectiveModel,
+            agentRuntime: runtime.preparedHarnessRuntime,
+          }));
         for (const request of requests) {
           fallbackThinking = pickFallbackThinkingLevel({
             ...request,
             model: effectiveModel,
             attempted: attemptedThinking,
-            canRetry: (level) => {
-              retryPolicy ??= prepareThinkingPolicy({
-                provider: effectiveModel.provider,
-                model: effectiveModel.id,
-                catalogResolver: () => effectiveModel,
-                agentRuntime: runtime.preparedHarnessRuntime,
-              });
-              return retryPolicy.canRetry(level);
+            canRetry: (level) => policy().canRetry(level),
+            get retryOnLevel() {
+              return policy().retryOnLevel;
             },
           });
           if (fallbackThinking) {

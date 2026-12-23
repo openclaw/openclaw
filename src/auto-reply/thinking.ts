@@ -69,6 +69,7 @@ type RankedThinkingLevelOption = ThinkingLevelOption & {
 
 type ResolvedThinkingProfile = {
   levels: RankedThinkingLevelOption[];
+  retryOnLevel?: ProviderThinkLevel;
   defaultLevel?: ThinkLevel | null;
   requestedDefaultLevel?: ProviderThinkingProfile["requestedDefaultLevel"];
 };
@@ -311,6 +312,16 @@ function resolveModelThinkingProfile(
       context.thinkingLevelMap,
       mappedLevels,
     );
+    // Only a provider's binary offer makes "on" a retry alias. Catalog
+    // display labels and account filtering cannot turn a scalar into a switch.
+    const choice = pluginProfile.levels.find(({ id }) => id !== "off");
+    if (
+      choice?.label === "on" &&
+      isProviderThinkLevel(choice.id) &&
+      pluginProfile.levels.every(({ id }) => id === "off" || id === choice.id)
+    ) {
+      normalized.retryOnLevel = choice.id;
+    }
     const requestedDefaultLevel =
       modelProfileDefaultThinkingLevel === undefined
         ? undefined
@@ -531,6 +542,7 @@ export function prepareThinkingPolicy(params: ThinkingProfileParams) {
   const supports = (level: ThinkLevel) => profile.levels.some((entry) => entry.id === level);
   return {
     supports,
+    retryOnLevel: profile.retryOnLevel,
     canRetry: (level: ThinkLevel) =>
       !(level === "off" && candidate?.compat?.thinkingRequired) && supports(level),
     labels: () => profile.levels.map(({ label }) => label),

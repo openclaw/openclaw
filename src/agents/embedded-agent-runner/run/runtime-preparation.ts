@@ -36,6 +36,7 @@ import type { EmbeddedRunThinking } from "./types.js";
 
 type AttemptThinkingDecision = {
   thinking: EmbeddedRunThinking;
+  retryOnLevel?: ThinkLevel;
   canRetryThinkingLevel: (level: ThinkLevel) => boolean;
 };
 
@@ -318,6 +319,7 @@ export async function prepareEmbeddedRunTransport(input: {
     });
     return {
       thinking: { kind: "resolved", level },
+      retryOnLevel: policy.retryOnLevel,
       canRetryThinkingLevel: policy.canRetry,
     };
   };
@@ -610,6 +612,7 @@ export async function prepareEmbeddedRunTransport(input: {
               }
             : activePreparedAuthPlan,
           thinking,
+          retryOnLevel: decision.retryOnLevel,
           canRetryThinkingLevel: decision.canRetryThinkingLevel,
           thinkLevel: thinking.kind === "native" ? thinking.requestedLevel : thinking.level,
           apiKeyInfo: authState.apiKeyInfo,

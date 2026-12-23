@@ -1,7 +1,33 @@
 import { describe, expect, it } from "vitest";
+import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
 import { pickFallbackThinkingLevel } from "./thinking.js";
 
 describe("pickFallbackThinkingLevel", () => {
+  it.each([
+    ["glm-5.1", "low"],
+    ["glm-5.2", undefined],
+    ["glm-5.3", undefined],
+  ] as const)("uses the active %s offer for an on-only retry", (id, expected) => {
+    const model = { provider: "zai", api: "openai-completions", id, reasoning: true };
+    const policy = prepareThinkingPolicy({
+      provider: model.provider,
+      model: id,
+      catalog: [model],
+      agentRuntime: "openclaw",
+    });
+    const pick = (attempt: "off" | "low", offered: string) =>
+      pickFallbackThinkingLevel({
+        model,
+        message: `Unsupported reasoning_effort. Supported values are: ${offered}.`,
+        attempted: new Set([attempt]),
+        canRetry: policy.canRetry,
+        retryOnLevel: policy.retryOnLevel,
+      });
+    expect(pick("off", "on")).toBe(expected);
+    expect(pick("low", "on")).toBeUndefined();
+    expect(pick("low", "high")).toBe(expected ? undefined : "high");
+  });
+
   it("returns undefined for undefined message", () => {
     expect(pickFallbackThinkingLevel({ message: undefined, attempted: new Set() })).toBeUndefined();
   });

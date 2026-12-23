@@ -99,7 +99,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     Partial<
       Pick<
         ReturnType<PreparedRuntime["snapshot"]>,
-        "thinking" | "canRetryThinkingLevel" | "effectiveModel"
+        "thinking" | "canRetryThinkingLevel" | "retryOnLevel" | "effectiveModel"
       >
     >;
   providerOwner: PreparedProviderFailoverOwner | undefined;
@@ -162,6 +162,7 @@ export async function handleEmbeddedAssistantFailure(input: {
           attempted: runtime.attemptedThinking,
           model: runtime.effectiveModel,
           canRetry: runtime.canRetryThinkingLevel,
+          retryOnLevel: runtime.retryOnLevel,
         });
   const authFailure = isAuthAssistantError(failedAssistant);
   const rateLimitFailure = isRateLimitAssistantError(failedAssistant);

@@ -6,7 +6,6 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 import { clampThinkingLevel } from "../model-utils.js";
 import {
   detectOpenAICompletionsCompat,
-  isNativeOpenAIEndpoint,
   resolveOpenAIRequestReasoningEfforts,
 } from "../transports/openai-completions-compat.js";
 import { resolveOpenAIReasoningEffortMap } from "../transports/openai-reasoning-compat.js";
@@ -48,20 +47,6 @@ export function resolveOpenAICompletionsSwitchOnly(
     return scalar && efforts?.length !== 0 ? "when-off" : "always";
   }
   return resolved === "openrouter" && efforts?.length === 0 ? "always" : undefined;
-}
-
-// Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
-// Keep the model's max capability for requests routed to Responses.
-// https://github.com/QwenLM/qwen-code/issues/18200
-export function projectOpenAICompletionsEffort(
-  model: Pick<Model, "id" | "provider"> & { baseUrl?: string },
-  effort: string,
-): string {
-  return effort === "max" &&
-    isNativeOpenAIEndpoint(model) &&
-    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
-    ? "xhigh"
-    : effort;
 }
 
 export function resolveOpenAISimpleReasoningEffort<TApi extends Api>(
