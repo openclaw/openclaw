@@ -802,6 +802,38 @@ describe("runtime web tools resolution", () => {
     expect(readFetchKey(resolvedConfig)).toBe("firecrawl-runtime-key");
   });
 
+  it.each(["brave", "other"])(
+    "shares resolved search refs only with the owning plugin (%s)",
+    async (pluginId) => {
+      const search = createTestProvider({ provider: "brave", pluginId: "brave", order: 10 });
+      const provider = {
+        ...search,
+        pluginId,
+        createTool: () => null,
+        resolveRuntimeMetadata: undefined,
+      };
+      explicitFetch.mockReturnValueOnce([provider]);
+      const config = createProviderSecretRefConfig("brave", "TEAM_SEARCH_KEY");
+      const result = runRuntimeWebTools({
+        config: {
+          ...config,
+          tools: { web: { search: { provider: "brave" }, fetch: { provider: "brave" } } },
+        },
+        env: { TEAM_SEARCH_KEY: "configured-key", BRAVE_API_KEY: "env-key" },
+      });
+      if (pluginId !== "brave") {
+        await expect(result).rejects.toThrow("SecretRef is not allowed for this provider");
+        return;
+      }
+      const { metadata, resolvedConfig } = await result;
+      expect(metadata.fetch).toMatchObject({
+        selectedProvider: "brave",
+        selectedProviderKeySource: "secretRef",
+      });
+      expect(readProviderKey(resolvedConfig, "brave")).toBe("configured-key");
+    },
+  );
+
   it("rejects env SecretRefs for web fetch provider keys outside provider allowlists", async () => {
     const sourceConfig = firecrawlConfig(envRef("AWS_SECRET_ACCESS_KEY"), {
       provider: "firecrawl",

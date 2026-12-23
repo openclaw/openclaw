@@ -1,4 +1,5 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import type { WebFetchProviderPlugin } from "openclaw/plugin-sdk/provider-web-fetch-contract";
 import { createWebSearchProviderContractFields } from "openclaw/plugin-sdk/provider-web-search-contract";
 
@@ -34,7 +35,9 @@ export function createTavilyWebFetchProvider(): WebFetchProviderPlugin {
           cfg: config,
           url: typeof args.url === "string" ? args.url : "",
           extractMode: args.extractMode === "text" ? "text" : "markdown",
-          sourceMaxChars: executionContext?.sourceMaxChars,
+          ...(executionContext?.sourceMaxChars !== undefined
+            ? { sourceMaxChars: executionContext.sourceMaxChars }
+            : { maxChars: readPositiveIntegerParam(args, "maxChars") }),
           ...(executionContext?.signal ? { signal: executionContext.signal } : {}),
         });
       },

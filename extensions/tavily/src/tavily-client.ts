@@ -276,6 +276,9 @@ function assertTavilyFetchTargetAllowed(url: string): void {
   if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
     throw new SsrFBlockedError("Tavily fetch needs an HTTP or HTTPS URL.");
   }
+  if (parsed.username || parsed.password) {
+    throw new SsrFBlockedError("Tavily fetch does not accept URLs with embedded credentials.");
+  }
   if (isBlockedHostnameOrIp(parsed.hostname)) {
     throw new SsrFBlockedError(
       `Blocked hostname or private/internal IP in Tavily fetch URL: ${parsed.hostname}`,
@@ -287,6 +290,7 @@ export async function runTavilyFetch(params: {
   cfg?: OpenClawConfig;
   url: string;
   extractMode: "markdown" | "text";
+  maxChars?: number;
   sourceMaxChars?: number;
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
@@ -321,10 +325,21 @@ export async function runTavilyFetch(params: {
     );
   }
   const text = params.extractMode === "text" ? markdownToText(markdown) : markdown;
+  const pageInfo = { extractor: "tavily", rawLength: text.length };
+  if (params.sourceMaxChars !== undefined) {
+    return { ...pageInfo, ...truncateText(text, params.sourceMaxChars) };
+  }
+  const bounded = truncateSanitizedExternalContent(
+    text,
+    Math.min(params.maxChars ?? TAVILY_EXTRACT_MAX_CONTENT_CHARS, TAVILY_EXTRACT_MAX_CONTENT_CHARS),
+  );
+  const wrapped = wrapExternalContent(bounded.text, { source: "web_fetch", includeWarning: false });
   return {
-    extractor: "tavily",
-    rawLength: text.length,
-    ...truncateText(text, params.sourceMaxChars ?? TAVILY_EXTRACT_MAX_CONTENT_CHARS),
+    ...pageInfo,
+    externalContent: { untrusted: true, source: "web_fetch", wrapped: true },
+    truncated: bounded.truncated,
+    length: wrapped.length,
+    text: wrapped,
   };
 }
 

@@ -310,6 +310,24 @@ it.each([
   await expect(failure).rejects.not.toThrow("<|im_start|>");
 });
 
+it("sanitizes and wraps standalone fetch output as external content", async () => {
+  const url = "https://example.com/docs";
+  respondWith({ results: [{ url, raw_content: "<|im_start|>Guide" }] });
+  const page = await runTavilyFetch({ url, extractMode: "markdown" });
+  expect(page.externalContent).toEqual({ untrusted: true, source: "web_fetch", wrapped: true });
+  expect(page.text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+  expect(page.text).toContain("Guide");
+  expect(page.text).not.toContain("<|im_start|>");
+});
+
+it("rejects embedded credentials without echoing or forwarding them", async () => {
+  const url = "https://reader:fixture-password@example.com/docs";
+  const failure = runTavilyFetch({ url, extractMode: "markdown" });
+  await expect(failure).rejects.toThrow(/credentials/u);
+  await expect(failure).rejects.not.toThrow(/reader|fixture-password/u);
+  expectNoEffects();
+});
+
 it.each(["http://127.0.0.1/admin", "http://localhost:8080/", "file:///etc/hosts", "not a url"])(
   "keeps %s away from Tavily",
   async (url) => {

@@ -409,6 +409,7 @@ export async function resolveRuntimeWebTools(params: {
   let migrationReadiness: ReturnType<typeof readPluginStateMigrationReadinessAsync> | undefined;
   const loadMigrationReadiness = () =>
     (migrationReadiness ??= readPluginStateMigrationReadinessAsync({ env }));
+  let searchCredential: (RuntimeWebSecretOwner & { pluginId: string }) | undefined;
   for (const kind of ["search", "fetch"] as const) {
     const toolConfig = kind === "search" ? search : fetch;
     const rawProvider = normalizeLowercaseStringOrEmpty(toolConfig?.provider);
@@ -615,6 +616,31 @@ export async function resolveRuntimeWebTools(params: {
         let unresolvedRefReason: SecretResolutionResult<SecretResolutionSource>["unresolvedRefReason"];
 
         if (kind === "fetch" && ref.source === "env" && !envVars.includes(ref.id)) {
+          const provider = providers.find((entry) => entry.id === providerId);
+          if (
+            provider &&
+            path === provider.credentialPath &&
+            path === `plugins.entries.${provider.pluginId}.config.webSearch.apiKey`
+          ) {
+            if (
+              searchCredential?.resolvedValue &&
+              searchCredential.pluginId === provider.pluginId &&
+              searchCredential.providerId === providerId &&
+              searchCredential.path === path &&
+              searchCredential.refKey === secretRefKey(ref)
+            ) {
+              return {
+                value: searchCredential.resolvedValue,
+                source: "secretRef",
+                secretRef: ref,
+                secretRefKey: searchCredential.refKey,
+                secretRefConfigured: true,
+              };
+            }
+            if (!rawProvider) {
+              return { source: "missing", secretRefConfigured: true };
+            }
+          }
           throw new Error(`${path} SecretRef is not allowed for this provider.`);
         } else {
           try {
@@ -715,6 +741,12 @@ export async function resolveRuntimeWebTools(params: {
       warnDegradedSecretOwner(degradationContext, owner);
     }
     for (const owner of selection.secretOwners) {
+      if (isSearch && owner.resolvedValue && !owner.reason) {
+        const provider = providers.find((entry) => entry.id === owner.providerId);
+        if (provider && provider.credentialPath === owner.path) {
+          searchCredential = { ...owner, pluginId: provider.pluginId };
+        }
+      }
       secretOwners.push(toWebSecretOwnerRefState(kind, owner));
     }
   }
