@@ -110,9 +110,14 @@ describe("cloud attachment transfer confinement", () => {
   });
 
   it("stages the managed original URL with a monotonic integer transfer budget", async () => {
-    vi.spyOn(performance, "now").mockReturnValueOnce(500).mockReturnValue(500.25);
-    vi.spyOn(Date, "now").mockReturnValueOnce(500).mockReturnValue(-89_500);
-    const runWorkspaceCommand = vi.fn(execute);
+    const monotonic = vi.spyOn(performance, "now").mockReturnValue(500);
+    const wall = vi.spyOn(Date, "now").mockReturnValue(500);
+    const runWorkspaceCommand = vi.fn((command: WorkerWorkspaceCommand) => {
+      // Advance during init, independent of clock reads while resolving media.
+      monotonic.mockReturnValue(500.25);
+      wall.mockReturnValue(-89_500);
+      return execute(command);
+    });
     const note = await prepare(runWorkspaceCommand, [
       {
         path: path.join(root, "gateway-copy.pdf"),
@@ -125,7 +130,7 @@ describe("cloud attachment transfer confinement", () => {
     expect(await fs.readFile(path.join(remote, directory!, "1-original.pdf"))).toEqual(bytes);
     // Integral budget: the node protocol rejects fractional timeoutMs.
     expect(runWorkspaceCommand.mock.calls.map(([command]) => command.timeoutMs)).toEqual([
-      4999, 4999,
+      5000, 4999,
     ]);
   });
 });
