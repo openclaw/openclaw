@@ -134,10 +134,11 @@ describe("Doctor shared auth health", () => {
   });
 
   it.each([
-    [undefined, "openclaw"],
-    ["work", "openclaw --profile work"],
-    ["default", "openclaw --profile default"],
-  ])("keeps missing-account inspection on the selected profile (%s)", async (profile, cli) => {
+    [undefined, undefined, "openclaw"],
+    [undefined, "demo", "openclaw"],
+    ["work", undefined, "openclaw --profile work"],
+    ["default", undefined, "openclaw --profile default"],
+  ])("keeps account inspection scoped (%s, %s)", async (profile, hint, cli) => {
     await withFleet(async (state, cfg) => {
       const agentDir = state.agentDir("alpha");
       profiles({}, agentDir);
@@ -146,7 +147,7 @@ describe("Doctor shared auth health", () => {
         agentDir,
       );
 
-      await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: hint }, async () => {
         const finding = expect.objectContaining({
           requirement: "missing_ordered_profile",
           fixHint: `Inspect available accounts with ${cli} models auth list --agent alpha --provider 'provider'\\''s plan'. Restore the missing credential or explicitly change the saved account order.`,

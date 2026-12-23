@@ -4,7 +4,7 @@ import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-clien
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand, formatRecoveryCommandForGateway } from "../cli/command-format.js";
+import { formatCliCommand, formatNonDevRecoveryCommand } from "../cli/command-format.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
 import {
@@ -140,23 +140,19 @@ function gatewayCrashFinding(crashes: readonly GatewayCrashRecord[]): HealthFind
     : [];
 }
 
-async function readLocalGatewayCrashFindings(
-  cfg: OpenClawConfig,
-  env: NodeJS.ProcessEnv = process.env,
-) {
+async function readLocalGatewayCrashFindings(cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) {
   if (cfg.gateway?.mode === "remote") {
     return [];
   }
   try {
     return gatewayCrashFinding(await readGatewayRecentCrashesAsync(env));
   } catch (error) {
-    const statusCommand = formatRecoveryCommandForGateway("openclaw gateway status --deep", env);
     return [
       {
         checkId: "core/doctor/gateway-health",
         severity: "warning" as const,
         message: `Gateway crash history unavailable: ${formatGatewayHealthDiagnostic(error)}`,
-        fixHint: `Inspect \`${statusCommand}\` using the same profile and account.`,
+        fixHint: `Inspect \`${formatNonDevRecoveryCommand("openclaw gateway status --deep", env)}\` using the same profile and account.`,
       },
     ];
   }

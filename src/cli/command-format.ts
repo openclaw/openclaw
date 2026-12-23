@@ -23,20 +23,12 @@ export function formatRecoveryCommand(
   return formatCommand(command, env, selected);
 }
 
-export function formatRecoveryCommandForGateway(
+export function formatNonDevRecoveryCommand(
   command: string,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  if (
-    env.OPENCLAW_PROFILE?.trim() !== "dev" ||
-    env.OPENCLAW_GATEWAY_PORT?.trim() ||
-    env.OPENCLAW_CONTAINER_HINT?.trim()
-  ) {
-    return formatRecoveryCommand(command, env);
-  }
-  return process.platform === "win32"
-    ? `cmd /d /c "set OPENCLAW_PROFILE=dev&& ${command}"`
-    : `env OPENCLAW_PROFILE=dev ${command}`;
+  const profile = env.OPENCLAW_PROFILE?.trim();
+  return !profile || profile === "dev" ? command : formatRecoveryCommand(command, env);
 }
 
 function formatCommand(
