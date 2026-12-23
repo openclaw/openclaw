@@ -537,6 +537,7 @@ export type SessionControllerInput = {
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,

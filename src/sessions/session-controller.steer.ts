@@ -254,6 +254,13 @@ function queuedSteerRejectionReason(
 
 export function hasScheduledReplyOwner(operation: ReplyOperation | undefined): boolean {
   if (operation && !operation.result) {
+    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    if (
+      claim?.operation === operation &&
+      claim.sources.some((source) => source.run.scheduledAutomation)
+    ) {
+      return true;
+    }
     for (const id of getOperationBackendRunIds(operation) ?? []) {
       if (readAutomationDisplayState(id) !== "ordinary") {
         return true;
@@ -305,7 +312,7 @@ export async function sendSessionControllerSteer(
   if (
     steer.timing === "after-tool" &&
     steer.requestedAtSequence === undefined &&
-    !hasScheduledReplyOwner(input.mailbox.owner.active)
+    !steer.waitsForAutomation?.()
   ) {
     steer.requestedAtSequence = ++input.mailbox.nextSequence;
     if (!input.mailbox.owner.active) {

@@ -31,7 +31,7 @@ export function shouldWaitForAutomation(
   owner?: ReplyOperation,
 ): boolean {
   if (channel === INTERNAL_MESSAGE_CHANNEL) {
-    return runId ? readAutomationDisplayState(runId) !== "ordinary" : hasScheduledReplyOwner(owner);
+    return readAutomationDisplayState(runId) !== "ordinary" || hasScheduledReplyOwner(owner);
   }
   return Boolean(
     runId &&

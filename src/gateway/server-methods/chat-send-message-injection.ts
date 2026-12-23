@@ -144,6 +144,7 @@ export function createChatSendMessageInjectionStarter(params: {
     shouldWaitForAutomation(target?.runId, inputChannel, input.mailbox.owner.active);
   input.steer = {
     timing: chatInput ? "after-tool" : undefined,
+    waitsForAutomation: () => waitsForAutomation(undefined),
     requestedAtSequence:
       chatInput &&
       input.policy.mode === "steer" &&
