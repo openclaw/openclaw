@@ -467,6 +467,30 @@ export function resolveProviderRequestFailureCopy(params: {
 
 export type ReplyFallbackAttempt = FallbackAttemptRecord & { authMode?: string };
 
+function renderPeriodicLimitReplyCopy(params: RateLimitResetContext, title: string): string {
+  const reset = params.rateLimitResetAt;
+  if (
+    reset === undefined ||
+    !(reset > (params.nowMs ?? Date.now())) ||
+    !Number.isFinite(new Date(reset).getTime())
+  ) {
+    return `${title} Choose another model or try again later.`;
+  }
+  const at = new Date(reset);
+  let time: string;
+  try {
+    time = at.toLocaleTimeString(params.locale, {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: params.timeZone,
+      timeZoneName: "short",
+    });
+  } catch {
+    time = at.toISOString();
+  }
+  return `${title} Try again at ${time} or choose another model.`;
+}
+
 export function renderRateLimitReplyCopy(
   params: RateLimitResetContext & {
     message: string;
@@ -489,30 +513,13 @@ export function renderRateLimitReplyCopy(
     params.reason === "rate_limit" &&
     params.code === CLAUDE_FIVE_HOUR_LIMIT_CODE
   ) {
-    const reset = params.rateLimitResetAt;
-    const title = "⚠️ Claude Code’s 5-hour limit reached.";
-    if (
-      reset === undefined ||
-      !(reset > (params.nowMs ?? Date.now())) ||
-      !Number.isFinite(new Date(reset).getTime())
-    ) {
-      return `${title} Choose another model or try again later.`;
-    }
-    const at = new Date(reset);
-    let time: string;
-    try {
-      time = at.toLocaleTimeString(params.locale, {
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: params.timeZone,
-        timeZoneName: "short",
-      });
-    } catch {
-      time = at.toISOString();
-    }
-    return `${title} Try again at ${time} or choose another model.`;
+    return renderPeriodicLimitReplyCopy(params, "⚠️ Claude Code’s 5-hour limit reached.");
   }
-  const resetCopy = renderRateLimitResetCopy(limited ? { ...params, ...limited } : params);
+  const resetCopy = renderRateLimitResetCopy(
+    limited
+      ? { ...params, ...limited, provider: limited.rateLimitProvider ?? limited.provider }
+      : params,
+  );
   if (resetCopy && !attempts.some((attempt) => attempt.reason === "billing")) {
     return resetCopy;
   }
@@ -572,7 +579,7 @@ export function renderRateLimitReplyCopy(
   }
   if (attempts.length === 0) {
     if (params.reason === "rate_limit" && readStandaloneClaudeLimitReset(providerMessage)) {
-      return RATE_LIMIT_ERROR_USER_MESSAGE;
+      return renderPeriodicLimitReplyCopy(params, "⚠️ Usage limit reached.");
     }
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
       const copy = renderSanitizedUserFacingText(

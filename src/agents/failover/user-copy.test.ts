@@ -82,11 +82,17 @@ describe("failover user copy", () => {
   const reply = (fields: Partial<Parameters<typeof renderRateLimitReplyCopy>[0]>) =>
     renderRateLimitReplyCopy({ message: "limited", reason: "rate_limit", ...fields });
 
-  it("keeps the verified five-hour reset in text replies under a minute from reset", () => {
+  it.each([
+    "5-hour limit ·",
+    "weekly limit ·",
+    "session limit ·",
+    "Opus limit ·",
+    "individual usage limit · your weekly limit",
+  ])("keeps the verified %s reset in text replies under a minute from reset", (window) => {
     const reset = Date.parse("2026-12-23T20:00:00Z");
     const copy = reply({
-      message: "You've hit your 5-hour limit · resets 12pm (America/Los_Angeles)",
-      code: "claude_five_hour_limit",
+      message: "You've hit your " + window + " resets 12pm (America/Los_Angeles)",
+      code: window.startsWith("5-hour") ? "claude_five_hour_limit" : undefined,
       provider: "claude-cli",
       rateLimitResetAt: reset,
       nowMs: reset - 30_000,
@@ -95,6 +101,34 @@ describe("failover user copy", () => {
     });
     expect(copy).toContain("8:00 PM");
     expect(copy).not.toMatch(/few minutes|America|\[path\]/u);
+  });
+
+  it.each([undefined, 1_000])(
+    "never displays an untrusted or elapsed periodic reset: %s",
+    (rateLimitResetAt) => {
+      const text = reply({
+        message: "You've hit your weekly limit · resets 12pm (America[path]",
+        rateLimitResetAt,
+        nowMs: 1_000,
+      });
+      expect(text).toBe("⚠️ Usage limit reached. Choose another model or try again later.");
+    },
+  );
+
+  it("keeps detailed multiday resets and retry policy ahead of a weekly provider notice", () => {
+    const nowMs = Date.parse("2026-12-23T20:00:00Z");
+    const fields = {
+      message: "You've hit your weekly limit · resets Fri 12pm (America/Los_Angeles)",
+      nowMs,
+      timeZone: "UTC",
+      locale: "en-US",
+    };
+    expect(reply({ ...fields, rateLimitResetAt: Date.parse("2026-12-25T20:00:00Z") })).toMatch(
+      /in 2 days.*Dec 25, 2026.*8:00 PM UTC/u,
+    );
+    expect(reply({ ...fields, rateLimitRetriesExhausted: 0 })).toContain(
+      "Automatic rate-limit recovery is disabled",
+    );
   });
 
   const http400 = (size: number, message = promptMessage) =>

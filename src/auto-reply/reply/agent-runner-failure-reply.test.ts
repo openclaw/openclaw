@@ -451,6 +451,38 @@ const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | 
 };
 const modelNotFound = expect.stringContaining("This model was not found");
 
+it.each(["claude-cli", "anthropic"])(
+  "attributes the requested limit to the executing %s route after fallbacks fail",
+  (provider) => {
+    const requested = { provider: "anthropic", model: "fixture-model" };
+    const reset = Date.UTC(2026, 11, 23, 20);
+    const attempts: FallbackAttempt[] = [];
+    appendFailedCandidateAttempt({
+      attempts,
+      candidate: requested,
+      error: new FailoverError("Rate limited", {
+        provider,
+        model: requested.model,
+        reason: "rate_limit",
+        ...(provider === "claude-cli" && { code: "claude_five_hour_limit" }),
+        rateLimitResetAt: reset,
+      }),
+    });
+    const attempt = attempts[0]!;
+    expect(attempt.provider).toBe(requested.provider);
+    const error = fallbackSummary(attempt, "requested-first");
+    const facts = resolveReplyFailoverFacts(error, "All models failed");
+    expect(facts.provider).toBe(provider);
+    expect(facts.requestedAttemptObservation).toMatchObject({
+      provider,
+      model: requested.model,
+      failoverReason: "rate_limit",
+      rateLimitResetAt: reset,
+      providerErrorCode: provider === "claude-cli" ? "claude_five_hour_limit" : undefined,
+    });
+  },
+);
+
 it.each([
   ["rate limit", { reason: "rate_limit", error: "429 Rate limit reached for gpt-5.4-mini" }],
   [
