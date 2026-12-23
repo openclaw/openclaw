@@ -401,7 +401,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
   };
-  const acquireOwner = async () => {
+  const acquireOwner = async (allowReplacementRetry = true) => {
     const published = params.prepareNativeCatalog
       ? await params.prepareNativeCatalog(() =>
           catalog.loadPublishedPreparedModelCatalogOwnerSnapshot(catalogParams),
@@ -460,6 +460,17 @@ export async function preparePublishedModelRuntimeChoice(params: {
               runtime: selectedRuntimeId,
             })
             .catch((error: unknown) => {
+              if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+                const replacement = allowReplacementRetry
+                  ? getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams)
+                  : undefined;
+                if (
+                  !replacement ||
+                  !hasCurrentPreparedModelCatalogReplacement(published, replacement)
+                ) {
+                  throw error;
+                }
+              }
               if (isAbortError(error) && !isTimeoutError(error)) {
                 throw error;
               }
@@ -474,7 +485,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
   let acquired = await acquireOwner();
   if (acquired?.nativeLoadAttempted && !acquired.published.isCurrent()) {
-    acquired = await acquireOwner();
+    acquired = await acquireOwner(false);
   }
   if (!acquired) {
     return { kind: "unavailable", message: unavailable };
