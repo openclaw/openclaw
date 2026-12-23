@@ -212,7 +212,7 @@ export function buildEmbeddedRunPayloads(params: {
       hasUserFacingReply = true;
       return;
     }
-    if (sourceReplyDeliveryState === "pending" || omitAssistantText) {
+    if (sourceReplyDeliveryState === "pending") {
       return;
     }
     const assistantTextSources = assistantTexts
@@ -418,10 +418,13 @@ export function buildEmbeddedRunPayloads(params: {
               : sanitizeUserFacingText(sanitizeAssistantVisibleText(prepared.text), {
                   errorContext: false,
                 }));
-        const ttsFacts = shouldUseCanonicalFinalAnswer ? storedDelivery?.tts : undefined;
-        const cleanedText = parseReplyDirectives(
-          ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
-        ).text;
+        const ttsFacts =
+          shouldUseCanonicalFinalAnswer && !omitAssistantText ? storedDelivery?.tts : undefined;
+        const cleanedText = omitAssistantText
+          ? ""
+          : parseReplyDirectives(
+              ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
+            ).text;
         hasIntentionalSilentFinal = prepared.terminalReply.disposition === "silent";
         const delivery = shouldUseCanonicalFinalAnswer
           ? {
@@ -434,7 +437,7 @@ export function buildEmbeddedRunPayloads(params: {
         if (
           !cleanedText &&
           (!mediaUrls || mediaUrls.length === 0) &&
-          !delivery.audioAsVoice &&
+          (!delivery.audioAsVoice || omitAssistantText) &&
           !ttsFacts
         ) {
           continue;

@@ -186,11 +186,18 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
     ).toEqual([true, undefined]);
   });
 
-  it("omits narration that a steered message left before a tool call", () => {
+  it.each([
+    { name: "plain", directive: "", media: [] },
+    {
+      name: "with an attachment",
+      directive: "\nMEDIA:/tmp/report.pdf",
+      media: [{ text: undefined, mediaUrls: ["/tmp/report.pdf"] }],
+    },
+  ])("omits steered pre-tool narration but keeps its media ($name)", ({ directive, media }) => {
     const narration = makeAgentAssistantMessage({
       stopReason: "toolUse",
       content: [
-        { type: "text", text: "Checking the first file." },
+        { type: "text", text: `Checking the first file.${directive}` },
         { type: "toolCall", id: "read-1", name: "read", arguments: {} },
       ],
     });
@@ -206,7 +213,10 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       currentAssistant: final,
       assistantMessageIndex: 2,
     });
-    expect(payloads.map((payload) => payload.text)).toEqual(["Both files are fine."]);
+    expect(payloads.map(({ text, mediaUrls }) => ({ text, mediaUrls }))).toEqual([
+      ...media,
+      { text: "Both files are fine.", mediaUrls: undefined },
+    ]);
   });
 
   it.each([
