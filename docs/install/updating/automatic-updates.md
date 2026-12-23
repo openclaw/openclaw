@@ -88,6 +88,17 @@ and a Gateway running in a terminal can install an eligible update and restart.
 For update hints without automatic installation, leave `update.checkOnStart` on
 and set `update.auto.enabled` to `false`.
 
+<Warning>
+Do not make `openclaw gateway run` the command that a detached `tmux` or `screen`
+session starts, as in `tmux new-session -d "openclaw gateway run"`. The update
+succeeds, but the session closes and the Gateway can stop with it. This was confirmed
+with `openclaw update` from 2026.12.16; automatic updates restart the Gateway the same way.
+
+If the Gateway is down after an update, start it again with `openclaw gateway run`. To
+prevent this, use a [managed Gateway service](/cli/gateway#manage-the-gateway-service),
+or open a shell in `tmux` or `screen` first and run the command there.
+</Warning>
+
 A Gateway under an external supervisor only shows update hints. Follow the
 [external supervisor update workflow](/cli/gateway/restart-and-supervision#external-supervisors)
 to stop the Gateway, replace OpenClaw, and start it again through the supervisor.
