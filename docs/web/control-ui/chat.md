@@ -57,17 +57,17 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                              |
-| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                  |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                               |
-| `/clear`                          | Clears the conversation.                                                                                                                                |
-| `/new`                            | Creates and opens a fresh dashboard session. With `session.dmScope: "main"` and the agent's main session as parent, it resets the main session instead. |
-| `/reset`                          | Resets the current session in place.                                                                                                                    |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                          |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                         |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                     |
+| Command                           | Effect                                                                                                          |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                      |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                          |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                       |
+| `/clear`                          | Clears the conversation.                                                                                        |
+| `/new`                            | Opens a new dashboard session without resetting the current session, even when you start from the main session. |
+| `/reset`                          | Resets the current session in place.                                                                            |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                  |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                 |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                             |
 
 ### Attachments and media
 

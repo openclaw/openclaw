@@ -194,9 +194,8 @@ The commands you see depend on your config, channel, plugins, and skills.
     get a new filename. Exports include messages marked hidden.
 
     <Note>
-      In the Control UI, `/new` creates and opens a new session. With
-      `session.dmScope: "main"`, `/new` in the agent's main session resets that
-      session instead.
+      In the [Control UI](/web/control-ui/chat), `/new` opens a separate chat.
+      Use `/reset` to reset the current session in place.
     </Note>
 
   </Accordion>
