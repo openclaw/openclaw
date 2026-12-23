@@ -8,12 +8,13 @@ import {
   consumeSubagentCompletionToolHandoff,
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
+import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
-import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 describe("resolveRequesterToolPolicies", () => {
@@ -222,6 +223,76 @@ describe("resolveRequesterToolPolicies", () => {
       });
     },
   );
+
+  it.each([
+    { name: "the sender's own role limits", senderIsOwner: false, extra: [], turn: false },
+    { name: "an additional exec deny", senderIsOwner: false, extra: ["exec"], turn: true },
+    { name: "a guest's limits on an owner turn", senderIsOwner: true, extra: [], turn: true },
+  ])("classifies a completion that returns $name", async ({ senderIsOwner, extra, turn }) => {
+    const parent = "agent:main:main";
+    const child = "agent:main:subagent:role-limits";
+    const inheritedToolDeny = [...GATEWAY_OWNER_ONLY_CORE_TOOLS, "session_project", ...extra];
+    await writeChild(child, { spawnedBy: parent, inheritedToolDeny });
+    const completion = await withPreparedSessionCapabilityRead(() =>
+      resolvePluginHarnessToolPolicies({
+        config: config({}),
+        agentId: "main",
+        sessionKey: parent,
+        preparedSessionEntry: null,
+        provider: "openai",
+        senderIsOwner,
+        ...completionHandoffFacts(child, parent),
+      }),
+    );
+    expect(completion.toolPolicyScope).toBe(turn ? "turn" : "conversation");
+    expect(isToolAllowedByPolicies("gateway", completion.runtimePolicies)).toBe(false);
+    expect(isToolAllowedByPolicies("exec", completion.runtimePolicies)).toBe(!extra.length);
+  });
+
+  it.each([
+    { name: "every conversation tool", omit: undefined, source: undefined, turn: false },
+    { name: "no native exec", omit: "exec", source: undefined, turn: true },
+    { name: "no hosted web search", omit: "web_search", source: undefined, turn: true },
+    { name: "sender limits", omit: undefined, source: "sender" as const, turn: true },
+  ])("classifies a captured allowlist with $name", async ({ omit, source, turn }) => {
+    const parent = "agent:main:main";
+    const child = "agent:main:subagent:captured";
+    const native = ["exec", "process", "read", "write", "edit", "apply_patch"];
+    const hosted = [
+      "web_search",
+      "ask_user",
+      "image_generate",
+      "get_goal",
+      "create_goal",
+      "update_goal",
+    ];
+    await writeChild(child, {
+      spawnedBy: parent,
+      inheritedToolAllow: [...native, ...hosted, "sessions_spawn"].filter((name) => name !== omit),
+      inheritedToolPolicySource: source,
+    });
+    const completion = await withPreparedSessionCapabilityRead(() =>
+      resolvePluginHarnessToolPolicies(
+        {
+          config: config({ tools: { profile: "coding" } }),
+          agentId: "main",
+          sessionKey: parent,
+          preparedSessionEntry: null,
+          provider: "openai",
+          senderIsOwner: true,
+          ...completionHandoffFacts(child, parent),
+        },
+        [],
+        native,
+      ),
+    );
+    expect(completion.toolPolicyScope).toBe(turn ? "turn" : "conversation");
+    expect(completion.toolPolicyRestricted).toBe(turn);
+    expect(isToolAllowedByPolicies("theme", completion.runtimePolicies)).toBe(false);
+    if (omit) {
+      expect(isToolAllowedByPolicies(omit, completion.runtimePolicies)).toBe(false);
+    }
+  });
 
   it("classifies sender/channel restriction provenance", () => {
     const policy = { allow: ["read", "sessions_spawn"] };

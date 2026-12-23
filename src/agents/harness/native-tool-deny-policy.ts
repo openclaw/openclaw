@@ -1,11 +1,21 @@
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { isKnownCoreToolId } from "../tool-catalog.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
+import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
   expandToolGroups,
   normalizeToolPolicyName,
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
+
+const HARNESS_HOSTED_TOOL_NAMES = [
+  "web_search",
+  "ask_user",
+  "image_generate",
+  "get_goal",
+  "create_goal",
+  "update_goal",
+] as const;
 
 export type PluginHarnessToolPolicy = { allow?: string[]; deny?: string[] };
 
@@ -70,6 +80,18 @@ export function toolPolicyRestrictsHarnessNativeTools(
     const normalized = normalizeToolPolicyName(deniedName);
     return !safeDenyToolNames.has(normalized);
   });
+}
+
+export function allowsConversationHarnessTools(
+  policy: PluginHarnessToolPolicy,
+  conversationPolicies: Array<PluginHarnessToolPolicy | undefined>,
+  nativeToolNames: readonly string[],
+): boolean {
+  return [...nativeToolNames, ...HARNESS_HOSTED_TOOL_NAMES].every(
+    (name) =>
+      isToolAllowedByPolicies(name, [policy]) ||
+      !isToolAllowedByPolicies(name, conversationPolicies),
+  );
 }
 
 export function policyDeniesAllTools(policy?: { deny?: string[] }): boolean {

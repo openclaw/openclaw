@@ -1,3 +1,4 @@
+import { Type } from "typebox";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { filterToolsByMessageProvider } from "./agent-tools.message-provider-policy.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
@@ -36,11 +37,13 @@ export function captureChildToolAllowlist(params: {
   if (
     (captureAllowlist || options?.additionalInheritedToolNamesRef) &&
     params.includeOpenClawTools &&
-    !params.isMemoryFlushRun &&
-    options?.githubPublicationAvailable === false
+    !params.isMemoryFlushRun
   ) {
     const permitted = filterToolsByMessageProvider(
-      [githubPublishToolDefinition],
+      [
+        ...(options?.githubPublicationAvailable === false ? [githubPublishToolDefinition] : []),
+        { name: "web_search", parameters: Type.Object({}) },
+      ],
       options?.toolPolicyMessageProvider ?? options?.messageProvider,
     ).filter(({ name }) => isConversationToolAllowed(capabilityProfile, name));
     extraNames.push(...applyGatewayToolPolicy(permitted, options?.config).map((tool) => tool.name));
