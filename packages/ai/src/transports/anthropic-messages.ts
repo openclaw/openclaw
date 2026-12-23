@@ -94,12 +94,20 @@ type AnthropicWireMessage = {
   reasoning_content?: string;
 };
 
-function omitAbandonedSearchUses(
+function omitUnpairedSearchUses(
   messages: AnthropicWireMessage[],
   from: number,
   cacheOptOut: Set<number>,
+  only?: ReadonlySet<string>,
 ): void {
   const pending = pendingSearchUses(messages, from);
+  if (only) {
+    for (const id of pending.keys()) {
+      if (!only.has(id)) {
+        pending.delete(id);
+      }
+    }
+  }
   if (!pending.size) {
     return;
   }
@@ -135,6 +143,7 @@ function omitAbandonedSearchUses(
 
 type AnthropicMessageProjection = {
   key: string;
+  completedWithoutReplay?: readonly string[];
   followingSources: Context["messages"];
   message: AnthropicWireMessage | undefined;
 };
@@ -306,6 +315,7 @@ export async function buildAnthropicRequest(
     msg: Context["messages"][number],
     i: number,
     end: number,
+    search: ReturnType<typeof restoreSearchReplay>,
   ): Promise<AnthropicWireMessage | undefined> => {
     if (msg.role === "user") {
       const projected = projectLegacyRuntimeContextMessage(msg);
@@ -363,7 +373,6 @@ export async function buildAnthropicRequest(
       const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
-      const search = pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options);
       for (const [index, block] of msg.content.entries()) {
         const before = search?.before.get(index);
         if (before) {
@@ -571,6 +580,7 @@ export async function buildAnthropicRequest(
     (typeof message.content === "string" ||
       !message.content.some((block) => block.type === "image"));
   let searchTurnStart: number | undefined;
+  let completedWithoutReplay: Set<string> | undefined;
   for (let i = 0; i < transformed.length;) {
     const msg = transformed[i];
     if (!msg) {
@@ -607,8 +617,14 @@ export async function buildAnthropicRequest(
         entry.followingSources.every((source, index) => source === transformed[i + index + 1]),
     );
     let output = projection?.message;
+    let completed = projection?.completedWithoutReplay;
     if (!projection) {
-      output = await convertMessage(msg, i, end);
+      const search =
+        msg.role === "assistant"
+          ? (pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options))
+          : undefined;
+      completed = search?.completedWithoutReplay;
+      output = await convertMessage(msg, i, end, search);
       if (reusable && immutable) {
         immutable.freezeJsonSnapshot(output);
         if (!projections) {
@@ -618,13 +634,28 @@ export async function buildAnthropicRequest(
         if (projections.length >= 8) {
           projections.shift();
         }
-        projections.push({ key, followingSources: transformed.slice(i + 1, end), message: output });
+        projections.push({
+          key,
+          followingSources: transformed.slice(i + 1, end),
+          message: output,
+          completedWithoutReplay: completed,
+        });
+      }
+    }
+    if (completed) {
+      searchTurnStart ??= messages.length;
+      completedWithoutReplay ??= new Set();
+      for (const id of completed) {
+        completedWithoutReplay.add(id);
       }
     }
     if (output) {
-      if (msg.role === "user" && output.role === "user" && searchTurnStart !== undefined) {
-        omitAbandonedSearchUses(messages, searchTurnStart, cacheBreakpointOptOutMessageIndexes);
+      if (msg.role === "user" && output.role === "user") {
+        if (searchTurnStart !== undefined) {
+          omitUnpairedSearchUses(messages, searchTurnStart, cacheBreakpointOptOutMessageIndexes);
+        }
         searchTurnStart = undefined;
+        completedWithoutReplay = undefined;
       } else if (msg.role === "assistant" && msg.providerReplay) {
         searchTurnStart ??= messages.length;
       }
@@ -639,6 +670,22 @@ export async function buildAnthropicRequest(
       }
     }
     i = end;
+  }
+  if (searchTurnStart !== undefined && completedWithoutReplay) {
+    omitUnpairedSearchUses(
+      messages,
+      searchTurnStart,
+      cacheBreakpointOptOutMessageIndexes,
+      completedWithoutReplay,
+    );
+    const tail = transformed.at(-1);
+    if (
+      messages.length === searchTurnStart &&
+      tail?.role === "assistant" &&
+      tail.endTurn === false
+    ) {
+      throw new Error("Anthropic paused hosted search without any content to continue");
+    }
   }
   if (managed && messages.length === 0) {
     messages.push({ role: "user", content: "." });

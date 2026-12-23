@@ -25,8 +25,9 @@ import {
 } from "./provider-replay-context.js";
 
 type SearchBlock = ServerToolUseBlockParam | WebSearchToolResultBlockParam;
+type OmittedResult = { type: "omitted_web_search_tool_result"; tool_use_id: string };
 type CitedText = TextBlockParam & { citations: CitationWebSearchResultLocationParam[] };
-type Entry = { index: number; block: SearchBlock | CitedText };
+type Entry = { index: number; block: SearchBlock | OmittedResult | CitedText };
 const replayType = "anthropic-web-search";
 const errors = new Set<string>([
   "invalid_tool_input",
@@ -51,7 +52,10 @@ function publicResultRow(value: unknown): value is PublicSearchResult {
 function errorCode(value: unknown): value is WebSearchToolResultErrorCode {
   return typeof value === "string" && errors.has(value);
 }
-function readSearchBlock(value: unknown, onResult?: (id: string) => void): SearchBlock | undefined {
+function readSearchBlock(
+  value: unknown,
+  onResult?: (id: string) => void,
+): SearchBlock | OmittedResult | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -91,7 +95,7 @@ function readSearchBlock(value: unknown, onResult?: (id: string) => void): Searc
           (row.page_age == null || typeof row.page_age === "string"),
       )
     ) {
-      return undefined;
+      return { type: "omitted_web_search_tool_result", tool_use_id: value.tool_use_id };
     }
     return {
       type: "web_search_tool_result",
@@ -174,9 +178,15 @@ function parseEntries(data: string): Entry[] | undefined {
         return undefined;
       }
       entries.push({ index, block: { type: "text", text: block.text, citations } });
+    } else if (
+      block.type === "omitted_web_search_tool_result" &&
+      typeof block.tool_use_id === "string" &&
+      block.tool_use_id
+    ) {
+      entries.push({ index, block: { type: block.type, tool_use_id: block.tool_use_id } });
     } else {
       const search = readSearchBlock(block);
-      if (!search) {
+      if (!search || search.type === "omitted_web_search_tool_result") {
         return undefined;
       }
       entries.push({ index, block: search });
@@ -316,6 +326,7 @@ export function restoreSearchReplay(
   }
   const before = new Map<number, SearchBlock[]>();
   const text = new Map<number, CitedText>();
+  let completedWithoutReplay: string[] | undefined;
   for (const { index, block } of entries) {
     if (index > message.content.length) {
       return undefined;
@@ -329,13 +340,15 @@ export function restoreSearchReplay(
         return undefined;
       }
       text.set(index, block);
+    } else if (block.type === "omitted_web_search_tool_result") {
+      (completedWithoutReplay ??= []).push(block.tool_use_id);
     } else {
       const group = before.get(index) ?? [];
       group.push(block);
       before.set(index, group);
     }
   }
-  return { before, text };
+  return { before, text, completedWithoutReplay };
 }
 
 export function restorePausedSearchReplay(
@@ -351,7 +364,10 @@ export function restorePausedSearchReplay(
 
 export function createSearchCollector(onNetworkResult: (() => void) | undefined) {
   const entries: Entry[] = [];
-  const pending = new Map<number, { index: number; block: SearchBlock; json: string }>();
+  const pending = new Map<
+    number,
+    { index: number; block: SearchBlock | OmittedResult; json: string }
+  >();
   const citations = new Map<number, CitationWebSearchResultLocationParam[]>();
   const reportedResults = new Set<string>();
   const reportResult = (id: string) => {
