@@ -99,6 +99,25 @@ it("preserves the cron owner's error object through the service handle", async (
   await expect(service.add(createJob())).rejects.toBe(error);
 });
 
+it("adds a recurring condition when replacing a one-time schedule through the service handle", async () => {
+  const { cron, storePath } = await createScheduler();
+  const job = await cron.add({
+    ...createJob(),
+    agentId: "main",
+    schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
+    sessionTarget: "isolated",
+    payload: { kind: "agentTurn", message: "Check the condition" },
+    delivery: { mode: "none" },
+  });
+  const { service } = await startService(() => cron);
+  const patch = {
+    schedule: { kind: "cron", expr: "* * * * *" },
+    trigger: { script: "return { fire: false };" },
+  };
+  await service.update(job.id, patch);
+  expect((await loadCronStore(storePath)).jobs).toMatchObject([{ id: job.id, ...patch }]);
+});
+
 it("keeps one handle per scheduler and reconciles through a successor service", async () => {
   const { cron } = await createScheduler();
   const first = await startService(() => cron);

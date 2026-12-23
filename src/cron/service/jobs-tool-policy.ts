@@ -193,7 +193,9 @@ export function resolveCronScriptCopyEditRevision(
   return resolveCronOperatorExecutionRevision({
     ...next,
     name: previous.name,
-    ...(isTimeScheduledJob(previous) && isTimeScheduledJob(next)
+    ...(isTimeScheduledJob(previous) &&
+    isTimeScheduledJob(next) &&
+    isDeepStrictEqual(previous.trigger, next.trigger)
       ? {
           schedule: previous.schedule,
           deleteAfterRun: previous.deleteAfterRun,
