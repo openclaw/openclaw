@@ -1,4 +1,3 @@
-/// <reference lib="es2024.collection" />
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 
 export type QuotationCandidate = { prefix: string; length: number; hash: string };

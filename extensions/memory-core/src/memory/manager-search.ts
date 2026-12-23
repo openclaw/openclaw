@@ -4,7 +4,10 @@ import {
   admitStoreSearch,
   type TextQuery,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
+import {
+  extractKeywords,
+  truncateUtf16Safe,
+} from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -170,6 +173,30 @@ function selectKeywordSnippet(
 // These scripts put no spaces between words, so a word inside a longer run is still a whole word.
 const UNSPACED_SCRIPT_WORD = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc]+$/u;
 
+const WORD_START_CHARACTERS = Array.from(
+  " \t\n\r!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~\u00a0‘’“”–—…•。，、：；（）「」",
+);
+
+function wholeWordMatcher(word: string): RegExp {
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}_]\\p{M}*)${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
+    "iu",
+  );
+}
+
+function wordStartQuery(words: string[], matchAny = false): string {
+  return words
+    .map((word) => {
+      const starts = uniqueStrings([word.normalize("NFC"), word.normalize("NFD")]).flatMap((form) =>
+        [`^ "${form}"`].concat(
+          WORD_START_CHARACTERS.map((start) => `"${start === '"' ? '""' : start}${form}"`),
+        ),
+      );
+      return `(${starts.join(" OR ")})`;
+    })
+    .join(matchAny ? " OR " : " AND ");
+}
+
 function literalSearchMatcher(value: string, whole = false): RegExp {
   const literal = escapeRegExp(value.normalize("NFC"));
   return new RegExp(whole ? `^(?:${literal})$` : literal, "iu");
@@ -280,7 +307,7 @@ function resolveSearchSqlFunctions(db: DatabaseSync): SearchSqlFunctionState {
     if (typeof value !== "string") {
       return 0;
     }
-    const text = value.normalize("NFC").toLowerCase();
+    const text = isAscii(value) ? value : value.normalize("NFC").toLowerCase();
     return state.wholeWords.reduce((count, word) => count + Number(word.test(text)), 0);
   });
   db.function(NORMALIZED_CONTAINS_SQL_FUNCTION, { deterministic: true }, (value, query) =>
@@ -426,34 +453,27 @@ export async function searchKeyword(
   const queryTokens = params.boostFallbackRanking
     ? uniqueStrings(normalizeSearchTokens(params.query))
     : [];
-  const preferWholeWords =
-    params.boostFallbackRanking === true &&
-    params.ftsTokenizer === "trigram" &&
-    params.preferWholeWords !== false;
   const prioritizeCoverage =
     params.matchAny === true &&
     params.boostFallbackRanking === true &&
     plan.matchQuery !== null &&
     plan.substringTerms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
-  type RankedRow = MemorySearchRow & { rank: number | null; whole_words: number };
-  const loadRows = (matchQuery: TextQuery | null, terms: string[]): RankedRow[] => {
+  const loadRows = (
+    matchQuery: TextQuery | null,
+    terms: string[],
+    crowdedWords: string[] = [],
+    minWholeWords = 0,
+  ): Array<MemorySearchRow & { rank: number | null }> => {
     let filter = buildSubstringFilter(terms, "text", params.matchAny);
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
-    const baselineUsesWordMatchers =
-      terms.length > 0 ||
-      (params.ftsTokenizer === "trigram" &&
-        queryTokens.length === 1 &&
-        Array.from(queryTokens[0]!).length === 3);
-    const useWordMatchers = baselineUsesWordMatchers || preferWholeWords;
-    const baselinePrefersWholeWords =
-      params.boostFallbackRanking === true && !mixedOr && baselineUsesWordMatchers;
-    const wholeWordOrder = params.boostFallbackRanking && useWordMatchers ? "whole_words DESC" : "";
+    const useWordMatchers = terms.length > 0 || crowdedWords.length > 0;
+    const wholeWordOrder =
+      params.boostFallbackRanking && useWordMatchers
+        ? `${WHOLE_WORDS_SQL_FUNCTION}(text) DESC`
+        : "";
     const [term] = terms;
-    const asciiTerm =
-      (!mixedOr || preferWholeWords) && terms.length === 1 && term && isAscii(term)
-        ? term
-        : undefined;
+    const asciiTerm = !mixedOr && terms.length === 1 && term && isAscii(term) ? term : undefined;
     if (asciiTerm) {
       filter = ` AND CASE WHEN length(text) = octet_length(text)
         THEN text LIKE ('%' || ? || '%') ESCAPE '\\'
@@ -462,71 +482,50 @@ export async function searchKeyword(
     if (useWordMatchers) {
       registerSubstringSqlFunction(params.db, terms);
       if (wholeWordOrder) {
-        resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map((word) =>
+        resolveSearchSqlFunctions(params.db).wholeWords = (
+          crowdedWords.length > 0 ? crowdedWords : queryTokens
+        ).map((word) =>
           params.matchAny && UNSPACED_SCRIPT_WORD.test(word)
             ? literalSearchMatcher(word)
-            : new RegExp(
-                `(?<![\\p{L}\\p{N}_]\\p{M}*)${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
-                "iu",
-              ),
+            : wholeWordMatcher(word),
         );
       }
     }
     const match = matchQuery ? fullText.match(index, matchQuery).compile(dialect) : undefined;
-    const matchClause = match?.sql ?? "1=1";
-    const columns = `id, path, source, start_line, end_line, text,
-      ${wholeWordOrder ? `${WHOLE_WORDS_SQL_FUNCTION}(text)` : "0"} AS whole_words`;
-    const ranked = (wordOrder: string, saturatedOnly = false) => `SELECT ${columns}, ${rank} AS rank
+    const wordFilter = crowdedWords.length
+      ? ` AND +${params.ftsTable}.rowid IN (SELECT rowid FROM ${params.ftsTable}
+          WHERE ${params.ftsTable} MATCH ? AND ${WHOLE_WORDS_SQL_FUNCTION}(text) >= ?)`
+      : "";
+    const matchClause = `${match?.sql ?? "1=1"}${wordFilter}`;
+    const columns = "id, path, source, start_line, end_line, text";
+    const ranked = `SELECT ${columns}, ${rank} AS rank
       FROM ${params.ftsTable}
       WHERE ${matchClause}${mixedOr ? "" : filter}${liveChunkClause}${sourceFilter.sql}
-      ${saturatedOnly ? "AND (SELECT count(*) FROM matches) = ?" : ""}
-      ORDER BY ${wordOrder ? `${wordOrder}, ` : ""}rank ${rankOrder} LIMIT +?`;
+      ORDER BY ${wholeWordOrder && !mixedOr ? `${wholeWordOrder}, ` : ""}rank ${rankOrder} LIMIT +?`;
     const substrings = `SELECT ${columns}, NULL AS rank FROM memory_index_chunks AS ${params.ftsTable}
       WHERE 1=1${filter}${sourceFilter.sql}
-      ${mixedOr ? `AND id NOT IN (SELECT id FROM matches${preferWholeWords ? " UNION ALL SELECT id FROM native_matches" : ""})` : ""}
+      ${mixedOr ? "AND id NOT IN (SELECT id FROM matches)" : ""}
       ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
-    const substringParams = [...(asciiTerm ? [escapeLikePattern(asciiTerm)] : []), ...terms];
-    const rankedParams = [
-      ...(match?.parameters ?? []),
-      ...(mixedOr ? [] : substringParams),
-      ...sourceFilter.params,
-      params.limit,
-    ];
-    const substringBindings = [...substringParams, ...sourceFilter.params, params.limit];
-    let sql: string;
-    let parameters = rankedParams;
-    if (preferWholeWords && matchQuery) {
-      const restoreNative = !baselinePrefersWholeWords;
-      const restoreSubstringScore = mixedOr && prioritizeCoverage;
-      sql = /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked(wholeWordOrder)}),
-        native_matches AS MATERIALIZED (${restoreNative ? ranked("", true) : "SELECT * FROM matches WHERE 0"}),
-        substrings AS (${mixedOr ? `${substrings} LIMIT +?` : "SELECT * FROM matches WHERE 0"})
-        SELECT id, path, source, start_line, end_line, text, whole_words,
-          ${restoreSubstringScore ? `CASE WHEN EXISTS (SELECT 1 FROM native_matches) AND id NOT IN (SELECT id FROM native_matches)${filter} THEN NULL ELSE rank END` : "rank"} AS rank
-          FROM matches
-        UNION ALL SELECT * FROM native_matches WHERE id NOT IN (SELECT id FROM matches)
-        UNION ALL SELECT * FROM substrings
-        ORDER BY rank ${rankOrder} NULLS LAST`;
-      parameters = [
-        ...rankedParams,
-        ...(restoreNative ? [...rankedParams.slice(0, -1), params.limit, params.limit] : []),
-        ...(mixedOr ? substringBindings : []),
-        ...(restoreSubstringScore ? substringParams : []),
-      ];
-    } else {
-      sql = mixedOr
-        ? `WITH matches AS MATERIALIZED (${ranked("")}), substrings AS (
-             ${substrings} LIMIT ${prioritizeCoverage ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
-           )
-           SELECT * FROM matches UNION ALL SELECT * FROM substrings
-           ORDER BY rank ${rankOrder} NULLS LAST`
-        : matchQuery
-          ? ranked(baselinePrefersWholeWords ? wholeWordOrder : "")
-          : `${substrings} LIMIT +?`;
-      parameters = mixedOr ? [...rankedParams, ...substringBindings] : rankedParams;
-    }
-    return executeSqliteQuerySync<RankedRow>(params.db, {
-      compile: () => CompiledQuery.raw(sql, parameters),
+    const sql = mixedOr
+      ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
+           ${substrings} LIMIT ${prioritizeCoverage ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
+         )
+         SELECT * FROM matches UNION ALL SELECT * FROM substrings
+         ORDER BY rank ${rankOrder} NULLS LAST`
+      : matchQuery
+        ? ranked
+        : `${substrings} LIMIT +?`;
+    return executeSqliteQuerySync<MemorySearchRow & { rank: number | null }>(params.db, {
+      compile: () =>
+        CompiledQuery.raw(sql, [
+          ...(match?.parameters ?? []),
+          ...(wordFilter ? [wordStartQuery(crowdedWords, params.matchAny), minWholeWords] : []),
+          ...(mixedOr ? [...sourceFilter.params, params.limit] : []),
+          ...(asciiTerm ? [escapeLikePattern(asciiTerm)] : []),
+          ...terms,
+          ...sourceFilter.params,
+          params.limit,
+        ]),
     }).rows;
   };
 
@@ -536,6 +535,37 @@ export async function searchKeyword(
     () => plan.tokens,
     "memory search: FTS5 MATCH failed, falling back to substring search",
   );
+
+  const ranked = rows.filter((row) => row.rank !== null);
+  let crowded: Array<{ word: string; matcher: RegExp }> = [];
+  const countCrowded = (row: MemorySearchRow) => {
+    const text = row.text.normalize("NFC");
+    return crowded.filter(({ matcher }) => matcher.test(text)).length;
+  };
+  if (
+    params.boostFallbackRanking &&
+    params.ftsTokenizer === "trigram" &&
+    (params.matchAny || plan.substringTerms.length === 0) &&
+    ranked.length === params.limit
+  ) {
+    crowded = (params.matchAny ? extractKeywords(params.query, params) : queryTokens)
+      .filter((word) => Array.from(word).length >= 3 && !UNSPACED_SCRIPT_WORD.test(word))
+      .map((word) => ({ word, matcher: wholeWordMatcher(word) }))
+      .filter(({ matcher }) => ranked.some((row) => !matcher.test(row.text.normalize("NFC"))));
+  }
+  if (crowded.length > 0) {
+    const ids = new Set(rows.map((row) => row.id));
+    const rescued = loadRows(
+      plan.matchQuery,
+      [],
+      crowded.map(({ word }) => word),
+      Math.min(crowded.length, Math.max(...ranked.map(countCrowded)) + 1),
+    ).filter((row) => !ids.has(row.id));
+    if (rescued.length === 0) {
+      crowded = [];
+    }
+    rows.push(...rescued);
+  }
 
   const queryMatchers = queryTokens.map((token) => ({
     word: literalSearchMatcher(token, !(params.matchAny && UNSPACED_SCRIPT_WORD.test(token))),
@@ -566,10 +596,22 @@ export async function searchKeyword(
     return Object.assign(result, {
       textScore,
       hasBodyMatch: true as const,
-      ...(preferWholeWords ? { orderingScore: row.whole_words + score } : {}),
     });
   });
-  return !preferWholeWords && results.length > params.limit
+  if (crowded.length > 0) {
+    const counts = rows.map(countCrowded);
+    const most = Math.max(...counts);
+    const partial = Math.max(
+      0,
+      ...results.filter((_, position) => counts[position]! < most).map((result) => result.score),
+    );
+    for (const [position, result] of results.entries()) {
+      if (counts[position] === most && result.score <= partial) {
+        result.score = partial + (1 - partial) * result.score * 1e-3;
+      }
+    }
+  }
+  return crowded.length === 0 && results.length > params.limit
     ? results.toSorted((left, right) => right.score - left.score).slice(0, params.limit)
     : results;
 }

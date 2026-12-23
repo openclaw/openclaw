@@ -11,7 +11,6 @@ export type MemoryKeywordWorkerQuery = {
     snippetMaxChars: number;
     sourceFilter: MemorySourceFilter;
     boostFallbackRanking?: boolean;
-    preferWholeWords?: boolean;
     matchAny?: boolean;
   };
   path: {
@@ -40,7 +39,6 @@ export type ExactPathSpecificity = 0 | 1 | 2 | 3;
 
 export type BodyKeywordSearchResult = SearchRowResult & {
   textScore: number;
-  orderingScore?: number;
   hasBodyMatch: true;
   displaySnippet?: string;
 };

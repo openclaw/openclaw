@@ -2,7 +2,6 @@ import { INVALID_PROJECT_ANNOTATION_KEY } from "openclaw/plugin-sdk/memory-core-
 
 type ProjectRankable = {
   score: number;
-  orderingScore?: number;
   importance?: number;
   projectKey?: string;
 };
@@ -44,12 +43,8 @@ export function applyRetrievalRanking<T extends ProjectRankable>(
       importance === null || importance === undefined
         ? 1
         : 0.75 + Math.max(1, Math.min(10, Math.floor(importance))) * 0.05;
-    const projectMultiplier = projectScoreMultiplier(entry.projectKey, activeProjectKeys);
     return Object.assign({}, entry, {
-      score: entry.score * multiplier * projectMultiplier,
-      ...(entry.orderingScore === undefined
-        ? {}
-        : { orderingScore: entry.orderingScore * multiplier * projectMultiplier }),
+      score: entry.score * multiplier * projectScoreMultiplier(entry.projectKey, activeProjectKeys),
     });
   });
 }

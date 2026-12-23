@@ -113,38 +113,76 @@ describe("memory index", () => {
     );
   });
 
-  it("keeps eligible keyword matches while ranking whole words first", async () => {
-    const manager = await keywordManager({ minScore: 0.35, ftsTokenizer: "trigram" });
-    expect(manager.status().fts?.available).toBe(true);
-    const prose = "The team checks the daily queue and writes a clear summary before lunch. ";
-    await writeFiles({
-      "short.md": "Support",
-      "long.md": "Support. " + prose.repeat(6),
-      "literal.md": "The printer uses port number 9100. " + prose.repeat(6),
-      ...Object.fromEntries(
-        Array.from({ length: 18 }, (_, index) => [
-          `neutral-${index}.md`,
-          `The supplier confirmed delivery ${index} for the morning route.`,
-        ]),
-      ),
-    });
+  it.each(["keyword-only", "hybrid"] as const)(
+    "finds a note with the exact words behind 200 partial matches in %s search",
+    async (mode) => {
+      providerFixture.forceNoProvider = mode === "keyword-only";
+      const manager = await getPersistentManager(
+        createCfg({
+          provider: mode === "keyword-only" ? "none" : undefined,
+          minScore: 0,
+          ftsTokenizer: "trigram",
+          vectorEnabled: false,
+        }),
+      );
+      await manager.sync({ reason: "test" });
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId: "main" }).db);
+      const insert = db.prepare(
+        "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, ?, 'memory', 1, 1, ?, 'mock-embed', ?, ?, 1)",
+      );
+      const add = (name: string, text: string, embedding: number[]) =>
+        insert.run(name, `memory/${name}.md`, name, text, encodeMemoryEmbedding(embedding));
+      runSqliteImmediateTransactionSync(db, () => {
+        for (let index = 0; index < 200; index++) {
+          const vector = index === 9 ? [0.49, Math.sqrt(1 - 0.49 ** 2), 0, 0] : [0, 1, 0, 0];
+          add(`ticket-${index}`, `Support ticket number ${index}.`, vector);
+        }
+        add(
+          "printer",
+          `The printer uses port number 9100. ${"Check the paper tray first. ".repeat(20)}`,
+          [0, 1, 0, 0],
+        );
+      });
+      if (mode === "hybrid") {
+        vi.spyOn(
+          (manager as unknown as { provider: MemoryEmbeddingProvider }).provider,
+          "embed",
+        ).mockResolvedValue([1, 0, 0, 0]);
+      }
+
+      const results = await manager.search("port number", { maxResults: 200 });
+      expect(results).toHaveLength(200);
+      expect(await manager.search("port number", { maxResults: 1 })).toEqual(results.slice(0, 1));
+      if (mode === "keyword-only") {
+        expect(results[0]?.path).toBe("memory/printer.md");
+      } else {
+        expect(results.find((entry) => entry.path === "memory/printer.md")).toBeDefined();
+        const semantic = results.find((entry) => entry.path === "memory/ticket-9.md");
+        expect(semantic?.vectorScore).toBeCloseTo(0.49);
+        expect(semantic?.textScore).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  it("builds FTS index and returns search results when no embedding provider is available", async () => {
+    const manager = await keywordManager({ minScore: 0.35 });
+    if (!manager.status().fts?.available) {
+      return;
+    }
+
+    await writeFiles({ "2026-01-12.md": "# Log\nAlpha memory line.\nZebra memory line." });
     await manager.sync({ reason: "test" });
 
-    const partials = await manager.search("pport");
-    expect(partials.map((entry) => entry.path)).toEqual(["memory/short.md", "memory/long.md"]);
-    expect(partials.every((entry) => entry.score >= 0.35)).toBe(true);
-
-    const results = await manager.search("port");
-    expect(results.map((entry) => entry.path)).toEqual([
-      "memory/literal.md",
-      "memory/short.md",
-      "memory/long.md",
-    ]);
-    for (const result of results) {
-      expect(result).not.toHaveProperty("orderingScore");
-    }
+    const status = manager.status();
+    expect(status.chunks).toBeGreaterThan(0);
     expect(providerFixture.embedBatchCalls).toBe(0);
-    expect(await manager.search("nonexistent_xyz_keyword")).toEqual([]);
+
+    const results = await manager.search("Alpha");
+    expect(results.length).toBeGreaterThan(0);
+    expect(results[0]?.snippet).toMatch(/Alpha/i);
+
+    const noResults = await manager.search("nonexistent_xyz_keyword");
+    expect(noResults.length).toBe(0);
   });
 
   it.each(["keyword-only", "lexical-only", "hybrid"] as const)(
@@ -454,38 +492,6 @@ describe("memory index", () => {
       expect(results[0]?.path).toContain("memory/readme-dupes/z-strong/README.md");
       expect(results[0]?.score).toBe(1);
     }
-  });
-
-  it("keeps eligible body hits through filename and any-word ranking", async () => {
-    const manager = await keywordManager({ minScore: 0.35, ftsTokenizer: "trigram" });
-    expect(manager.status().fts?.available).toBe(true);
-    await writeFiles({
-      "body-aa.md": "Support",
-      "support.md": "Neutral",
-      ...Object.fromEntries(
-        Array.from({ length: 18 }, (_, index) => [`note-${index}.md`, "Neutral"]),
-      ),
-      ...Object.fromEntries(
-        ["AI", "alpha"].flatMap((term, group) =>
-          Array.from({ length: 200 }, (_, index) => [
-            `draft-${group}-${index}.md`,
-            `${term} draft`,
-          ]),
-        ),
-      ),
-    });
-    await manager.sync({ reason: "test" });
-    const results = await manager.search("port", { maxResults: 1 });
-    expect(results).toHaveLength(1);
-    expect(results[0]).toMatchObject({ path: "memory/body-aa.md", snippet: "Support" });
-    for (const query of ["AI port", "alpha port"]) {
-      const fallback = await manager.search(query);
-      expect(fallback.map((entry) => entry.path)).toEqual(["memory/body-aa.md"]);
-      expect(fallback[0]?.score).toBeGreaterThanOrEqual(0.35);
-    }
-    const relaxed = await manager.search("AI port", { minScore: 0, maxResults: 1 });
-    expect(relaxed).toHaveLength(1);
-    expect(relaxed[0]?.snippet).toBe("AI draft");
   });
 
   it("keeps boosted score ordering for non-exact FTS-only body matches", async () => {

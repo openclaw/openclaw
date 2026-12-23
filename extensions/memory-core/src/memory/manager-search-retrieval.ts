@@ -46,7 +46,6 @@ type VectorSearchHit = MemoryRetrievalResult & { id: string };
 
 export type KeywordSearchHit = MemoryRetrievalResult & {
   id: string;
-  orderingScore?: number;
   textScore: number;
   pathScore: number;
   exactPathSpecificity: ExactPathSpecificity;
@@ -55,7 +54,6 @@ export type KeywordSearchHit = MemoryRetrievalResult & {
 
 type KeywordSearchOptions = {
   boostFallbackRanking?: boolean;
-  preferWholeWords?: boolean;
   signal?: AbortSignal;
   fuseRecallMetadata?: boolean;
   excludedSessionPaths?: readonly string[];
@@ -92,10 +90,7 @@ function compareKeywordSearchHits(
       return bodyPresenceDelta;
     }
   }
-  const relevanceDelta =
-    a.exactPathSpecificity > 0
-      ? b.score - a.score
-      : (b.orderingScore ?? b.score) - (a.orderingScore ?? a.score);
+  const relevanceDelta = b.score - a.score;
   if (relevanceDelta !== 0) {
     return relevanceDelta;
   }
@@ -298,7 +293,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           options?.excludedSessionPaths,
         ),
         boostFallbackRanking: options?.boostFallbackRanking,
-        preferWholeWords: options?.preferWholeWords,
       },
       path: {
         pathFtsTable: PATH_FTS_TABLE,
@@ -353,7 +347,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       [bodyResults.map((entry) => Object.assign(entry, { pathScore: 0 })), pathResults],
       exactPathQuery,
     );
-    const results = this.limitKeywordSearchHits(merged, limit);
+    const results = this.limitKeywordSearchHits(merged, Math.max(limit, bodyResults.length));
     return result.recallData ? this.applyRecallMetadata(results, result.recallData) : results;
   }
 
@@ -446,19 +440,16 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     const exact = boundedExact.filter((entry) =>
       selectedPathKeys.has(`${entry.source}:${entry.path}`),
     );
-    const nonExact = ranked.filter((entry) => entry.exactPathSpecificity === 0);
-    return exact.concat(
-      nonExact.some((entry) => entry.orderingScore !== undefined)
-        ? nonExact
-        : nonExact.slice(0, nonExactLimit),
-    );
+    const nonExact = ranked
+      .filter((entry) => entry.exactPathSpecificity === 0)
+      .slice(0, nonExactLimit);
+    return exact.concat(nonExact);
   }
 
   protected toMemorySearchResults(results: KeywordSearchHit[]): MemoryRetrievalResult[] {
     return results.map(
       ({
         id: _id,
-        orderingScore: _orderingScore,
         pathScore: _pathScore,
         exactPathSpecificity: _exactPathSpecificity,
         hasBodyMatch: _hasBodyMatch,

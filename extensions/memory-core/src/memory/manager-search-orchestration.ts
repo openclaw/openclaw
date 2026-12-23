@@ -162,7 +162,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       sourceFilterList[0] === "sessions";
     const keywordOptions = {
       boostFallbackRanking: true,
-      preferWholeWords: false,
       signal: opts?.signal,
       fuseRecallMetadata,
       excludedSessionPaths: new Array<string>(),
@@ -223,12 +222,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           (this.providerInitialized && !this.provider) ||
           this.embeddingBootstrapFailure !== undefined)
       ) {
-        keywordOptions.preferWholeWords =
-          this.settings.store.fts.tokenizer === "trigram" &&
-          (opts?.lexicalOnly === true ||
-            this.providerRequirement.mode === "fts-only" ||
-            (this.providerInitialized && !this.provider) ||
-            this.embeddingBootstrapFailure !== undefined);
         const prepared = await this.prepareKeywordSearch(
           normalizedQuery,
           candidates,
@@ -465,25 +458,22 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       if (formatUpgradePendingKeywordOnly(effectiveIdentity)) {
         opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
       }
-      const loadKeywordResults = async (
-        preferWholeWords = keywordOnly === true && this.settings.store.fts.tokenizer === "trigram",
-      ) => {
-        const initialResult =
-          keywordOptions.preferWholeWords === preferWholeWords ? preparedKeyword : undefined;
+      const loadKeywordResults = async () => {
+        const initialResult = preparedKeyword;
         preparedKeyword = undefined;
         const results =
           (keywordOnly || hybrid.enabled) && this.fts.enabled && this.fts.available
             ? await this.searchKeyword(
                 normalizedQuery,
                 candidates,
-                { ...keywordOptions, preferWholeWords },
+                keywordOptions,
                 sourceFilterList,
                 initialResult,
               ).catch((error: unknown) =>
                 this.handleRetrievalError("FTS keyword", error, opts?.signal),
               )
             : [];
-        if (!keywordOnly && !preferWholeWords && opts?.onPartialResults) {
+        if (!keywordOnly && opts?.onPartialResults) {
           const memoryResults = results.filter((entry) => entry.source === "memory");
           if (memoryResults.length > 0) {
             opts.onPartialResults(await finalizeKeywords(memoryResults));
@@ -563,11 +553,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
               log.warn(
                 `memory search: embeddings unavailable; using keyword-only results: ${message}`,
               );
-              return await finalizeKeywords(
-                this.settings.store.fts.tokenizer === "trigram"
-                  ? await loadKeywordResults(true)
-                  : keywordResults,
-              );
+              return await finalizeKeywords(keywordResults);
             } else {
               throw err;
             }

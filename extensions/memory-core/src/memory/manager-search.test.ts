@@ -35,161 +35,43 @@ function supportsFts(ftsTokenizer: "unicode61" | "trigram" = "unicode61"): boole
 
 const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
-itWithTrigramFts("ranks whole-word trigram hits before limiting candidates", async () => {
+itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
   const { db, search } = createKeywordSearch("trigram");
   insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Project email" });
   insertKeywordFixture(db, {
     id: "project",
     path: "MEMORY.md",
-    text:
-      "İş: ✈️AI project for Ukraine users filing VAT; printer network port number 9100. " +
-      "Keep this setting in the device configuration when adding a workstation. Check the paper tray before sending a document. ".repeat(
-        8,
-      ),
+    text: "İş: ✈️AI project for Ukraine users filing VAT",
   });
-  insertKeywordFixture(db, {
-    id: "region",
-    path: "MEMORY.md",
-    text: "UK US private email; Support network ticket number 123",
-  });
+  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US private email" });
 
-  for (let index = 0; index < 8; index++) {
-    insertKeywordFixture(db, {
-      id: `other-${index}`,
-      path: "MEMORY.md",
-      text: "The supplier confirmed delivery for the morning route.",
-    });
-  }
-  const first = async (query: string, matchAny = false) =>
-    (await search(query, { limit: 1, boostFallbackRanking: true, matchAny })).toSorted(
-      (left, right) => (right.orderingScore ?? right.score) - (left.orderingScore ?? left.score),
-    )[0]?.id;
-  for (const query of ["port", "port number", "network port number"]) {
-    expect(await first(query)).toBe("project");
-  }
-  expect(await first("xy port number", true)).toBe("project");
-  for (const query of ["VAT", "AI project"]) {
-    expect(
-      (await search(query, { limit: 1, boostFallbackRanking: true })).map((hit) => hit.id),
-    ).toEqual(["project"]);
-  }
-  expect(await first("AI")).toBe("project");
-  expect(await first("İş")).toBe("project");
-  expect(await first("AI ai Ai UK US")).toBe("region");
+  const options = { limit: 1, boostFallbackRanking: true };
+  const vat = await search("VAT", options);
+  expect(vat.toSorted((left, right) => right.score - left.score)[0]?.id).toBe("project");
+  expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("AI project", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("İş", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
 
-itWithTrigramFts("preserves strict whole-word selection with short CJK terms", async () => {
+itWithTrigramFts("keeps the best partial match when no note has more of the words", async () => {
   const { db, search } = createKeywordSearch("trigram");
-  insertKeywordFixture(db, {
-    id: "whole",
-    path: "memory/answer.md",
-    text: "port 退款 " + "other ".repeat(100),
-  });
-  insertKeywordFixture(db, {
-    id: "embedded",
-    path: "memory/paragraph.md",
-    text: "port 客户退款申请已经处理。",
-  });
-  const results = await search("port 退款", { limit: 1, boostFallbackRanking: true });
-  expect(results.map((entry) => entry.id)).toEqual(["whole"]);
-});
-
-itWithTrigramFts("keeps substring backfill outside both retained MATCH pools", async () => {
-  const { db, search } = createKeywordSearch("trigram");
-  for (const row of [
-    { id: "native", path: "memory/ticket.md", text: "Support 退款" },
-    { id: "preferred-a", path: "memory/a.md", text: "port number " + "other ".repeat(100) },
-    { id: "preferred-b", path: "memory/b.md", text: "port number " + "other ".repeat(100) },
-    { id: "refund", path: "memory/port-退款.md", text: "退款" },
-  ]) {
-    insertKeywordFixture(db, row);
+  insertKeywordFixture(db, { id: "partial", path: "memory/support.md", text: "Support" });
+  for (let index = 0; index < 4; index++) {
+    insertKeywordFixture(db, { id: `${index}`, path: `memory/${index}.md`, text: "alpha draft" });
   }
-  const results = await search("退款 port number", {
-    limit: 1,
-    boostFallbackRanking: true,
-    matchAny: true,
-  });
-  expect(
-    results.map((entry) => (entry.id.startsWith("preferred") ? "literal" : entry.id)).toSorted(),
-  ).toEqual(["literal", "native", "refund"]);
-  expect(results.find((entry) => entry.id === "refund")?.textScore).toBe(0);
-  expect(results.find((entry) => entry.id === "native")?.textScore).toBeGreaterThan(0);
+  const hits = await search("alpha port", { limit: 2, boostFallbackRanking: true, matchAny: true });
+  expect(hits.toSorted((left, right) => right.score - left.score)[0]?.id).toBe("partial");
 });
-
-itWithTrigramFts.each([1, 2])(
-  "keeps exact-file passages alongside %i ordinary candidates",
-  async (limit) => {
-    const { db, search } = createKeywordSearch("trigram");
-    for (const row of [
-      { id: "intro", path: "memory/port.md", text: "Unrelated introduction." },
-      { id: "passage", path: "memory/port.md", text: "Support backup", startLine: 30 },
-      ...(limit === 2 ? [{ id: "partial", path: "memory/plain.md", text: "Support" }] : []),
-      { id: "literal", path: "memory/device.md", text: "port " + "other ".repeat(80) },
-    ]) {
-      insertKeywordFixture(db, row);
-    }
-    const options = { boostFallbackRanking: true };
-    const all = await search("port", options);
-    const limited = await search("port", { ...options, limit });
-    expect(limited.map((row) => row.id).toSorted()).toEqual(
-      limit === 1 ? ["literal", "passage"] : ["literal", "partial", "passage"],
-    );
-    expect(limited.find((row) => row.id === "passage")).toEqual(
-      all.find((row) => row.id === "passage"),
-    );
-    expect(limited.find((row) => row.id === "passage")).toMatchObject({
-      startLine: 30,
-      snippet: "Support backup",
-    });
-  },
-);
-
-itWithTrigramFts.each([
-  { query: "AI UK port", prefix: "UK port ", substringScored: false },
-  { query: "AI 退款 port", prefix: "退款 port ", substringScored: true },
-  { query: "AI 退款 port number", prefix: "port number ", substringScored: false },
-])(
-  "preserves scores when candidates move branches for $query",
-  async ({ query, prefix, substringScored }) => {
-    const { db, search } = createKeywordSearch("trigram");
-    for (const row of [
-      { id: "a", path: "memory/a.md", text: prefix + "other ".repeat(160) },
-      { id: "b", path: "memory/b.md", text: "port ".repeat(20) },
-      {
-        id: "c",
-        path: "memory/ai-port-note.md",
-        text: "AI Support Support Support Support. Renumbering.",
-      },
-    ]) {
-      insertKeywordFixture(db, row);
-    }
-    const options = { matchAny: true, boostFallbackRanking: true };
-    const uncapped = (await search(query, { ...options, limit: 3 })).find((hit) => hit.id === "c");
-    expect(uncapped?.textScore).toBeGreaterThan(0);
-    const limited = await search(query, { ...options, limit: 2 });
-    expect(limited.map((hit) => hit.id).toSorted()).toEqual(["a", "b", "c"]);
-    expect(limited.find((hit) => hit.id === "c")).toEqual(uncapped);
-    const promoted = limited.find((hit) => hit.id === "a");
-    if (substringScored) {
-      expect(promoted?.textScore).toBe(0);
-    } else {
-      expect(promoted?.textScore).toBeGreaterThan(0);
-    }
-  },
-);
 
 itWithTrigramFts(
-  "keeps whole-word matches from both branches when any-word searches fill the candidates",
+  "keeps notes with short CJK words when a longer word fills the candidates",
   async () => {
     const { db } = createMemorySearchDb({ ftsTokenizer: "trigram" });
     try {
       const fixtures: Array<[id: string, text: string]> = [
         ["zh-worms", "客户话啲蛋有虫，已經安排退款。"],
         ["en-worms", "Customer found worms in the eggs, refund arranged."],
-        ["short-note", "AI"],
-        ["partial-note", "Support"],
-        ["zh-prose", "客户退款申请已经处理，商品问题已经解决。"],
-        ["zh-spaced", "退款申请 商品问题"],
         ...Array.from({ length: 8 }, (_, index): [string, string] => [
           `other-${index}`,
           `The supplier confirmed delivery ${index} for the morning route.`,
@@ -212,27 +94,16 @@ itWithTrigramFts(
           path: { ...options, pathFtsTable: "memory_index_paths_fts" },
         });
         expect(body.error).toBeUndefined();
-        expect(body.rows.length).toBeLessThanOrEqual(3 * limit);
-        expect(new Set(body.rows.map((row) => row.id)).size).toBe(body.rows.length);
-        return body.rows.toSorted((left, right) => right.score - left.score);
+        expect(body.rows.length).toBeLessThanOrEqual(limit);
+        return body.rows.toSorted((left, right) => right.score - left.score).map((hit) => hit.id);
       };
 
       for (const limit of [20, 4]) {
-        expect((await search("有虫 退款 supplier", limit))[0]?.id).toBe("zh-worms");
-        expect((await search("worms refund supplier", limit))[0]?.id).toBe("en-worms");
+        expect((await search("有虫 退款 supplier", limit))[0]).toBe("zh-worms");
+        expect((await search("worms refund supplier", limit))[0]).toBe("en-worms");
       }
-      expect((await search("AI port", 1)).map((hit) => hit.id).toSorted()).toEqual([
-        "partial-note",
-        "short-note",
-      ]);
-      expect((await search("有虫 退款 eggs", 1)).map((hit) => hit.id)).toEqual([
-        "zh-worms",
-        "en-worms",
-      ]);
-      expect((await search("有虫 退款", 4)).map((hit) => hit.id)).toEqual(["zh-worms"]);
-      const strict = await search("退款申请 商品问题", 4);
-      expect(strict.map((hit) => hit.id).toSorted()).toEqual(["zh-prose", "zh-spaced"]);
-      expect(strict.every((hit) => hit.score >= 0.35)).toBe(true);
+      expect(await search("有虫 退款 eggs", 1)).toEqual(["zh-worms"]);
+      expect(await search("有虫 退款", 4)).toEqual(["zh-worms"]);
     } finally {
       db.close();
     }
