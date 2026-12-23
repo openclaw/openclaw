@@ -24,12 +24,22 @@ import {
   readRequestText,
 } from "./helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
-import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
+import {
+  createOpenClawTestInstance,
+  type OpenClawTestInstance,
+} from "./helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 import { runNodeScript } from "./helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+async function startGatewayWithMaintenance(instance: OpenClawTestInstance) {
+  await instance.startGateway();
+  await vi.waitFor(() => expect(instance.logs()).toContain("startup trace: memory.post-ready"), {
+    timeout: 20_000,
+  });
+}
 
 it.skipIf(process.platform === "win32")(
   "closes the databases after canceling a cold selection inside a native SQLite call",
@@ -61,6 +71,7 @@ it.skipIf(process.platform === "win32")(
         GATEWAY_COLD_STORAGE_FIXTURE_SELECTION: "1",
         OPENCLAW_SKIP_CHANNELS: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+        OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
       },
     });
     let client: GatewayClient | undefined;
@@ -101,14 +112,14 @@ it.skipIf(process.platform === "win32")(
         } else {
           assertSqliteIntegrity(database(), storePath);
         }
-        await instance.startGateway();
+        await startGatewayWithMaintenance(instance);
         client = await connectRestartClient(instance, { sharedStateMode: "read-only" }, signal);
         const before = await client.request<{ hash: string }>("config.get", {});
         await client.request("config.patch", {
           baseHash: before.hash,
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
-        void client.request("sessions.storage.run", {}).catch(() => undefined);
+        await client.request("sessions.storage.run", {});
         const selection = await vi.waitFor(
           async () => {
             expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true);
@@ -212,6 +223,7 @@ it.skipIf(process.platform === "win32")(
       signal,
       config: {
         ...restartModelConfig(model, undefined),
+        gateway: { resources: { profile: "lean" } },
         plugins: { allow: ["openai"], slots: { memory: "none" } },
         update: { checkOnStart: false },
         browser: { enabled: false },
@@ -229,6 +241,7 @@ it.skipIf(process.platform === "win32")(
         GATEWAY_COLD_STORAGE_FIXTURE_DIR: fixture,
         OPENCLAW_SKIP_CHANNELS: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+        OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
       },
     });
     let client: GatewayClient | undefined;
@@ -238,7 +251,7 @@ it.skipIf(process.platform === "win32")(
         await createSessionColdStorageFixture(
           resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
         );
-        await instance.startGateway();
+        await startGatewayWithMaintenance(instance);
         client = await connectRestartClient(instance, { sharedStateMode: "read-only" }, signal);
         await client.request("sessions.create", {
           key: sessionKey,
@@ -258,7 +271,7 @@ it.skipIf(process.platform === "win32")(
           baseHash: before.hash,
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
-        void client.request("sessions.storage.run", {}).catch(() => undefined);
+        await client.request("sessions.storage.run", {});
         await vi.waitFor(() => expect(existsSync(flag("entered")), instance.logs()).toBe(true), {
           timeout: 20_000,
         });
