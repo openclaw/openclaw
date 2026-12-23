@@ -112,7 +112,8 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     delete config.agents!.defaults!.workspace;
     if (global) {
       config.session = { scope: "global", mainKey: "home" };
-      config.agents!.entries = { main: { default: true }, reviewer: {} };
+      config.agents!.ownership = "explicit";
+      config.agents!.entries = { main: {}, reviewer: {} };
     }
     config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
     config.tools = {
