@@ -1,6 +1,5 @@
 import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
 import {
-  AZURE_WEB_IQ_TARGET,
   normalizeOpenAIReasoningEffort,
   resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
@@ -318,7 +317,12 @@ export function createAnthropicHostedWebSearchWrapper(
   };
 }
 
-type AzureWebIQTargetResolver = (model: Model) => string | undefined;
+type ResponsesHostedSearchOptions = NonNullable<Parameters<StreamFn>[2]> &
+  Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">;
+type PrepareAdmittedSearchOptions = (
+  model: Model,
+  options?: ResponsesHostedSearchOptions,
+) => ResponsesHostedSearchOptions | undefined;
 
 function projectOpenAIHostedSearchTool(payload: Record<string, unknown>): void {
   const existingTools = Array.isArray(payload.tools) ? payload.tools : [];
@@ -345,12 +349,12 @@ export function createOpenAIHostedWebSearchWrapper(
 export function createBudgetedOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
   admit: (model: Model) => boolean,
-  resolveAzureWebIQTarget?: AzureWebIQTargetResolver,
+  prepareAdmittedOptions?: PrepareAdmittedSearchOptions,
 ) {
   const stream = createAdmittedOpenAIHostedSearchStream(
     baseStreamFn,
     ({ model }) => admit(model),
-    resolveAzureWebIQTarget,
+    prepareAdmittedOptions,
   );
   const reserve: NonNullable<TransportStream["resolveOutputTokens"]> = (model, _options, limit) => {
     if (!supportsModelTools(model) || !admit(model)) {
@@ -372,7 +376,7 @@ export function createBudgetedOpenAIHostedWebSearchWrapper(
 function createAdmittedOpenAIHostedSearchStream(
   baseStreamFn: StreamFn | undefined,
   shouldPatch: HostedSearchPredicate,
-  resolveAzureWebIQTarget?: AzureWebIQTargetResolver,
+  prepareAdmittedOptions?: PrepareAdmittedSearchOptions,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (
@@ -384,11 +388,9 @@ function createAdmittedOpenAIHostedSearchStream(
     if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
-    const target = resolveAzureWebIQTarget?.(model);
-    const requestOptions =
-      target === undefined ? options : { ...options, [AZURE_WEB_IQ_TARGET]: target };
+    const requestOptions = prepareAdmittedOptions?.(model, options) ?? options;
     return streamWithPayloadPatch(underlying, model, context, requestOptions, (payload) => {
-      options?.openclawCodeModeAllowedHostedToolTypes?.add("web_search");
+      requestOptions?.openclawCodeModeAllowedHostedToolTypes?.add("web_search");
       projectOpenAIHostedSearchTool(payload);
       const reasoning = asOptionalObjectRecord(payload.reasoning);
       if (reasoning?.effort === "minimal") {

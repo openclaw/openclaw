@@ -20,7 +20,6 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { resolveAzureDeploymentNameFromMap } from "./azure-deployment-map.js";
 import {
-  AZURE_WEB_IQ_TARGET,
   isAzureWebIQClientRoute,
   normalizeAzureBaseUrl,
   resolveAzureResponsesConfig,
@@ -37,6 +36,7 @@ import {
 } from "./openai-responses-shared.js";
 import { buildBaseOptions } from "./simple-options.js";
 
+const AZURE_WEB_IQ_TARGET = Symbol.for("openclaw.azureWebIQTarget");
 const AZURE_TOOL_CALL_PROVIDERS = new Set(["openai", "opencode", "azure-openai-responses"]);
 
 type AzureWebIQBinding = { [AZURE_WEB_IQ_TARGET]?: string };

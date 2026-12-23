@@ -95,8 +95,6 @@ export function resolveAzureResponsesConfig(
 const resourceHost =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:openai\.azure\.com|services\.ai\.azure\.com|cognitiveservices\.azure\.com)$/u;
 
-export const AZURE_WEB_IQ_TARGET: unique symbol = Symbol.for("openclaw.azureWebIQTarget");
-
 export function isAzureWebIQEndpoint(
   baseUrl: string | undefined,
   azureTransport: boolean,

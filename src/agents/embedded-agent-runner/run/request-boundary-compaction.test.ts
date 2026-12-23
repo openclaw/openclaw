@@ -430,8 +430,8 @@ async function fixture(
     return convertToLlm(normalizeMessagesForLlmBoundary(messages));
   };
   const openAIStream =
-    activeModel.api === "openai-completions"
-      ? expectDefined(createBoundaryAwareStreamFnForModel(activeModel), "completions stream")
+    activeModel.api === "openai-completions" || activeModel.api === "azure-openai-responses"
+      ? expectDefined(createBoundaryAwareStreamFnForModel(activeModel), "model transport")
       : createOpenAIResponsesTransportStreamFn();
   const providerStream: StreamFn = (requestModel, context, streamOptions) =>
     requestModel.api === "anthropic-messages"
@@ -1933,6 +1933,52 @@ describe("warm text compaction at the request boundary", () => {
     expect(f.onCompacted).not.toHaveBeenCalled();
     expect(completedCompactions(f.events)).toHaveLength(0);
   });
+
+  it.each([false, true])(
+    "keeps warm Azure summaries text-only without disabling ordinary Web IQ (enabled=%s)",
+    async (enabled) => {
+      const active: Model = {
+        ...model,
+        id: "gpt-5.5",
+        provider: "azure-openai-responses",
+        api: "azure-openai-responses",
+        baseUrl: "https://example.openai.azure.com/openai/v1",
+      };
+      const config = { tools: { web: { search: { azureWebIQ: { enabled } } } } };
+      const f = await fixture({ model: active, config });
+      const { buildOpenAIProvider } = await loadBundledPluginFacade<{
+        buildOpenAIProvider: () => import("../../../plugins/provider-plugin.types.js").ProviderPlugin;
+      }>({ pluginId: "openai", artifactBasename: "api.ts" });
+      f.session.agent.streamFn = expectDefined(
+        buildOpenAIProvider().wrapStreamFn?.({
+          provider: active.provider,
+          modelId: active.id,
+          model: active,
+          config,
+          agentDir: "/tmp/warm-azure",
+          streamFn: f.session.agent.streamFn,
+          nativeWebSearchAllowedByToolPolicy: true,
+        }),
+        "Azure Responses provider wrapper",
+      );
+      replies = ["summary", "done"];
+      await f.submit();
+      await f.submit();
+      expect(requests.map(isSummaryRequest)).toEqual([true, false]);
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      const [warm, normal] = requests;
+      if (enabled) {
+        expect(warm?.tools).toContainEqual({ type: "web_search" });
+        expect(normal?.tools).toContainEqual({ type: "web_search" });
+        expect(warm?.tool_choice).toBe("none");
+      } else {
+        expect(warm?.tools).not.toContainEqual({ type: "web_search" });
+        expect(normal?.tools).not.toContainEqual({ type: "web_search" });
+        expect(warm?.tool_choice).toBeUndefined();
+      }
+      expect(normal?.tool_choice).toBeUndefined();
+    },
+  );
 
   it("forbids a tool call in the summary where tool_choice is outside the cache key", async () => {
     replies = ["tool-unless-none"];

@@ -1,5 +1,5 @@
 import { isStringObject } from "node:util/types";
-import { promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
+import { isHostedWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -162,14 +162,6 @@ function isClientTool(tool: unknown): boolean {
     );
   }
   return tool.type === "function" || tool.type === "custom";
-}
-
-function isHostedWebSearchTool(tool: unknown): boolean {
-  return (
-    isRecord(tool) &&
-    typeof tool.type === "string" &&
-    (tool.type === "web_search" || tool.type.startsWith("web_search_"))
-  );
 }
 
 const requestTools = (payload: Record<string, unknown>) =>
@@ -354,6 +346,7 @@ export function applySessionForkRequest(
       "Session model changed. Start a regular turn before reusing this session's cached prompt.",
     );
   }
+  const ownChoice = payload.tool_choice;
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
   const optional = new Set(fork.optionalTools);
@@ -381,6 +374,12 @@ export function applySessionForkRequest(
   ) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
+    if (
+      (ownChoice === "none" || (isRecord(ownChoice) && ownChoice.type === "none")) &&
+      requestTools(payload).length
+    ) {
+      payload.tool_choice = ownChoice;
+    }
     if (fork.ownOutputLimit) {
       for (const [key, value] of own) {
         if (value === undefined) {

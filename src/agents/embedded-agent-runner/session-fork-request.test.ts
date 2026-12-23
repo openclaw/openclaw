@@ -236,6 +236,27 @@ it.each(["openai-responses", "azure-openai-responses"] as const)(
   },
 );
 
+it("preserves a current text-only choice when replaying an admitted Azure prefix", () => {
+  const tools = [{ type: "function", name: "read" }, { type: "web_search" }];
+  const parent = { input: [user("Q")], instructions: "parent", tools, tool_choice: "auto" };
+  const payload = {
+    ...parent,
+    instructions: "fresh",
+    input: [...parent.input, user("Summarize")],
+    tool_choice: "none",
+  };
+  applySessionForkRequest(
+    payload,
+    { preparedRequest: parent, ownOutputLimit: false },
+    {
+      api: "azure-openai-responses",
+      allowedTools: ["read"],
+      nativeWebSearchAllowedByToolPolicy: true,
+    },
+  );
+  expect(payload).toMatchObject({ instructions: "parent", tools, tool_choice: "none" });
+});
+
 it("keeps the fork's remaining local tool-selection constraint", () => {
   const read = { type: "function", name: "read" };
   const search = { type: "web_search" };

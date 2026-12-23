@@ -14,6 +14,7 @@ import { resolveOpenAIServiceTierPolicy } from "./service-tier-policy.js";
 import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
+const AZURE_WEB_IQ_TARGET = Symbol.for("openclaw.azureWebIQTarget");
 const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
 
 function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
@@ -248,6 +249,9 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   return createBudgetedOpenAIHostedWebSearchWrapper(
     audioStreamFn,
     (model) => addsHostedSearch(ctx, model),
-    (model) => (model.api === "azure-openai-responses" ? model.baseUrl : undefined),
+    (model, options) =>
+      model.api === "azure-openai-responses"
+        ? { ...options, [AZURE_WEB_IQ_TARGET]: model.baseUrl }
+        : options,
   );
 }
