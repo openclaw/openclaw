@@ -1,4 +1,5 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
@@ -445,7 +446,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
         }),
       });
       expect(prepare).toHaveBeenCalledOnce();
-      const prepared = prepare.mock.results[0];
+      const prepared = expectDefined(prepare.mock.results[0], "fork preparation result");
       expect(prepared.type).toBe("return");
       if (prepared.type === "return") {
         expect(() => prepared.value.assertCurrent()).toThrow("already closed");
