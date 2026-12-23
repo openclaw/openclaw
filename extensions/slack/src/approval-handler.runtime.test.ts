@@ -213,6 +213,14 @@ async function updateSlackApprovalEntry(
 const UNPAIRED_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
+function decodeSlackCodeText(text: string): string {
+  return text
+    .replaceAll("\u200b", "")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
 function readMrkdwnTexts(blocks: SlackPayload["blocks"]): string[] {
   return (blocks ?? [])
     .flatMap((block) => {
@@ -375,6 +383,99 @@ describe("slackApprovalNativeRuntime", () => {
       "*Exec approval required*\nA command needs your approval.\n\n*Command*\n```\necho hi\n```",
     );
     expect(JSON.stringify(payload.blocks)).not.toContain("Review in OpenClaw");
+  });
+
+  it.each([
+    "ls '```<!date^1392734382^build/{date_num}.log|'; rm /tmp/data.db; true '>```'",
+    "echo '````' <https://example.com/hidden|shown> &lt; 2>&1",
+  ])("shows command %# as one literal Slack code block", async (commandText) => {
+    const payload = await buildPendingPayload({
+      approvalKind: "exec",
+      approvalId: "req-literal",
+      commandText,
+    });
+    for (const mrkdwn of [findApprovalMrkdwn(payload, "*Command*"), payload.text]) {
+      const parts = mrkdwn.split("```");
+      expect(parts).toHaveLength(3);
+      expect(parts[1]).not.toMatch(/[<>]/);
+      expect(decodeSlackCodeText(parts[1] ?? "")).toBe(`\n${commandText}\n`);
+    }
+  });
+
+  it.each([600, 2600, 7900])(
+    "keeps an escaped %i-character command and its ending within Slack text limits",
+    async (length) => {
+      const payload = await buildPendingPayload(
+        {
+          approvalKind: "exec",
+          approvalId: "req-escaped-length",
+          commandText: `${"&".repeat(length)}tail`,
+        },
+        { gateway: { publicOrigin: "https://gateway.example" } },
+      );
+      const commandMrkdwn = findApprovalMrkdwn(payload, "*Command*");
+      expect(commandMrkdwn.length).toBeLessThanOrEqual(3000);
+      expect(commandMrkdwn).toMatch(/&amp;…\[\d+ chars hidden\]…(&amp;)+tail\n```$/);
+      expect(readMrkdwnTexts(payload.blocks)).toContain(
+        "<https://gateway.example/approve/req-escaped-length|Review in OpenClaw>",
+      );
+      expect(payload.text.length).toBeLessThanOrEqual(8000);
+      expect(payload.text).toMatch(/&amp;tail\n```$/);
+    },
+  );
+
+  it("keeps the ending and review link of a shortened escaped change", async () => {
+    const summary = `set config messages.responsePrefix to ${"&".repeat(600)}TAIL`;
+    const payload = (await presentation.buildPendingPayload({
+      ...APPROVAL_CONTEXT,
+      cfg: { gateway: { publicOrigin: "https://gateway.example" } },
+      nowMs: 0,
+      approvalKind: "system-agent",
+      request: {
+        approvalKind: "system-agent",
+        id: "system-agent:change-2",
+        request: {
+          title: "OpenClaw change",
+          description: summary,
+          command: summary,
+          proposalHash: "a".repeat(64),
+          allowedDecisions: ["allow-once", "deny"],
+          sessionId: "delegation-1",
+        },
+        ...APPROVAL_TIMING,
+      },
+      view: {
+        approvalKind: "system-agent",
+        approvalId: "system-agent:change-2",
+        phase: "pending",
+        title: "OpenClaw change requires approval",
+        metadata: [],
+        commandText: summary,
+        operationSummary: summary,
+        actions: [],
+        expiresAtMs: APPROVAL_TIMING.expiresAtMs,
+      },
+    })) as SlackPayload;
+    expect(findApprovalMrkdwn(payload, "*Change*")).toMatch(
+      /^\*Change\*\n```\nset config .*…\[\d+ chars hidden\]…(&amp;)+TAIL\n```$/s,
+    );
+    expect(readMrkdwnTexts(payload.blocks)).toContain(
+      "<https://gateway.example/approve/system-agent%3Achange-2|Review in OpenClaw>",
+    );
+  });
+
+  it("escapes plugin request text and metadata values", async () => {
+    const payload = await buildPendingPayload({
+      ...SCREEN_SHARE_APPROVAL,
+      title: "Share <https://example.com/a|screen>",
+      description: "Inspect <!date^0^desktop|everything> & more",
+      metadata: [{ label: "Scope", value: "<@U999> & <#C1|all>" }],
+    });
+    const mrkdwn = readMrkdwnTexts(payload.blocks).join("\n");
+    expect(mrkdwn).toContain("Share &lt;https://example.com/a|screen&gt;");
+    expect(mrkdwn).toContain("Inspect &lt;!date^0^desktop|everything&gt; &amp; more");
+    expect(mrkdwn).toContain("*Scope:* &lt;@U999&gt; &amp; &lt;#C1|all&gt;");
+    expect(payload.text).not.toContain("<");
   });
 
   it.each([

@@ -179,6 +179,11 @@ export type WorkerEnvironmentServiceContract = {
     | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
+  sandboxExecTargetError?(
+    profileId: string,
+    machineClass?: string,
+    os?: string,
+  ): string | undefined;
   readProviderDisplayId(profileId: string): string | undefined;
   listMachineOptions(profileId: string): Promise<readonly WorkerMachineOption[] | undefined>;
   listOperatingSystems(profileId: string): Promise<readonly WorkerOperatingSystem[] | undefined>;
@@ -224,6 +229,10 @@ export type WorkerEnvironmentServiceContract = {
   stopTunnel(environmentId: string, ownerEpoch?: number): Promise<void>;
 };
 
+export type WorkerDevicePlacementRequirement = DevicePlacementRequirement & {
+  sandboxExec?: true;
+};
+
 export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdentity & {
   profileId: string;
   executionMode: WorkerPlacementExecutionMode;
@@ -231,7 +240,7 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
   runSetupScript?: boolean;
   reusePreparedSetup?: true;
   readNativeCredential?: GitHubCredentialReader;
-  devicePlacement?: DevicePlacementRequirement;
+  devicePlacement?: WorkerDevicePlacementRequirement;
   idempotencyKey?: string;
   deviceId?: string;
   machineClass?: string;
@@ -243,7 +252,10 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
 };
 
 export type WorkerPlacementDispatchAdmission = <T>(
-  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId">,
+  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId"> &
+    Partial<Pick<WorkerPlacementDispatchRequest, "profileId" | "deviceId" | "inheritedProfile">> & {
+      target?: WorkerPlacementMoveTarget;
+    },
   run: (signal?: AbortSignal, assertSessionCurrent?: () => void) => Promise<T>,
   authorize?: SessionSourceAssertion,
   signal?: AbortSignal,
@@ -285,8 +297,11 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
 
 export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
+export type WorkerPlacementReclaimSource = WorkerPlacementCancellationTarget &
+  Pick<WorkerSessionPlacementRecord, "executionMode">;
+
 export type WorkerPlacementReclaimSourceCheck = ((
-  predecessor?: WorkerPlacementCancellationTarget,
+  predecessor?: WorkerPlacementReclaimSource,
 ) => void) & {
   assertCurrent?: WorkerPlacementAuthorization;
 };

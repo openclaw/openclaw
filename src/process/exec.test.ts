@@ -38,11 +38,11 @@ import {
 } from "./exec.js";
 
 const nodeCommand = (source: string) => [process.execPath, "-e", source];
-const runNode = (source: string, options: CommandOptions = {}) =>
+const runNode = (source: string, options: CommandOptions) =>
   runCommandWithTimeout(nodeCommand(source), { timeoutMs: 3_000, ...options });
-const bufferNode = (source: string, options: Parameters<typeof runCommandBuffered>[1] = {}) =>
+const bufferNode = (source: string, options: Parameters<typeof runCommandBuffered>[1]) =>
   runCommandBuffered(nodeCommand(source), { timeoutMs: 3_000, ...options });
-const execNode = (source: string, options?: RunExecOptions) =>
+const execNode = (source: string, options: RunExecOptions) =>
   runExec(process.execPath, ["-e", source], options);
 async function advanceTime(...steps: (number | "next")[]) {
   for (const step of steps) {

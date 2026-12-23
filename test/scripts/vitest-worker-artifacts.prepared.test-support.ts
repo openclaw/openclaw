@@ -30,6 +30,9 @@ export function createPreparedWorkerCompiler() {
 
   return {
     env,
+    use<T>(run: (directory: string, track: typeof lifetime.track) => Promise<T>) {
+      return lifetime.run(() => run(template, lifetime.track));
+    },
     async prepare() {
       const parent = path.join(root, ".artifacts/vitest-workers");
       fs.mkdirSync(parent, { recursive: true });
@@ -96,6 +99,9 @@ registerFixtureSourceTransform({
         }
       } finally {
         await lifetime.cleanup();
+        if (template) {
+          expect(fs.existsSync(template)).toBe(false);
+        }
       }
     },
   };

@@ -26,11 +26,7 @@ import {
   AgentDatabaseExecutionAdmissionClosedError,
   AgentDatabaseSchemaAdmissionChangedError,
 } from "./agent-database-admission-error.js";
-import {
-  captureAgentDatabasePreparationJournal,
-  recordAgentDatabaseStartupFtsRepair,
-} from "./agent-database-admission.js";
-import { captureAgentDatabaseStartupVerification } from "./agent-database-startup-integrity.js";
+import { captureAgentDatabasePreparationJournal } from "./agent-database-admission.js";
 import { captureAgentDeletionCleanupAdmission } from "./agent-deletion-cleanup-admission.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import {
@@ -81,7 +77,6 @@ export function createAgentDatabaseNativeGeneration(
   creatingIdentity?: DatabasePathIdentity,
   creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
   purpose?: "startup" | "shutdown-checkpoint",
-  observePreparedIntegrity?: () => void,
   initialIdentity?: DatabasePathIdentity,
 ): AgentDatabaseNativeGeneration {
   const inPreparation = AsyncLocalStorage.snapshot();
@@ -176,13 +171,6 @@ export function createAgentDatabaseNativeGeneration(
       const assertPreparationJournal = captureAgentDatabasePreparationJournal(agentId, {
         env: context.environment,
       });
-      const assertBackgroundIntegrity = assertPreparationJournal
-        ? captureAgentDatabaseStartupVerification(
-            pathname,
-            context.environment,
-            nativeIdentity ?? expectedIdentity,
-          )
-        : undefined;
       const nativeLocations = [
         pathname,
         ...(nativeIdentity ? [nativeIdentity.nativeLocation] : []),
@@ -192,7 +180,6 @@ export function createAgentDatabaseNativeGeneration(
       const assertSourceCurrent = (identity?: AgentDatabaseFileExecutionIdentity) => {
         source.assertCurrent();
         assertCurrent();
-        assertBackgroundIntegrity?.();
         assertCallerCurrent?.(identity);
       };
       const cleanup = captureAgentDeletionCleanupAdmission(
@@ -228,22 +215,6 @@ export function createAgentDatabaseNativeGeneration(
         }
         assertCurrent();
         cleanup?.assertCurrent();
-        if (request.stage === "prepare" && isRecord(facts) && facts.kind === "agent-startup-fts") {
-          assertSourceCurrent();
-          if (
-            !assertPreparationJournal ||
-            !lease ||
-            (facts.message !== undefined && typeof facts.message !== "string")
-          ) {
-            throw new Error("FTS repair requires live Gateway startup admission");
-          }
-          recordAgentDatabaseStartupFtsRepair(
-            [expectedIdentity?.physicalIdentity ?? pathname, expectedIdentity?.birthtime].join(":"),
-            context.admission.databasePath,
-            facts.message,
-          );
-          return undefined;
-        }
         if (!nativeIdentity || creatingIdentity) {
           assertCallerCurrent?.();
         }
@@ -347,7 +318,6 @@ export function createAgentDatabaseNativeGeneration(
           readCustody: source.readCustody,
           workspaceEvidence: source.workspaceEvidence,
           startupJournal: assertPreparationJournal !== undefined,
-          startupIntegrityRequired: Boolean(assertPreparationJournal && !assertBackgroundIntegrity),
           ...(startupCancellation ? { startupCancellation } : {}),
           ...(cleanup ? { deletion: cleanup.guard } : {}),
         },
@@ -503,7 +473,6 @@ export function createAgentDatabaseNativeGeneration(
         try {
           assertCurrent();
           preparationPublished ||= nativeIdentity !== undefined;
-          observePreparedIntegrity?.();
           return store;
         } catch (error) {
           try {
@@ -621,7 +590,6 @@ export function createAgentDatabaseNativeGeneration(
           source.assertCurrent();
         });
         preparationPublished = true;
-        observePreparedIntegrity?.();
       }
       preparedStore = store;
     } finally {

@@ -6,6 +6,7 @@ import {
   findMediaGenerationOperation,
   isTerminalMediaGenerationStatus,
 } from "../../media-generation-activity.js";
+import type { ReplyDeliveryState } from "../../reply-completion.js";
 import {
   hasMessagingToolDeliveryEvidence,
   resolveSourceReplyDelivery,
@@ -99,6 +100,36 @@ export function hasAttemptTerminalState(attempt: TerminalAttemptState): boolean 
 
 export function hasAsyncActivity(toolMetas?: readonly { asyncStarted?: boolean }[]): boolean {
   return (toolMetas ?? []).some((entry) => entry.asyncStarted === true);
+}
+
+type AttemptReplyCustody = "delivered" | "handed_off" | "owed";
+
+export function resolveAttemptReplyCustody(
+  attempt: TerminalAttemptState & Parameters<typeof resolveSourceReplyDelivery>[0],
+  observedDelivery: ReplyDeliveryState = "missing",
+): AttemptReplyCustody {
+  if (
+    attempt.toolMediaUrls?.some((url) => url.trim().length > 0) ||
+    attempt.toolAudioAsVoice ||
+    attempt.toolTrustedLocalMedia ||
+    attempt.hasToolMediaBlockReply ||
+    attempt.messagingToolSourceReplyPayloads?.some(
+      (payload) => payload.sourceReplyFinal !== false,
+    ) ||
+    resolveSourceReplyDelivery(attempt, observedDelivery) !== "missing"
+  ) {
+    return "delivered";
+  }
+  if (
+    attempt.clientToolCalls ||
+    attempt.yieldDetected ||
+    attempt.didSendDeterministicApprovalPrompt ||
+    hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
+    hasAsyncActivity(attempt.toolMetas)
+  ) {
+    return "handed_off";
+  }
+  return "owed";
 }
 
 export function shouldContinueInteractiveAcceptedSessionSpawns(params: {

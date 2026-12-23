@@ -11,6 +11,7 @@ import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
 } from "../../agents/model-fallback-attempt.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -47,6 +48,19 @@ const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+
+it.each(["rate_limit", "billing"] as const)(
+  "explains %s when the backup cannot resume",
+  (reason) => {
+    const error = new TranscriptContinuationUnsupportedError("CLI");
+    error.cause = new FailoverError("private diagnostic", { reason });
+    for (const reply of [externalReply(error), knownReply(error, { ChatType: "group" })]) {
+      expect(reply?.text).toContain(reason.replace("_", " "));
+      expect(reply?.text).toContain("repeat");
+      expect(reply?.text).not.toContain("private diagnostic");
+    }
+  },
+);
 
 it("offers private login recovery in a Telegram group after Claude Code reports revoked OAuth", () => {
   const error = createCliExitFailoverError({
@@ -171,6 +185,25 @@ it("uses preserved format diagnostics without exposing raw details", () => {
   expect(reply.text).not.toContain("PRIVATE_CANARY");
 });
 
+it.each([true, undefined] as const)(
+  "promotes curated preflight guidance only with an explicit title opt-in: %s",
+  (summaryAsTitle) => {
+    const userMessage =
+      "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
+    const error = new AgentHarnessPreflightError("PRIVATE_PREFLIGHT_CANARY", {
+      userMessage,
+      summaryAsTitle,
+    });
+    const reply = externalReply(error);
+    expect(reply).toEqual({
+      text: userMessage,
+      isGenericRunnerFailure: false,
+      ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+    });
+    expect(JSON.stringify(reply)).not.toContain("PRIVATE_PREFLIGHT_CANARY");
+  },
+);
+
 it("keeps overloaded preflight diagnostics verbose-gated", () => {
   const message = `529 overloaded; reconnect before continuing. diagnostic-canary ${"x".repeat(1500)}`;
   const input = {
@@ -230,6 +263,52 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
 });
 
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
+it.each([
+  ["no_service", "gateway_credential_missing", "credential gateway or vault"],
+  [
+    "not_in_session",
+    "gateway_provider_not_in_session",
+    "existing provider to this credential gateway session",
+  ],
+])(
+  "keeps requested gateway recovery for %s through fallback without exposing it to members",
+  (label, code, action) => {
+    const requested = { provider: "fixture", model: "primary" };
+    const other = { provider: "backup", model: "secondary" };
+    const err = new FailoverError("All models failed", {
+      ...other,
+      requested,
+      reason: "auth",
+      attempts: [
+        {
+          ...requested,
+          reason: "auth",
+          status: 401,
+          errorIsProviderDiagnostic: true,
+          error: `401 ${JSON.stringify({ error: label, message: "synthetic private instructions" })}`,
+        },
+        { ...other, reason: "auth", error: "401 Unauthorized" },
+      ],
+    });
+    expect(resolveReplyFailoverFacts(err, err.message).requestedAttemptObservation).toMatchObject({
+      ...requested,
+      failoverReason: "auth",
+      providerErrorCode: code,
+    });
+    const shared = (audience: "owner" | "member") =>
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx: groupCtx,
+        resolvedVerboseLevel: "off",
+        audience,
+      })?.text;
+    expect(knownReply(err)?.text).toContain("credential gateway");
+    expect(shared("owner")).toContain(action);
+    expect(shared("owner")).not.toMatch(/Models|private instructions/);
+    expect(shared("member")).toBe("⚠️ This assistant couldn’t sign in to the AI service.");
+  },
+);
+
 const diagnostic = (provider: string, model: string) =>
   `Auth profile "${provider}:alice-team-plan" is temporarily unavailable for ${provider}/${model}.`;
 const cooldownFacts = (provider: string, model: string) => ({
@@ -305,7 +384,10 @@ it("puts sanitized HTTP 400 prompt-size guidance in the terminal reply payload",
 
   const payload = knownReply(error);
 
-  expect(payload).toMatchObject({ isError: true, text: promptSizeGuidance });
+  expect(payload).toMatchObject({
+    isError: true,
+    text: `${promptSizeGuidance}\n\nError details: This prompt is longer than the free tier allows for a single request. Shorten it, or add credits to use this model without the free-tier cap.`,
+  });
 });
 
 it("preserves local capacity guidance through provider-looking wrappers without leaking detail", () => {

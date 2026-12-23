@@ -70,10 +70,12 @@ if [[ "\${1:-}" == "run" ]]; then
 fi
 if [[ "\${1:-}" == "compose" ]]; then
   echo "compose $*" >>"$log"
+  if [[ -n "\${DOCKER_STUB_HEALTH_PROBE_STDIN_LOG:-}" &&
+    "$*" == *" exec -T openclaw-gateway node dist/docker-healthcheck.js" ]]; then
+    exec cat >"$DOCKER_STUB_HEALTH_PROBE_STDIN_LOG"
+  fi
   empty_json='{}'
   case "$*" in
-    *"config get gateway.controlUi.allowedOrigins"*) printf '%s\n' "\${DOCKER_STUB_CONTROL_UI_ORIGINS:-}"; exit 0 ;;
-    *"config get gateway.publicOrigin"*) printf '%s\n' "\${DOCKER_STUB_PUBLIC_ORIGIN:-}"; exit 0 ;;
     *"config get agents.defaults.sandbox.mode"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_MODE:-}"; exit 0 ;;
     *"config get tools.sandbox.tools --json"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_TOOLS_JSON:-$empty_json}"; exit 0 ;;
     *"config get agents --json"*) printf '%s\n' "\${DOCKER_STUB_AGENTS_JSON:-$empty_json}"; exit 0 ;;
@@ -199,6 +201,7 @@ function runDockerSetup(
   sandbox: DockerSetupSandbox,
   overrides: Record<string, string | undefined> = {},
   args: string[] = [],
+  input?: string,
 ) {
   return spawnSync("bash", [sandbox.scriptPath, ...args], {
     cwd: sandbox.rootDir,
@@ -217,7 +220,8 @@ function runDockerSetup(
     },
     encoding: "utf8",
     maxBuffer: 4 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
+    input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
 }
 
@@ -322,10 +326,10 @@ describe("scripts/docker/setup.sh", () => {
       expect(line).not.toContain("/mnt/c");
     }
     expect(log).toContain(
-      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output`,
+      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-health --skip-ui --suppress-gateway-token-output`,
     );
     expect(log).toContain(
-      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"},{"path":"gateway.controlUi.allowedOrigins","value":["http://localhost:18789","http://127.0.0.1:18789"]}]`,
+      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]`,
     );
     expect(result.stdout).toContain(
       `exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token "$OPENCLAW_GATEWAY_TOKEN"'`,
@@ -333,24 +337,6 @@ describe("scripts/docker/setup.sh", () => {
     expect(result.stdout).not.toContain("node dist/index.js health --token");
     expect(result.stdout).not.toContain("test-token");
     expect(result.stdout).not.toContain("#token=");
-  });
-
-  it.each([undefined, "[]"])("preserves inherited origins (%j)", async (allowedOrigins) => {
-    const { result, lines } = await runLoggedSetup({
-      DOCKER_STUB_CONTROL_UI_ORIGINS: allowedOrigins,
-      DOCKER_STUB_PUBLIC_ORIGIN: "https://team.example.com",
-    });
-    expect(result.status).toBe(0);
-    const writes = lines.filter((line) => line.includes("config set --batch-json"));
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).not.toContain("https://team.example.com");
-    if (allowedOrigins === undefined) {
-      expect(writes[0]).not.toContain("gateway.controlUi.allowedOrigins");
-    } else {
-      expect(writes[0]).toContain(
-        '"gateway.controlUi.allowedOrigins","value":["http://localhost:18789","http://127.0.0.1:18789"]',
-      );
-    }
   });
 
   it("allows ordinary spaces in host persistence paths and quotes generated mounts", async () => {
@@ -709,6 +695,22 @@ describe("scripts/docker/setup.sh", () => {
     expect(gatewayStart).toBeGreaterThanOrEqual(0);
     expect(healthWait).toBeGreaterThan(gatewayStart);
     expect(firstRuntimeWrite).toBeGreaterThan(healthWait);
+  });
+
+  it("does not pass setup stdin to the Gateway health probe", async () => {
+    const probeStdinLog = "health-probe-stdin.log";
+    const result = runDockerSetup(
+      sandbox,
+      {
+        DOCKER_STUB_HEALTH_PROBE_STDIN_LOG: path(probeStdinLog),
+        OPENCLAW_SKIP_ONBOARDING: "1",
+      },
+      ["--offline"],
+      "probe-stdin-sentinel\n",
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(await read(probeStdinLog), "Gateway health probe read setup stdin").toBe("");
   });
 
   it("resets stale sandbox mode and overlay when sandbox is not active", async () => {

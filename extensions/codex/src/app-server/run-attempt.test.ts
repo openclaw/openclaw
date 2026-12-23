@@ -30,13 +30,18 @@ import { defaultCodexAppInventoryCache } from "./app-inventory-cache.js";
 import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
 import type { AssistantTranscriptMessage } from "./assistant-transcript-preparer.test-support.js";
 import * as attemptStartup from "./attempt-startup.js";
+import { createPairedAttemptRuntime } from "./attempt-startup.test-support.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { TURN_FINALIZE_DRAIN_ABORT_GRACE_MS } from "./attempt-timeouts.js";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerFallbackApiKeyCacheKey } from "./auth-cache-key.js";
 import { releaseCodexAppServerLiveThread } from "./client-runtime.js";
 import { CodexAppServerRpcError, CodexAppServerClient } from "./client.js";
-import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./config.js";
+import {
+  type CodexPluginConfig,
+  readCodexPluginConfig,
+  resolveCodexAppServerRuntimeOptions,
+} from "./config.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { flattenSpecsWithNamespace } from "./dynamic-tools.test-support.js";
 import * as elicitationBridge from "./elicitation-bridge.js";
@@ -743,6 +748,94 @@ describe("runCodexAppServerAttempt", () => {
     });
     expect(authProfileStore.profiles[authProfileId]).toHaveProperty("keyRef");
   });
+  it.each(["read-only", "workspace-write", "named profile"] as const)(
+    "keeps %s permissions on the node when starting and resuming",
+    async (policy) => {
+      const { params, workspaceDir } = createRunFixture();
+      const cwd = "/workspace";
+      const profile = "restricted-egress";
+      const sandbox = policy === "read-only" ? "read-only" : "workspace-write";
+      enableRuntimeTools(params);
+      if (policy !== "read-only") {
+        params.permissionMode = "guarded";
+        params.sessionRoot = workspaceDir;
+      }
+      params.authProfileId = "openai:fixture";
+      params.authProfileStore.profiles[params.authProfileId] = {
+        type: "api_key",
+        provider: "openai",
+        key: "test-fixture",
+      };
+      const nodePlacement = {
+        ...createSandboxContext({}),
+        backendId: "node",
+        backend: undefined,
+        fsBridge: undefined,
+        placementExecutionMode: "remote-exec",
+        placementNodeId: "node-1",
+        placementEnvironmentId: "environment-1",
+        placementSessionId: params.sessionId,
+        placementOwnerEpoch: 1,
+        workspaceDir,
+        containerWorkdir: cwd,
+      };
+      params.sandbox = nodePlacement;
+      const pluginConfig = {
+        appServer: {
+          sandbox,
+          ...(policy === "named profile"
+            ? {
+                networkProxy: {
+                  enabled: true,
+                  profileName: profile,
+                  domains: { "example.test": "deny" },
+                },
+              }
+            : {}),
+        },
+      } satisfies CodexPluginConfig;
+      for (const resume of [false, true]) {
+        const harness = resume
+          ? createResumeHarness("thread-1")
+          : createStartedThreadHarness(undefined, { persistedThreads: [] });
+        const run = runCodexAppServerAttempt(params, {
+          pluginConfig,
+          runtime: createPairedAttemptRuntime().runtime,
+        });
+        await run.waitForTurnAccepted();
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        await run;
+        harness.close();
+        const { requests } = harness;
+        const registration = getRequestParams(requests, "environment/add");
+        assert(registration?.environmentId);
+        expect(registration.environmentId).toMatch(/^openclaw-node-/u);
+        const environments = [{ environmentId: registration.environmentId, cwd }];
+        const thread = getRequestParams(requests, resume ? "thread/resume" : "thread/start");
+        const turn = getRequestParams(requests, "turn/start");
+        expect(thread).toMatchObject(
+          resume ? { cwd, threadId: "thread-1" } : { cwd, environments },
+        );
+        expect(turn).toMatchObject({ threadId: "thread-1", cwd, environments });
+        if (params.permissionMode) {
+          expect(thread).toMatchObject({ runtimeWorkspaceRoots: [cwd] });
+          expect(turn).toMatchObject({ runtimeWorkspaceRoots: [cwd] });
+        }
+        if (policy === "named profile") {
+          expect(thread).toMatchObject({ config: { default_permissions: profile } });
+          expect(thread).not.toHaveProperty("sandbox");
+          expect(turn).not.toHaveProperty("sandboxPolicy");
+        } else {
+          expect(thread).toMatchObject({ sandbox });
+          expect(turn?.sandboxPolicy).toMatchObject(
+            policy === "read-only"
+              ? { type: "readOnly", networkAccess: false }
+              : { type: "workspaceWrite", writableRoots: [cwd], networkAccess: false },
+          );
+        }
+      }
+    },
+  );
   it.each([false, true])(
     "routes sandbox execution through exec-server only when opted in: %s",
     async (execServer) => {
@@ -1408,14 +1501,12 @@ describe("runCodexAppServerAttempt", () => {
       }
       const { markdown, plan } = input;
       const planSteps = Array.isArray(plan) ? plan.filter(isJsonObject) : [];
-      const activeSteps = planSteps.filter((entry) => entry.status === "in_progress");
       const hasOversizedStep = planSteps.some((entry) => {
         const { step } = entry;
         return typeof step === "string" && Buffer.byteLength(step, "utf8") > 512;
       });
       if (
         planSteps.length > 50 ||
-        activeSteps.length > 1 ||
         hasOversizedStep ||
         (typeof markdown === "string" && Buffer.byteLength(markdown, "utf8") > 8 * 1024)
       ) {
@@ -1561,7 +1652,8 @@ describe("runCodexAppServerAttempt", () => {
     expect(canonicalPlan).toHaveLength(50);
     expect(canonicalPlan.at(-1)?.step).toBe("Native step 49");
     expect(canonicalPlan[0]?.status).toBe("in_progress");
-    expect(canonicalPlan[1]?.status).toBe("pending");
+    expect(canonicalPlan[1]?.status).toBe("in_progress");
+    expect(canonicalPlan[2]?.status).toBe("pending");
     const firstStep = canonicalPlan[0]?.step;
     expect(
       Buffer.byteLength(typeof firstStep === "string" ? firstStep : "", "utf8"),
@@ -2186,9 +2278,14 @@ describe("runCodexAppServerAttempt", () => {
     const { sessionFile, params } = createRunFixture();
     const sessionManager = openRunSession(sessionFile);
     for (let index = 0; index < 12; index += 1) {
-      sessionManager.appendMessage(
-        assistantMessage(`density block ${index}: ${"x".repeat(128_000)}`, Date.now() + 1 + index),
-      );
+      sessionManager.appendMessage({
+        ...assistantMessage(
+          `density block ${index}: ${"x".repeat(128_000)}`,
+          Date.now() + 1 + index,
+        ),
+        provider: params.provider,
+        model: params.modelId,
+      });
     }
     sessionManager.appendMessage(
       userMessage("density anchor: keep going with the migration", Date.now() + 20),
@@ -2211,6 +2308,9 @@ describe("runCodexAppServerAttempt", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     expect((await run).attemptUsage?.total).toBe(294_000);
     const inputText = turnInput(harness.requests);
+    expect(inputText).not.toContain("[OpenClaw context handoff]");
+    expect(inputText).toContain("density anchor: keep going with the migration");
+    expect(inputText).not.toContain("density block 0:");
     const binding = await readCodexAppServerBinding(sessionFile);
     expect(binding?.continuityCalibration).toEqual({
       promptChars: inputText.length,
@@ -3200,6 +3300,53 @@ describe("runCodexAppServerAttempt", () => {
       { type: "text", text: "hello", text_elements: [] },
       { type: "skill", name: "release", path: skillPath },
     ]);
+  });
+
+  it.each([
+    { label: "records", accepted: true },
+    { label: "does not record", accepted: false },
+  ])("$label explicit native skill inputs for the turn Codex accepts", async ({ accepted }) => {
+    const params = createRunParams();
+    const skillPath = path.join(params.workspaceDir, ".agents", "skills", "release", "SKILL.md");
+    const recordNativeSkillUse = vi.fn();
+    params.hostCapabilities = Object.freeze({ ...params.hostCapabilities, recordNativeSkillUse });
+    params.explicitSkillSelections = [{ name: "release-command", path: skillPath }];
+    const harness = createStartedThreadHarness(async (method) => {
+      if (method === "turn/start" && !accepted) {
+        throw new Error("turn rejected");
+      }
+      if (method !== "skills/list") {
+        return undefined;
+      }
+      return {
+        data: [
+          {
+            cwd: params.workspaceDir,
+            skills: [
+              {
+                name: "release",
+                description: "Release workflow",
+                path: skillPath,
+                scope: "repo",
+                enabled: true,
+              },
+            ],
+            errors: [],
+          },
+        ],
+      } satisfies import("./protocol-control-plane.js").CodexSkillsListResponse;
+    });
+
+    const run = runCodexAppServerAttempt(params);
+    if (accepted) {
+      await completeStartedRun(run, harness.waitForMethod, harness.completeTurn);
+      expect(recordNativeSkillUse.mock.calls).toEqual([
+        [{ path: skillPath, activation: "command", toolName: "skill", toolCallId: "turn-1" }],
+      ]);
+    } else {
+      await expect(run).rejects.toThrow("turn rejected");
+      expect(recordNativeSkillUse).not.toHaveBeenCalled();
+    }
   });
 
   it("clears an active run with blocked terminal delivery after user stop", async () => {

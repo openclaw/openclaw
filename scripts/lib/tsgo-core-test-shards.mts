@@ -179,6 +179,11 @@ export function resolveCiTsgoGraphs(names: readonly string[]) {
 }
 
 function isChangedCiTsgoInput(file: string): boolean {
+  // This module's consumers are verified by compiler membership below; other
+  // JSON may configure the build or compiler and must retain full coverage.
+  if (file === "scripts/lib/ci-test-native-bun-qualification.json") {
+    return true;
+  }
   return (
     /^(?:src|ui|packages|extensions|scripts|test)\/.+\.[cm]?[jt]sx?$/u.test(file) &&
     !/\.d\.[cm]?ts$/u.test(file)

@@ -13,6 +13,10 @@ import {
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import {
+  sqliteSessionIdWriteScope,
+  withSqliteDatabaseWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -431,45 +435,47 @@ export function claimPreparedSessionTranscriptProjectionInTransaction(
   plan: PreparedSessionTranscriptProjectionMetadata,
   claimId: number,
 ): boolean {
-  const kysely = getProjectionKysely(db);
-  const claim = {
-    active_event_count: 0,
-    active_message_count: 0,
-    indexed_seq: -1,
-    leaf_event_id: null,
-    needs_rebuild: 1,
-    updated_at: claimId,
-  };
-  const result = executeSqliteQuerySync(
-    db,
-    kysely
-      .insertInto("session_transcript_index_state")
-      .columns([
-        "session_id",
-        "active_event_count",
-        "active_message_count",
-        "indexed_seq",
-        "leaf_event_id",
-        "needs_rebuild",
-        "updated_at",
-      ])
-      .expression(
-        kysely
-          .selectFrom("session_windows")
-          .select((eb) => [
-            "session_id",
-            eb.val(claim.active_event_count).as("active_event_count"),
-            eb.val(claim.active_message_count).as("active_message_count"),
-            eb.val(claim.indexed_seq).as("indexed_seq"),
-            eb.val(claim.leaf_event_id).as("leaf_event_id"),
-            eb.val(claim.needs_rebuild).as("needs_rebuild"),
-            eb.val(claim.updated_at).as("updated_at"),
-          ])
-          .where("session_id", "=", plan.sessionId),
-      )
-      .onConflict((conflict) => conflict.column("session_id").doUpdateSet(claim)),
-  );
-  return Number(result.numAffectedRows ?? 0n) > 0;
+  return withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(plan.sessionId)], () => {
+    const kysely = getProjectionKysely(db);
+    const claim = {
+      active_event_count: 0,
+      active_message_count: 0,
+      indexed_seq: -1,
+      leaf_event_id: null,
+      needs_rebuild: 1,
+      updated_at: claimId,
+    };
+    const result = executeSqliteQuerySync(
+      db,
+      kysely
+        .insertInto("session_transcript_index_state")
+        .columns([
+          "session_id",
+          "active_event_count",
+          "active_message_count",
+          "indexed_seq",
+          "leaf_event_id",
+          "needs_rebuild",
+          "updated_at",
+        ])
+        .expression(
+          kysely
+            .selectFrom("session_windows")
+            .select((eb) => [
+              "session_id",
+              eb.val(claim.active_event_count).as("active_event_count"),
+              eb.val(claim.active_message_count).as("active_message_count"),
+              eb.val(claim.indexed_seq).as("indexed_seq"),
+              eb.val(claim.leaf_event_id).as("leaf_event_id"),
+              eb.val(claim.needs_rebuild).as("needs_rebuild"),
+              eb.val(claim.updated_at).as("updated_at"),
+            ])
+            .where("session_id", "=", plan.sessionId),
+        )
+        .onConflict((conflict) => conflict.column("session_id").doUpdateSet(claim)),
+    );
+    return Number(result.numAffectedRows ?? 0n) > 0;
+  });
 }
 
 function projectionClaim(db: EngineConnection, sessionId: string, claimId: number) {
@@ -487,36 +493,38 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
   params: { claimId: number; maxRowsPerTable: number; sessionId: string },
 ): ProjectionDeleteChunkResult {
-  const claim = projectionClaim(db, params.sessionId, params.claimId);
-  const kysely = getProjectionKysely(db);
-  const identity = isPostgresSqlConnection(db) ? "event_seq" : "rowid";
-  const active = Number(
-    executeSqliteQuerySync(
-      db,
-      kysely
-        .deleteFrom("session_transcript_active_events")
-        .where(claim)
-        .$if(isPostgresSqlConnection(db), (query) =>
-          query.where("session_id", "=", params.sessionId),
-        )
-        .where(
-          identity,
-          "in",
-          kysely
-            .selectFrom("session_transcript_active_events")
-            .select(identity)
-            .where("session_id", "=", params.sessionId)
-            .limit(params.maxRowsPerTable),
-        ),
-    ).numAffectedRows ?? 0n,
-  );
-  const fts = deleteSessionTranscriptFtsRowsInTransaction(db, params.sessionId, {
-    maxRows: params.maxRowsPerTable,
-    condition: active === 0 ? claim : undefined,
+  return withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(params.sessionId)], () => {
+    const claim = projectionClaim(db, params.sessionId, params.claimId);
+    const kysely = getProjectionKysely(db);
+    const identity = isPostgresSqlConnection(db) ? "event_seq" : "rowid";
+    const active = Number(
+      executeSqliteQuerySync(
+        db,
+        kysely
+          .deleteFrom("session_transcript_active_events")
+          .where(claim)
+          .$if(isPostgresSqlConnection(db), (query) =>
+            query.where("session_id", "=", params.sessionId),
+          )
+          .where(
+            identity,
+            "in",
+            kysely
+              .selectFrom("session_transcript_active_events")
+              .select(identity)
+              .where("session_id", "=", params.sessionId)
+              .limit(params.maxRowsPerTable),
+          ),
+      ).numAffectedRows ?? 0n,
+    );
+    const fts = deleteSessionTranscriptFtsRowsInTransaction(db, params.sessionId, {
+      maxRows: params.maxRowsPerTable,
+      condition: active === 0 ? claim : undefined,
+    });
+    return {
+      hasMore: active === params.maxRowsPerTable || fts === params.maxRowsPerTable,
+    };
   });
-  return {
-    hasMore: active === params.maxRowsPerTable || fts === params.maxRowsPerTable,
-  };
 }
 
 export function appendPreparedSessionTranscriptProjectionChunkInTransaction(
@@ -528,11 +536,13 @@ export function appendPreparedSessionTranscriptProjectionChunkInTransaction(
     sessionId: string;
   },
 ): void {
-  insertPreparedSessionTranscriptProjectionRows(
-    db,
-    params,
-    projectionClaim(db, params.sessionId, params.claimId),
-  );
+  return withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(params.sessionId)], () => {
+    insertPreparedSessionTranscriptProjectionRows(
+      db,
+      params,
+      projectionClaim(db, params.sessionId, params.claimId),
+    );
+  });
 }
 
 function insertPreparedSessionTranscriptProjectionRows(
@@ -667,34 +677,38 @@ export function finalizePreparedSessionTranscriptProjectionInTransaction(
   plan: PreparedSessionTranscriptProjectionMetadata,
   claimId: number,
 ): boolean {
-  const snapshot = readProjectionSourceSnapshot(db, plan.sessionId);
-  const exactSnapshot = sourceSnapshotMatches(snapshot, plan);
-  const catchUpPlan = exactSnapshot ? undefined : prepareProjectionTailCatchUp(db, plan, snapshot);
-  if (!exactSnapshot && !catchUpPlan) {
-    return false;
-  }
-  const finalPlan = catchUpPlan ?? plan;
-  const result = executeSqliteQuerySync(
-    db,
-    getProjectionKysely(db)
-      .updateTable("session_transcript_index_state")
-      .set({
-        active_event_count: finalPlan.activeEventCount,
-        active_message_count: finalPlan.activeMessageCount,
-        indexed_seq: finalPlan.sourceIndexedSeq,
-        leaf_event_id: finalPlan.leafEventId,
-        needs_rebuild: 0,
-        updated_at: Date.now(),
-      })
-      .where("session_id", "=", finalPlan.sessionId)
-      .where("needs_rebuild", "!=", 0)
-      .where("updated_at", "=", claimId),
-  );
-  if (!Number(result.numAffectedRows)) {
-    return false;
-  }
-  if (catchUpPlan) {
-    insertPreparedSessionTranscriptProjectionRows(db, catchUpPlan);
-  }
-  return true;
+  return withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(plan.sessionId)], () => {
+    const snapshot = readProjectionSourceSnapshot(db, plan.sessionId);
+    const exactSnapshot = sourceSnapshotMatches(snapshot, plan);
+    const catchUpPlan = exactSnapshot
+      ? undefined
+      : prepareProjectionTailCatchUp(db, plan, snapshot);
+    if (!exactSnapshot && !catchUpPlan) {
+      return false;
+    }
+    const finalPlan = catchUpPlan ?? plan;
+    const result = executeSqliteQuerySync(
+      db,
+      getProjectionKysely(db)
+        .updateTable("session_transcript_index_state")
+        .set({
+          active_event_count: finalPlan.activeEventCount,
+          active_message_count: finalPlan.activeMessageCount,
+          indexed_seq: finalPlan.sourceIndexedSeq,
+          leaf_event_id: finalPlan.leafEventId,
+          needs_rebuild: 0,
+          updated_at: Date.now(),
+        })
+        .where("session_id", "=", finalPlan.sessionId)
+        .where("needs_rebuild", "!=", 0)
+        .where("updated_at", "=", claimId),
+    );
+    if (!Number(result.numAffectedRows)) {
+      return false;
+    }
+    if (catchUpPlan) {
+      insertPreparedSessionTranscriptProjectionRows(db, catchUpPlan);
+    }
+    return true;
+  });
 }

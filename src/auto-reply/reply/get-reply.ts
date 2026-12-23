@@ -15,7 +15,7 @@ import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-mo
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
-import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
+import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
@@ -25,7 +25,7 @@ import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
-import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
@@ -33,11 +33,8 @@ import {
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
-import {
-  sessionDeliveryChannel,
-  sessionDeliveryOrigin,
-} from "../../utils/delivery-context.read.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
@@ -127,7 +124,7 @@ async function resolveReplyFromConfig(
       isFastTestEnv,
       configOverride,
     });
-  const source = await prepareReplySourceInput(ctx, cfg, opts);
+  let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
   try {
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
@@ -424,9 +421,15 @@ async function resolveReplyFromConfig(
       extractedFileImages = mediaResult?.extractedFileImages;
       enableLocalPathSelfServe = mediaResult?.enableLocalPathSelfServe;
     }
+    let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
+          onPreparedLinks: optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit
+            ? (select) => {
+                selectPreparedLinks = select;
+              }
+            : undefined,
           ctx: finalized,
           cfg,
           signal: optsWithSkillFilter?.abortSignal,
@@ -467,7 +470,7 @@ async function resolveReplyFromConfig(
     }
     const awaitSessionDiffBaseline = useFastTestBootstrap
       ? undefined
-      : baseline.start({ agentId, workspaceDir, sessionState }, traceGetReplyPhase);
+      : baseline.start({ cfg, agentId, workspaceDir, sessionState }, traceGetReplyPhase);
     const {
       sessionCtx,
       sessionEntry,
@@ -585,27 +588,12 @@ async function resolveReplyFromConfig(
     }
 
     const channelModelOverride = cfg.channels?.modelByChannel
-      ? resolveChannelModelOverride({
+      ? resolveSessionChannelModelOverride({
           cfg,
-          channel:
-            groupResolution?.channel ??
-            sessionDeliveryChannel(sessionEntry) ??
-            finalized.OriginatingChannel ??
-            finalized.Provider,
-          groupId: groupResolution?.id ?? sessionEntry.groupId,
-          groupChatType: sessionEntry.chatType ?? sessionCtx.ChatType ?? finalized.ChatType,
-          groupChannel:
-            sessionEntry.groupChannel ?? sessionCtx.GroupChannel ?? finalized.GroupChannel,
-          groupSubject: sessionEntry.subject ?? sessionCtx.GroupSubject ?? finalized.GroupSubject,
-          parentSessionKey: sessionCtx.ModelParentSessionKey ?? sessionCtx.ParentSessionKey,
-          directUserIds: [
-            sessionDeliveryOrigin(sessionEntry)?.nativeDirectUserId,
-            sessionDeliveryOrigin(sessionEntry)?.from,
-            sessionDeliveryOrigin(sessionEntry)?.to,
-            finalized.OriginatingTo,
-            finalized.From,
-            finalized.SenderId,
-          ],
+          sessionEntry,
+          sessionKey,
+          ctx: sessionCtx,
+          groupResolution,
         })
       : null;
     const resolvedChannelModelOverride =
@@ -794,12 +782,12 @@ async function resolveReplyFromConfig(
     directives = inlineActionResult.directives;
     const explicitSkillSelections = inlineActionResult.explicitSkillSelections;
     const queueModeOverride = inlineActionResult.queueModeOverride;
-    const preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
+    let preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
     abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
-    const runAutoFallbackPrimaryProbe =
+    let runAutoFallbackPrimaryProbe =
       directives.hasModelDirective ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&
@@ -842,7 +830,14 @@ async function resolveReplyFromConfig(
         }
         throw error;
       }
-      if (runModelState.operatorModelOverride && runModelState.model) {
+      const recording = finalized.media?.some((fact) => fact.nativeAudio);
+      if (runModelState.model && (recording || runModelState.operatorModelOverride)) {
+        if (
+          recording &&
+          (runProvider !== runModelState.provider || runModel !== runModelState.model)
+        ) {
+          runAutoFallbackPrimaryProbe = undefined;
+        }
         runProvider = runModelState.provider;
         runModel = runModelState.model;
       }
@@ -867,6 +862,7 @@ async function resolveReplyFromConfig(
       provider: runProvider,
       modelId: runModel,
       wireModelId: thinkingModel?.id,
+      selectedModel: thinkingModel,
       modelParams: thinkingModel?.params,
       runtime: runRuntime,
       policy: resolveProviderModelProfilePolicy({ provider: runProvider }),
@@ -889,7 +885,7 @@ async function resolveReplyFromConfig(
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
           (finalized.media ?? []).flatMap((fact, index) =>
-            fact.path ? [[index, fact.path] as const] : [],
+            fact.path && isWorkspaceMediaCandidate(fact) ? [[index, fact.path] as const] : [],
           ),
         )
       : new Map<number, string>();
@@ -901,10 +897,22 @@ async function resolveReplyFromConfig(
       !hasStagedMediaFacts(ctx.media) &&
       hasInboundMedia(ctx)
     ) {
+      // Direct callers can derive a key during session preparation. Reserve the
+      // same source a queued follow-up will consume before staging its files.
+      if (!source.input) {
+        source = await prepareReplySourceInput(
+          { ...ctx, AgentId: agentId, SessionKey: sessionKey },
+          cfg,
+          preparedReplyOpts,
+        );
+        preparedReplyOpts = source.options;
+      }
       const stagingSessionEntry =
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
+          run: preparedReplyOpts,
+          sourceInput: source.input,
           ctx,
           sessionCtx,
           cfg,
@@ -914,8 +922,8 @@ async function resolveReplyFromConfig(
           sessionEntry: stagingSessionEntry,
           skillFilter: preparedReplyOpts?.skillFilter,
           skillOverrides: preparedReplyOpts?.skillOverrides,
-          abortSignal: optsWithSkillFilter?.abortSignal,
-          awaitSessionDiffBaseline: resolvedOpts?.awaitSessionDiffBaseline,
+          abortSignal: preparedReplyOpts?.abortSignal,
+          awaitSessionDiffBaseline: preparedReplyOpts?.awaitSessionDiffBaseline,
         }),
       );
       stagedAttachmentPaths = stageResult.staged;
@@ -940,7 +948,7 @@ async function resolveReplyFromConfig(
         modelProvider: runProvider,
         modelId: runModel,
         operatorProfileId: resolvedOpts?.operatorAuthority?.profileId,
-        toolsAllow: resolvedOpts?.toolsAllow,
+        toolsAllow: readToolGrant(resolvedOpts),
         sessionEntry,
       }))
     ) {
@@ -954,6 +962,7 @@ async function resolveReplyFromConfig(
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
       runPreparedReply({
         ...directiveResult.result,
+        ...(selectPreparedLinks ? { selectPreparedLinks } : {}),
         ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ctx,
         sessionCtx,

@@ -22,6 +22,7 @@ import type {
   CodexNativeSubagentSubmissionAcknowledgement,
   CodexNativeSubagentSubmissionStore,
 } from "./native-subagent-submission.js";
+import type { CodexServerNotification } from "./protocol.js";
 
 type DescendantCancellation = NonNullable<AgentHarness["withDescendantCancellation"]>;
 type NativeRequestCustody = NonNullable<
@@ -159,7 +160,7 @@ export type NativeChildAdmissionEvidence = DirectSpawnEvidence &
         itemId?: string;
         owner?: ParentOwner;
         admittedOwner?: ParentOwner;
-        modelSource?: NativeModelSourceCustody;
+        modelSource?: NativeModelSourceCustody | NativeModelExecution;
         modelOwner?: ParentOwner;
         modelSourceTurnId?: string;
         modelSourceConsumed?: true;
@@ -185,6 +186,7 @@ export type ParentState = {
   agentId?: string;
   submissionStore?: CodexNativeSubagentSubmissionStore;
   assignmentStore?: CodexNativeSubagentAssignmentStore;
+  restoredRunIds?: string[];
 };
 
 export type NativeSubagentsReadRequest = {
@@ -235,6 +237,7 @@ export type ChildState = NativeSubagentAssignment & {
   recoveryAttempt: number;
   recoveryTimer?: ReturnType<typeof setTimeout>;
   recoveryInFlight?: Promise<boolean>;
+  interruptedSuccessorId?: string;
   terminal: boolean;
   fallbackCompletion?: RecoveredCompletion;
   pendingCompletion?: RecoveredCompletion;
@@ -260,6 +263,10 @@ export type KnownChild = {
     NativeTurnObservation & {
       admittedOwner?: ParentOwner;
       admittedSubmission?: CodexNativeSubagentSubmission;
+      completion?: CodexServerNotification;
+      completionSource?: "history";
+      reconcilingInterruption?: true;
+      cancelledModelTurnId?: string;
       modelSource?: NativeModelExecution;
       completionCustody?: AgentHarnessCompletionCustody;
     }
@@ -273,9 +280,17 @@ export type RecoveredCompletion = CodexNativeSubagentCompletion & {
 
 export type ThreadRecovery = {
   parentThreadId?: string;
+  awaitingTurn?: "history" | "submission" | "fork";
+  precedingTurnIds?: ReadonlySet<string>;
+  initialTurnId?: string;
+  confirmedInitialTurnId?: string;
+  forkedFromId?: string;
+  interruptedTurnIds?: ReadonlySet<string>;
+  priorInterruptions?: readonly string[];
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;
+  interruptedSuccessorId?: string;
   observedPendingTurns: NativeTurnObservation[];
   completion?: RecoveredCompletion;
   fallbackCompletion?: RecoveredCompletion;
@@ -298,7 +313,11 @@ export type MonitorOptions = {
   interruptModelExecution?: (threadId: string, turnId: string) => void;
   retainClient?: () => (() => void) | undefined;
   retainParentThread?: (threadId: string) => (() => void) | undefined;
-  hasObservationBacking?: (parentThreadId: string, childThreadId: string) => boolean;
+  hasObservationBacking?: (
+    parentThreadId: string,
+    childThreadId: string,
+    excludeOwnClaim?: boolean,
+  ) => boolean;
   claimChildThread?: (threadId: string) => Promise<unknown>;
   retainChildThread?: (threadId: string) => Promise<unknown>;
   releaseChildThread?: (threadId: string) => Promise<unknown>;

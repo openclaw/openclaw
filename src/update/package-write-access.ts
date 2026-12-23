@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { resolvePrefix } from "./store.js";
 
 export async function canWriteUpdatePackage(
@@ -9,10 +10,9 @@ export async function canWriteUpdatePackage(
   installKind: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  if (
-    installKind !== "package" ||
-    root.startsWith(path.join(resolvePrefix(env), "releases") + path.sep)
-  ) {
+  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
+  const real = await realpathOrResolve(root);
+  if (installKind !== "package" || real.startsWith(releases + path.sep)) {
     return true;
   }
   try {

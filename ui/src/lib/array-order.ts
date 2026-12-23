@@ -1,4 +1,4 @@
-export type ArrayDropPosition = "before" | "after";
+type ArrayDropPosition = "before" | "after";
 
 export function moveArrayEntry<T>(
   order: readonly T[],

@@ -210,16 +210,20 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     expect(body.stream_auth_token).toBeUndefined();
   });
 
-  it("embeds streaming fields in the answer action when streamUrl is provided", async () => {
+  const stream = {
+    streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
+    streamAuthToken: "token-xyz",
+  };
+  const answer = {
+    callId: "call-1",
+    providerCallId: "call-control-1",
+    issueStream: () => stream,
+  };
+
+  it("embeds streaming fields in the answer action by default", async () => {
     mockResponse();
     const provider = new TelnyxProvider(PROVIDER_CONFIG);
-
-    await provider.answerCall({
-      callId: "call-1",
-      providerCallId: "call-control-1",
-      streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
-      streamAuthToken: "token-xyz",
-    });
+    await provider.answerCall(answer);
 
     const body = JSON.parse(requireFetchRequest().init?.body as string) as Record<string, unknown>;
     expect(body).toMatchObject({
@@ -229,6 +233,38 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
       stream_bidirectional_target_legs: "self",
       stream_auth_token: "token-xyz",
     });
+  });
+
+  it.each([200, 422])("starts streaming after suppression returns HTTP %i", async (status) => {
+    const actions = "https://api.telnyx.com/v2/calls/call-control-1/actions";
+    apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => ({
+      response: Response.json({}, { status: url.endsWith("/suppression_start") ? status : 200 }),
+      finalUrl: url,
+      release: async () => {},
+    }));
+    const provider = new TelnyxProvider({ ...PROVIDER_CONFIG, noiseSuppression: true });
+
+    await provider.answerCall(answer);
+
+    const requests = apiMocks.fetchWithSsrFGuard.mock.calls.map(([{ url, init }]) => {
+      if (typeof init?.body !== "string") {
+        throw new Error("Expected a JSON request body");
+      }
+      const body: unknown = JSON.parse(init.body);
+      return { url, body };
+    });
+    expect(requests).toMatchObject([
+      { url: `${actions}/answer` },
+      {
+        url: `${actions}/suppression_start`,
+        body: { direction: "outbound", noise_suppression_engine: "Krisp" },
+      },
+      {
+        url: `${actions}/streaming_start`,
+        body: { stream_url: stream.streamUrl, stream_auth_token: stream.streamAuthToken },
+      },
+    ]);
+    expect(requests[0]?.body).not.toHaveProperty("stream_url");
   });
 
   it("silently acknowledges streaming.started and streaming.stopped webhooks", () => {

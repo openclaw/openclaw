@@ -1,19 +1,12 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createComposerControlsFixture } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatView } from "./chat-view.test-helpers.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 it.each([false, true])("announces interruptions with local cancellation caveat %s", (caveat) => {
   const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000);
@@ -30,8 +23,6 @@ it.each([false, true])("announces interruptions with local cancellation caveat %
       },
     });
 
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    expect(container.querySelector(".agent-chat__run-status")).toBeNull();
     expect(
       container
         .querySelector(

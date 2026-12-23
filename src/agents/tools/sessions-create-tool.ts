@@ -1,33 +1,27 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
-import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
-import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
-import {
-  jsonResult,
-  readToolStringParam,
-  ToolAuthorizationError,
-  ToolInputError,
-  type AnyAgentTool,
-} from "./common.js";
+import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   callInProcessGatewayToolWithCreation,
   getInProcessGatewayToolContext,
 } from "./in-process-gateway.js";
 import {
-  OrchestratorSessionsCreateToolSchema,
+  asUserRefusal,
+  captureOrchestratorGrant,
+  withOrchestratorOwner,
+} from "./session-orchestrator-grant.js";
+import {
+  IdleWorkerCreateSchema,
   SessionsCreateToolSchema,
+  WorkerCreateSchema,
 } from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
-
-const asUserRefusal = operatorRefusalText("session-owner-required", "start a session as you");
 
 function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
   return jsonResult({
@@ -39,90 +33,25 @@ function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
   });
 }
 
-function captureSessionCreationGrant(
-  opts: SessionsSpawnToolOptions,
-  gateway: GatewayRequestContext,
-) {
-  const agentId = opts.requesterAgentIdOverride;
-  const sessionKey = opts.agentSessionKey;
-  if (
-    !agentId ||
-    !sessionKey ||
-    !opts.requesterTurnRunId ||
-    !opts.expectedParentSessionId ||
-    opts.sandboxed ||
-    opts.requesterIsSubagent
-  ) {
-    return undefined;
-  }
-  const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
-  const target = source?.input.target;
-  const grant = source?.adapter.createSessionsAsUser;
-  const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
-  if (
-    !source ||
-    !grant ||
-    !operatorSource ||
-    target?.agentId !== agentId ||
-    target.sessionKey !== sessionKey
-  ) {
-    return undefined;
-  }
-  const isOriginalInput = () => {
-    const claim = source.input.claim;
-    return Boolean(
-      claim?.inputs.length === 1 && claim.operation && !hasSteeredReplyInput(claim.operation),
-    );
-  };
-  return {
-    agentId,
-    isOriginalInput,
-    profileId: grant.profileId,
-    operatorSource,
-    commitGuard: (runId: string, signal?: AbortSignal) =>
-      composeSessionSourceAssertion([grant.assertCurrent, opts.assertActive], (check) => {
-        signal?.throwIfAborted();
-        opts.signal?.throwIfAborted();
-        check();
-        if (
-          gateway.resolveGatewayContext?.() !== gateway ||
-          !gateway.isSessionOrchestrator?.(agentId) ||
-          getRpcSourceForGateway(runId, gateway.resolveGatewayContext, target) !== source ||
-          !isOriginalInput()
-        ) {
-          throw new ToolAuthorizationError(asUserRefusal);
-        }
-      }),
-  };
-}
-
 export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAgentTool {
   const spawn = createSessionsSpawnTool({ ...opts, independent: true });
   const agentId = opts?.requesterAgentIdOverride;
   const gateway = agentId ? getInProcessGatewayToolContext() : undefined;
-  const orchestrator = agentId && gateway?.isSessionOrchestrator?.(agentId);
-  const grant =
-    orchestrator && gateway && opts ? captureSessionCreationGrant(opts, gateway) : undefined;
-  return {
+  const orchestrator = agentId && gateway?.startupRequiredAgentId === agentId;
+  const workerDescription =
+    "Start a top-level worker session as the owner with the worker's own permissions. Include the brief in message.";
+  const tool: AnyAgentTool = {
     label: "New session",
     name: "sessions_create",
-    description: orchestrator
-      ? `${spawn.description} When the owner asks directly from a top-level chat they created themselves and you omit user, the worker starts at the top level with its own permissions instead of inheriting yours. Set asUser to false for a child.`
-      : spawn.description,
-    parameters: orchestrator ? OrchestratorSessionsCreateToolSchema : SessionsCreateToolSchema,
-    prepareArguments(args) {
-      if (!grant && asOptionalRecord(args)?.asUser === true) {
-        throw new ToolAuthorizationError(asUserRefusal);
-      }
-      return args;
-    },
+    description: orchestrator ? workerDescription : spawn.description,
+    parameters: orchestrator ? WorkerCreateSchema : SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
       if (!params) {
         throw new ToolInputError("sessions_create requires an object");
       }
       const unknown = Object.keys(params).filter(
-        (key) => !Object.hasOwn(OrchestratorSessionsCreateToolSchema.properties, key),
+        (key) => !Object.hasOwn(SessionsCreateToolSchema.properties, key),
       );
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
@@ -132,10 +61,6 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
           readToolStringParam(params, key, { required: true });
         }
       }
-      const { message: _message, asUser, ...destination } = params;
-      if (asUser !== undefined && typeof asUser !== "boolean") {
-        throw new ToolInputError("asUser must be a boolean");
-      }
       const message =
         params.message === undefined
           ? undefined
@@ -144,47 +69,58 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         throw new ToolInputError("message must not be blank");
       }
       const caller = getGatewayToolCallerIdentity();
-      if (asUser ?? (params.user === undefined && grant?.isOriginalInput())) {
+      if (orchestrator) {
         const run = caller?.operationalRunInstance;
-        if (
-          !grant ||
-          !opts ||
-          !run ||
-          caller?.agentId !== grant.agentId ||
-          caller.sessionKey !== opts.agentSessionKey ||
-          !caller.operatorAuthority?.grant.owner ||
-          caller.operatorAuthority.source !== grant.operatorSource ||
-          caller.operatorAuthority.profileId !== grant.profileId ||
-          caller.operatorAuthority.participationCeiling ||
-          caller.personalToolUser !== undefined ||
-          params.user !== undefined
-        ) {
+        const requesterSessionKey = opts?.agentSessionKey;
+        if (!run || !requesterSessionKey || params.user !== undefined) {
           return jsonResult({ status: "forbidden", error: asUserRefusal });
         }
-        const assertActive = grant.commitGuard(run.runId, signal);
-        const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
-          callInProcessGatewayToolWithCreation(
-            "sessions.create",
-            {
-              idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
-              agentId: params.agentId ?? caller.agentId,
-              ...(params.label ? { label: params.label } : {}),
-              ...(params.group ? { category: params.group } : {}),
-              ...(params.model ? { model: params.model } : {}),
-              ...(params.cwd ? { cwd: params.cwd } : {}),
-              ...(message ? { message } : {}),
-            },
-            {
-              via: "operator",
-              actor: { type: "human", source: "profile", id: grant.profileId },
-              requesterSessionKey: caller.sessionKey,
-              applyAgentPermissionDefault: true,
-            },
-            { requesterCommitGuard: assertActive },
-          ),
+        return await withOrchestratorOwner(
+          { agentId, sessionId: opts.expectedParentSessionId, signal },
+          async () => {
+            const grant = captureOrchestratorGrant(
+              {
+                agentId,
+                sessionKey: requesterSessionKey,
+                sandboxed: opts.sandboxed,
+                assertActive: opts.assertActive,
+              },
+              gateway,
+            );
+            if (!grant) {
+              return jsonResult({ status: "forbidden", error: asUserRefusal });
+            }
+            const assertActive = grant.commitGuard(
+              signal && opts.signal
+                ? AbortSignal.any([signal, opts.signal])
+                : (signal ?? opts.signal),
+            );
+            const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
+              callInProcessGatewayToolWithCreation(
+                "sessions.create",
+                {
+                  idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
+                  agentId: params.agentId ?? agentId,
+                  ...(params.label ? { label: params.label } : {}),
+                  ...(params.group ? { category: params.group } : {}),
+                  ...(params.model ? { model: params.model } : {}),
+                  ...(params.cwd ? { cwd: params.cwd } : {}),
+                  ...(message ? { message } : {}),
+                },
+                {
+                  via: "operator",
+                  actor: { type: "human", source: "profile", id: grant.profileId },
+                  requesterSessionKey,
+                  applyAgentPermissionDefault: true,
+                },
+                { requesterCommitGuard: assertActive },
+              ),
+            );
+            return sessionCreated(created.key, created);
+          },
         );
-        return sessionCreated(created.key, created);
       }
+      const { message: _message, ...destination } = params;
       const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
         caller?.operationalRunInstance,
       );
@@ -208,4 +144,20 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       return sessionCreated(created.childSessionKey, created);
     },
   };
+  if (!orchestrator) {
+    return tool;
+  }
+  return bindAgentToolAvailability(tool, {
+    prepareBeforeNormalization: true,
+    prepare(current, callableTools) {
+      const includeBrief = !callableTools.has("sessions_send");
+      const fields = asOptionalRecord(asOptionalRecord(current.parameters)?.properties);
+      if (includeBrief !== Boolean(fields?.message)) {
+        current.parameters = includeBrief ? WorkerCreateSchema : IdleWorkerCreateSchema;
+      }
+      current.description = includeBrief
+        ? workerDescription
+        : "Create an idle top-level worker session as the owner with the worker's own permissions. Send the brief with sessions_send using the returned sessionKey.";
+    },
+  });
 }

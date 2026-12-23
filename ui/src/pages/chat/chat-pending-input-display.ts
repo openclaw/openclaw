@@ -3,14 +3,14 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
-import { isSubagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
-import { buildMessageItems } from "./chat-thread-item-identity.ts";
-import type { PendingInputStatus } from "./system-notice-kinds.ts";
+import { isRealUserInput, normalizeMessage } from "../../lib/chat/message-normalizer.ts";
+import { buildMessageItems, isPendingSendMessage } from "./chat-thread-item-identity.ts";
+import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { selectChatInputDisplay } from "./history-merge.ts";
 
 type PendingInputPreparation = {
   t: (key: string, params?: Record<string, string>) => string;
@@ -49,7 +49,7 @@ function describePendingInputMessage(
 }
 
 export function preparePendingInputQueueItems(
-  inputs: ChatPendingInputsPage["items"],
+  inputs: import("./chat-pending-inputs.types.ts").ChatPendingInputView["queuedInputs"],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
 ): ChatQueueDisplayItem[] {
@@ -59,8 +59,7 @@ export function preparePendingInputQueueItems(
         ((input.queued && input.state === "queued") ||
           (input.state === "cancelled" && input.endCause === "revoked")) &&
         input.runId &&
-        asNullableRecord(input.message)?.display !== false &&
-        !isSubagentCompletionMessage(input.message),
+        isRealUserInput(input.message),
     )
     .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
     .map<ChatQueueDisplayItem>((input) => {
@@ -75,11 +74,8 @@ export function preparePendingInputQueueItems(
         createdAt: input.acceptedAt,
         pendingRunId: input.runId,
         serverQueued: true,
-        sendError: input.steerOutcome
-          ? preparation.t("chat.pendingInputs.steerRefused." + input.steerOutcome.reason)
-          : input.stuck
-            ? preparation.t("chat.pendingInputs.stuck")
-            : undefined,
+        waitingFor: input.waitingFor,
+        sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,
@@ -103,56 +99,73 @@ function describePendingInputPreview(
 }
 
 function isDismissablePendingInput(input: ChatPendingInputsPage["items"][number]): boolean {
-  return (
-    !input.queued &&
-    input.state === "cancelled" &&
-    input.endCause !== "user-stop" &&
-    asNullableRecord(input.message)?.display !== false
-  );
+  return !input.queued && input.state === "cancelled" && input.endCause !== "user-stop";
 }
 
 export type PendingInputDisplayOptions = {
   workspaceSyncPendingRunIds?: readonly string[];
   workerSetupPending?: boolean;
   canResend?: boolean;
+  showToolCalls?: boolean;
 };
+
+export function pendingInputSetupStatus(
+  input: PendingInput,
+  options: PendingInputDisplayOptions,
+): "waitingForWorkerSetup" | "waitingForWorkspaceSync" | undefined {
+  if (input.state !== "queued" || !input.runId || input.steerNow) {
+    return undefined;
+  }
+  return options.workerSetupPending
+    ? "waitingForWorkerSetup"
+    : options.workspaceSyncPendingRunIds?.includes(input.runId)
+      ? "waitingForWorkspaceSync"
+      : undefined;
+}
 
 export function preparePendingInputItems(
   inputs: ChatPendingInputsPage["items"],
   preparation: PendingInputPreparation,
-  { workspaceSyncPendingRunIds = [], workerSetupPending, canResend }: PendingInputDisplayOptions,
+  options: PendingInputDisplayOptions,
 ): ChatItem[] {
   const items: ChatItem[] = [];
   for (const input of inputs) {
-    if (input.endCause === "revoked" || (input.state !== "queued" && input.state !== "cancelled")) {
+    const { state } = input;
+    const human = isRealUserInput(input.message);
+    if (
+      asNullableRecord(input.message)?.display === false ||
+      (input.endCause === "revoked" && human) ||
+      (state !== "queued" && state !== "cancelled")
+    ) {
       continue;
     }
-    let pendingStatus: PendingInputStatus = input.state;
-    if (
-      input.state === "queued" &&
-      input.runId &&
-      (workerSetupPending || workspaceSyncPendingRunIds.includes(input.runId))
-    ) {
-      pendingStatus = workerSetupPending ? "waitingForWorkerSetup" : "waitingForWorkspaceSync";
-    }
-    const retired = isDismissablePendingInput(input)
+    const retired =
+      human && isDismissablePendingInput(input)
+        ? {
+            id: input.id,
+            preview: describePendingInputPreview(input.message, preparation),
+          }
+        : undefined;
+    const pending: Parameters<PendingInputPreparation["projectChatSystemNotice"]>[2] = human
       ? {
-          id: input.id,
-          preview: describePendingInputPreview(input.message, preparation),
+          status: pendingInputSetupStatus(input, options) ?? state,
+          canResend: options.canResend,
+          key: `pending-input:${input.id}:state`,
+          timestamp: input.acceptedAt,
+          endCause: input.endCause,
+          ...(retired ? { retired } : {}),
         }
       : undefined;
     items.push(
       ...buildMessageItems([input.message], () =>
         input.runId ? `send:${input.runId}` : `pending-input:${input.id}`,
       ).flatMap((item) =>
-        preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
-          status: pendingStatus,
-          canResend,
-          key: `pending-input:${input.id}:state`,
-          timestamp: input.acceptedAt,
-          endCause: input.endCause,
-          ...(retired ? { retired } : {}),
-        }),
+        preparation.projectChatSystemNotice(
+          { ...item, startsTurn: true },
+          undefined,
+          pending,
+          options.showToolCalls,
+        ),
       ),
     );
   }
@@ -160,41 +173,38 @@ export function preparePendingInputItems(
 }
 
 type PendingInput = ChatPendingInputsPage["items"][number];
-type SteerRow = { newest?: true; sendNow?: true; deferToSendNow?: true };
-export type PendingSteer = PendingInput & SteerRow;
-const markedSteers = new WeakMap<PendingInput, PendingSteer>();
+export type PendingSteer = PendingInput & { sendNow?: true };
+const sendableSteers = new WeakMap<PendingInput, PendingSteer>();
 
-function markSteer(input: PendingInput, row: SteerRow): PendingSteer {
-  const cached = markedSteers.get(input);
-  if (
-    cached &&
-    cached.newest === row.newest &&
-    cached.sendNow === row.sendNow &&
-    cached.deferToSendNow === row.deferToSendNow
-  ) {
-    return cached;
+export function createPendingSteerLookup(
+  inputs: ChatPendingInputsPage["items"] | undefined,
+  messages: readonly unknown[] = [],
+) {
+  if (!inputs?.length) {
+    return undefined;
   }
-  const steer = { ...input, ...row };
-  markedSteers.set(input, steer);
-  return steer;
-}
-
-export function createPendingSteerLookup(inputs: ChatPendingInputsPage["items"] | undefined) {
   const pendingSteers = new Map<string, PendingSteer>();
-  const steers = (inputs ?? []).filter((input) => input.steerNow && input.runId);
-  const newer = (a: PendingInput | undefined, b: PendingInput) =>
-    !a || b.acceptedAt >= a.acceptedAt ? b : a;
-  const newest = steers.reduce<PendingInput | undefined>(newer, undefined);
-  const sendable = steers
-    .filter((input) => input.steerNow?.status === "available")
-    .reduce<PendingInput | undefined>(newer, undefined);
+  const { pendingInputs } = selectChatInputDisplay(messages, [], inputs, (message) =>
+    isPendingSendMessage(message)
+      ? readPendingSendStatus(message)?.state === "sending"
+      : readChatThreadMessageIdentity(message)?.sequence === null,
+  );
+  const steers = pendingInputs.filter(
+    (input) => input.state === "queued" && input.steerNow && input.runId,
+  );
+  const sendable = steers.reduce<PendingInput | undefined>(
+    (latest, input) =>
+      input.steerNow?.status === "available" && (!latest || input.acceptedAt >= latest.acceptedAt)
+        ? input
+        : latest,
+    undefined,
+  );
   for (const input of steers) {
-    const row: SteerRow = {
-      ...(input === newest ? { newest: true } : {}),
-      ...(input === sendable ? { sendNow: true } : {}),
-      ...(input === newest && sendable && sendable !== input ? { deferToSendNow: true } : {}),
-    };
-    const steer = row.newest || row.sendNow ? markSteer(input, row) : input;
+    let steer: PendingSteer = input;
+    if (input === sendable) {
+      steer = sendableSteers.get(input) ?? { ...input, sendNow: true };
+      sendableSteers.set(input, steer);
+    }
     pendingSteers.set(`${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}`, steer);
     if (input.runId) {
       pendingSteers.set(input.runId, steer);
@@ -205,8 +215,9 @@ export function createPendingSteerLookup(inputs: ChatPendingInputsPage["items"] 
   }
   return (message: unknown) => {
     const identity = readChatThreadMessageIdentity(message);
-    return identity?.role === "user"
-      ? pendingSteers.get(identity.sendId ?? identity.id ?? "")
-      : undefined;
+    if (identity?.role !== "user" || identity.sequence !== null || isPendingSendMessage(message)) {
+      return undefined;
+    }
+    return pendingSteers.get(identity.id ?? identity.sendId ?? "");
   };
 }

@@ -16,6 +16,7 @@ import { isTelegramCloudApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import { TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB } from "./bot-handlers.media.js";
 import {
+  buildSyntheticContext,
   createTelegramMessageContextRuntime,
   createTelegramMessageSessionRuntime,
   type TelegramPromptContextMessageSelection,
@@ -34,15 +35,22 @@ import {
   type TelegramSpooledReplayDeferredParticipant,
   type TelegramSpooledReplaySettlementHold,
 } from "./bot-processing-outcome.js";
+import {
+  hasLeadingBotCommandAddressedToOtherBot,
+  projectTelegramCommandText,
+} from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   describeReplyTarget,
+  getTelegramTextParts,
   resolveTelegramMessageThreadSpec,
   resolveTelegramPrimaryMedia,
 } from "./bot/helpers.js";
+import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
 import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
+import { resolveTelegramNativeCommandBody } from "./ingress.js";
 import type { TelegramCachedMessageNode, TelegramReplyChainEntry } from "./message-cache-codec.js";
 import type { TelegramResolvedMedia } from "./message-cache-persistence.js";
 import {
@@ -55,6 +63,8 @@ import {
   resolveTelegramInboundMediaUri,
   resolveTelegramPromptMediaPath,
 } from "./prompt-media-path.js";
+import { getTelegramRuntime } from "./runtime.js";
+import type { TelegramRuntime } from "./runtime.types.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
@@ -103,7 +113,13 @@ function resolveRetainedTelegramMedia(params: {
     : undefined;
 }
 
+export type TelegramBufferedCommandContext = Pick<
+  Parameters<NonNullable<TelegramRuntime["channel"]["commands"]["hasExecutableCommand"]>>[2],
+  "agentId" | "skillContext"
+>;
+
 export function createTelegramMessagePipeline({
+  nativeCommandNames,
   cfg,
   accountId,
   ownerAgentId,
@@ -168,6 +184,86 @@ export function createTelegramMessagePipeline({
     opts,
     telegramCfg,
   });
+  const readMessageEdit = async (msg: Message): Promise<Message | undefined> => {
+    if (!msg.from) {
+      return undefined;
+    }
+    const node = await getCachedMessage(msg.chat.id, String(msg.message_id));
+    if (node?.editUpdateId === undefined || node.senderId !== String(msg.from.id)) {
+      return undefined;
+    }
+    if (
+      resolveTelegramPrimaryMedia(msg)?.fileRef.file_unique_id !==
+      resolveTelegramPrimaryMedia(node.sourceMessage)?.fileRef.file_unique_id
+    ) {
+      return msg;
+    }
+    return {
+      ...msg,
+      text: node.sourceMessage.text,
+      entities: node.sourceMessage.entities,
+      caption: node.sourceMessage.caption,
+      caption_entities: node.sourceMessage.caption_entities,
+    };
+  };
+  const refreshBufferedMessages = async <T extends { ctx: TelegramContext; msg: Message }>(
+    entries: T[],
+    commandContext: TelegramBufferedCommandContext | undefined,
+    assemble: (messages: readonly Message[]) => ReturnType<typeof getTelegramTextParts>,
+  ): Promise<T[]> => {
+    const refreshed = await Promise.all(
+      entries.map(async (entry) => {
+        const msg = await readMessageEdit(entry.msg);
+        return msg && msg !== entry.msg
+          ? { ...entry, msg, ctx: buildSyntheticContext(entry.ctx, msg) }
+          : entry;
+      }),
+    );
+    if (refreshed.every((entry, index) => entry === entries[index])) {
+      return entries;
+    }
+    if (entries.some(({ msg }) => msg.forward_origin)) {
+      return refreshed;
+    }
+    const hasExecutableCommand = getTelegramRuntime().channel.commands.hasExecutableCommand;
+    if (!hasExecutableCommand) {
+      return entries;
+    }
+    const botUsername = entries[0]?.ctx.me?.username;
+    const commandTexts: string[] = [];
+    for (const source of [entries, refreshed]) {
+      const parts = assemble(source.map((entry) => entry.msg));
+      const primary = source[0]?.msg;
+      commandTexts.push(projectTelegramCommandText(parts));
+      if (
+        (typeof primary?.text === "string" &&
+          resolveTelegramNativeCommandBody({
+            msg: { ...primary, text: parts.text, entities: parts.entities },
+            nativeCommandNames,
+            botUsername,
+          }) !== undefined) ||
+        (botUsername &&
+          hasLeadingBotCommandAddressedToOtherBot(
+            { text: parts.text, entities: parts.entities },
+            botUsername,
+          ))
+      ) {
+        return entries;
+      }
+    }
+    const commandOptions = {
+      botUsername,
+      channel: "telegram",
+      ...commandContext,
+      groupContext:
+        entries[0]?.msg.chat.type === "private"
+          ? undefined
+          : { Provider: "telegram", AccountId: accountId, BotUsername: botUsername },
+    };
+    return (await hasExecutableCommand(commandTexts, readConfig(), commandOptions))
+      ? entries
+      : refreshed;
+  };
   const replayGuard = createTelegramMessageDispatchReplayGuard({
     onDiskError: (error) => {
       runtime.error?.(danger(`[telegram] message dispatch dedupe store failed: ${String(error)}`));
@@ -250,6 +346,7 @@ export function createTelegramMessagePipeline({
     onTurnDeferred?: () => void;
   }): Promise<TelegramMessageProcessingResult> => {
     let dispatchDedupeCommitted = false;
+    let callbackReplayClaimed = false;
     let spooledReplayFinalResult: TelegramMessageProcessingResult | undefined;
     let spooledReplayFinalization: Promise<TelegramMessageProcessingResult> | undefined;
     const durableMediaReplay =
@@ -335,6 +432,30 @@ export function createTelegramMessagePipeline({
       }
     };
     try {
+      const callback = params.ctx.update?.callback_query;
+      if (spooledReplay && callback && params.onTurnDeferred) {
+        const botUserId = params.ctx.me?.id ?? opts.botInfo?.id;
+        if (botUserId == null || !callback.id) {
+          throw new Error("Telegram callback identity is unavailable");
+        }
+        const claim = await claimTelegramMessageDispatchReplay({
+          guard: replayGuard,
+          accountId,
+          botUserId,
+          msg: params.msg,
+          callbackQueryId: callback.id,
+        });
+        if (claim.kind === "duplicate") {
+          return await finalizeSpooledReplayResult({ kind: "completed" });
+        }
+        if (claim.kind !== "claimed") {
+          throw new Error("Telegram callback replay claim is unavailable");
+        }
+        params.dispatchDedupeClaims = mergeDispatchDedupeClaims(params.dispatchDedupeClaims, [
+          claim.handle,
+        ]);
+        callbackReplayClaimed = true;
+      }
       const runtimeCfg = getRuntimeConfig();
       const runtimeTelegramCfg = resolveTelegramAccount({ cfg: runtimeCfg, accountId }).config;
       const replyChainNodes = await buildReplyChainForMessage(params.msg);
@@ -592,6 +713,25 @@ export function createTelegramMessagePipeline({
         }
         return media.length > 0 ? { media, promptContext: await buildPromptContext() } : undefined;
       };
+      const { msg } = params;
+      const readQueuedEdit =
+        params.ctx.update?.message &&
+        msg.chat.type === "private" &&
+        msg.from &&
+        (msg.text ||
+          msg.caption ||
+          (params.allMedia.length > 0 && !msg.sticker && !msg.video_note)) &&
+        !msg.media_group_id &&
+        !params.options.bufferedMessages
+          ? async () => {
+              const edited = await readMessageEdit(msg);
+              if (!edited) {
+                return undefined;
+              }
+              const { text, entities } = getTelegramTextParts(edited);
+              return renderTelegramTextEntities(text, entities).trim();
+            }
+          : undefined;
       const result = await processMessage({
         ctx: params.ctx,
         allMedia: params.allMedia,
@@ -604,6 +744,8 @@ export function createTelegramMessagePipeline({
             dispatchDedupeCommitted = true;
           },
           onTurnDeferred: params.onTurnDeferred,
+          readQueuedEdit,
+          callbackReplayClaimed,
           spooledReplayAbortSignal: params.spooledReplayAbortSignal,
           spooledReplayParticipant: processingParticipant,
           finalizeSpooledReplayResult,
@@ -638,6 +780,7 @@ export function createTelegramMessagePipeline({
   };
 
   return {
+    refreshBufferedMessages,
     resolveMediaRuntime,
     mergeDispatchDedupeClaims,
     releaseDispatchDedupeClaims,

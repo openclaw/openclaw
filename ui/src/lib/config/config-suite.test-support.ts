@@ -122,6 +122,7 @@ export function configServerTransport(
         code: error.code ?? "UNAVAILABLE",
         message: error.message ?? "request failed",
         details: error.details,
+        retryable: error.retryable,
       }),
     buildConnectPlan: () => ({}),
     buildConnectParams: (plan) => plan,

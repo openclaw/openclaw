@@ -207,7 +207,9 @@ export function renderSidebarSessionIndicators(
           />
           <SessionRowBadges
             {...readSession()}
-            hasComposerDraft={readSession().hasComposerDraft === true}
+            hasComposerDraft={
+              readSession().hasComposerDraft === true && !host().routeOpensDraft(readSession())
+            }
             pullRequest={pullRequest()}
             pullRequestCount={badges().pullRequestCount}
             hasApproval={badges().hasApproval}

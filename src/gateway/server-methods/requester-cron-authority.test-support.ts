@@ -178,7 +178,9 @@ export async function inRun<T>(
 export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
-  deps: Partial<Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent">> = {},
+  deps: Partial<
+    Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert">
+  > = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");
   cron = new CronService({
@@ -242,6 +244,16 @@ export async function createCreatorTransportTools(params: {
     const context = cliGrants.buildCliMcpGrantContext({
       run: {
         ...toolContext,
+        ...(params.sessionPermissionPolicy
+          ? {
+              sessionEntry: {
+                ...session,
+                updatedAt: 1,
+                permissionMode: params.sessionPermissionPolicy.mode,
+                sessionRoot: params.sessionPermissionPolicy.root,
+              },
+            }
+          : {}),
         requesterOrigin: params.requesterOrigin,
         sessionFile: path.join(workspaceDir, "creator.jsonl"),
         provider: "claude-cli",

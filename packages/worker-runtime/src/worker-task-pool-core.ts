@@ -44,6 +44,7 @@ import {
 } from "./worker-task-pool-owned.js";
 import { startCloseWorkerPoolResources } from "./worker-task-pool-resources.js";
 import { createWorkerTaskPoolRetirement } from "./worker-task-pool-retirement.js";
+import { createWorkerTaskPoolStall } from "./worker-task-pool-stall.js";
 import { createWorkerTaskPoolWorker, sendWorkerTaskInput } from "./worker-task-pool-worker.js";
 import type {
   OwnedWorkerTask,
@@ -99,6 +100,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     }),
   };
   private readonly retirement;
+  private readonly stall;
   private readonly queue: Task<Input, Output>[] = [];
   private readonly bootstrap = createWorkerTaskPoolBootstrap(
     this.slots,
@@ -153,6 +155,12 @@ export class WorkerTaskPoolCore<Input, Output> {
       serviceDeadlines: this.expireTasks,
       markWorkerRetirement: (worker, reason) => host.workerRetiring(worker, reason),
       serviceHost: host,
+    });
+    this.stall = createWorkerTaskPoolStall({
+      slots: this.slots,
+      policy: ownerOptions.stalledTasks,
+      runInContext: runInWorkerPoolContext,
+      dispatch: () => this.dispatch(),
     });
     host.pools.register(this, options.workerUrl);
   }
@@ -218,6 +226,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       runInContext: captureWorkerTaskContext(),
       controller: undefined,
       inputConsumed: false,
+      progressNotified: false,
       executionNotified: false,
       exchangeSequence: 0,
       input,
@@ -356,11 +365,16 @@ export class WorkerTaskPoolCore<Input, Output> {
     }
     if (!this.queue.length || this.closedError || !this.retirement.dispatchAllowed) {
       this.computeCapacity?.remove(this.resumeCompute);
+      this.stall.stop();
     }
     this.memory.sync(this.slots.size, this.closedError !== undefined);
     while (!this.closedError && this.retirement.dispatchAllowed && this.queue.length) {
       const nextTask = this.queue[0]!;
-      const workerLimit = this.memory.workerLimit(nextTask, this.activeTasks);
+      const workerLimit = this.memory.workerLimit(
+        nextTask,
+        this.activeTasks,
+        this.stall.extraWorkers(),
+      );
       let slot = this.activeTasks < workerLimit ? this.retirement.preferredIdle : undefined;
       slot ??= [...this.slots].find(
         (entry) =>
@@ -387,6 +401,7 @@ export class WorkerTaskPoolCore<Input, Output> {
               occupied.task.exchange.pressure.abort();
             }
           }
+          this.stall.watch();
           return;
         }
       }
@@ -418,6 +433,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       this.activeTasks++;
       task.slot = slot;
       task.startedAt = performance.now();
+      slot.occupiedSince = task.startedAt;
       armWorkerTaskTimeout(task, task.options.timeoutMs, this.timeout, "dispatch");
       task.observation?.started();
       task.runInContext(() => {
@@ -560,6 +576,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       return;
     }
     if (message.status === "notification") {
+      task.progressNotified = true;
       task.options.onNotification?.(message.value);
       return;
     }
@@ -757,6 +774,7 @@ export class WorkerTaskPoolCore<Input, Output> {
   }
 
   private idle(slot: Slot<Input, Output>): void {
+    slot.occupiedSince = undefined;
     if (slot.worker && !this.resourceClosures.get(slot.worker)?.pending) {
       slot.worker.unref();
     }

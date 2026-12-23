@@ -1,12 +1,15 @@
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { temporaryAuthorizationFailureKind } from "../../packages/agent-core/src/errors.js";
 import {
+  appendProviderErrorDetail,
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
 import { TEMPORARY_AUTHORIZATION_COPY } from "../agents/failover/temporary-authorization-copy.js";
 import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendSessionTranscriptReport,
   type SessionTranscriptWriteScope,
@@ -20,6 +23,12 @@ import {
   isProviderRefusalNoticeText,
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
+import {
+  ERROR_DETAILS_SEPARATOR,
+  isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
@@ -56,12 +65,23 @@ export async function recordGatewaySessionRunFailure(
   const { runId } = params;
   const storageFailure = classifyGatewayStorageFailure(params.error);
   const observation = isRecord(params.errorObservation) ? params.errorObservation : undefined;
-  const sanitized = sanitizeSessionRunError(params.error) || "unknown error";
+  const keepProviderDetails = isProviderErrorDetailsEnabled(
+    getRuntimeConfigSnapshot() ?? undefined,
+    "history",
+  );
+  const cause = readRunFailureCause(params.errorObservation);
+  const sanitized =
+    sanitizeSessionRunError(
+      keepProviderDetails
+        ? params.error
+        : cause
+          ? renderProviderErrorWithoutDetails(formatErrorMessage(params.error), observation)
+          : stripProviderErrorDetails(formatErrorMessage(params.error)),
+    ) || "unknown error";
   const cyberPolicyNotice =
     formatProviderCyberPolicyText(observation?.providerErrorCode) ??
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
-  const cause = readRunFailureCause(params.errorObservation);
   const authKind =
     temporaryAuthorizationFailureKind(observation?.providerErrorCode) ??
     observation?.providerRuntimeFailureKind;
@@ -69,7 +89,7 @@ export async function recordGatewaySessionRunFailure(
     authKind === "auth_unavailable" || authKind === "refresh_contention"
       ? TEMPORARY_AUTHORIZATION_COPY[authKind]
       : undefined;
-  const content =
+  let content =
     params.errorKind === "state_contention"
       ? STATE_CONTENTION_SUMMARY
       : (params.notice ??
@@ -97,6 +117,13 @@ export async function recordGatewaySessionRunFailure(
           { includeRawFormatDetails: false },
         ) ??
         RUN_FAILURE_FALLBACK_SUMMARY);
+  if (keepProviderDetails && !params.notice) {
+    const detail = formatErrorMessage(params.error).split(ERROR_DETAILS_SEPARATOR)[1];
+    content = appendProviderErrorDetail(content, detail, "timeout");
+  }
+  if (!keepProviderDetails) {
+    content = stripProviderErrorDetails(content);
+  }
   if (content === authNotice && cause?.failoverReason === "auth") {
     delete cause.failoverReason;
   }
@@ -137,7 +164,13 @@ export async function recordGatewaySessionRunFailure(
       error,
       ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
       ...(presentation ? { presentation } : {}),
-      ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),
+      ...(params.desktopNotice
+        ? {
+            desktopNotice: keepProviderDetails
+              ? params.desktopNotice
+              : stripProviderErrorDetails(params.desktopNotice),
+          }
+        : {}),
       ...(params.errorKind ? { errorKind: params.errorKind } : {}),
       ...(cause ? { cause } : {}),
     },

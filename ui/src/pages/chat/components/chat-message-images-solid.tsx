@@ -427,6 +427,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         stop: () => listeners.forEach((stop) => stop()),
       };
     }
+    const changed = element.getAttribute("src") !== url;
     updateImagePreview(
       element,
       url,
@@ -434,6 +435,19 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       knownImageSize(image),
       retainedImage?.status === "retaining",
     );
+    if (changed) {
+      element.style.visibility = "";
+      if (thumbnail?.url === url && element.decode) {
+        // Keep the reserved surface visible; only this preview waits for its pixels.
+        element.style.visibility = "hidden";
+        const reveal = () => {
+          if (element.getAttribute("src") === url) {
+            element.style.visibility = "";
+          }
+        };
+        void element.decode().then(reveal, reveal);
+      }
+    }
     return element;
   }
 

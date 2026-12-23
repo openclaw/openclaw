@@ -22,6 +22,14 @@ const browserCard = (browserTab: unknown, fields: Record<string, unknown>) =>
     ...fields,
   })[0];
 
+it("leaves the sign-in request to the card but keeps browser failures visible", () => {
+  const [card] = assistantCards([
+    { type: "toolCall", name: "browser", arguments: { action: "requestLogin" } },
+  ]);
+  expect(isRoutineWidgetReceipt(card!)).toBe(true);
+  expect(isRoutineWidgetReceipt({ ...card!, isError: true })).toBe(false);
+});
+
 it.each(["assistant_message", "node_panel"])(
   "only suppresses the inline widget receipt (%s)",
   (target) => {

@@ -11,7 +11,7 @@ export type ScribeId =
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
-export type MemorySource = "memory-md" | "daily-notes" | "dreams";
+export type MemorySource = "memory-md" | "lancedb" | "daily-notes";
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type NotionCoverage = "edited" | "created";
@@ -185,7 +185,7 @@ export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
     conversations: { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
     granola: { meetings: "mine", since: "7d", schedule: GRANOLA_SCHEDULE },
     mail: { since: "7d", sent: true, schedule: MAIL_SCHEDULE },
-    memory: { sources: ["memory-md", "daily-notes"] },
+    memory: { sources: ["memory-md", "lancedb", "daily-notes"] },
     notion: { coverage: "edited", since: "7d", schedule: NOTION_SCHEDULE },
     slack: { since: "7d", userToken: false, dms: false, schedule: SLACK_SCHEDULE },
   };
@@ -262,8 +262,9 @@ const SLACK_DM_WORDS = {
 } as const;
 const MEMORY_WORDS: Record<MemorySource, string> = {
   "memory-md": "MEMORY.md",
-  "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
-  dreams: "the Dreaming diary (DREAMS.md)",
+  lancedb: "this agent’s saved memories",
+  "daily-notes":
+    "notes in memory/ and the configured memory folders, including daily and reset notes",
 };
 
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
@@ -277,6 +278,22 @@ export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORD
 
 const listWords = (items: string[]) =>
   items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "none");
+
+export function previousMemorySources(value: unknown): MemorySource[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const current = value.filter((source) => source !== "dreams");
+  const selected = new Set<unknown>(current);
+  const sources = choicesOf(MEMORY_WORDS).filter((source) => selected.has(source));
+  if (
+    sources.length !== current.length ||
+    (selected.has("lancedb") && !selected.has("memory-md"))
+  ) {
+    return [];
+  }
+  return sources;
+}
 
 const CONSOLIDATION_AMOUNTS: Record<ReviewSchedule, { timelines: number; pages: number }> = {
   [REVIEW_WEEKLY_SCHEDULE]: { timelines: 15, pages: 6 },
@@ -355,7 +372,7 @@ const PURPOSE: Record<ScribeId, string> = {
     "This scribe reads the owner's Granola meetings through the Granola plugin and turns each one into a meeting page, updated people and project pages, and the decisions and commitments in it.",
   mail: "This scribe reads the owner's Gmail, read-only, through the Composio CLI, decides which threads are worth remembering (with the agent's decision model when one is set), and saves their decisions, commitments in both directions and news to Knowledge, keeping the people and projects in them up to date.",
   memory:
-    "This scribe brings what Memory already knows into Knowledge. Memory itself is left as it is.",
+    "Copy the selected memories and notes to private Knowledge. Leave the originals unchanged.",
   notion:
     "This scribe reads the owner's Notion pages, read-only, through one Notion connection of this Gateway (the settings name it; a connection belongs to the Gateway, not to one person), and saves the decisions, commitments and project state in them to Knowledge, keeping the people and projects in them up to date.",
   slack:

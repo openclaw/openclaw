@@ -18,6 +18,7 @@ import { withLegacyStateV40Additions } from "./openclaw-state-db-schema-v40-lazy
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const runtimeSchemaCache = new Map<string, string>();
@@ -78,14 +79,7 @@ export function withLegacyWorkshopActivity(schema: string): string {
   return schema.replace(`${activityTable}\n\n`, "");
 }
 
-export function withLegacySubagentMaintenanceProtected(schema: string): string {
-  return schema
-    .replace("  maintenance_protected INTEGER,\n", "")
-    .replace(
-      "CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected\n  ON subagent_runs(created_at, run_id)\n  WHERE maintenance_protected IS NULL OR maintenance_protected != 0;\n",
-      "",
-    );
-}
+export { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
 
 export function withLegacySessionInbox(schema: string): string {
   const inbox = extractSqliteTableSchema(schema, "session_inbox", {
@@ -94,9 +88,15 @@ export function withLegacySessionInbox(schema: string): string {
   return schema.replace(`${inbox}\n\n`, "");
 }
 
+export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
+  const grants = extractSqliteTableSchema(schema, "web_push_subscription_openclaw_id_grants");
+  return schema.replace(`\n${grants}\n`, "");
+}
+
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [42, withLegacyWebPushOpenClawIdGrants],
     [42, withLegacySubagentMaintenanceProtected],
     [42, withLegacySessionInbox],
     [42, withLegacyWorkshopActivity],

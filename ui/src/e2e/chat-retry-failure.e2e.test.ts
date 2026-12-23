@@ -776,8 +776,11 @@ suite.define(() => {
       await retry.waitFor();
       await gateway.setMethodResponse("chat.history", { messages: [...messages, pluginEvent] });
       await page.reload();
-      await page.locator(".chat-thread").getByText(pluginText, { exact: true }).waitFor();
       await paragraph(page, partial).waitFor();
+      await retry.waitFor();
+      expect(
+        await page.locator(".chat-thread").getByText(pluginText, { exact: true }).count(),
+      ).toBe(0);
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({
           path: suite.artifactDir + "/projected-plugin-event.png",
@@ -1286,7 +1289,7 @@ suite.define(() => {
     });
   });
 
-  it.each(["continue", "expire", "same provider", "no reset"] as const)(
+  it.each(["automatic", "return", "continue", "expire", "same provider", "no reset"] as const)(
     "offers immediate recovery only on a confirmed replacement route during a limit: %s",
     async (finish) => {
       await suite.withPage({ locale: "en-US" }, async ({ page }) => {
@@ -1298,10 +1301,17 @@ suite.define(() => {
         const sibling = { modelProvider: "fixture", model: "example-small" };
         const alternate = { modelProvider: "alternate", model: "replacement" };
         const row = { key: sessionKey, kind: "direct" as const, sessionId: "route-fixture" };
+        const other = {
+          key: "agent:main:other",
+          kind: "direct" as const,
+          sessionId: "other",
+          updatedAt: now,
+        };
+        const background = finish === "return" ? [other] : [];
         const gateway = await installMockGateway(page, {
           sessionKey,
           agentModel: "fixture/default",
-          sessions: [{ ...row, ...limited }],
+          sessions: [{ ...row, ...limited }, ...background],
           models: [
             { id: "default", name: "Default model", provider: "fixture", available: true },
             {
@@ -1333,7 +1343,19 @@ suite.define(() => {
           ...(knownReset ? { rateLimitResetAt: resetAt } : {}),
         };
         const failed = { ...row, updatedAt: now, status: "failed", lastRunId: runId };
-        await gateway.setSessionsListResponse({ sessions: [{ ...failed, ...limited }] });
+        if (finish === "return") {
+          await page
+            .locator(
+              `.sidebar-recent-session[data-session-key="${other.key}"] a.sidebar-recent-session__link`,
+            )
+            .click();
+          await page
+            .getByRole("button", { name: "Stop", exact: true })
+            .waitFor({ state: "hidden" });
+        }
+        await gateway.setSessionsListResponse({
+          sessions: [{ ...failed, ...limited }, ...background],
+        });
         const historyMessages = [
           message("user", prompt, now - 2, ["input", 1, runId]),
           message("assistant", partial, now - 1, ["partial", 2, runId]),
@@ -1388,13 +1410,33 @@ suite.define(() => {
             )
             .toBe(ref);
         };
-        await onLimitedProvider();
         const cancel = failure.getByRole("button", { name: "Cancel", exact: true });
+        if (finish === "return") {
+          await page.goBack();
+          await scheduled();
+          await page.clock.fastForward(31 * 60_000);
+          await failure.getByRole("button", { name: "Try again", exact: true }).waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          return;
+        }
         if (knownReset) {
-          await offer.click();
           await cancel.waitFor();
-          await openChatModelPicker(page);
+          expect(await actions.allTextContents()).toEqual(["Choose another model", "Cancel"]);
+          if (finish === "automatic") {
+            await page.clock.fastForward(29 * 60_000);
+            expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+            await page.clock.fastForward(61_000);
+            expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
+              params: { idempotencyKey: "retry:" + runId },
+            });
+            await failure.waitFor({ state: "detached" });
+            await page.clock.fastForward(30 * 60_000);
+            expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+            return;
+          }
+          await picker.click();
         } else {
+          await onLimitedProvider();
           await picker.click();
           await select(sibling);
           await onLimitedProvider();
@@ -1469,6 +1511,10 @@ suite.define(() => {
         await send.click();
         await assertContinuation();
         if (finish === "continue") {
+          await gateway.resolveDeferred("chat.send", {
+            runId: "retry:" + runId,
+            status: "started",
+          });
           await page.clock.fastForward(30 * 60_000 + 1_000);
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         } else if (!knownReset) {
@@ -1539,8 +1585,17 @@ suite.define(() => {
         ]);
         expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       };
-      await expectOffer();
-      await offer.click();
+      await description.waitFor();
+      await expect
+        .poll(() => card.locator(".chat-run-failure__action").allTextContents())
+        .toEqual(["Choose another model", "Cancel"]);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await card.screenshot({
+          path: path.join(suite.artifactDir, "reset.png"),
+          animations: "disabled",
+        });
+      }
       await card.getByText(/^Trying again at /).waitFor();
       await description.waitFor();
       await cancel.click();
@@ -1712,20 +1767,124 @@ suite.define(() => {
       });
       await page.clock.runFor(32);
       await expect.poll(() => status.textContent()).toContain("Trying fallback model");
+      const live = page.locator(".chat-pane-cache__pane--active .chat-transcript-announcement");
+      const input = page.locator(".agent-chat__input textarea");
+      const initial = await input.boundingBox();
+      const announcements = await live.evaluateHandle((region) => {
+        const updates: string[] = [];
+        const observer = new MutationObserver(() => {
+          if (region.textContent) {
+            updates.push(region.textContent);
+          }
+        });
+        observer.observe(region, { childList: true, characterData: true, subtree: true });
+        return () => updates;
+      });
+      const label = "Trying fallback model: example/fallback";
+      for (let seq = 12; seq < 18; seq++) {
+        await gateway.emitGatewayEvent("agent", {
+          runId,
+          sessionKey,
+          stream: "lifecycle",
+          seq,
+          ts: now + 8_000 + seq,
+          data: {
+            phase: "fallback",
+            selectedProvider: "example",
+            selectedModel: "primary",
+            activeProvider: "example",
+            activeModel: "fallback",
+          },
+        });
+        await page.clock.runFor(64);
+        expect(await status.textContent()).toContain(label);
+        expect(await announcements.evaluate((read) => read())).toEqual([label]);
+        expect(await input.boundingBox()).toEqual(initial);
+      }
+      await page.clock.runFor(15_000);
+      expect(await status.textContent()).toContain(label);
+      expect(await input.boundingBox()).toEqual(initial);
+      await input.press("ControlOrMeta+f");
+      const search = page.getByRole("textbox", { name: "Search loaded messages" });
+      await search.waitFor();
+      await search.press("Escape");
+      await page.clock.runFor(128);
+      expect(await search.count()).toBe(0);
+      expect(await status.textContent()).toContain(label);
+      expect(await announcements.evaluate((read) => read())).toEqual([label]);
+      for (const [seq, phase, reason, wait] of [
+        [18, "waiting_for_model", "slot", "Waiting for a free model slot"],
+        [19, "waiting_for_model", "response", "Waiting for the local model to respond"],
+        [20, "starting_model", undefined, "Waiting for a response"],
+      ] as const) {
+        await gateway.emitGatewayEvent("agent", {
+          runId,
+          sessionKey,
+          stream: "run_status",
+          seq,
+          ts: now + 23_000 + seq,
+          data: { phase, reason },
+        });
+        await page.clock.runFor(64);
+        expect(await status.textContent()).toContain(`${wait}: example/fallback`);
+        expect(await announcements.evaluate((read) => read())).toEqual([label]);
+      }
+      const saved = message(
+        "assistant",
+        "Trying a fallback model.",
+        now + 24_000,
+        ["switch-1", 2, runId],
+        {
+          openclawDeliveryMirror: {
+            kind: "model-fallback",
+            fromModel: "example/primary",
+            toModel: "example/fallback",
+            runId,
+          },
+        },
+      );
+      const history = [message("user", prompt, now, ["input", 1, runId]), saved];
+      await gateway.setHistoryMessages(history);
+      await receipt(gateway, runId, saved, "switch-1", 2);
+      const divider = page.getByRole("separator", {
+        name: "Model fallback: example/primary → example/fallback",
+        exact: true,
+      });
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(64);
+          return divider.count();
+        })
+        .toBe(1);
+      expect(await status.textContent()).toContain("Waiting for a response");
+      expect((await status.allTextContents()).join(" ")).not.toContain("example/fallback");
+      expect(await announcements.evaluate((read) => read())).toEqual([label]);
+      expect(await input.boundingBox()).toEqual(initial);
+      expect(await page.locator(".compaction-indicator--fallback").count()).toBe(0);
       await gateway.emitGatewayEvent("agent", {
         runId,
         sessionKey,
         stream: "assistant",
-        seq: 12,
-        ts: now + 8_001,
+        seq: 21,
+        ts: now + 24_001,
         data: { text: "Continuing the review." },
       });
       await page.clock.runFor(32);
       await expect.poll(() => status.count()).toBe(0);
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-      await gateway.emitChatFinal({ runId, text: "The review is complete." });
-      await page.clock.runFor(32);
-      await paragraph(page, "The review is complete.").waitFor();
+      const answer = message("assistant", "The review is complete.", now + 24_002, [
+        "answer",
+        3,
+        runId,
+      ]);
+      await gateway.setHistoryMessages([...history, answer]);
+      await chat(gateway, runId, "final", { seq: 22, message: answer });
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(64);
+          return paragraph(page, "The review is complete.").isVisible();
+        })
+        .toBe(true);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
     });
   });
@@ -1851,6 +2010,8 @@ suite.define(() => {
           });
         }
         const { gateway, runId } = await openRun(page);
+        const { sessionId } = await gateway.getSessionRow(sessionKey);
+        assert(typeof sessionId === "string");
         await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
         const historyMessages = [
           message("user", prompt, now - 3, ["input", 1, runId]),
@@ -1864,21 +2025,19 @@ suite.define(() => {
         await receipt(gateway, runId, historyMessages[1], "partial", 2);
         await paragraph(page, partial).waitFor();
         expect(await page.locator(".chat-run-failure").count()).toBe(0);
-        await gateway.setSessionsListResponse({
-          sessions: [
-            {
-              key: sessionKey,
-              kind: "direct",
-              updatedAt: now,
-              endedAt: now,
-              status: "failed",
-              hasActiveRun: false,
-              activeRunIds: [],
-              lastRunId: runId,
-              lastRunError: summary,
-            },
-          ],
-        });
+        const failed = {
+          key: sessionKey,
+          sessionId,
+          kind: "direct",
+          updatedAt: now,
+          endedAt: now,
+          status: "failed",
+          hasActiveRun: false,
+          activeRunIds: [],
+          lastRunId: runId,
+          lastRunError: summary,
+        };
+        await gateway.setSessionsListResponse({ sessions: [failed] });
         // Failure receipts commit before chat.error; custom reports do not emit session.message.
         await gateway.setHistoryMessages(historyMessages);
         await chat(gateway, runId, "error", { errorMessage: summary });
@@ -1902,7 +2061,11 @@ suite.define(() => {
           .toBe(true);
         await page.setViewportSize({ width: 1160, height: 850 });
         // Persist the mock Gateway response, not just its current document state.
-        await gateway.setMethodResponse("chat.history", { messages: historyMessages });
+        await gateway.setMethodResponse("chat.history", {
+          messages: historyMessages,
+          sessionId,
+          sessionInfo: failed,
+        });
         await page.reload();
         await notice.waitFor();
         expect(await page.locator(".chat-error").count()).toBe(0);
@@ -2033,6 +2196,7 @@ suite.define(() => {
           expect(browserSendTime).toBeGreaterThan(laterFailedAt);
           const laterFailed = {
             key: sessionKey,
+            sessionId,
             kind: "direct",
             updatedAt: laterFailedAt,
             endedAt: laterFailedAt,
@@ -2052,6 +2216,7 @@ suite.define(() => {
           await gateway.setSessionsListResponse({ sessions: [laterFailed] });
           await gateway.setMethodResponse("chat.history", {
             messages: laterHistory,
+            sessionId,
             sessionInfo: laterFailed,
           });
           await chat(gateway, laterRunId, "error", { errorMessage: summary });
@@ -2074,6 +2239,7 @@ suite.define(() => {
         expect(await paragraph(page, "The next answer is complete.").count()).toBe(0);
         const settled = {
           key: sessionKey,
+          sessionId,
           kind: "direct",
           updatedAt: now + 1,
           endedAt: now + 1,
@@ -2084,6 +2250,7 @@ suite.define(() => {
         };
         await gateway.setSessionsListResponse({ sessions: [settled] });
         await gateway.setMethodResponse("chat.history", {
+          sessionId,
           messages: [
             ...historyMessages,
             message("user", nextText, now + 1, ["new-input", 4, nextRunId]),

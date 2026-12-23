@@ -1,0 +1,105 @@
+import Foundation
+import OpenClawKit
+import Testing
+@testable import OpenClaw
+@testable import OpenClawChatUI
+
+struct ChatSideChatTests {
+    @Test func `side chat immediately follows new chat for a saved chat only`() {
+        let saved = ChatActionsMenu.sections(
+            isMainChat: false,
+            isSaved: true,
+            hasInfoPage: true,
+            hasContextUsage: false,
+            canArchive: true,
+            canShare: true,
+            canSideChat: true)
+        #expect(saved.first == [.newChat, .sideChat, .share])
+        #expect(saved.last == [.archive])
+        let draft = ChatActionsMenu.sections(
+            isMainChat: false,
+            isSaved: false,
+            hasInfoPage: false,
+            hasContextUsage: false,
+            canArchive: false,
+            canSideChat: true)
+        #expect(draft.first == [.newChat])
+    }
+
+    @Test func `creating a side chat requires write access`() {
+        #expect(!ChatSideChat.canCreate(scopes: ["operator.read"]))
+        #expect(ChatSideChat.canCreate(scopes: ["operator.write"]))
+        #expect(ChatSideChat.canCreate(scopes: ["operator.sessions.write"]))
+        #expect(ChatSideChat.canCreate(scopes: ["operator.admin"]))
+    }
+
+    @Test func `creation refusals give distinct next steps without exposing session keys`() {
+        func refusal(_ code: String) -> String {
+            ChatSideChat.creationFailure(GatewayResponseError(
+                method: "sessions.create", code: code, message: "Session private-key is busy", details: nil))
+        }
+        let messages = [refusal("UNAVAILABLE"), refusal("FORBIDDEN"), refusal("INVALID_REQUEST")]
+        #expect(Set(messages).count == 3)
+        #expect(messages.allSatisfy { !$0.isEmpty && !$0.contains("private-key") })
+    }
+
+    @Test func `side chat follows the parent agent and never sends a turn`() {
+        let request = ChatSideChat.request(
+            target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil), running: false, incognito: false)
+        #expect(request.method == "sessions.create")
+        #expect(request.params["parentSessionKey"]?.value as? String == "agent:design:dashboard:review")
+        #expect(request.params["agentId"]?.value as? String == "design")
+        #expect(request.params["fork"]?.value as? Bool == true)
+        #expect(request.params["surface"]?.value as? String == "side-chat")
+        #expect(request.params["message"] == nil)
+        #expect(request.params["forkFrom"] == nil)
+        #expect(request.params["incognito"] == nil)
+    }
+
+    @Test func `a partial incognito row stays private without a flag`() throws {
+        let data = Data(#"{"key":"agent:main:dashboard:incognito-demo","createdSurface":"side-chat"}"#.utf8)
+        let row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
+        #expect(row.isIncognitoSession)
+        #expect(row.createdSurface == "side-chat")
+        #expect(!OpenClawChatSessionEntry(key: "agent:main:dashboard:ordinary").isIncognitoSession)
+    }
+
+    @Test @MainActor func `private side chats bypass durable storage before session metadata arrives`() async throws {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        let gatewayID = "side-chat-\(UUID().uuidString)"
+        app.connectedGatewayID = gatewayID
+        let databases = try #require(await app.prepareClientDatabases())
+        defer { try? databases.removeGatewayData(gatewayID: gatewayID) }
+        let key = "agent:main:dashboard:child"
+        let ordinary = ChatSideChatVisit(key: key, appModel: app, incognito: false).model
+        defer { ordinary.detachTransport() }
+        let transport = try #require(ordinary.transport as? IOSGatewayChatTransport)
+        #expect(ordinary.transcriptCache != nil)
+        #expect(ordinary.outbox != nil)
+        let store = try #require(ordinary.composerDraftStore)
+        #expect(transport.imageCacheProvider != nil)
+
+        for (childKey, privateParent) in [(key, true), ("agent:main:dashboard:incognito-child", false)] {
+            let child = ChatSideChatVisit(key: childKey, appModel: app, incognito: privateParent).model
+            defer { child.detachTransport() }
+            let childTransport = try #require(child.transport as? IOSGatewayChatTransport)
+            #expect(child.transcriptCache == nil)
+            #expect(child.outbox == nil)
+            #expect(child.composerDraftStore == nil)
+            #expect(childTransport.outboxGatewayID == nil)
+            #expect(childTransport.imageCacheProvider == nil)
+            child.input = "private draft"
+            await child.persistComposerDraft()
+            #expect(await store.loadComposerDraft(key: childKey) == .empty)
+        }
+    }
+
+    @Test func `busy private sessions keep their scope and last complete reply`() {
+        let request = ChatSideChat.request(
+            target: .init(sessionKey: "global", agentID: "design"), running: true, incognito: true)
+        #expect(request.params["agentId"]?.value as? String == "design")
+        #expect(request.params["forkFrom"]?.value as? String == "last-completed")
+        #expect(request.params["incognito"]?.value as? Bool == true)
+    }
+}

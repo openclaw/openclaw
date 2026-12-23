@@ -12,15 +12,21 @@ import {
   type FetchLike,
   type Transport,
   type JSONRPCMessage,
+  isInitializeRequest,
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
 import {
   collectRequestHeaderSecretValues,
   createNormalizedSecretRedactor,
 } from "../infra/request-header-secrets.js";
+import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
+import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
+import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -158,6 +164,39 @@ function limitMcpHttpResponse(response: Response): Response {
 
 function withMcpHttpResponseLimits(fetchFn: FetchLike): FetchLike {
   return async (input, init) => limitMcpHttpResponse(await fetchFn(input, init));
+}
+
+function throwMcpDiscoveryRateLimit(response: Response, init?: RequestInit): void {
+  if (init?.method !== "POST" || response.status !== 429 || typeof init.body !== "string") {
+    return;
+  }
+  const message: unknown = JSON.parse(init.body);
+  if (
+    message !== null &&
+    typeof message === "object" &&
+    "method" in message &&
+    (message.method === "tools/list" || isInitializeRequest(message)) &&
+    "id" in message
+  ) {
+    const seconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+    const retryAfterMs =
+      seconds === undefined ? undefined : monotonicDeadlineAfter(seconds * 1_000);
+    if (message.method === "initialize" && retryAfterMs !== undefined) {
+      recordMcpInitializeRetryDeadline(retryAfterMs);
+    }
+    void response.body?.cancel().catch(() => undefined);
+    throw new SdkHttpError(
+      SdkErrorCode.ClientHttpNotImplemented,
+      message.method === "tools/list"
+        ? "Error POSTing to endpoint: MCP tool listing rate limited"
+        : "MCP initialization rate limited (HTTP 429)",
+      {
+        status: 429,
+        mcpMethod: message.method,
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+      },
+    );
+  }
 }
 
 type EventSourceFetch = NonNullable<
@@ -392,6 +431,7 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       ...options,
       fetch: async (input, init) => {
         const response = await limitedFetch(input, init);
+        throwMcpDiscoveryRateLimit(response, init);
         if (init?.method === "POST" && response.status === 404) {
           const text = await response.text().catch(() => null);
           throw new McpSseSessionExpiredError(`Error POSTing to endpoint (HTTP 404): ${text}`);
@@ -492,23 +532,57 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (post) {
         this.postRefused = false;
       }
-      const response = limitMcpHttpResponse(
-        await this.cleanupFetch(input, init).catch((error: unknown) => {
-          if (post && !init.signal?.aborted) {
-            this.postRefused = true;
+      const fetchResponse = async () =>
+        limitMcpHttpResponse(
+          await this.cleanupFetch(input, init).catch((error: unknown) => {
+            if (post && !init.signal?.aborted) {
+              this.postRefused = true;
+            }
+            throw error;
+          }),
+        );
+      let response = await fetchResponse();
+      if (
+        response.status === 429 &&
+        init?.method === "POST" &&
+        typeof init.body === "string" &&
+        isInitializeRequest(JSON.parse(init.body))
+      ) {
+        for (let retry = 0; retry < 2 && response.status === 429; retry += 1) {
+          if (response.headers.has("mcp-session-id")) {
+            break;
           }
-          throw error;
-        }),
-      );
+          const retryAfterSeconds = parseRetryAfterHeaderSeconds(
+            response.headers.get("retry-after"),
+          );
+          if (retryAfterSeconds !== undefined) {
+            // A connection timeout can interrupt the wait before another response arrives.
+            recordMcpInitializeRetryDeadline(monotonicDeadlineAfter(retryAfterSeconds * 1_000));
+          }
+          let remainingMs = Math.ceil((retryAfterSeconds ?? 2 ** retry) * 1_000);
+          void response.body?.cancel().catch(() => undefined);
+          while (remainingMs > 0) {
+            const delayMs = Math.min(remainingMs, MAX_TIMER_TIMEOUT_MS);
+            await sleepWithAbort(delayMs, init.signal ?? undefined);
+            remainingMs -= delayMs;
+          }
+          init.signal?.throwIfAborted();
+          if (this.closed) {
+            throw new Error("MCP Streamable HTTP transport is closed");
+          }
+          response = await fetchResponse();
+        }
+      }
       if (post && (response.status === 401 || response.status === 403)) {
         this.postRefused = true;
-      }
-      if (init?.method === "GET" && !response.ok) {
-        void response.body?.cancel().catch(() => undefined);
       }
       if (init?.method === "POST" && !response.ok && this.transport.sessionId === undefined) {
         this.failedStartupSessionId =
           response.headers.get("mcp-session-id") || this.failedStartupSessionId;
+      }
+      throwMcpDiscoveryRateLimit(response, init);
+      if (init?.method === "GET" && !response.ok) {
+        void response.body?.cancel().catch(() => undefined);
       }
       if (init?.method === "GET" && response.status === 404 && this.sessionId !== undefined) {
         this.pendingExpiredNotificationGet = true;

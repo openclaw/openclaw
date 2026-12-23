@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
 import type { Expression, ImportDeclaration, Node, SourceFile } from "typescript/ast";
@@ -161,7 +162,7 @@ const rawSqliteAllowPathGroups = {
     "src/infra/state-migrations.meeting-transcripts-detection.ts",
     "src/infra/state-migrations.meeting-transcripts-files.ts",
     "src/infra/state-migrations.media-persistence.ts",
-    "src/infra/state-migrations.session-window-repair.ts",
+    "src/state/openclaw-agent-session-window-repair.ts",
     "src/infra/state-migrations.transcript-directives-archives.ts",
     "src/infra/state-migrations.transcript-directives.ts",
     "src/state/openclaw-state-db-task-delivery-recovery-preservation.ts",
@@ -523,6 +524,15 @@ async function collectKyselyGuardrails() {
     repoRoot,
     sourceRoots,
     includeTests: true,
+    skipFile: (filePath) => {
+      if (isSqliteStorePath(filePath)) {
+        return false;
+      }
+      const content = readFileSync(filePath, "utf8");
+      return !["kysely", "sqlite", "openclaw-state-db.js", "DatabaseSync", "\\"].some((text) =>
+        content.includes(text),
+      );
+    },
     findViolations: (_content, filePath, sourceFile) => {
       const relativePath = path.relative(repoRoot, filePath).split(path.sep).join("/");
       const found = collectKyselyGuardrailViolations(sourceFile, relativePath);
@@ -538,6 +548,10 @@ async function collectKyselyGuardrails() {
     repoRoot,
     sourceRoots: additionalSqliteBoundaryRoots,
     includeTests: false,
+    skipFile: (filePath) => {
+      const content = readFileSync(filePath, "utf8");
+      return !content.includes("DatabaseSync") && !content.includes("\\");
+    },
     findViolations: (_content, filePath, sourceFile) =>
       collectNodeSqliteBoundaryViolations(
         sourceFile,

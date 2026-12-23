@@ -87,9 +87,14 @@ async function unavailable(reason: string, ctx = context(), input = batch) {
 function guarded(response: Response) {
   return { response, release: async () => {} };
 }
-it.each(["parallel/decisions-fast", "parallel/decisions-fast:free"])(
-  "evaluates %s as typed web-grounded decisions, preserving sources and refusals",
-  async (modelId) => {
+const parallelModels = ["parallel/decisions-fast", "parallel/decisions-fast:free"];
+it.each(
+  parallelModels.flatMap((modelId) =>
+    ([undefined, "auto"] as const).map((reasoning) => ({ modelId, reasoning })),
+  ),
+)(
+  "evaluates $modelId with reasoning $reasoning, preserving sources and refusals",
+  async ({ modelId, reasoning }) => {
     const annotations = [
       { type: "url_citation", url_citation: { url: "https://example.com", title: "Evidence" } },
     ];
@@ -104,7 +109,7 @@ it.each(["parallel/decisions-fast", "parallel/decisions-fast:free"])(
         s: { type: "score", score: 0.7, probabilities: { "0": 0.3, "1": 0.7 } },
       },
     });
-    const ctx = context();
+    const ctx = { ...context(), ...(reasoning === undefined ? {} : { reasoning }) };
     ctx.model.id = modelId;
     ctx.model.inference!.decision!.confidence = "provider-specific";
     expect(await provider.evaluate(batch, ctx)).toMatchObject({
@@ -258,8 +263,35 @@ it("uses the prepared prefix, effective headers and shared routing", async () =>
   });
 });
 
+it("inherits the normalized provider route when the decision model has no endpoint", async () => {
+  const ctx = context({
+    models: {
+      providers: {
+        OpenRouter: {
+          baseUrl: "https://proxy.example.test/tenant/v1",
+          models: [],
+          params: { provider: { data_collection: "deny", allow_fallbacks: true } },
+        },
+      },
+    },
+  });
+  delete ctx.model.baseUrl;
+  ctx.model.params = { provider: { only: ["typesafe"], allow_fallbacks: false } };
+  await provider.evaluate(batch, ctx);
+  expect(readRequestBody().provider).toEqual({
+    data_collection: "deny",
+    only: ["typesafe"],
+    allow_fallbacks: false,
+  });
+  expect(sentRequest().url).toBe("https://proxy.example.test/tenant/v1/systemone");
+});
+
 it.each(["on", "off"] as const)("rejects reasoning %s before HTTP", async (reasoning) => {
-  await unavailable("unsupported-input", { ...context(), reasoning });
+  for (const modelId of [defaultModelId, ...parallelModels]) {
+    const ctx = context();
+    ctx.model.id = modelId;
+    await unavailable("unsupported-input", { ...ctx, reasoning });
+  }
   expect(guardedFetch).not.toHaveBeenCalled();
 });
 

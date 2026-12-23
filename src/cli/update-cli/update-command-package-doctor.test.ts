@@ -95,7 +95,7 @@ async function createDoctorFixture() {
   await fs.writeFile(path.join(root, "dist", "entry.js"), "export {};\n");
   await writeFixtureJson(path.join(root, "package.json"), { version: "2026.9.4" });
   await fs.writeFile(env.OPENCLAW_CONFIG_PATH, "{}\n");
-  const doctor = (overrides: Partial<Parameters<typeof runPackageUpdateDoctor>[0]> = {}) =>
+  const doctor = (overrides: Partial<Parameters<typeof runPackageUpdateDoctor>[0]>) =>
     runPackageUpdateDoctor({ root, managedServiceEnv: env, progress: {}, ...overrides });
   return { root, env, doctor };
 }

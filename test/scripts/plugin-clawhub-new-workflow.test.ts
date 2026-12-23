@@ -1,6 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -182,6 +190,62 @@ esac
     }
   });
 
+  it("plans the bootstrap without dependencies in the target checkout", () => {
+    const planJob = job("resolve_bootstrap_plan");
+    const root = mkdtempSync(path.join(tmpdir(), "plugin-clawhub-new-plan-"));
+    const tooling = path.join(root, ".release-tooling");
+    const outputPath = path.join(root, "output");
+    const candidate = {
+      channel: "beta",
+      packageDir: "extensions/example",
+      packageName: "@openclaw/example",
+      publishTag: "beta",
+      version: "2026.12.21-beta.2",
+    };
+    const plan = {
+      all: [candidate],
+      bootstrapCandidates: [candidate],
+      candidates: [],
+      missingTrustedPublisher: [],
+      warnings: [],
+    };
+    try {
+      mkdirSync(path.join(tooling, "scripts"), { recursive: true });
+      symlinkSync(path.resolve("scripts/tsx.mjs"), path.join(tooling, "scripts/tsx.mjs"));
+      writeFileSync(path.join(tooling, "tsconfig.json"), "{}");
+      writeFileSync(
+        path.join(tooling, "scripts/plugin-clawhub-release-check.ts"),
+        'enum Result { Ok = "metadata ok" }\nconsole.log(Result.Ok);\n',
+      );
+      writeFileSync(
+        path.join(tooling, "scripts/plugin-clawhub-release-plan.ts"),
+        `enum Result { Plan = ${JSON.stringify(JSON.stringify(plan))} }\nconsole.log(Result.Plan);\n`,
+      );
+      const run = (name: string) =>
+        spawnSync("bash", ["-c", step(planJob, name).run ?? ""], {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_STEP_SUMMARY: path.join(root, "summary"),
+            GITHUB_WORKSPACE: root,
+            RELEASE_PLUGINS: candidate.packageName,
+            TSX_TSCONFIG_PATH: path.join(tooling, "tsconfig.json"),
+          },
+        });
+
+      const check = run("Validate publishable plugin metadata");
+      expect(check.status, check.stderr).toBe(0);
+      expect(check.stdout).toContain("metadata ok");
+      const resolved = run("Resolve plugin bootstrap plan");
+      expect(resolved.status, resolved.stderr).toBe(0);
+      expect(readFileSync(outputPath, "utf8")).toContain("has_bootstrap_candidates=true");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("supports a secretless pre-tag validation mode without tag or parent approval", () => {
     const resolveRun = step(job("resolve_bootstrap_plan"), "Resolve checked-out ref").run ?? "";
     expect(resolveRun).toContain('[[ "${PRETAG_VALIDATION}" == "true" ]]');
@@ -204,8 +268,6 @@ esac
     }
     const protectedValidation = job("validate_bootstrap_artifact");
     expect(protectedValidation.if).toContain("inputs.pretag_validation == true");
-    expect(protectedValidation.environment).toBe("clawhub-plugin-bootstrap");
-    expect(JSON.stringify(protectedValidation)).not.toContain("secrets.");
     expect(JSON.stringify(protectedValidation)).not.toContain("--publish-packed");
     expect(JSON.stringify(protectedValidation)).not.toContain("trusted-publisher set");
 

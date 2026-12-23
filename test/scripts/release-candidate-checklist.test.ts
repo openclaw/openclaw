@@ -660,6 +660,9 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     { mismatchedRun: true },
     { defaultOutput: true, tagPublished: true },
     { unpinnedTooling: true },
+    { launch: "fresh", unpinnedTooling: true },
+    { launch: "fresh", sdkAcknowledgement: "deadbeef" },
+    { launch: "fresh", sdkAcknowledgement: "f4b495f3" },
     { workflowSha: "b".repeat(40), savedToolingTag: "release-publish/bbbbbbbbbbbb-100" },
     {
       workflowSha: "b".repeat(40),
@@ -989,14 +992,18 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             };
           },
           runLocalGeneratedCheckIfNeeded: generatedChecks,
-          runEarlyPluginSdkApiReview: () =>
-            unpinnedTooling
+          runEarlyPluginSdkApiReview: ({ acknowledgement }: { acknowledgement: string }) => {
+            if (launch === "fresh" && sdkAcknowledgement) {
+              expect(acknowledgement).toBe(sdkAcknowledgement);
+            }
+            return unpinnedTooling || (launch === "fresh" && sdkAcknowledgement === "deadbeef")
               ? {
                   flag: "--plugin-sdk-api-acknowledgement",
                   value: "f4b495f3",
                   reason: "Plugin SDK API changes require acknowledgement digest f4b495f3",
                 }
-              : undefined,
+              : undefined;
+          },
           releaseBranchForTag,
           readFileSync: (file: string) =>
             file.endsWith("plugin-sdk-api-release-diff.md")
@@ -1126,14 +1133,15 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         expect(decoded.slice(0, 2)).toEqual(["release:candidate", "--"]);
         return parseArgs(decoded.slice(2));
       };
-      if (unpinnedTooling) {
+      if (unpinnedTooling || (launch === "fresh" && sdkAcknowledgement === "deadbeef")) {
         const error = await completion.catch((cause: Error) => cause);
         expect(error.message).toContain("acknowledgement digest f4b495f3");
         expect(decodeRerunCommand(error.message)).toEqual({
           ...parseArgs(candidateArgv),
-          workflowSha: toolingSha,
+          ...(unpinnedTooling ? { workflowSha: toolingSha } : {}),
           pluginSdkApiAcknowledgement: "f4b495f3",
         });
+        expect(dispatches).toEqual([]);
         expect(waitedRuns).toEqual([]);
         expect(preflight).not.toHaveBeenCalled();
         return;
@@ -1422,6 +1430,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           workflowSha,
           argv: [scenario === "child failure" ? "--fail" : "--help"],
           TRUSTED_TOOLING_SHA_ENV: "OPENCLAW_RELEASE_CANDIDATE_TRUSTED_TOOLING_SHA",
+          execFileSync,
           fetchTrustedWorkflowSha: () => (workflowSha ? latestToolingSha : trustedToolingSha),
           run: (command: string, args: string[], options: Parameters<typeof run>[2]) =>
             command === "pnpm" ? installs(command, args, options) : run(command, args, options),

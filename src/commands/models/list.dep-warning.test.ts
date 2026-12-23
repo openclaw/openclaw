@@ -1,12 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { makePluginLoaderTempDir } from "../../plugins/loader.test-fixtures.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { resolveProviderAuthOverview } from "./list.auth-overview.js";
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 describe("models auth overview deprecation warnings", () => {
   it("emits no DEP_PLUGIN_SDK warning for stored profiles", async () => {

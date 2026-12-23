@@ -6,10 +6,12 @@ import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
+import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { readCgroupMemoryUsage, watchHostExecMemory } from "../process/child-memory.js";
+import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type {
   ManagedRun,
@@ -92,9 +94,46 @@ async function removeDurableRecord(
     }
   }).catch(warn);
 }
+
+const periodicReads = new WeakMap<
+  ProcessSession,
+  { due: number; reads: number; blocked?: boolean; missingPid?: number }
+>();
+
 async function observe() {
   for (const session of sessions()) {
-    await session.durable!.observe().catch(warn);
+    if (session.exited || session.processActivity?.resultSettled) {
+      continue;
+    }
+    const last = periodicReads.get(session);
+    const pid = session.pid;
+    let missingPid: number | undefined;
+    if (last && performance.now() < last.due) {
+      if (last.blocked || (pid ? pid === last.missingPid : last.reads >= 3)) {
+        continue;
+      }
+      if (pid) {
+        try {
+          process.kill(pid, 0);
+          continue;
+        } catch (error) {
+          if (!hasErrnoCode(error, "ESRCH")) {
+            continue;
+          }
+          missingPid = pid;
+        }
+      }
+    }
+    const poll = { due: Infinity, reads: (last?.reads ?? 0) + 1, blocked: true, missingPid };
+    periodicReads.set(session, poll);
+    try {
+      await session.durable!.observe();
+      poll.blocked = false;
+    } catch {
+      warn();
+    } finally {
+      poll.due = performance.now() + 5_000;
+    }
   }
 }
 
@@ -277,7 +316,15 @@ export async function initializeDurableProcesses(
   );
   store = current;
   setExitWakeRecorder(ordinaryExitWakeRecorder);
-  for (const record of await current.list()) {
+  const records = await current.list();
+  const taskCleanup = records.some(
+    (record) => !record.kind && !record.result && record.startedByTaskRunId,
+  )
+    ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
+    : undefined;
+  const restoredTasks = new Map<string, () => void>();
+  const restoredResults: Promise<void>[] = [];
+  for (const record of records) {
     if (record.kind === "ordinary") {
       if (canWakeRestoredChat(record)) {
         pendingRestartWakes.add(record);
@@ -300,8 +347,20 @@ export async function initializeDurableProcesses(
     if (canWakeRestoredChat(record)) {
       pendingRestartWakes.add(record);
     }
+    const task = record.startedByTaskRunId;
+    const finishedOnRestore = record.result !== undefined;
+    const restoredResult =
+      finishedOnRestore && (task || isSubagentSessionKey(record.sessionKey))
+        ? createDeferredCore()
+        : undefined;
+    const restoreTask =
+      task && !finishedOnRestore
+        ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)
+        : undefined;
     const session = createProcessSession({
       ...record,
+      startedByTaskRunId: restoreTask ? task : undefined,
+      taskOwnershipChecked: Boolean(task),
       totalOutputChars: 0,
       pendingStdoutChars: 0,
       pendingStderrChars: 0,
@@ -321,8 +380,25 @@ export async function initializeDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    if (session.notifySessionTarget && session.resumesYieldedRun === undefined) {
+      session.wakeOwners = [
+        createExecRequestOwner({
+          agentId: record.agentId,
+          sessionKey: record.sessionKey,
+          sessionId: session.notifySessionTarget.sessionId,
+          storePath: session.notifySessionTarget.storePath,
+        }),
+      ];
+    }
     const run = bind(session, record, current);
+    if (task && restoreTask) {
+      restoredTasks.set(task, restoreTask);
+    }
     addSession(session);
+    const publishRestoredResult = () => {
+      session.startedByTaskRunId = record.startedByTaskRunId;
+      restoredResult?.resolve();
+    };
     void run
       .wait()
       .then(async (exit) => {
@@ -338,6 +414,7 @@ export async function initializeDurableProcesses(
           session,
           outcome: await settleHostExecDescendants(session, run, outcome, []),
           notifyOnExit: async (target, status) => {
+            publishRestoredResult();
             await prepareNotification();
             await maybeNotifyOnExit(target, status, false);
           },
@@ -348,10 +425,23 @@ export async function initializeDurableProcesses(
               durationMs: exit.durationMs,
             }),
         });
+        publishRestoredResult();
       })
-      .catch(warn);
+      .catch(warn)
+      .finally(() => restoredResult?.resolve());
+    if (restoredResult) {
+      restoredResults.push(restoredResult.promise);
+      void session.durable!.observe().catch(() => {
+        warn();
+        restoredResult.resolve();
+      });
+    }
   }
+  await Promise.all(restoredResults);
   setDurableProcessObserver(observe);
+  for (const reconcile of restoredTasks.values()) {
+    reconcile();
+  }
 }
 
 export async function disposeDurableProcesses() {
@@ -369,7 +459,7 @@ export async function disposeDurableProcesses() {
 }
 
 export async function canStartDurableExecProcess(
-  session: ProcessSession,
+  session: Pick<ProcessSession, "agentId" | "sessionKey">,
   env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   if (
@@ -426,6 +516,7 @@ export async function startDurableExecProcess(
     cwd: session.cwd,
     startedAt: session.startedAt,
     startedByRunId: session.startedByRunId,
+    startedByTaskRunId: session.startedByTaskRunId,
     cleanupMs: session.cleanupMs,
     maxOutputChars: session.maxOutputChars,
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
@@ -572,14 +663,36 @@ function bind(
     });
     await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
   };
-  const observeStatus = () => enqueue(() => observeUnit(observationSignal));
+  let deferredCleanup: (() => Promise<void>) | undefined;
+  const observeStatus = (resumeTaskCleanup?: () => Promise<void>) =>
+    enqueue(async () => {
+      try {
+        await observeUnit(observationSignal);
+      } catch (error) {
+        if (!terminal) {
+          deferredCleanup ??= resumeTaskCleanup;
+          throw error;
+        }
+        if (!resumeTaskCleanup && !deferredCleanup) {
+          throw error;
+        }
+        warn();
+      }
+      const resume = deferredCleanup;
+      deferredCleanup = undefined;
+      if (resume && !resumeTaskCleanup) {
+        void runWithGatewayDetachedWorkContinuation(resume, "subagents:task-end-processes").catch(
+          warn,
+        );
+      }
+    });
   const cancel = (reason: TerminationReason, assertSource?: () => void) => {
     const assertCurrent = () => {
       persistence.assertCurrent();
       assertSource?.();
     };
     return enqueue(async () => {
-      if (terminal) {
+      if (terminal || record.result) {
         return;
       }
       if (reason === "manual-cancel") {
@@ -623,7 +736,16 @@ function bind(
   const removeRecord = () =>
     (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
   session.durable = {
+    restoredResult: record.result !== undefined,
     observe: observeStatus,
+    setTaskRunId: (task) =>
+      enqueue(async () => {
+        if (!removal && !evictedBeforeNotification) {
+          await persistence.upsert({ ...record, startedByTaskRunId: task });
+          record.startedByTaskRunId = task;
+        }
+        session.startedByTaskRunId = task;
+      }),
     setWakeRetired: (retired) => {
       pendingRestartWakes.delete(record);
       if (session.exited || removal) {

@@ -274,17 +274,38 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).toHaveBeenCalledOnce();
   });
 
-  it("executes static assignments and blocks recursive assignments before process creation", async () => {
+  it("tells the model how to retry a command approval cannot bind", async () => {
+    const review = reviewer();
+    const denied = await tool(review, "ask").execute("unbindable-loop", {
+      command: 'for n in 1 2; do echo "$n"; done',
+    });
+    expect(denied.details.status).toBe("failed");
+    const text = denied.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toContain("SYSTEM_RUN_DENIED: approval cannot safely bind this command");
+    expect(text).toContain(
+      "No approval request was created for this attempt; this is not a user denial. Approval can bind only simple commands. Retry as separate simple commands",
+    );
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  function allowEcho() {
     const echoPath = fs.realpathSync("/bin/echo");
     saveExecApprovals({
       version: 1,
       defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
       agents: { main: { allowlist: [{ pattern: echoPath }] } },
     });
+    return echoPath;
+  }
+
+  it("executes a directly allowlisted command without prompting", async () => {
+    const echoPath = allowEcho();
     const review = reviewer();
 
-    const allowed = await tool(review, "allowlist").execute("static-assignment", {
-      command: `STATIC=value; ${echoPath} static-ok`,
+    const allowed = await tool(review, "allowlist").execute("direct-echo", {
+      command: `${echoPath} static-ok`,
     });
     if (allowed.details.status !== "completed") {
       throw new Error(`Unexpected exec status: ${allowed.details.status}`);
@@ -294,6 +315,22 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).toHaveBeenCalledOnce();
     expect(review).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("blocks standalone assignments and arithmetic loops before process creation", async () => {
+    const echoPath = allowEcho();
+    const review = reviewer();
+    for (const command of [
+      `STATIC=value; ${echoPath} static-ok`,
+      `for ((; 0; )); do ${echoPath} static-ok; done`,
+    ]) {
+      boundary.spawn.mockClear();
+      const denied = await tool(review, "allowlist").execute("unsupported-shell", { command });
+      expect(denied.details.status).toBe("failed");
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    }
 
     const expectBlocked = async (id: string, command: string, marker: string) => {
       boundary.spawn.mockClear();

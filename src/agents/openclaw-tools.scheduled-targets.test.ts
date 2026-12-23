@@ -63,7 +63,6 @@ it.each([
         ...(spawnSenderIsOwner === undefined ? {} : { spawnSenderIsOwner }),
       },
     });
-    expect(spawnToolOptions.length).toBeGreaterThan(0);
     expect(new Set(spawnToolOptions.map((options) => options.senderIsOwner))).toEqual(
       new Set([expected]),
     );
