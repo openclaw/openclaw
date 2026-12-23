@@ -644,13 +644,10 @@ it("keeps a retired CLI history index open until its prepared reader is disposed
     const params = historyParams(fixture, fixture.homeDir);
     using closes = vi.spyOn(CliSessionHistoryIndex.prototype, "close");
     await fixture.owner.run(fixture.target.database, async () => {
-      // Warm the cache, then take a second prepared reader on the cached index.
       await withCliReader(params, readers, async () => {});
       const { promise: enteredLocalRead, resolve: entered } = Promise.withResolvers<void>();
       const { promise: localReadGate, resolve: resume } = Promise.withResolvers<void>();
       let armed = true;
-      // The local transcript does not change during this test; pin its
-      // revision so only the native-source replacement retires the index.
       const revision = readers.readHistoryRevision();
       const pausingReaders: CliHistoryReaders = {
         ...readers,
@@ -673,14 +670,11 @@ it("keeps a retired CLI history index open until its prepared reader is disposed
         const pagePromise = held.readers.readRecentSessionMessagesWithStatsAsync(scope, {
           maxMessages: 10,
         });
-        // Observe immediately so a rejection on a failure path cannot escape
-        // as an unhandled rejection while cleanup is still running.
         pageSettled = pagePromise.then(
           () => undefined,
           () => undefined,
         );
         await enteredLocalRead;
-        // Replace the native source so a fresh prepare retires the held index.
         await fs.appendFile(filePath, `\n${native("newer", "Newer reply", 2000)}`);
         await withCliReader(params, readers, async (fresh) => {
           const freshPage = await fresh.readers.readRecentSessionMessagesWithStatsAsync(scope, {
@@ -692,20 +686,15 @@ it("keeps a retired CLI history index open until its prepared reader is disposed
             "newer",
           ]);
         });
-        // The retired index must stay open while the held reader is in flight.
         expect(closes).not.toHaveBeenCalled();
         resume();
         const page = await pagePromise;
         expect(page.messages.map(readChatHistoryMessageId)).toEqual(["older", "steer"]);
       } finally {
-        // Open the gate and let the in-flight read settle before disposing
-        // its reader. pageSettled never rejects, so a primary assertion
-        // failure above is preserved instead of being masked by cleanup.
         resume();
         await pageSettled;
         held.dispose();
       }
-      // Last reader released: the retired index closes exactly once.
       expect(closes).toHaveBeenCalledTimes(1);
       held.dispose();
       expect(closes).toHaveBeenCalledTimes(1);
