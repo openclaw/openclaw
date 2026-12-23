@@ -725,10 +725,11 @@ export function resolvePluginHarnessToolPolicies(
     policy.runtimeToolPolicyForInheritance,
     requestedToolPolicy,
   ];
-  const addedInheritedPolicy =
-    policy.requesterPolicySource === "completion-handoff"
-      ? withoutSenderRoleDenies(policy.inheritedToolPolicy, params.senderIsOwner)
-      : policy.inheritedToolPolicy;
+  const addedInheritedPolicy = withoutCompletionRoleDenies(
+    policy,
+    params.senderIsOwner,
+    safeDenyToolNames,
+  );
   const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
   const profilePolicies = [
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
@@ -798,20 +799,28 @@ export function resolvePluginHarnessToolPolicies(
   };
 }
 
-function withoutSenderRoleDenies<T extends { deny?: string[] }>(
-  policy: T | undefined,
+function withoutCompletionRoleDenies(
+  policy: ReturnType<typeof resolveConversationCapabilityProfile>["policy"],
   senderIsOwner: boolean | undefined,
-): T | undefined {
-  if (!policy?.deny) {
-    return policy;
+  safeDenyToolNames: readonly string[] | undefined,
+) {
+  const inherited = policy.inheritedToolPolicy;
+  const ownerOnly = resolveGatewayOwnerOnlyToolDenylist(senderIsOwner);
+  if (
+    !inherited?.deny ||
+    policy.requesterPolicySource !== "completion-handoff" ||
+    policy.inheritedToolPolicySource === "sender" ||
+    !ownerOnly.every((name) => safeDenyToolNames?.includes(name))
+  ) {
+    return inherited;
   }
   const roleDenies = new Set([
-    ...resolveGatewayOwnerOnlyToolDenylist(senderIsOwner),
+    ...ownerOnly,
     ...resolveOperatorScopedToolDenylist(senderIsOwner, undefined),
   ]);
   return {
-    ...policy,
-    deny: policy.deny.filter((name) => !roleDenies.has(normalizeToolPolicyName(name))),
+    ...inherited,
+    deny: inherited.deny.filter((name) => !roleDenies.has(normalizeToolPolicyName(name))),
   };
 }
 
