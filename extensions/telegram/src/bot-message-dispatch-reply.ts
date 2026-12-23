@@ -656,9 +656,14 @@ export function suppressTelegramErrorReply(turn: Turn, payload: ReplyPayload): b
     payload.isError !== true ||
     isReplyPayloadNonTerminalToolErrorWarning(payload) ||
     payload.channelData?.execApproval !== undefined ||
-    payload.channelData?.askUser !== undefined ||
-    reportTelegramError(turn, "telegram agent error reply", payload.text)
+    payload.channelData?.askUser !== undefined
   ) {
+    return false;
+  }
+  const reason = payload.failure?.failoverReason;
+  const runId = turn.transcriptMirrorRunId;
+  const message = `telegram agent error reply${reason ? ` reason=${reason}` : ""}${runId ? ` runId=${runId}` : ""}`;
+  if (reportTelegramError(turn, message, payload.text ?? "")) {
     return false;
   }
   turn.previewLifecycle.observeSuppression();

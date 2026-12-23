@@ -296,10 +296,15 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     const context = http.createContext();
     context.groupConfig = { errorPolicy: "once" };
     context.topicConfig = { errorPolicy: "silent" };
-    const finalReply = { text: "Provider unavailable", isError: true };
-    const expectedErrors = ["telegram agent error reply"];
+    const finalReply: ReplyPayload = {
+      text: "Provider unavailable",
+      isError: true,
+      failure: { provider: "test", failoverReason: "rate_limit" },
+    };
+    const expectedErrors = ["telegram agent error reply reason=rate_limit runId=run-1"];
     await dispatch(
       async (options) => {
+        options?.onPreparedAgentRunStart?.({ runId: "run-1", transcriptStart: null });
         await startTool(options, "failed");
         options?.onAgentRunTerminalOutcome?.("failed");
       },
@@ -308,6 +313,26 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(texts()).toEqual([]);
     expect(deletedIds()).toHaveLength(1);
     expect(JSON.stringify(calls)).not.toContain("Provider unavailable");
+  });
+
+  it("shows a media-only error once across runs", async () => {
+    const reply = { mediaUrl: "https://example.test/report.pdf", isError: true };
+    const runIds = ["run-1", "run-2"];
+    const suppressed: (boolean | undefined)[] = [];
+    await dispatch(
+      async (options) => {
+        for (const runId of runIds) {
+          options?.onPreparedAgentRunStart?.({ runId, transcriptStart: null });
+          suppressed.push(options?.suppressQueuedError?.(reply));
+        }
+      },
+      {
+        telegramCfg: { errorPolicy: "once" },
+        finalReply: { text: "NO_REPLY" },
+        expectedErrors: runIds.map((id) => `telegram agent error reply runId=${id}`),
+      },
+    );
+    expect(suppressed).toEqual([false, true]);
   });
 
   it("preserves a post-progress error final when Telegram rejects cleanup", async () => {
