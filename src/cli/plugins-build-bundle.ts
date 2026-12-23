@@ -146,7 +146,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   }
   const outputPaths = new Map(
     Object.entries(outputs).map(
-      ([file, output]) => [resolve(options.absWorkingDir, file), output.exports] as const,
+      ([file, output]) => [resolve(options.absWorkingDir, file), output] as const,
     ),
   );
   if (
@@ -163,16 +163,34 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
         : "Control UI builds must bundle their browser dependencies.",
     );
   }
-  const separateSetup =
-    isRecord(options.entryPoints) && Object.hasOwn(options.entryPoints, "setup/setup");
+  const owners = new Map<string, string | null>();
+  if (
+    backend &&
+    isRecord(options.entryPoints) &&
+    Object.hasOwn(options.entryPoints, "setup/setup")
+  ) {
+    for (const entry of ["index.js", "setup/setup.js"]) {
+      const start = resolve(options.absWorkingDir, options.outdir ?? ".", entry);
+      const directory = dirname(start);
+      const pending = new Set([start]);
+      for (const file of pending) {
+        owners.set(file, owners.has(file) ? null : directory);
+        for (const item of outputPaths.get(file)?.imports ?? []) {
+          if (!item.external) {
+            pending.add(resolve(options.absWorkingDir, item.path));
+          }
+        }
+      }
+    }
+  }
   for (const file of result.outputFiles) {
-    const knownFamily = !separateSetup || ["index.js", "setup.js"].includes(basename(file.path));
+    const family = owners.size ? owners.get(file.path) : dirname(file.path);
     if (
       file.path.endsWith(".js") &&
       hasUnbundledDynamicImport(
         parse(file.text, { ecmaVersion: "latest", sourceType: "module" }),
-        backend && knownFamily
-          ? (stem) => outputPaths.get(resolve(dirname(file.path), `${stem}.js`))
+        backend && family
+          ? (stem) => outputPaths.get(resolve(family, `${stem}.js`))?.exports
           : undefined,
         (specifier) =>
           (backend && isPluginBundleHostImport(specifier)) ||

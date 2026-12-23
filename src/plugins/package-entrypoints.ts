@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import path from "node:path";
 
 export const PUBLIC_SURFACE_SOURCE_EXTENSIONS = [
@@ -8,6 +9,26 @@ export const PUBLIC_SURFACE_SOURCE_EXTENSIONS = [
   ".cts",
   ".cjs",
 ] as const;
+
+export function resolveOperationDirectory({
+  rootDir,
+  source,
+}: {
+  rootDir: string;
+  source: string;
+}) {
+  return isTypeScriptPackageEntry(source) ? rootDir : path.dirname(source);
+}
+
+export function pluginStateOperationFiles(source: string, entries: Dirent[]) {
+  const sourceFamily = isTypeScriptPackageEntry(source);
+  return entries.filter(
+    (entry) =>
+      entry.isFile() &&
+      /-operation-api\.[cm]?[jt]s$/u.test(entry.name) &&
+      isTypeScriptPackageEntry(entry.name) === sourceFamily,
+  );
+}
 
 export function pluginStateOperationStem(moduleName: string): string | undefined {
   return /^([a-z0-9][a-z0-9.-]*-operation-api)\.[cm]?[jt]s$/u.exec(moduleName)?.[1];

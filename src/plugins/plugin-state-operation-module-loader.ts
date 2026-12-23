@@ -2,7 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { isPathInside } from "../infra/path-guards.js";
-import { isTypeScriptPackageEntry } from "./package-entrypoints.js";
+import {
+  isTypeScriptPackageEntry,
+  pluginStateOperationFiles,
+  resolveOperationDirectory,
+} from "./package-entrypoints.js";
 import {
   capturePluginGenerationArtifact,
   type PluginGenerationArtifact,
@@ -24,23 +28,13 @@ type OperationCaptureSource = {
   source: string;
 };
 
-function resolveOperationDirectory({ rootDir, source }: OperationCaptureSource) {
-  return isTypeScriptPackageEntry(source) ? rootDir : path.dirname(source);
-}
-
 function selectBundledPluginStateOperationCapture(
   params: OperationCaptureSource,
   operationDirectory: string,
   directoryEntries: fs.Dirent[],
 ) {
   const sourceFamily = isTypeScriptPackageEntry(params.source);
-  const entries = directoryEntries
-    .filter(
-      (entry) =>
-        entry.isFile() &&
-        /-operation-api\.[cm]?[jt]s$/u.test(entry.name) &&
-        isTypeScriptPackageEntry(entry.name) === sourceFamily,
-    )
+  const entries = pluginStateOperationFiles(params.source, directoryEntries)
     .map((entry) => path.join(operationDirectory, entry.name))
     .toSorted();
   if (entries.length === 0) {

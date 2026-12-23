@@ -17,7 +17,9 @@ import {
 } from "../plugins/package-entry-resolution.js";
 import {
   isTypeScriptPackageEntry,
+  pluginStateOperationFiles,
   pluginStateOperationStem,
+  resolveOperationDirectory,
 } from "../plugins/package-entrypoints.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { defaultRuntime } from "../runtime.js";
@@ -121,8 +123,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       ...openclaw
     } = packageManifest.openclaw;
     const entryPoints: Record<string, string> = { index: entry };
-    const operationRoot = (file: string) =>
-      isTypeScriptPackageEntry(file) ? rootDir : path.dirname(file);
+    const operationRoot = (file: string) => resolveOperationDirectory({ rootDir, source: file });
     const separateSetup =
       setupEntry &&
       (operationRoot(setupEntry) !== operationRoot(entry) ||
@@ -136,9 +137,10 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         continue;
       }
       const directory = operationRoot(file);
-      for (const name of await fs.readdir(directory)) {
+      const entries = await fs.readdir(directory, { withFileTypes: true });
+      for (const { name } of pluginStateOperationFiles(file, entries)) {
         const stem = pluginStateOperationStem(name);
-        if (!stem || isTypeScriptPackageEntry(name) !== isTypeScriptPackageEntry(file)) {
+        if (!stem) {
           continue;
         }
         const output = path.posix.join(path.posix.dirname(key), stem);
@@ -148,7 +150,8 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
             `Conflicting plugin state operation modules: ${entryPoints[output]} and ${filename}.`,
           );
         }
-        await source.readBytes(path.relative(rootDir, filename));
+        const opened = await source.open(path.relative(rootDir, filename));
+        await opened.handle.close();
         entryPoints[output] = filename;
       }
     }
