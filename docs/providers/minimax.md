@@ -193,7 +193,7 @@ The region comes from `plugins.entries.minimax.config.webSearch.region`, then `M
     | `MiniMax-M3`   | `off`, `adaptive`                        | `adaptive` |
     | `MiniMax-M4`, `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
 
-    M3.1 Flash cannot turn thinking off; MiniMax rejects it with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
+    M4 and M3.1 Flash cannot turn thinking off; MiniMax rejects it with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
 
   </Accordion>
 
