@@ -414,9 +414,11 @@ describe("Gateway request start fairness", () => {
     const work = Array.from({ length: 256 }, send);
     expect(work.every(Boolean)).toBe(true);
     expect(send()).toBeNull();
-    const controls = Array.from({ length: 16 }, clear);
+    const subscribe = () => receive(100, subscribeRequest, false, getConfig);
+    const controls = [subscribe(), ...Array.from({ length: 15 }, clear)];
     expect(controls.every(Boolean)).toBe(true);
     expect(clear()).toBeNull();
+    expect(subscribe()).toBeNull();
     work[0]?.release?.();
     controls[0]?.release?.();
     expect(send()).not.toBeNull();

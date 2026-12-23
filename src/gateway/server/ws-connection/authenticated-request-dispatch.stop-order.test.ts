@@ -110,14 +110,18 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
     }
   });
   const alpha = "agent:main:alpha";
+  const beta = "agent:research:beta";
   const requests = [dispatch("clear", "sessions.abort", { key: alpha, clearQueued: true })];
   try {
     await apply.entered;
     requests.push(
       dispatch("alpha-send", "chat.send", { ...send, sessionKey: "alpha", agentId: "main" }),
+      dispatch("leave-alpha", "sessions.messages.unsubscribe", { key: alpha, subscriptionId: "a" }),
+      dispatch("watch-beta", "sessions.messages.subscribe", { key: beta, subscriptionId: "b" }),
+      dispatch("view-beta", "sessions.viewers.set", { sessionKeys: [beta] }),
     );
     for (const [name, sessionKey] of [
-      ["cross-agent", "agent:research:beta"],
+      ["cross-agent", beta],
       ["same-agent", "agent:main:beta"],
     ]) {
       requests.push(
@@ -127,10 +131,17 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
         dispatch(name + "-send", "chat.send", { ...send, sessionKey, idempotencyKey: name }),
       );
     }
-    requests.push(dispatch("unknown-stop", "sessions.abort", { runId: "run" }));
+    requests.push(
+      dispatch("patch-alpha", "sessions.patch", { key: alpha, label: "renamed" }),
+      dispatch("after-patch", "sessions.abort", { key: beta, userInitiated: true }),
+      dispatch("unknown-stop", "sessions.abort", { runId: "run" }),
+    );
     await dispatch("marker", "health");
     expect([...starts]).toEqual([
       "clear",
+      "leave-alpha",
+      "watch-beta",
+      "view-beta",
       "cross-agent-stop",
       "cross-agent-send",
       "same-agent-stop",
@@ -141,7 +152,7 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
     apply.release();
     await Promise.all(requests);
   }
-  expect(starts.slice(-2)).toEqual(["alpha-send", "unknown-stop"]);
+  expect(starts.slice(-4)).toEqual(["alpha-send", "patch-alpha", "after-patch", "unknown-stop"]);
 });
 
 it.each(["applied", "failed", "cancelled"] as const)(
@@ -237,6 +248,7 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
     starts.length = 0;
     requests.push(
       dispatch("roster", "sessions.subscribe", { limit: 1 }),
+      dispatch("event-only", "sessions.subscribe", { includeMessageBodies: true }),
       dispatch("alpha-send", "chat.send", { ...send, sessionKey: "agent:main:alpha" }),
       dispatch("cross-agent", "sessions.abort", { key: "agent:research:beta" }),
       dispatch("clear", "sessions.abort", clear),
@@ -262,7 +274,7 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
     apply.release();
     await Promise.all(requests);
   }
-  expect(starts.slice(-6, -4)).toEqual(["roster", "alpha-send"]);
+  expect(starts.slice(-7, -4)).toEqual(["roster", "event-only", "alpha-send"]);
   expect(starts.indexOf("same-chat")).toBeGreaterThan(starts.indexOf("alpha-send"));
   expect(starts.filter((id) => ["withdraw", "next-stop", "unknown-stop"].includes(id))).toEqual([
     "withdraw",

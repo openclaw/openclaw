@@ -295,19 +295,26 @@ export function createBrowserStopOrder() {
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
     const before = !stop ? stops : policy.interrupt ? mutations : pendingStarts;
+    const sessionObservation =
+      request.method === "sessions.subscribe" ||
+      request.method === "sessions.messages.subscribe" ||
+      request.method === "sessions.messages.unsubscribe" ||
+      request.method === "sessions.viewers.set";
     const receipt = browserQueueReceipt(request.method, params, getConfig);
-    const dependencies = Array.from(before).filter(
-      (earlier) =>
-        !earlier.key ||
-        !receipt.key ||
-        earlier.config !== receipt.config ||
-        earlier.key === receipt.key,
-    );
+    const dependencies = sessionObservation
+      ? []
+      : Array.from(before).filter(
+          (earlier) =>
+            !earlier.key ||
+            !receipt.key ||
+            earlier.config !== receipt.config ||
+            earlier.key === receipt.key,
+        );
     pendingStarts.add(receipt);
     if (policy.control) {
       pendingControls++;
     }
-    if (!policy.preparation) {
+    if (!policy.preparation && !sessionObservation) {
       mutations.add(receipt);
     }
     if (stop) {
