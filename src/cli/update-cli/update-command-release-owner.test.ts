@@ -13,7 +13,7 @@ import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-a
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
-import { NODE_HOST_CONFIG_KEY } from "../../node-host/config.js";
+import { loadNodeHostConfig, NODE_HOST_CONFIG_KEY } from "../../node-host/config.js";
 import { defaultRuntime } from "../../runtime.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
@@ -297,6 +297,15 @@ it.each([
     await fs.writeFile(configPath, raw);
   }
   await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(nodeOwned);
+});
+
+it("keeps the release updater when the saved node target cannot be read", async () => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  await fs.writeFile(path.join(home.home, ".openclaw", "node.json"), "{}");
+  await expect(loadNodeHostConfig()).rejects.toThrow("retired node-host state remains");
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(false);
 });
 
 it("keeps a saved foreground node target behind Gateway service and lock checks", async () => {
