@@ -153,8 +153,9 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 ### Send a recording
 
 Models marked **Audio input** in the model picker can listen to a recording. Drop a WAV or
-MP3 file into Chat or New session. If the model does not support audio, or the files total
-more than 16 MiB, they are sent as [ordinary files](/nodes/audio).
+MP3 file into Chat or New session. Files that exceed the normal attachment limits are
+rejected. For uploads within those limits, Chat sends the recordings as [ordinary files](/nodes/audio)
+if the model does not support audio or the recordings total more than 16 MiB.
 
 To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
 default):
