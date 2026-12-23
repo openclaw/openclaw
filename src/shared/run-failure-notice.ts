@@ -1,13 +1,11 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
 import { OVERRIDE_CODES } from "./provider-run-failure-shape.js";
 
 export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
 
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
-
-const RUN_FAILURE_CAUSE_CODES = [HARNESS_UPDATE_REQUIRED_CODE, ...OVERRIDE_CODES] as const;
 
 export type RunFailureCause = {
   provider: string;
@@ -17,7 +15,7 @@ export type RunFailureCause = {
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
-  code?: (typeof RUN_FAILURE_CAUSE_CODES)[number];
+  code?: typeof HARNESS_UPDATE_REQUIRED_CODE | (typeof OVERRIDE_CODES)[number];
 };
 
 const RUN_FAILURE_RECOVERIES = [
@@ -80,27 +78,28 @@ export function formatRunFailurePresentationText(presentation: RunFailurePresent
 
 export function readRunFailurePresentation(value: unknown): RunFailurePresentation | undefined {
   const record = asOptionalRecord(value);
-  const title = readStringField(record, "title")?.trim();
+  const title = typeof record?.title === "string" ? record.title.trim() : undefined;
   if (!title) {
     return undefined;
   }
-  const description = readStringField(record, "description")?.trim();
-  const details = readStringField(record, "details")?.trim();
+  const description =
+    typeof record?.description === "string" ? record.description.trim() : undefined;
+  const details = typeof record?.details === "string" ? record.details.trim() : undefined;
   const actions = record?.recoveries;
-  const recoveries: RunFailureRecovery[] = [];
+  const recoveries = new Set<RunFailureRecovery>();
   if (Array.isArray(actions)) {
     for (const action of actions) {
       const known = RUN_FAILURE_RECOVERIES.find((candidate) => candidate === action);
-      if (known && !recoveries.includes(known)) {
-        recoveries.push(known);
+      if (known) {
+        recoveries.add(known);
       }
     }
   }
   return {
     title,
     ...(description && { description }),
-    ...((recoveries.length > 0 || (Array.isArray(actions) && actions.length === 0)) && {
-      recoveries,
+    ...((recoveries.size > 0 || (Array.isArray(actions) && actions.length === 0)) && {
+      recoveries: [...recoveries],
     }),
     ...(details && { details }),
   };
@@ -132,9 +131,13 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
     source?.providerRuntimeFailureKind === "dns"
       ? source.providerRuntimeFailureKind
       : undefined;
-  const code = RUN_FAILURE_CAUSE_CODES.find(
-    (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
-  );
+  const code =
+    source?.code === HARNESS_UPDATE_REQUIRED_CODE ||
+    source?.providerErrorCode === HARNESS_UPDATE_REQUIRED_CODE
+      ? HARNESS_UPDATE_REQUIRED_CODE
+      : OVERRIDE_CODES.find(
+          (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
+        );
   return provider
     ? {
         provider,
