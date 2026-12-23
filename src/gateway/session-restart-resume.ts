@@ -19,10 +19,7 @@ import {
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import {
-  readQueuedWriterInputForYieldedSession,
-  readSessionSubmittedInput,
-} from "../config/sessions/session-pending-input-source.js";
+import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
@@ -831,10 +828,12 @@ async function resumeRestartStore(
               );
             }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
-            const scope = { ...target, agentId, sessionKey, sessionId: entry.sessionId };
             authority = await prepareSessionSystemTurnAuthority({
               context,
-              ...scope,
+              ...target,
+              agentId,
+              sessionKey,
+              sessionId: entry.sessionId,
               preserveRecordedSource: true,
               operatorSource,
               requiredQueuedStartScope,
@@ -897,20 +896,6 @@ async function resumeRestartStore(
               }));
             const unresolved = checked?.pendingShellCalls;
             pendingShellCalls = unresolved?.calls.length;
-            const input =
-              browser && !memoryImport && marker.sourceRunId
-                ? await readSessionSubmittedInput(scope, `${marker.sourceRunId}:user`)
-                : undefined;
-            const choice = input?.["__openclaw"]?.chatSendDelivery;
-            const external =
-              choice?.deliver && choice.originatingChannel && choice.originatingTo
-                ? {
-                    channel: choice.originatingChannel,
-                    to: choice.originatingTo,
-                    accountId: choice.originatingAccountId,
-                    threadId: choice.originatingThreadId,
-                  }
-                : undefined;
             const originalRoute =
               unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const showProgress =
@@ -955,8 +940,7 @@ async function resumeRestartStore(
                             },
                           }
                         : { deliver: false })),
-                    ...(external && { deliveryContext: external }),
-                    ...((memoryImport || (browser && !external)) && {
+                    ...((memoryImport || browser) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),

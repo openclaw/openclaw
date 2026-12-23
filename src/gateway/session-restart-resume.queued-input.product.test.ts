@@ -227,7 +227,7 @@ it.for([false, true])(
 );
 
 it.for([false, true])(
-  "keeps a restarted browser answer on the selected route (external: %s)",
+  "keeps a restarted browser answer in the conversation (external delivery requested: %s)",
   { timeout: 165_000 },
   async (external, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("browser-restart"), async () => {
@@ -275,9 +275,8 @@ it.for([false, true])(
           expect(restart()).toMatchObject({
             sessionKey,
             expectedTarget: { deliveryContext: context },
-            ...(external
-              ? { deliveryContext: context }
-              : { deliver: false, deliveryContext: { channel: "webchat", to: sessionKey } }),
+            deliver: false,
+            deliveryContext: { channel: "webchat", to: sessionKey },
           });
         },
         () => fixture.close(),
