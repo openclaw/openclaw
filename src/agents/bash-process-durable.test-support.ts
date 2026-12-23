@@ -1458,7 +1458,7 @@ for (const [room, expected] of [
             writer.release();
           }
           if (room === "has room for one write") {
-            const refill = createDeferredCore<void>();
+            const refill = createDeferredCore();
             Object.defineProperty(session, "notifyOnNextStart", {
               // Read right after the save, before the deletion of the record asks for room.
               get: () => {

@@ -118,23 +118,24 @@ it(
     release = instance.state.path("release");
     const sessionKey = "agent:main:service-result";
     const statePath = resolveOpenClawStateSqlitePath(instance.env);
-    const read = <T>(file: string, sql: string): T | undefined => {
+    const read = (file: string, sql: string): unknown => {
       const db = new DatabaseSync(file, { readOnly: true });
       try {
-        return db.prepare(sql).get() as T | undefined;
+        return db.prepare(sql).get();
       } finally {
         db.close();
       }
     };
     const processRecord = () =>
-      read<{ id: string; record_json: string }>(
-        statePath,
-        "SELECT id, record_json FROM durable_background_processes",
-      );
+      read(statePath, "SELECT id, record_json FROM durable_background_processes") as
+        | { id: string; record_json: string }
+        | undefined;
     const savedResults = () =>
-      read<{ count: number }>(
-        resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
-        "SELECT count(*) AS count FROM session_pending_inputs WHERE idempotency_key LIKE 'exec:%'",
+      (
+        read(
+          resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
+          "SELECT count(*) AS count FROM session_pending_inputs WHERE idempotency_key LIKE 'exec:%'",
+        ) as { count: number } | undefined
       )?.count ?? 0;
     let client: GatewayClient | undefined;
     const send = (message: string) =>

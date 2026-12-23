@@ -474,7 +474,7 @@ function wakeWhenQueueHasRoom(
         ).then(
           (stored) =>
             stored && !withdrawn.signal.aborted ? { delivered: wake(stored) } : undefined,
-          (error) => ({
+          (error: unknown) => ({
             // Only a queue that stayed full to the limit fails the result; otherwise it stays owed.
             delivered:
               isCapacityRefusal(error) && !canRetry(limit)
