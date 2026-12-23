@@ -834,7 +834,8 @@ describe("recoverEmbeddedRunAttempt", () => {
           reason: "rate_limit",
           status: 429,
         });
-        expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+        expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+        expect(fixture.failoverRetryController.advanceAuthProfile).toHaveResolvedWith(false);
         expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
       },
     );

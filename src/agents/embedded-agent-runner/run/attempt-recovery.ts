@@ -720,7 +720,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     const canRecoverRejection =
       modelHandoff ||
       (!promptError &&
-        (failureReason === "auth" || failureReason === "billing") &&
+        (failureReason === "auth" ||
+          failureReason === "billing" ||
+          failureReason === "rate_limit") &&
         (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState)));
     if (
       !(canRepairCurrentStep || canRecoverRejection) ||
@@ -747,10 +749,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
     }
-    if (
-      (failureReason !== "rate_limit" || Boolean(promptError)) &&
-      (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
-    ) {
+    if (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal) {
       sessionPromptState.markOwnedTranscriptRetry();
       sessionPromptState.continueFromCurrentTranscript({
         ...continuation,
