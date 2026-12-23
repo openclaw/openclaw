@@ -68,11 +68,30 @@ itWithTrigramFts("ranks whole-word trigram hits before limiting candidates", asy
     expect(await first(query)).toBe("project");
   }
   expect(await first("xy port number", true)).toBe("project");
-  expect(await first("VAT")).toBe("project");
+  for (const query of ["VAT", "AI project"]) {
+    expect(
+      (await search(query, { limit: 1, boostFallbackRanking: true })).map((hit) => hit.id),
+    ).toEqual(["project"]);
+  }
   expect(await first("AI")).toBe("project");
-  expect(await first("AI project")).toBe("project");
   expect(await first("İş")).toBe("project");
   expect(await first("AI ai Ai UK US")).toBe("region");
+});
+
+itWithTrigramFts("preserves strict whole-word selection with short CJK terms", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  insertKeywordFixture(db, {
+    id: "whole",
+    path: "memory/answer.md",
+    text: "port 退款 " + "other ".repeat(100),
+  });
+  insertKeywordFixture(db, {
+    id: "embedded",
+    path: "memory/paragraph.md",
+    text: "port 客户退款申请已经处理。",
+  });
+  const results = await search("port 退款", { limit: 1, boostFallbackRanking: true });
+  expect(results.map((entry) => entry.id)).toEqual(["whole"]);
 });
 
 itWithTrigramFts.each([1, 2])(

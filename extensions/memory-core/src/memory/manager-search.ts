@@ -439,6 +439,13 @@ export async function searchKeyword(
     let filter = buildSubstringFilter(terms, "text", params.matchAny);
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
     const useWordMatchers = terms.length > 0 || preferWholeWords;
+    const baselinePrefersWholeWords =
+      params.boostFallbackRanking === true &&
+      !mixedOr &&
+      (terms.length > 0 ||
+        (params.ftsTokenizer === "trigram" &&
+          queryTokens.length === 1 &&
+          Array.from(queryTokens[0]!).length === 3));
     const wholeWordOrder = params.boostFallbackRanking && useWordMatchers ? "whole_words DESC" : "";
     const [term] = terms;
     const asciiTerm = terms.length === 1 && term && isAscii(term) ? term : undefined;
@@ -451,7 +458,7 @@ export async function searchKeyword(
       registerSubstringSqlFunction(params.db, terms);
       if (wholeWordOrder) {
         resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map((word) =>
-          (params.matchAny || preferWholeWords) && UNSPACED_SCRIPT_WORD.test(word)
+          params.matchAny && UNSPACED_SCRIPT_WORD.test(word)
             ? literalSearchMatcher(word)
             : new RegExp(
                 `(?<![\\p{L}\\p{N}_]\\p{M}*)${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
@@ -500,6 +507,7 @@ export async function searchKeyword(
     if (
       matchQuery &&
       preferWholeWords &&
+      !baselinePrefersWholeWords &&
       rows.filter((row) => row.rank !== null).length === params.limit
     ) {
       const scoringRows = executeSqliteQuerySync<RankedRow>(params.db, {
