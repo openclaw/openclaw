@@ -7,12 +7,11 @@ import {
   tryResolveLegacyCompatibilityAgentId,
 } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
-/** Refuses an agent outside the caller's role; every request that targets an agent asks here. */
 export function refuseAgentOutsideRole(
   client: GatewayClient | null,
   cfg: OpenClawConfig,
@@ -33,7 +32,7 @@ export function resolveConfiguredAgentIdOrRespondError(
   respond: RespondFn,
   client: GatewayClient | null,
 ): string | null {
-  const normalized = normalizeAgentIdStrict(rawAgentId);
+  const normalized = normalizeAgentIdSelectorStrict(rawAgentId);
   if (normalized.ok && listAgentIds(cfg).includes(normalized.value)) {
     return refuseAgentOutsideRole(client, cfg, normalized.value, respond) ? null : normalized.value;
   }

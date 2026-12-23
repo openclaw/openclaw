@@ -8,7 +8,7 @@ import {
   latest,
   onSettled,
 } from "solid-js";
-import type { SessionGoal } from "../../../api/types.ts";
+import type { GatewaySessionRow, SessionGoal } from "../../../api/types.ts";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
@@ -22,28 +22,26 @@ import { formatUiError } from "../../../lib/format-error.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/details-goal.css";
+import { formatGoalRunStateLabel } from "../chat-goals.ts";
 import { ChatGoalActions, ChatGoalBody, ChatGoalMetrics } from "./chat-composer-goal.tsx";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 export type ChatDetailsGoalProps = {
   goal?: SessionGoal;
+  goalRunState?: GatewaySessionRow["goalRunState"];
   sessionId?: string;
   presented: boolean;
   connected: boolean;
-  /** Native composer write availability, including admission and pending-operation guards. */
   canAct: boolean;
   resumeBusy?: boolean;
   pending?: ChatGoalPending;
   onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
-  /** Reads the native owner's failure after submission settles. */
   getGoalSubmitError?: () => string | null | undefined;
-  /** The sheet's scroll owner attaches its existing observer to this actual scrollport. */
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
 
-/** The native modal owns focus/dismissal; this form preserves multiline objectives. */
 function GoalEditDialog(props: {
   objective: string;
   submit: (objective: string) => Promise<string | null>;
@@ -76,7 +74,6 @@ function GoalEditDialog(props: {
     setPending(true);
     const objective = input.value;
     const submitOwner = props.submit;
-    // Keep owner publications outside the dialog's held transition so navigation can retire it.
     const result = Promise.resolve().then(() => submitOwner(objective));
     void setCompletion(result);
     try {
@@ -107,7 +104,6 @@ function GoalEditDialog(props: {
       <form
         class="exec-approval-card"
         onSubmit={(event) => {
-          // The outcome slot observes rejection; consume it even if the modal retires.
           void submit(event).catch(() => undefined);
         }}
       >
@@ -157,7 +153,6 @@ function GoalEditDialog(props: {
   );
 }
 
-/** Controlled mobile interior. The host owns the state title, navigation and domain facts. */
 export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
   let editDialog: { controller: AbortController; identity: string } | undefined;
   const [editAttempt, setEditAttempt] = createSignal<{ identity: string; result: Promise<void> }>();
@@ -180,7 +175,6 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
     const identity = goalIdentity();
     editDialog = { controller, identity };
     const submit = async (objective: string): Promise<string | null> => {
-      // The dialog can outlive its entry click; submit only against its original session/goal.
       if (
         controller.signal.aborted ||
         props.sessionId !== sessionId ||
@@ -275,6 +269,11 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             />
           }
         >
+          <Show when={props.goal?.status === "active" && !resuming()}>
+            <div role="status" class="agent-chat__goal-detail-note">
+              {formatGoalRunStateLabel(props.goalRunState)}
+            </div>
+          </Show>
           <ChatGoalBody goal={props.goal!} resuming={resuming()} />
         </Show>
       </div>

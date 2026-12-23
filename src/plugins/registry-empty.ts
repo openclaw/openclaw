@@ -1,6 +1,5 @@
 import type { PluginRegistry } from "./registry-types.js";
 
-// Array and Map contributions share one inventory for initialization and projection.
 export const pluginArrays = [
   "tools",
   "hooks",

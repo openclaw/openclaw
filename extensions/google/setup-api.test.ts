@@ -104,6 +104,7 @@ describe("google gemini cli backend config", () => {
     });
     expect(restrictedArgs).toEqual([
       ...promptArgs,
+      "--skip-trust",
       "--allowed-mcp-server-names",
       "openclaw",
       ...positionalArgs,
@@ -113,7 +114,19 @@ describe("google gemini cli backend config", () => {
       ...baseContext,
       toolAvailability: { native: [], openClaw: [] },
     });
-    expect(emptyArgs?.slice(0, -4)).toEqual(["--prompt", "{prompt}", "--allowed-mcp-server-names"]);
+    expect(emptyArgs?.slice(0, -4)).toEqual([
+      "--prompt",
+      "{prompt}",
+      "--skip-trust",
+      "--allowed-mcp-server-names",
+    ]);
+    expect(
+      backend.resolveExecutionArgs?.({
+        ...baseContext,
+        baseArgs: ["--skip-trust", ...promptArgs],
+        toolAvailability: { native: [], openClaw: ["read"] },
+      }),
+    ).toEqual(["--skip-trust", ...promptArgs, "--allowed-mcp-server-names", "openclaw"]);
     expect(emptyArgs?.at(-4)).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );

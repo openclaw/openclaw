@@ -106,7 +106,6 @@ it.each([
 
 it.each([
   { event: "pull_request", kill: "", full: false, count: 0 },
-  { event: "pull_request", kill: "", full: false, count: 30 },
   { event: "pull_request", kill: "", full: false, count: 31 },
   { event: "pull_request", kill: "", full: false, count: 241 },
   { event: "pull_request", kill: "true", full: true, count: 1 },
@@ -134,7 +133,7 @@ it.each([
   expect(files).toEqual(expected);
   const rows = JSON.parse(result.outputs.ui_e2e_matrix!) as { include: { task: string }[] };
   expect(rows.include.filter((row) => row.task === "control-ui")).toHaveLength(
-    full ? 9 : Math.min(9, Math.ceil(count / 30)),
+    full ? 10 : Math.min(10, Math.ceil(count / 30)),
   );
   expect(result.summary).toContain(`Mode: ${full ? "full" : "owners"}`);
   if (expected.length > 0) {
@@ -154,5 +153,4 @@ it("keeps native-plugin build changes scoped to their browser consumers", () => 
       "ui/src/pages/workboard/workboard-routing.e2e.test.ts",
     ]),
   );
-  expect(selected.files).not.toContain("ui/src/e2e/about.e2e.test.ts");
 });

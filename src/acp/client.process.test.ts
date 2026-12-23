@@ -1,4 +1,3 @@
-/** Real-process lifecycle tests for the interactive ACP client. */
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -21,7 +20,12 @@ type ServerMode = "handshake-failure" | "SIGTERM" | "exit-0" | "quit-7" | "eof-p
 
 afterEach(() => fixture.cleanup());
 
-function runCase(mode: ServerMode, code = 0, diagnostic?: string, signal?: "SIGINT" | "SIGTERM") {
+function runCase(
+  mode: ServerMode,
+  code: number,
+  diagnostic?: string,
+  signal?: "SIGINT" | "SIGTERM",
+) {
   return fixture.run(async () => {
     const handshake = mode === "handshake-failure";
     const dir = fixture.createTempDir("openclaw-acp-client-process-test-");
@@ -29,7 +33,6 @@ function runCase(mode: ServerMode, code = 0, diagnostic?: string, signal?: "SIGI
     const termFile = path.join(dir, "server.term");
     const promptFile = path.join(dir, "server.prompt");
     await writeFile(path.join(dir, "package.json"), '{"type":"commonjs"}\n');
-    // The client prepends "acp" to server args, so this becomes `node acp`.
     await writeFile(
       path.join(dir, "acp"),
       `
@@ -109,7 +112,6 @@ setInterval(() => {}, 60_000);
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       requireProcessTreeExit: true,
-      // Leave the shared test deadline enough time to join cancellation and output.
       timeoutMs: handshake ? 18_000 : DEFAULT_VITEST_TEST_TIMEOUT_MS - 20_000,
       signal: cancellation.signal,
       onReady(child) {

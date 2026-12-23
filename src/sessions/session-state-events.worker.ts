@@ -133,7 +133,6 @@ export const sessionStateOperations = {
         facts: undefined,
       });
     const current = readCursor(database.db, input.watcherSessionKey, input.targetSessionKey);
-    // Every human group turn reaches registration; an unchanged watch stays write-free.
     if (
       current?.watcher_store_path === input.watcherStorePath &&
       (input.provenance !== SESSION_WATCH_PROVENANCE_EXPLICIT ||
@@ -144,8 +143,6 @@ export const sessionStateOperations = {
       }
       return true;
     }
-    // Host admission must not hold the writer; current rows and commit authority
-    // are still checked after acquiring the transaction.
     admit("transaction");
     return context.write(({ db }) => {
       const existing = readCursor(db, input.watcherSessionKey, input.targetSessionKey);
@@ -220,9 +217,6 @@ export const sessionStateOperations = {
           });
         }
       }
-      // Refill only released slots without advancing undelivered watermarks.
-      // Explicit followups keep their wakes; ambient retries share oldest-first ordering.
-      // A consumed notice also frees capacity after its target cursor has been deleted.
       for (const watcherStorePath of watcherStorePaths) {
         const available = cursors.length - followups.length;
         if (available === 0) {

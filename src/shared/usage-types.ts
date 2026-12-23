@@ -97,7 +97,6 @@ export type SessionsUsageAggregates = {
 };
 
 export type SessionsUsageResult = {
-  /** Unix epoch milliseconds for when this report was generated. */
   updatedAt: number;
   startDate: string;
   endDate: string;
@@ -109,6 +108,11 @@ export type SessionsUsageResult = {
   overview?: SessionsUsageOverview;
   partial?: { reason: "time-budget" | "aggregate-boundary" | "summarizing"; message: string };
 };
+
+export type ActivityUsageResult = Pick<
+  SessionsUsageResult,
+  "updatedAt" | "startDate" | "endDate" | "cacheStatus" | "partial"
+> & { aggregates: Pick<SessionsUsageAggregates, "byCreator"> };
 
 export type UsageOverviewOptions = {
   limit?: number;

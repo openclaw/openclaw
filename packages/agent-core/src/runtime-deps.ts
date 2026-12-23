@@ -1,28 +1,20 @@
 import type { CompleteSimpleFn, StreamFn, Usage } from "@openclaw/llm-core";
 
-/** Runtime functions injected by host packages so agent-core stays provider-agnostic. */
 export interface AgentCoreRuntimeDeps {
-  /** Streaming completion implementation used for normal agent turns. */
   streamSimple: StreamFn;
-  /** Non-streaming completion implementation used by summarization helpers. */
   completeSimple: CompleteSimpleFn;
-  /** Keep host stream ownership through iteration and decorated terminal work. */
   runStream?: <T>(stream: ReturnType<StreamFn>, consume: () => T) => T;
-  /** Local host failures must propagate without synthesizing a provider response. */
   isLocalError?: (error: unknown) => boolean;
 }
 
-/** Runtime dependency subset required by streaming agent loops. */
 export type AgentCoreStreamRuntimeDeps = Pick<
   AgentCoreRuntimeDeps,
   "streamSimple" | "runStream" | "isLocalError"
 >;
-/** Runtime dependency subset required by summarization helpers. */
 export type AgentCoreCompletionRuntimeDeps = Pick<
   AgentCoreRuntimeDeps,
   "completeSimple" | "runStream"
 > & {
-  /** Internal host sink for usage from auxiliary model completions. */
   internalUsageSink?: (usage: Usage) => void;
 };
 
@@ -32,7 +24,6 @@ function missingRuntimeDep(name: keyof AgentCoreRuntimeDeps): Error {
   );
 }
 
-/** Resolve the stream function, preferring an explicit override over injected runtime deps. */
 export function resolveAgentCoreStreamFn(
   runtime: AgentCoreStreamRuntimeDeps | undefined,
   streamFn?: StreamFn,
@@ -46,7 +37,6 @@ export function resolveAgentCoreStreamFn(
   throw missingRuntimeDep("streamSimple");
 }
 
-/** Standalone runtimes consume directly; hosts may retain their exact stream owner. */
 export function runAgentCoreStream<T>(
   stream: ReturnType<StreamFn>,
   consume: () => T,
@@ -55,11 +45,9 @@ export function runAgentCoreStream<T>(
   return runtime?.runStream ? runtime.runStream(stream, consume) : consume();
 }
 
-/** Drain a host-decorated stream before reading its final assistant message. */
 export async function consumeAgentCoreStream(
   stream: ReturnType<StreamFn>,
   runtime?: Pick<AgentCoreRuntimeDeps, "runStream">,
-  /** Called on each streamed event, e.g. to refresh a silence timeout. */
   onEvent?: () => void,
 ) {
   return await runAgentCoreStream(
@@ -75,7 +63,6 @@ export async function consumeAgentCoreStream(
   );
 }
 
-/** Resolve the completion function used by non-streaming helper flows. */
 export function resolveAgentCoreCompleteFn(
   runtime: AgentCoreCompletionRuntimeDeps | undefined,
 ): CompleteSimpleFn {

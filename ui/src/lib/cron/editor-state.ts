@@ -87,7 +87,6 @@ export function createInitialCronState<Row = CronJob>(
     cronRunsLoadingMore: false,
     cronRuns: [],
     cronRunsHasMore: false,
-    cronRunsScriptOffer: null,
     cronRunsNextOffset: null,
     cronRunsLimit: 50,
     cronRunsScope: "all",

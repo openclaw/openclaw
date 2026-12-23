@@ -41,8 +41,6 @@ export async function startQaGatewayAccount(
   const completedEventCursors = new Set<number>();
   const captureInboundError = (error: unknown) => {
     inboundError ??= error instanceof Error ? error : new Error(String(error));
-    // Fatal account failure must retire retained followups before joining them.
-    // Ordinary external shutdown still drains their full delivery lifetime.
     inboundAbort.abort(inboundError);
   };
   const flushAcknowledgements = () => {
@@ -55,8 +53,6 @@ export async function startQaGatewayAccount(
       if (adopted.length === 0 && completed.length === 0) {
         return;
       }
-      // Adoption must confirm transport custody before execution can continue.
-      // Only the main poll consumes events; this response cannot advance fetch progress.
       await pollQaBus({
         baseUrl: account.baseUrl,
         accountId: account.accountId,
@@ -91,7 +87,6 @@ export async function startQaGatewayAccount(
       message,
       ...(channelRuntime ? { channelRuntime } : {}),
       onFollowupQueued,
-      // Keep QA collect batching; core awaits adoption for every collected source.
       turnAdoptionLifecycle: {
         abortSignal: inboundAbort.signal,
         onAdopted: async () => {
@@ -100,8 +95,6 @@ export async function startQaGatewayAccount(
           }
           event.state = "adopted";
           adoptedEventCursors.add(event.cursor);
-          // Native controls can overtake an unadopted input. Confirm this
-          // exact input before execution without waiting for its predecessor.
           await flushAcknowledgements();
         },
         onAbandoned: () => {
@@ -112,8 +105,6 @@ export async function startQaGatewayAccount(
         },
       },
     });
-    // Policy refusals and terminal no-turn handlers still consume their event.
-    // handleQaInbound also joins deferred delivery and preview cleanup.
     if (event.state === "pending" || event.state === "adopted") {
       event.state = "adopted";
       completedEventCursors.add(event.cursor);
@@ -142,8 +133,6 @@ export async function startQaGatewayAccount(
         }
         const followupQueued = createDeferred();
         const task = startMessage(message, event, followupQueued.resolve);
-        // Confirmed followups release intake for collect batching while their
-        // full tasks retain delivery, completion receipts and shutdown custody.
         await Promise.race([followupQueued.promise, task]);
       })
       .catch(captureInboundError);
@@ -200,11 +189,8 @@ export async function startQaGatewayAccount(
     }
   } finally {
     try {
-      // Intake can start more full tasks while draining. Snapshot only afterward.
       await queuedInbound;
       await Promise.all(inboundTasks);
-      // Join started writes and flush completed handlers without the cancelled
-      // poll signal. Only successful handlers publish exact completion receipts.
       await flushAcknowledgements();
     } catch (error) {
       captureInboundError(error);

@@ -9,7 +9,6 @@ const tempDirs: string[] = [];
 let pendingProducer: ReturnType<typeof runGatewayTlsPinningProducer> | undefined;
 
 afterEach(async () => {
-  // A timed-out body can leave the producer closing its Gateway and writing evidence.
   await pendingProducer?.catch(() => undefined);
   pendingProducer = undefined;
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { force: true, recursive: true })));

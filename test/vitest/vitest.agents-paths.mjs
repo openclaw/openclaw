@@ -1,4 +1,3 @@
-// Canonical agent project ownership for focused runs, full suites, and CI.
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
@@ -9,8 +8,6 @@ const spawnProductionBoundaryFiles = [
   "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
 ];
 
-// These suites mock shared runtime, network, or plugin modules and cannot
-// share the non-isolated core worker without leaking module state.
 const coreIsolatedFiles = [
   "src/agents/bash-tools.exec.pty.test.ts",
   "src/agents/cli-runner/bundle-mcp.user-config.test.ts",
@@ -24,7 +21,10 @@ const coreIsolatedFiles = [
   "src/agents/model-catalog-visibility.test.ts",
   "src/agents/model-auth-env.provider-aliases.test.ts",
   "src/agents/model-auth.plugin-scope.test.ts",
+  // Loading bundled providers installs the transport's process-wide error redactor.
+  "src/agents/model-profile-provider-capabilities.test.ts",
   "src/agents/model-selection.plugin-runtime.test.ts",
+  "src/agents/provider-transport-fetch.sse.integration.test.ts",
   "src/agents/subagents/announce/subagent-announce.test.ts",
   "src/agents/subagents/registry/subagent-registry.announce-loop-guard.test.ts",
   "src/agents/subagents/registry/subagent-registry-requester-wake-commit.test.ts",

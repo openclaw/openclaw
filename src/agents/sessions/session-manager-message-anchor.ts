@@ -17,7 +17,6 @@ export type CompletedTurnMessageAnchor = Readonly<{
   assertCurrent: () => void;
 }>;
 
-/** Preserve the producer's original locator and owner instead of rebinding the normalized anchor. */
 export function captureCompletedTurnMessageAnchor(
   manager: {
     getSessionTarget(): SessionTranscriptTargetBinding | undefined;

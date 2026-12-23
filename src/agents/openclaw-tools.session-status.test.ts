@@ -123,8 +123,6 @@ function createSessionsModuleMock() {
 function createModelCatalogModuleMock() {
   return {
     loadProviderScopedThinkingCatalog: async () => [],
-    // A run's captured config goes stale after any Gateway config republish; the exact
-    // loader then throws, and session_status must read the published owner instead.
     readPreparedModelCatalog: async () => {
       throw new Error("prepared model catalog owner config was replaced during the read (/tmp)");
     },
@@ -195,9 +193,6 @@ vi.mock("../plugins/provider-thinking.js", () => ({
   resolveEffectiveThinkingProfile: () => undefined,
   resolveProviderXHighThinking: () => undefined,
 }));
-// Keep provider-runtime/plugin activation out of this focused tool test. The
-// session_status surface only needs model selection semantics here, not real
-// bundled provider registration.
 vi.mock("../plugins/providers.runtime.js", () => ({
   resolvePluginProvidersCore: () => [],
 }));
@@ -512,7 +507,7 @@ describe("session_status tool", () => {
     addSession(command);
     const tool = getSessionStatusTool(mainKey, { callGateway: agentToolGatewayCallMock });
     try {
-      markProcessAwaitedByYield(command);
+      await markProcessAwaitedByYield(command);
       const busy = await tool.execute("busy", {});
       expect(busy.details).toMatchObject({
         backgroundProcessCount: 1,
@@ -822,18 +817,23 @@ describe("session_status tool", () => {
         [key]: fixtureSession("s-current", { ...overrides, updatedAt: literal ? 20 : 10 }),
       });
       const result = await getSessionStatusTool(literal ? "main" : key, {
+        inputProvenance: { kind: "external_user" },
         activeModelProvider: "openai",
         activeModelId: "gpt-5.2",
       }).execute("current-model", { sessionKey: "current" });
       const statusArg = buildStatusMessageMock.mock.calls[0]?.[0] as {
         sessionEntry: SessionEntry;
         primaryModelLabelOverride: string;
+        fallbackSessionEntry?: SessionEntry;
+        modelSelectionContext?: "chat";
       };
+      expect(statusArg.modelSelectionContext).toBe(literal ? undefined : "chat");
       if (literal) {
         expect(result.details).toMatchObject({ ok: true, sessionKey: key });
         expect(statusArg).toMatchObject({ sessionEntry: overrides });
         expect(statusArg.primaryModelLabelOverride).not.toBe("openai/gpt-5.2");
       } else {
+        expect(statusArg.fallbackSessionEntry).toMatchObject(overrides);
         expect(statusArg.sessionEntry.providerOverride).toBeUndefined();
         expect(statusArg.sessionEntry.modelOverride).toBeUndefined();
         expect(statusArg.primaryModelLabelOverride).toBe("openai/gpt-5.2");

@@ -5,7 +5,6 @@ import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { advancePlacementFixtureToActive } from "./placement-test-fixtures.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 
-/** Set up a valid persisted binding through the real environment/repository owners. */
 export async function bindRepositoryDiskForTest(
   repository: SessionRepositoryWorkspaceRecord,
   sessionId: string,

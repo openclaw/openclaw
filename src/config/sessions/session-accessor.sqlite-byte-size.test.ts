@@ -192,8 +192,6 @@ it.each(readers)("sizes %s without reading transcript overflow payloads", async 
           continue;
         }
         sizingCalls++;
-        // Header discovery may also read JSON in this query. The sizing function's input
-        // must use SQLite's OPFLAG_BYTELENARG so it never reads overflow payload pages.
         const input = expectDefined(instructions[index - 1], "byte-length input instruction");
         expect(input).toMatchObject({ opcode: "Column", p2: column?.cid, p3: op.p2 });
         expect(transcriptCursors.has(input.p1)).toBe(true);
@@ -362,8 +360,6 @@ it("bounds history tail sizing while retaining an oversized newest event", async
         expect.objectContaining({ event: expect.objectContaining({ id: "new" }) }),
       ]);
     }
-    // Each read sizes the newest event and its rejecting predecessor, then releases
-    // its SQLite iterator so the same connection can commit the next transcript write.
     expect(counter.rowCounts.metadata).toBeLessThanOrEqual(6);
     await persistTurn(scope, {
       messages: [transcriptMessage("next", "new", { role: "user", content: "next" })],

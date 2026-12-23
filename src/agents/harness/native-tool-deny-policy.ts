@@ -7,11 +7,8 @@ import {
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
 
-// Which tool denies a native harness can enforce itself, so the policy need not restrict it.
-
 export type PluginHarnessToolPolicy = { allow?: string[]; deny?: string[] };
 
-/** Resolve audited identities once for restriction and native-enforcement projection. */
 export function resolveHarnessSafeDenies(
   policies: Array<PluginHarnessToolPolicy | undefined>,
   auditedToolNames: readonly string[] | undefined,
@@ -30,8 +27,6 @@ export function resolveHarnessSafeDenies(
       .map(normalizeToolPolicyName)
       .filter((name) => audited.has(name) && !safe.has(name)),
   );
-  // Manifest ownership is identity, not permission. Avoid metadata work unless
-  // an exact denied name was explicitly audited by this harness.
   if (pluginDenies.size > 0) {
     const declared = buildDeclaredToolAllowlistContext({
       config: context.config,

@@ -1,4 +1,3 @@
-/** Shared harness for sandbox media staging tests. */
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import type { SandboxWorkspaceInfo } from "../agents/sandbox/types.js";

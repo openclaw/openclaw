@@ -1,11 +1,16 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  resolveClaimedReplyExpectation,
+  resolveReplyCompletion,
+  type ReplyDeliveryState,
+  type ReplyExpectation,
+} from "../../agents/reply-completion.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { isHostNoticePayload, isReplyPayloadTerminalContent } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { SettledAgentTurn } from "./agent-runner-execution.types.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 
-/** Shared terminal facts keep foreground and queued automation delivery in agreement. */
 export function resolveAutomationReplyState(
   execution: SettledAgentTurn,
   params: {
@@ -41,7 +46,23 @@ export function resolveAutomationReplyState(
       !automationNoChange
     : opts?.reasoningPayloadsEnabled === true;
   return {
-    blocked,
+    resolveCompletion: (expectation: ReplyExpectation, delivery: ReplyDeliveryState) => {
+      const claimed = resolveClaimedReplyExpectation(expectation, result.meta);
+      if (blocked) {
+        return resolveReplyCompletion(claimed, "blocked");
+      }
+      if (delivery !== "missing" && (!authoredSilence || expectation === "result-required")) {
+        return resolveReplyCompletion(claimed, delivery);
+      }
+      return resolveReplyCompletion(
+        claimed,
+        authoredSilence || automationNoChange
+          ? "silent"
+          : pendingContinuation
+            ? "pending"
+            : "empty",
+      );
+    },
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -50,7 +71,6 @@ export function resolveAutomationReplyState(
   };
 }
 
-/** Reasoning can accompany an automation's deliverable result, never replace it. */
 export function retainAutomationReasoningWithFinal(payloads: ReplyPayload[]): ReplyPayload[] {
   return !payloads.some((payload) => payload.isError) &&
     payloads.some(

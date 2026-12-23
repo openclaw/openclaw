@@ -1,4 +1,3 @@
-// Shared Gateway connection owner: admission, registration, dispatch, and tracked cleanup.
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -60,7 +59,6 @@ export type GatewayConnectionOptions = Pick<
   | "bootId"
   | "clients"
   | "connectionWork"
-  // Read per connection so reloads cannot leave a stale auth snapshot.
   | "getResolvedAuth"
   | "gatewayExposure"
   | "getRequiredSharedGatewaySessionGeneration"
@@ -335,8 +333,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
         nonce: connectNonce,
         ts: Date.now(),
         capabilities: [
+          GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
         ],
       },
     });
@@ -358,7 +358,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
 
   const handleSocketClose = async (code: number, reason: Buffer) => {
     const durationMs = Date.now() - openedAt;
-    // Only the typed heartbeat snapshot is safe for default connected-close logs.
     const disconnectContext = { cause: closeCause, durationMs, ...heartbeatDiagnostics };
     const logForwardedFor = sanitizeWsLogValue(forwardedFor);
     const logOrigin = sanitizeWsLogValue(requestOrigin);
@@ -436,13 +435,11 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       const context = buildRequestContext();
       cleanupTalkConnection(connId, logGateway);
       context.unsubscribeAllSessionEvents(connId);
-      // Detach or kill owned PTY shells; detached sessions remain reattachable until reaped.
       context.terminalSessions?.handleDisconnect(connId);
       let currentDisconnectedNodeId: string | null = null;
       let disconnectedNodeHistory: Parameters<typeof recordPairedNodeDisconnection>[0] | undefined;
       if (client?.connect?.role === "node") {
         const nodeId = client.connect.device?.id ?? client.connect.client.id;
-        // Retire I/O now, but retain revocation until admitted lifecycle work drains.
         retainClientUntilNodeDrain = true;
         retireTransport();
         try {
@@ -472,8 +469,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           retainClientUntilNodeDrain = false;
         }
       }
-      // Retire node-owned projections before history persistence yields; a reconnect
-      // may own this node id by the time the write finishes.
       if (
         client?.presenceKey &&
         (client.connect.role !== "node" || currentDisconnectedNodeId !== null)
@@ -515,10 +510,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     retireConnection();
   };
   socket.once("close", (code, reason) => {
-    // Delivery subscriptions end before asynchronous node drain or history cleanup.
     connectionController.abort();
-    // ws removes its client synchronously; the Gateway retains this connection
-    // until asynchronous node history and other close cleanup have settled.
     void connectionWork
       .trackCleanup(() => handleSocketClose(code, reason))
       .catch((error: unknown) => {
@@ -529,7 +521,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   });
 
   const setClient = (next: GatewayWsClient) => {
-    // Keep one socket owner when concurrent connect frames finish out of order.
     if (closed || client || !hasCurrentRemoteControlUiIngress(remoteIngress)) {
       return false;
     }
@@ -561,7 +552,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     client = next;
     clients.add(next);
     if (next.internal?.openclawIdPeerKey) {
-      // Run custody outlives the socket: a removed member's runs are found by this record.
       recordOpenClawIdTunnelConnection(
         next.connId,
         next.internal.openclawIdPeerKey,
@@ -577,7 +567,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       refreshClientPresence(clients, next);
     }
     stopKeepalive = params.onAuthenticated?.(next, (diagnostics) => {
-      // A half-open control connection must release its node and worker owners.
       heartbeatDiagnostics = diagnostics;
       setCloseCause("heartbeat-timeout");
       try {

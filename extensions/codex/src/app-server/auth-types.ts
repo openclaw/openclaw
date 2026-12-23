@@ -5,7 +5,6 @@ export type CodexAppServerPreparedAuthProfileSnapshot = {
   inferenceAuth?: "host-oauth";
   loginParams: CodexLoginAccountParams;
   secretFreeCacheKey: string;
-  /** Genuine ChatGPT principal id; email/profile fallbacks are not authorization identity. */
   chatgptAccountId?: string;
 };
 
@@ -24,7 +23,6 @@ export type CodexAppServerResolvedPreparedAuth =
       snapshot: CodexAppServerPreparedAuthProfileSnapshot;
     });
 
-/** Inference auth only: the hosted OAuth relay's native API key is a local placeholder. */
 export type CodexPreparedInferenceAuthKind = CodexLoginAccountParams["type"] | "host-oauth";
 
 export function codexPreparedInferenceAuthKind(
@@ -35,7 +33,6 @@ export function codexPreparedInferenceAuthKind(
     : (prepared?.snapshot?.inferenceAuth ?? prepared?.snapshot?.loginParams.type);
 }
 
-/** Inference api id for subscription logins; the structural model api otherwise. */
 export function codexPreparedInferenceApi(
   prepared: CodexAppServerPreparedAuth | undefined,
   modelApi: string,
@@ -53,5 +50,6 @@ export type CodexAppServerAuthRequirement =
   | "native-command";
 export type CodexAppServerAuthHandoff = Readonly<{
   accessFingerprint: string;
+  chatgptUserId?: string;
   chatgptAccountId: string;
 }>;

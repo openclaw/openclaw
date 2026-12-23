@@ -1,9 +1,11 @@
+import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
-import type { ChatWorkContext } from "./chat-work-context.ts";
+import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
   readonly composerElement?: HTMLTextAreaElement | null;
+  readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
   discardStagedAttachments?: () => void;
   paneId?: string;
@@ -18,12 +20,12 @@ export type ChatPaneElement = HTMLElement & {
   updateComplete?: Promise<unknown>;
   visuallyPresented?: boolean;
   workContextAttachment?: ChatWorkContext;
+  stageSelectionComment?: (annotation: ChatSelectionAnnotation) => boolean;
 };
 
 const panes = new Set<ChatPaneElement>();
 const unboundPanes = new Set<HTMLElement>();
 
-/** Pane hosts span the retained page and assistant dock; each renderer owns its registration. */
 export function registerChatPane(pane: ChatPaneElement): () => void {
   panes.add(pane);
   return () => panes.delete(pane);

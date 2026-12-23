@@ -68,14 +68,12 @@ function normalizeOptionalRouteApi(value: ModelApi | null | undefined): ModelApi
   return normalizeOptionalString(value) as ModelApi | undefined;
 }
 
-/** Canonical logical id for OpenAI catalog projection. */
 export function normalizeModelCatalogId(params: ProviderNormalizeModelCatalogIdContext) {
   return params.provider.trim().toLowerCase() === OPENAI_PROVIDER_ID
     ? normalizeOpenAIModelRouteId(params.modelId)
     : null;
 }
 
-// A dated id is a concrete release of its undated route, as the Responses transport reconciles it.
 const OPENAI_RELEASE_DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
 export function isResponseModelEquivalent(params: ProviderResponseModelEquivalenceContext) {
@@ -90,7 +88,6 @@ export function isResponseModelEquivalent(params: ProviderResponseModelEquivalen
   );
 }
 
-/** Resolves authored OpenAI provider config without activating the runtime plugin. */
 export function resolveAuthoredOpenAIProviderConfig(params: {
   provider: string;
   config?: { models?: { providers?: Record<string, ModelProviderConfig | undefined> } };
@@ -134,13 +131,12 @@ export function projectRealtimeVoicePublicProjection(ctx: {
     return { config: ctx.config };
   }
   if (isSupportedOpenAIGptLiveModel(modelId)) {
-    // Advertise model/transport support, not credential readiness. Session creation
-    // still resolves the selected agent's auth and validates the relay launch.
     return {
       config: ctx.config,
-      // GPT-Live owns delegation; forced consult and Azure configs require native Talk.
       clientHints: {
         gatewayRelaySupported:
+          // Native camera calls opt in to WebRTC. Keep existing voice-only clients on their fallback.
+          modelId?.trim().toLowerCase() !== "gpt-live-1.2" &&
           ctx.config.consultRouting !== "force-agent-consult" &&
           !normalizeOptionalString(ctx.providerConfig.baseUrl) &&
           !normalizeOptionalString(ctx.providerConfig.azureEndpoint) &&
@@ -197,8 +193,6 @@ function withRuntimePolicy(
       ? [...CODEX_RUNTIME_COMPATIBLE_IDS, "agentsapi"]
       : CODEX_RUNTIME_COMPATIBLE_IDS
     : OPENCLAW_RUNTIME_COMPATIBLE_IDS;
-  // Codex's native Code Mode emits custom tools, which pre-GPT-5 models reject.
-  // model/list does not expose its tool_mode or freeform-tool capability.
   const requiresFunctionTools = OPENAI_PRE_GPT5_MODEL_ID_PATTERN.test(
     (modelId ?? "").toLowerCase().replace(/^openai\//, ""),
   );
@@ -246,7 +240,6 @@ function resolveAuthoredModelRoute(context: ProviderResolveModelRoutesContext) {
     : hasProviderRoute
       ? providerBaseUrl
       : environmentBaseUrl;
-  // An authored adapter may inherit custom/invalid bases, never another official transport.
   if (baseUrl === undefined) {
     const lowerBaseUrl = hasModelRoute
       ? (providerBaseUrl ?? environmentBaseUrl)
@@ -267,13 +260,6 @@ function resolveAuthoredModelRoute(context: ProviderResolveModelRoutesContext) {
   };
 }
 
-/**
- * Resolves OpenAI transport policy in provider-default order.
- *
- * Candidate order is not credential order. Callers must honor a locked profile,
- * provider auth, then auth.order before choosing a compatible candidate. Unknown
- * models without route facts remain indeterminate until a catalog row is observed.
- */
 function resolveSingleObservedModelRoute(
   context: ProviderResolveModelRoutesContext,
   authored: ReturnType<typeof resolveAuthoredModelRoute>,
@@ -308,11 +294,6 @@ function resolveSingleObservedModelRoute(
     isOpenAIPlatformOnlyRouteModelId(modelId) ||
     isOpenAISubscriptionOnlyRouteModelId(modelId);
 
-  // A custom endpoint owns its protocol contract. Subscription egress always
-  // requires authored ChatGPT intent; observed Platform adapters remain safe
-  // API-key fallbacks for otherwise unspecified custom routes. A known model
-  // with no authored route keeps the official contract: a stale catalog row
-  // is not a relay and must not take the turn down.
   const staleCustomChatGPTCatalog =
     endpointKind === "custom" &&
     chatGPTApi &&
@@ -327,9 +308,6 @@ function resolveSingleObservedModelRoute(
         message: "Custom ChatGPT relays require an explicitly configured ChatGPT adapter.",
       };
     }
-    // An independently authored custom endpoint may reuse only observed
-    // Platform adapters. Requiring authored ChatGPT intent prevents a stale
-    // catalog row from redirecting a subscription bearer to that endpoint.
     const observedPlatformApi =
       observedApi === OPENAI_RESPONSES_API || observedApi === OPENAI_COMPLETIONS_API
         ? observedApi
@@ -381,8 +359,6 @@ function resolveSingleObservedModelRoute(
     };
   }
 
-  // Retain Completions for API-key callers; older configs also used this
-  // adapter while Codex selected subscription credentials independently.
   const platformApi =
     configuredRoute && effectiveApi === OPENAI_COMPLETIONS_API
       ? OPENAI_COMPLETIONS_API
@@ -419,8 +395,6 @@ function resolveSingleObservedModelRoute(
     };
   }
 
-  // Observed catalog transport is not authored route intent. Known model
-  // contracts stay stable regardless of which official sibling row was seen.
   if (!configuredRoute) {
     if (subscriptionOnly) {
       return route(chatGPTRoute);
@@ -459,8 +433,6 @@ function resolveSingleObservedModelRoute(
 }
 
 function canonicalRouteCandidateBaseUrl(baseUrl: string): string {
-  // Catalog rows may spell one endpoint differently. A canonical grouping key
-  // prevents observation order from creating a false route ambiguity.
   try {
     const url = new URL(baseUrl);
     url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
@@ -526,7 +498,6 @@ function resolveAuthoredObservedFallback(
   return { kind: "observed", ...(api ? { route: { api } } : {}) };
 }
 
-/** Resolves every physical row for one logical OpenAI model in provider order. */
 function resolveModelRouteCandidates(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution {
@@ -535,7 +506,6 @@ function resolveModelRouteCandidates(
   );
   const authored = resolveAuthoredModelRoute(context);
   if (authored) {
-    // Observations fill only the missing Platform adapter for an authored custom endpoint.
     if (authored.api === undefined && classifyOpenAIBaseUrl(authored.baseUrl) === "custom") {
       const fallback = resolveAuthoredObservedFallback(observedRoutes);
       if (fallback.kind === "incompatible") {
@@ -594,13 +564,10 @@ function resolveModelRouteCandidates(
   };
 }
 
-/** Apply billing intent independently of which runtimes can execute each candidate. */
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution {
   if (context.capability === "decision") {
-    // Decisions uses Platform auth even when the model's chat route prefers Codex.
-    // Authored destinations still win; never reinterpret a ChatGPT endpoint as Platform.
     const baseUrl =
       firstRouteBaseUrl(context.configuredModel?.baseUrl) ??
       firstRouteBaseUrl(context.configuredProvider?.baseUrl) ??
@@ -689,6 +656,44 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
     default:
       return null;
   }
+}
+
+const OPENAI_RESPONSES_AUDIO_MODEL_ID = "gpt-6.3-astra";
+const OPENAI_COMPLETIONS_AUDIO_MODEL_PATTERN =
+  /^(?:gpt-audio(?:-(?:mini|1\.5))?|gpt-4o(?:-mini)?-audio-preview)(?:-\d{4}-\d{2}-\d{2})?$/;
+
+export function normalizeConfig({ providerConfig }: { providerConfig: ModelProviderConfig }) {
+  const kind = classifyOpenAIBaseUrl(providerConfig.baseUrl);
+  const baseUrl =
+    kind === "platform"
+      ? OPENAI_API_BASE_URL
+      : kind === "chatgpt"
+        ? OPENAI_CODEX_RESPONSES_BASE_URL
+        : providerConfig.baseUrl;
+  return baseUrl === providerConfig.baseUrl ? providerConfig : { ...providerConfig, baseUrl };
+}
+
+export function supportsNativeAudioInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+}): boolean {
+  if (ctx.provider.trim().toLowerCase() !== OPENAI_PROVIDER_ID) {
+    return false;
+  }
+  const endpoint = classifyOpenAIBaseUrl(ctx.baseUrl);
+  if (endpoint !== "unresolved" && endpoint !== "platform") {
+    return false;
+  }
+  const normalized = normalizeOpenAIModelRouteId(ctx.modelId).trim().toLowerCase();
+  if (ctx.api === OPENAI_RESPONSES_API || ctx.api === "openclaw-openai-responses-transport") {
+    return normalized === OPENAI_RESPONSES_AUDIO_MODEL_ID;
+  }
+  if (ctx.api === OPENAI_COMPLETIONS_API) {
+    return OPENAI_COMPLETIONS_AUDIO_MODEL_PATTERN.test(normalized);
+  }
+  return false;
 }
 
 export { resolveNativeWebSearch } from "./native-web-search-policy.js";

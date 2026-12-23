@@ -1,8 +1,12 @@
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { mutateConfigFile } from "openclaw/plugin-sdk/config-mutation";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerOllamaPullGatewayMethods } from "./pull-gateway.js";
 
@@ -11,6 +15,7 @@ type HandlerOptions = Parameters<Handler>[0];
 
 const servers: Array<ReturnType<typeof createServer>> = [];
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(
     servers.splice(0).map(
       (server) =>
@@ -31,9 +36,9 @@ async function listen(handler: (request: IncomingMessage, response: ServerRespon
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-function setup(config: OpenClawConfig) {
+function setup(config: OpenClawConfig, runtime?: OpenClawPluginApi["runtime"]) {
   const registerGatewayMethod = vi.fn<OpenClawPluginApi["registerGatewayMethod"]>();
-  registerOllamaPullGatewayMethods(createTestPluginApi({ registerGatewayMethod }));
+  registerOllamaPullGatewayMethods(createTestPluginApi({ registerGatewayMethod, runtime }));
   const handlers = new Map(registerGatewayMethod.mock.calls.map(([name, run]) => [name, run]));
   const broadcastToConnIds = vi.fn();
   const call = (
@@ -66,6 +71,34 @@ function providerConfig(provider: string, baseUrl: string): OpenClawConfig {
 const lines = (...entries: unknown[]) => entries.map((entry) => `${JSON.stringify(entry)}\n`);
 
 describe("ollama.pull.start", () => {
+  it.each([
+    ["missing", {}],
+    ["empty", providerConfig("ollama", "http://127.0.0.1:11434")],
+  ] as const)("connects a %s local provider without switching the default", async (_, initial) => {
+    await withOpenClawTestState({ layout: "home" }, async (state) => {
+      const agents = { defaults: { model: "openai/existing" } };
+      const config = { agents, ...initial };
+      await state.writeConfig(config);
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"status":"success"}\n')));
+      const runtime = createPluginRuntimeMock({ config: { mutateConfigFile } });
+      const { call } = setup(config, runtime);
+      const { result } = call("ollama.pull.start", {
+        pullId: "local",
+        provider: "ollama",
+        model: "qwen3:0.6b",
+      });
+      await expect(result).resolves.toMatchObject({ outcome: "succeeded" });
+      expect(JSON.parse(await readFile(state.configPath, "utf8"))).toMatchObject({
+        agents,
+        models: {
+          providers: {
+            ollama: { baseUrl: "http://127.0.0.1:11434", api: "ollama", apiKey: "ollama-local" },
+          },
+        },
+      });
+    });
+  });
+
   it("streams progress to the requesting connection through the configured llmman root", async () => {
     let pulled: { url?: string; body?: unknown } = {};
     const root = await listen((request, response) => {
@@ -169,8 +202,6 @@ describe("ollama.pull.start", () => {
     });
   });
 
-  // Ollama stops the download with its request; llmman's worker outlives the request, so the
-  // Gateway can only report that it stopped watching.
   const OUTCOMES = [
     { provider: "ollama", model: "gemma4:e4b", outcome: "cancelled" },
     { provider: "llmman", model: "qwen3.8", outcome: "detached" },
@@ -249,7 +280,7 @@ describe("ollama.pull.start", () => {
     );
   });
 
-  it("registers both methods as administrator operations", () => {
+  it("registers every method as an administrator operation", () => {
     const { registerGatewayMethod } = setup({} as OpenClawConfig);
 
     expect(
@@ -257,6 +288,7 @@ describe("ollama.pull.start", () => {
     ).toEqual([
       ["ollama.pull.start", "operator.admin"],
       ["ollama.pull.cancel", "operator.admin"],
+      ["ollama.pull.search", "operator.admin"],
     ]);
   });
 });

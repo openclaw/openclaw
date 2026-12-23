@@ -72,13 +72,21 @@ enum ChatPeerAuthorship {
 /// messages, and the native spacing everywhere else.
 struct ChatRowSpacing {
     private static let half = OpenClawChatView.Layout.messageSpacing / 2
+    /// Space above the transcript's first cell.
+    static let firstTop = Self.half
     private static let runFrameInset: CGFloat = 4
     private let cells: [ChatAssistantListCell]
     private let peers: [UUID: ChatPeerPlacement]
+    private let forwarded: [UUID: ChatForwardedPlacement]
 
-    init(_ cells: [ChatAssistantListCell], peers: [UUID: ChatPeerPlacement]) {
+    init(
+        _ cells: [ChatAssistantListCell],
+        peers: [UUID: ChatPeerPlacement],
+        forwarded: [UUID: ChatForwardedPlacement] = [:])
+    {
         self.cells = cells
         self.peers = peers
+        self.forwarded = forwarded
     }
 
     private func author(_ cell: ChatAssistantListCell) -> String? {
@@ -99,14 +107,20 @@ struct ChatRowSpacing {
         }
     }
 
+    private func forwarded(_ cell: ChatAssistantListCell) -> ChatForwardedPlacement? {
+        guard case let .row(.message(message))? = cell.part else { return nil }
+        return self.forwarded[message.presentationID]
+    }
+
     func top(_ cell: ChatAssistantListCell) -> CGFloat {
         if cell.joinsAbove { return 0 }
+        if self.forwarded(cell)?.showsSource == false { return Self.half }
         if cell.group.runID == nil, case let .row(.message(message))? = cell.part,
            message.role == "assistant", message.isForwardedTurnBoundary
         {
             return 0
         }
-        guard cell.position > 0 else { return Self.half }
+        guard cell.position > 0 else { return Self.firstTop }
         let previous = self.cells[cell.position - 1]
         guard let before = self.author(previous), let after = self.author(cell) else { return Self.half }
         if before == after, before != "unattributed" { return before == "agent" ? Self.half : 3 }
@@ -116,7 +130,13 @@ struct ChatRowSpacing {
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
+        if case .row(.pluginViews)? = cell.part { return OpenClawChatView.Layout.messageSpacing + Self.half }
         if cell.joinsBelow { return 0 }
+        if self.forwarded(cell) != nil {
+            let next = cell.position + 1 < self.cells.count ? self.forwarded(self.cells[cell.position + 1]) : nil
+            // Plain replies pad their text; a bubble's own edge needs that room below it instead.
+            return next?.showsSource == false ? Self.half : Self.half + 5
+        }
         guard cell.position + 1 < self.cells.count,
               let before = self.author(cell), before != "agent", before != "unattributed",
               self.author(self.cells[cell.position + 1]) == before else { return Self.half }
@@ -178,7 +198,7 @@ extension ChatPeerAuthorship {
         #if os(iOS)
         return self.placements(
             in: rows,
-            viewerProfileID: model.sessionPresence.viewerProfileID,
+            viewerProfileID: model.transcriptViewerProfileID,
             isLocalSend: { model.isLocalChatSend($0) })
         #else
         [:]

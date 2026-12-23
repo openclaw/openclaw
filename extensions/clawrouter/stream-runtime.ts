@@ -7,6 +7,7 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -83,9 +84,6 @@ function sanitizeBoundedId(value: string | undefined, policy: BoundedIdPolicy): 
   ) {
     return normalized;
   }
-  // Hash UTF-16 code units losslessly: UTF-8 string hashing replaces lone
-  // surrogates with U+FFFD. The reserved encoded suffix keeps a rewritten ID
-  // from aliasing an otherwise safe input that already looks encoded.
   const hash = createHash("sha256")
     .update(Buffer.from(normalized, "utf16le"))
     .digest("hex")
@@ -123,8 +121,6 @@ export function wrapClawRouterStream(
   ctx: ProviderWrapStreamFnContext,
   streamFn: StreamFn,
 ): StreamFn {
-  // Same Claude contract as the native Anthropic provider: extended thinking needs a
-  // final user turn, and the transport strips prefill only for some Claude families.
   const claudeStream = createAnthropicThinkingPrefillPayloadWrapper(streamFn, (stripped) => {
     log.warn(
       `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because Anthropic extended thinking requires conversations to end with a user turn`,
@@ -168,7 +164,6 @@ export function wrapClawRouterStream(
     }
     const tiers = resolveClawRouterServiceTiers(model);
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
-    // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
       ? (openAiServiceTier.wrapStreamFn?.({
           ...ctx,
@@ -178,7 +173,6 @@ export function wrapClawRouterStream(
               onPayload: wrapProviderPayloadHook(
                 requestOptions?.onPayload,
                 (payload, replacement) => {
-                  // The caller owns explicit tiers, including async replacements.
                   const body = readRecord(replacement ?? payload);
                   if (body?.service_tier === "ultrafast" && !tiers.includes("ultrafast")) {
                     throw new Error(
@@ -215,13 +209,26 @@ export function wrapClawRouterStream(
       headers,
       options,
     });
-    const response = stream({ ...preparedModel, headers }, context, requestOptions);
+    const response = stream(
+      { ...preparedModel, headers },
+      context,
+      model.api === "openai-responses" && model.id.startsWith("openai/")
+        ? {
+            ...requestOptions,
+            onPayload: wrapProviderPayloadHook(
+              requestOptions?.onPayload,
+              inlineOpenAIResponsesAudio,
+              undefined,
+              true,
+            ),
+          }
+        : requestOptions,
+    );
     if (preparedModel.id === model.id) {
       return response;
     }
     return restoreClawRouterResponseModel(response, model);
   };
-  // Evaluate catalog facts before dispatch removes private route metadata.
   return createOpenAIHostedWebSearchWrapper(
     routedStream,
     ({ model }) =>

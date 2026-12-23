@@ -44,16 +44,18 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { resolvePatchedSessionModelRef } from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
 
-/** Recheck the composed model and Access selection immediately before its effect. */
 export function createSessionAccessProgramValidation(params: {
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   entry: SessionEntry;
+  accessContext?: "model-change";
   validateModelSelection?: () => ErrorShape | undefined;
 }): () => ErrorShape | undefined {
   return () => {
@@ -62,7 +64,11 @@ export function createSessionAccessProgramValidation(params: {
       return modelError;
     }
     try {
-      assertOperatorAccessProgramAllowed(params.operatorAuthority, params.entry.cyberAccessProgram);
+      assertOperatorAccessProgramAllowed(
+        params.operatorAuthority,
+        params.entry.cyberAccessProgram,
+        params.accessContext,
+      );
       return undefined;
     } catch (error) {
       return errorShape(ErrorCodes.FORBIDDEN, formatErrorMessage(error));
@@ -78,8 +84,6 @@ export function persistSessionPatchModelSelection(params: {
   sessionKey: string;
   targetAgentId: string;
 }): void {
-  // Combined execution-policy recovery is explicitly scoped to this chat, even
-  // when ordinary model selections normally update agent/global defaults.
   if (
     isSessionStatusModelPatchOrigin() ||
     typeof params.patch.model !== "string" ||
@@ -112,12 +116,13 @@ export function persistSessionPatchModelSelection(params: {
   });
 }
 
-/** Refresh only after commit, while this patch still holds session mutation ordering. */
 export function refreshSessionPatchQueuedSelection(params: {
+  operatorPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
   cfg: OpenClawConfig;
   entry: SessionEntry;
+  directClient?: boolean;
   patch: SessionsPatchParams;
-  sessionKey: string;
+  target: SessionTarget;
   agentId: string;
   catalog?: ModelCatalogEntry[];
 }): void {
@@ -126,18 +131,17 @@ export function refreshSessionPatchQueuedSelection(params: {
   if (!thinkingChanged && params.patch.cyberAccessProgram === undefined) {
     return;
   }
-  const { cfg, entry, sessionKey, agentId } = params;
-  const model = resolveSessionModelRef(cfg, entry, agentId);
+  const { cfg, entry, target, agentId, operatorPolicy } = params;
+  const { sessionKey } = target;
+  const model = resolvePatchedSessionModelRef(cfg, entry, agentId, sessionKey, operatorPolicy);
   if (!model) {
-    // Queued work cannot run without a model; its dispatch reports the missing model.
     return;
   }
   refreshQueuedFollowupSession({
-    key: sessionKey,
-    // A preference-only edit must not replace a queued route/account or clear its
-    // fallback provenance. Model changes still retarget waiting work as before.
+    target,
     ...(modelSelectionChanged
       ? {
+          explicitModelSelection: params.directClient,
           nextProvider: model.provider,
           nextModel: model.model,
           nextRouteResolution: entry.modelOverrideRouteResolution,
@@ -172,7 +176,6 @@ export function resolveSessionPatchModelSelection(params: {
   agentId: string;
   catalog: ModelCatalogEntry[];
   raw: string;
-  /** Provider for a bare model id; omitted uses the core bare-id provider. */
   defaultProvider?: string;
   defaultModel: string | undefined;
   subagentModelHint?: string;
@@ -224,7 +227,6 @@ export function resolveSessionPatchModelSelection(params: {
   };
 }
 
-/** Bind a canonical selection to the original operator through preparation and commit. */
 export function prepareSessionPatchModelSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -272,7 +274,6 @@ export function prepareSessionPatchModelSelection(params: {
   return { ok: true, selection: { ...params.selection, ...selected }, validate };
 }
 
-/** Native selection and session operations expose the same per-chat recovery contract. */
 export function resolveSessionNativeRuntimeRestriction(params: {
   operation: "fork" | "selection" | "send";
   cfg: OpenClawConfig;
@@ -295,7 +296,6 @@ export function resolveSessionNativeRuntimeRestriction(params: {
   }
   const optional =
     restriction.reason !== "sandbox-required" && restriction.reason !== "remote-execution";
-  // Creation has no persisted chat to authorize; its first send owns optional recovery.
   const persisted = params.persistedEntry;
   if (params.operation === "selection" && !persisted && optional) {
     return undefined;
@@ -324,7 +324,6 @@ export function resolveSessionNativeRuntimeRestriction(params: {
   return errorShape(ErrorCodes.INVALID_REQUEST, restriction.message, { details });
 }
 
-/** Bind runtime availability and placement checks to the selection's commit guard. */
 export async function prepareSessionPatchRuntimeSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -334,7 +333,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   catalog?: readonly ModelCatalogEntry[];
   callerCanConsent?: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Creation admits inherited defaults even when no selection fields were supplied. */
   validateInheritedRuntime?: boolean;
   expectedEntry?: SessionEntry;
   hydrateThinkingCatalog?: boolean;
@@ -368,7 +366,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     return { ok: false, error: modelError };
   }
   const model = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
-  // A runtime choice needs a model; clearing or inheriting with none has nothing to admit.
   if (!model && preparesRuntimeSelection) {
     return invalid(NO_MODEL_CONFIGURED_MESSAGE);
   }
@@ -394,7 +391,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       previousModel.model === model.model &&
       params.expectedEntry?.authProfileOverride === params.entry.authProfileOverride;
     if (!preparesRuntimeSelection || preservesRuntimeSelection) {
-      // Resets and inherited choices still admit a runtime; recheck its current registry at commit.
       readSelectedHarness = () =>
         getRegisteredAgentHarness(
           resolveEffectiveAgentRuntime({
@@ -499,6 +495,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     agentId: params.agentId,
     context: params.placement.context,
     entry: params.entry,
+    previousEntry: params.expectedEntry,
     key: params.patch.key,
     sessionKey: params.placement.sessionKey,
     patch: params.patch,

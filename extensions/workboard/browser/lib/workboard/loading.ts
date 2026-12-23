@@ -30,7 +30,6 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
 }
 
 export async function reloadDispatchedWorkboard(params: WorkboardClientContext): Promise<boolean> {
-  // A disconnect during dispatch leaves the next canonical load to the new connection.
   return (
     workboardMutationsReady(getWorkboardState(params.host)) &&
     (await loadWorkboardCards({ ...params, force: true }))
@@ -53,8 +52,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
   const existingLoad = runtime.loadPromise;
   if (existingLoad) {
     const result = await existingLoad;
-    // Forced callers carry their own diagnostics/task-refresh contract, so a
-    // weaker in-flight load cannot satisfy them.
     return params.force &&
       runtime.loadClient === client &&
       !state.dispatching &&
@@ -98,8 +95,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       const unchanged = isRecord(payload) && payload.unchanged === true;
       const normalized = unchanged ? state : normalizeCardsPayload(payload);
       if (!unchanged && !params.more) {
-        // Refresh the held window through bounded pages; do not collapse a reader
-        // back to the first page after every live write.
         const windowSize =
           state.cards.length -
           Number(state.cards.some((card) => card.id === runtime.outsideWindowCardId));
@@ -117,8 +112,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       if (params.preserveError && shouldDeferWorkboardLiveRefresh(state)) {
         return false;
       }
-      // A linked card may be beyond the held window. Read that one exact card and
-      // keep it available to its open drawer on refresh; never scan later pages.
       const includeId = params.includeCardId ?? state.editingCardId ?? state.detailCardId;
       let outsideWindowCardId = runtime.outsideWindowCardId;
       if (
@@ -167,8 +160,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
         state.error = null;
       }
       delete runtime.loadError;
-      // Preserve stale edit text for recovery, but never re-enable its full-card
-      // save payload after canonical state may have changed.
       state.mutationReadiness = state.editingCardId ? "stale_edit_draft" : "ready";
       state.loaded = true;
       params.publishRefreshStatus?.(true);

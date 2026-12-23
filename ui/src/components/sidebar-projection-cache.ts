@@ -38,11 +38,15 @@ export function sidebarInitialChildLoading(owner: ChildLoadingOwner): ReadonlySe
   return keys;
 }
 
-/** Source identities invalidate derivations; visible revisions can suppress equivalent replacements. */
 export class SidebarProjectionMemo<T> {
   #slots: readonly unknown[] | undefined;
   #value!: T;
   #revision = 0;
+
+  /** The last projected value, without checking its inputs. */
+  get current(): T | undefined {
+    return this.#slots ? this.#value : undefined;
+  }
 
   readRevision(
     inputs: () => readonly unknown[],
@@ -70,16 +74,13 @@ export class SidebarProjectionMemo<T> {
       if (!this.#slots || !equals?.(this.#value, next)) {
         this.#revision += 1;
       }
-      // Keep the latest snapshot even when hidden children changed without changing presentation.
       this.#value = next;
-      // Stateful projection may publish created order, membership, or subtitles.
       this.#slots = inputs();
     }
     return this.#value;
   }
 }
 
-/** Trusted presentation snapshots share unchanged branches; only replacement values are walked. */
 export function sameSidebarPresentation(a: unknown, b: unknown, omit?: string): boolean {
   if (a === b) {
     return true;
@@ -124,7 +125,6 @@ export function sameSidebarPresentation(a: unknown, b: unknown, omit?: string): 
   return true;
 }
 
-/** Formatting belongs to a row's lifetime, not the lifetime of a list publication. */
 export class SidebarSessionRowProjection {
   readonly #rows = new WeakMap<
     GatewaySessionRow,

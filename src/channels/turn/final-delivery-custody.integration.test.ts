@@ -152,7 +152,6 @@ describe("final delivery custody end to end", () => {
         await freshTurn();
         expectNoExtraMessage();
 
-        // A refused duplicate admission cannot release the original send's custody.
         const duplicate = vi.fn(visible);
         await runTurn(duplicate);
         expect(duplicate).not.toHaveBeenCalled();
@@ -252,7 +251,6 @@ describe("final delivery custody end to end", () => {
 
     await closeOpenClawAgentDatabasesAsync(path.dirname(storePath));
     closeOpenClawAgentDatabasesForTest(path.dirname(storePath));
-    // A queue restart can repeat owner settlement after its first write committed.
     await settleDurableDelivery(completion, { platformSendStarted: true });
     await freshTurn();
     expect(entry()?.pendingFinalDelivery).toEqual(recorded);

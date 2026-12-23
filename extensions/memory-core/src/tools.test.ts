@@ -18,6 +18,7 @@ import {
   setMemorySourceCounts,
   setMemoryStatusDirty,
 } from "./memory-tool-manager.test-mocks.js";
+import { createMemoryEmbeddingOperationError } from "./memory/manager-embedding-errors.js";
 import { testing as memoryToolsTesting } from "./tools.js";
 import {
   createMemorySearchToolOrThrow,
@@ -145,6 +146,82 @@ describe("memory_search unavailable payloads", () => {
     setMemorySearchManagerImpl(async () => ({ error: expected.error }));
     const result = await executeSearch();
     expectUnavailableMemorySearchDetails(result.details, expected);
+  });
+
+  it.each([
+    {
+      label: "structured errorCode",
+      cause: Object.assign(new Error("openai embeddings failed (429): account is not active"), {
+        status: 429,
+        errorCode: "billing_not_active",
+      }),
+    },
+    {
+      label: "structured errorType alongside a generic errorCode",
+      cause: Object.assign(new Error("openai embeddings failed (429): account is not active"), {
+        status: 429,
+        errorCode: "rate_limit_error",
+        errorType: "billing_not_active",
+      }),
+    },
+  ])(
+    "reports inactive billing through the query error wrapper when $label is billing_not_active",
+    async ({ cause }) => {
+      mockSearch(async () => {
+        throw createMemoryEmbeddingOperationError({
+          operation: "query",
+          providerId: "openai",
+          cause,
+        });
+      });
+
+      const result = await executeSearch();
+      expectUnavailableMemorySearchDetails(result.details, {
+        error: cause.message,
+        warning: "The embedding provider account has inactive billing.",
+        action: "Restore billing on the current provider or use keyword-only memory search.",
+      });
+    },
+  );
+
+  it("does not report inactive billing when billing_not_active appears only in the error message", async () => {
+    const error =
+      "openai-compatible embeddings failed (model: billing_not_active, batch size: 1): HTTP 503";
+    mockSearch(async () => {
+      throw createMemoryEmbeddingOperationError({
+        operation: "query",
+        providerId: "openai-compatible",
+        cause: Object.assign(new Error(error), { status: 503 }),
+      });
+    });
+
+    const result = await executeSearch();
+    expectUnavailableMemorySearchDetails(result.details, {
+      error,
+      warning: "Memory search is unavailable due to an embedding/provider error.",
+      action: "Check embedding provider configuration and retry memory_search.",
+    });
+  });
+
+  it("does not promote arbitrary remote provider error codes into local storage recovery diagnostics", async () => {
+    const error = "openai-compatible embeddings failed (503): service unavailable";
+    mockSearch(async () => {
+      throw createMemoryEmbeddingOperationError({
+        operation: "query",
+        providerId: "openai-compatible",
+        cause: Object.assign(new Error(error), {
+          status: 503,
+          errorCode: "SQLITE_READONLY_WORKER_SCOPE_CLOSED",
+        }),
+      });
+    });
+
+    const result = await executeSearch();
+    expectUnavailableMemorySearchDetails(result.details, {
+      error,
+      warning: "Memory search is unavailable due to an embedding/provider error.",
+      action: "Check embedding provider configuration and retry memory_search.",
+    });
   });
 
   it.each([

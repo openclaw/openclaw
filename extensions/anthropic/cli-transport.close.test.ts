@@ -73,7 +73,6 @@ it.each([false, true])("settles owner loss without exit (EPIPE: %s)", async (epi
   const pipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
   let onChildError: Parameters<ClaudeChild["onError"]>[0] | undefined;
   const lost = new Error("service child cleanup identity lost: anchor channel closed");
-  // The owner emits an error and rejects its waits, but no exit event ever arrives.
   const child: ClaudeChild = {
     supportsRawOutput: true,
     stdin: {

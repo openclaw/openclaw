@@ -265,7 +265,6 @@ describe("chat composer suggestion accessibility", () => {
 
   it("does not revive a finished composer after a queued selection event", () => {
     let verifyFinished: () => void = () => undefined;
-    // Finish hooks unwind in reverse registration order.
     onTestFinished(() => verifyFinished());
     const { container } = createReactiveDraftHarness();
     onTestFinished(cleanupSolid);
@@ -339,7 +338,6 @@ it.each([
   },
 );
 
-// A slash token at the draft start is the draft's command, not an inline shortcut.
 it.each([{ dispatchable: true }, { dispatchable: false }])(
   "offers native commands for a leading slash token before prose (dispatchable: $dispatchable)",
   async ({ dispatchable }) => {
@@ -348,15 +346,11 @@ it.each([{ dispatchable: true }, { dispatchable: false }])(
     const { container, readDraft } = createReactiveDraftHarness({
       onSend,
       onSlashCommand,
-      // The inline dispatch gate must not hide the draft's own command.
       ...(dispatchable ? {} : { submitDisabledReason: "Loading conversation" }),
     });
     const textarea = getComposerTextarea(container);
     const prose = " Apply the prompt to every surface";
-    textarea.value = `/loo${prose}`;
-    textarea.setSelectionRange(4, 4);
-    textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-    flush();
+    inputDraftAtEnd(container, `/loo${prose}`, 4);
 
     await import("./components/chat-composer-slash-menu.tsx");
     await waitForSolid(() =>
@@ -387,12 +381,8 @@ it("starts Goal mode with the prose behind a leading /goal token as its objectiv
     onSend,
     onSlashCommand,
   });
-  const textarea = getComposerTextarea(container);
   const objective = "Ship the composer fix\nwith proof";
-  textarea.value = `/goa ${objective}`;
-  textarea.setSelectionRange(4, 4);
-  textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-  flush();
+  inputDraftAtEnd(container, `/goa ${objective}`, 4);
 
   await import("./components/chat-composer-slash-menu.tsx");
   await waitForSolid(() =>

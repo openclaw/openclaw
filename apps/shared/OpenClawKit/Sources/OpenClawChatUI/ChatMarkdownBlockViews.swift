@@ -10,6 +10,8 @@ import UIKit
 struct ChatCodeBlockView: View {
     let block: ChatCodeBlock
     var bodyScale: CGFloat = 1
+    var isAnswer = false
+    @State private var expandedCode: String?
 
     var body: some View {
         #if os(iOS) || os(macOS)
@@ -23,13 +25,68 @@ struct ChatCodeBlockView: View {
         #endif
     }
 
+    private var preview: (block: ChatCodeBlock, hiddenLines: Int)? {
+        #if os(iOS)
+        self.isAnswer && self.expandedCode != self.block.code ? self.block.preview : nil
+        #else
+        nil
+        #endif
+    }
+
     private var codeBlock: some View {
         ChatContentBlock(label: self.block.language) {
             ChatCopyButton(text: self.block.code, label: "Copy code")
                 .chatContentBlockAction()
         } content: {
-            ChatCodeBlockBody(block: self.block, bodyScale: self.bodyScale)
+            let preview = self.preview
+            ChatCodeBlockBody(block: preview?.block ?? self.block, bodyScale: self.bodyScale, isAnswer: self.isAnswer)
+            if let preview {
+                Divider()
+                Button {
+                    self.expandedCode = self.block.code
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(verbatim: Self.showHiddenLines(preview.hiddenLines))
+                        Image(systemName: "chevron.down")
+                    }
+                    .font(OpenClawChatTypography.footnoteSemiBold)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
+    }
+}
+
+extension ChatCodeBlockView {
+    init(block: ChatCodeBlock, context: ChatMarkdownRenderer.Context, typography: ChatMarkdownRenderer.Typography) {
+        self.init(
+            block: block,
+            bodyScale: typography.bodyScale,
+            isAnswer: context == .assistant && typography == .response)
+    }
+
+    static func showHiddenLines(_ count: Int) -> String {
+        String(AttributedString(localized: "Show ^[\(count) hidden line](inflect: true)").characters)
+    }
+}
+
+extension ChatCodeBlock {
+    var preview: (block: ChatCodeBlock, hiddenLines: Int)? {
+        guard self.isComplete,
+              !["text", "md", "markdown"].contains(self.language?.lowercased() ?? "")
+        else { return nil }
+        let visibleLines = 7
+        var end = self.code.startIndex
+        for _ in 0..<visibleLines {
+            guard let newline = self.code[end...].firstIndex(where: \.isNewline) else { return nil }
+            end = self.code.index(after: newline)
+        }
+        let hidden = 1 + self.code[end...].count(where: \.isNewline)
+        let head = String(self.code[..<end].dropLast())
+        return (ChatCodeBlock(language: self.language, code: head, isComplete: true), hidden)
     }
 }
 
@@ -37,6 +94,7 @@ struct ChatCodeBlockView: View {
 struct ChatCodeBlockBody: View {
     let block: ChatCodeBlock
     let bodyScale: CGFloat
+    let isAnswer: Bool
     @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
 
     var body: some View {
@@ -60,12 +118,12 @@ struct ChatCodeBlockBody: View {
     private static let topInset: CGFloat = 2
 
     private var codeText: some View {
-        let reading = OpenClawChatTypography.Reading.self
-        let size = OpenClawChatTypography.bodySize * self.bodyScale * reading.codeBlock
+        let metrics = OpenClawChatTypography.Reading.codeBlock(isAnswer: self.isAnswer)
+        let size = OpenClawChatTypography.bodySize * self.bodyScale * metrics.scale
         return Text(self.attributedCode)
             .font(OpenClawChatTypography.mono(size: size, relativeTo: .body))
             .foregroundStyle(OpenClawChatTheme.assistantText)
-            .lineSpacing(size * reading.codeBlockLineSpacing)
+            .lineSpacing(size * metrics.lineSpacing)
             .textSelection(.enabled)
     }
     #else
@@ -118,7 +176,12 @@ struct ChatMathBlockView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(self.block.latex)
             }
-            .defaultScrollAnchor(.center)
+            #if os(iOS)
+            .defaultScrollAnchor(.center, for: .alignment)
+                .modifier(ChatHorizontalOverflowFade())
+            #else
+                .defaultScrollAnchor(.center)
+            #endif
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
         } else {
@@ -192,11 +255,7 @@ struct ChatMarkdownTableView: View {
 
     @Environment(\.self) private var environment
 
-    /// Width the reply proposes to this card, so 0 until the first layout pass reports it.
-    @State private var cardWidth: CGFloat = 0
-    #if os(iOS)
-    @State private var expanded = false
-    #endif
+    @State var cardWidth: CGFloat = 0
     /// The enclosing message's file labels; nil where file links are off.
     @Environment(\.openClawChatMarkdownFileLabels) private var fileLabels
 
@@ -206,57 +265,17 @@ struct ChatMarkdownTableView: View {
         // Each cell is therefore bounded to a column width derived from the reply's own width, which
         // is what makes the text wrap; only a table whose columns cannot stay readable at that width
         // scrolls, and then with its indicator visible as the cue that columns continue off-screen.
-        Group {
-            #if os(iOS)
-            if self.scrollsHorizontally {
-                ChatContentBlock {
-                    Button { self.expanded = true } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .frame(width: ChatCopyButton.controlSize, height: ChatCopyButton.controlSize)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Expand table")
-                    .chatContentBlockAction()
-                    ChatCopyButton(text: self.table.copyText, label: "Copy table").chatContentBlockAction()
-                } content: {
-                    ScrollView(.horizontal) {
-                        self.tableGrid.padding(Self.cardPadding)
-                    }
-                    .scrollIndicators(.visible)
-                }
-                .fullScreenCover(isPresented: self.$expanded) {
-                    NavigationStack {
-                        ChatZoomableTable(grid: self.tableGrid.padding(Self.cardPadding))
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Close table", systemImage: "xmark") { self.expanded = false }
-                                }
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    ChatCopyButton(text: self.table.copyText, label: "Copy table")
-                                }
-                            }
-                    }
-                }
-            } else {
-                self.compactTable
-            }
-            #else
-            self.compactTable
-            #endif
+        ChatContentBlock {
+            self.tableLayout
+                .padding(Self.cardPadding)
         }
         // Accept the parent proposal even while cells still carry the previous wider layout.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { [alwaysScrolls = self.alwaysScrolls] in
             alwaysScrolls ? 0 : $0.size.width
         } action: {
-            guard !self.alwaysScrolls else { return }
+            guard !self.alwaysScrolls, self.cardWidth != $0 else { return }
             self.cardWidth = $0
-        }
-    }
-
-    private var compactTable: some View {
-        ChatContentBlock {
-            self.tableLayout.padding(Self.cardPadding)
         }
     }
 
@@ -352,6 +371,7 @@ struct ChatMarkdownTableView: View {
             .font(font)
             .foregroundStyle(OpenClawChatTheme.assistantText)
             #if os(iOS)
+            .textRenderer(ChatInlineCodeRenderer())
             .lineSpacing(2 * self.typography.bodyScale)
             #endif
             .textSelection(.enabled)
@@ -465,16 +485,21 @@ struct ChatMarkdownListView: View {
                     ChatStreamingAssistantTextBody(
                         text: ChatStreamingAssistantText(markdown: markdown, kind: kind),
                         markdownVariant: variant,
-                        textColor: ink)
+                        textColor: ink,
+                        isListItem: true)
                 }
             } else {
                 self.markdownRenderer(markdown)
             }
         case let .code(code):
-            ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
+            self.codeBlockView(code)
         case let .list(list):
             self.nestedListView(list)
         }
+    }
+
+    func codeBlockView(_ code: ChatCodeBlock) -> ChatCodeBlockView {
+        ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
     }
 
     func markdownRenderer(_ markdown: String) -> ChatMarkdownRenderer {

@@ -15,7 +15,6 @@ type WritableKeys =
   | "ProgressCardPutResult"
   | "ProgressCardChangedEvent";
 
-// Preserve the public write permissions without historical owner-group factors.
 export type Registry = {
   readonly [Key in Exclude<keyof AvailableSchemas, WritableKeys>]: AvailableSchemas[Key];
 } & {

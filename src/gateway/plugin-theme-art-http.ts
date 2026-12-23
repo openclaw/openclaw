@@ -12,7 +12,6 @@ import { sendMethodNotAllowed } from "./http-common.js";
 import { resolveHttpImageRepresentation, sendHttpImageResponse } from "./http-image-response.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-utils.js";
 
-/** Serves published theme artwork without reopening plugin-owned files. */
 export async function handlePluginThemeArtHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -41,6 +40,7 @@ export async function handlePluginThemeArtHttpRequest(
       trustedProxies: opts.trustedProxies,
       allowRealIpFallback: opts.allowRealIpFallback,
       rateLimiter: opts.rateLimiter,
+      allowTailscalePresentationRead: true,
     }))
   ) {
     return true;

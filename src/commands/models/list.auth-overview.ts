@@ -32,10 +32,6 @@ import { maskApiKey } from "../../security/secret-mask.js";
 import { shortenHomePath } from "../../utils.js";
 import type { ProviderAuthOverview } from "./list.types.js";
 
-/**
- * Count-first wording on purpose: `token=1`/`api_key=0` would match the console
- * secret redactor's key=value patterns and get masked into garbled output.
- */
 export function formatProviderAuthProfileCounts(
   profiles: Pick<ProviderAuthOverview["profiles"], "count" | "oauth" | "token" | "apiKey">,
 ): string {
@@ -79,7 +75,6 @@ export function formatAuthProfileStatus(
   return `${status} ${expiry}`;
 }
 
-/** Resolve the overviews that carry auth state, concurrently, for sorted providers. */
 export async function collectProviderAuthOverviews(
   providers: readonly string[],
   params: Omit<Parameters<typeof resolveProviderAuthOverview>[0], "provider" | "syntheticAuth"> & {
@@ -211,7 +206,6 @@ export async function resolveProviderAuthOverview(params: {
         ? { kind: "env", detail: maskApiKey(usableCustomKey.apiKey) }
         : { kind: "models.json", detail: formatMarkerOrSecret(usableCustomKey.apiKey) };
     }
-    // Inference sends an explicit api-key provider's own key before stored profiles.
     const providerEntryKey = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
     if (
       providerEntryKey.kind === "literal" &&
@@ -279,9 +273,6 @@ export async function resolveProviderAuthOverview(params: {
           },
         }
       : {}),
-    // Re-project instead of passing the caller's object through: status callers
-    // hand richer runtime shapes that also carry the raw synthetic credential,
-    // and structural typing would let it leak into `--json` output verbatim.
     ...(params.syntheticAuth
       ? {
           syntheticAuth: {

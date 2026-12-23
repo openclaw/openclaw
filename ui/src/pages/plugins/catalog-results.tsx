@@ -74,19 +74,18 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   installTitle?: string;
   busy?: Readonly<Record<string, PluginMutationAction>>;
   installProgress?: ReadonlyMap<string, PluginInstallProgress>;
-  /** Installed inventory; publishes local state before catalog pages are read again. */
   inventory?: readonly PluginCatalogItem[];
   messages?: Readonly<Record<string, PluginRowMessage>>;
   onContinueInstall?: (id: string, request: PluginInstallRequest) => void;
   entryHref: (id: string) => string;
   onIntentChange: (intent: PluginDiscoveryIntent) => void;
   onCategoryChange: (category: string | null) => void;
+  onRemoveCapability: (slug: string) => void;
   onQueryChange: (query: string) => void;
   onOpenEntry: (id: string) => void;
   client?: GatewayBrowserClient | null;
   onInstall: (id: string, disclosed?: PluginDiscoveryDetailResult) => void;
   onRetryInstall: (id: string) => void;
-  /** Present only while this operator can sign plugin accounts in. */
   onSignIn?: (pluginId: string, serverName: string) => void;
   signInBusy?: boolean;
   onLoadMore: () => void;
@@ -95,7 +94,6 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
 
 type CatalogResultsState = PluginCatalogResultsProps & {
   installedByCatalogId: ReadonlyMap<string, PluginCatalogItem>;
-  /** Result entries visible in the current selection. */
   listed: readonly PluginDiscoveryEntry[];
 };
 
@@ -105,8 +103,6 @@ const sameEntries = (
   right: readonly PluginDiscoveryEntry[],
 ) => left.length === right.length && left.every((entry, index) => entry === right[index]);
 
-// Estimate the current registry footprint without duplicating its taxonomy.
-// The actual labels, ordering, and count still come only from ClawHub.
 const CATEGORY_SKELETON_COUNT = 22;
 const PROMOTED_SECTIONS = [
   ["featured", "pluginsPage.featuredTitle", "star"],
@@ -164,8 +160,6 @@ function CatalogCard(props: {
     if (!register) {
       return undefined;
     }
-    // Shelves stay in the document for search and keyboard navigation. Only nearby
-    // artwork should compete for the Gateway proxy; retain it once admitted.
     let unregister: (() => void) | undefined;
     const stop = observeIntersection(
       [card],
@@ -192,7 +186,6 @@ function CatalogCard(props: {
     retry()?.kind !== "reload" &&
     progress()?.operation !== "reload";
   const busy = () => Boolean(props.state.busy?.[`install:${props.plugin.id}`]);
-  // A slow disclosure must not suspend the catalog or enable an undisclosed install.
   const voiceRead = createMemo(() => {
     const client = props.state.client;
     if (
@@ -239,8 +232,6 @@ function CatalogCard(props: {
     (Boolean(retry()) ||
       (props.plugin.local.action === "install" &&
         !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall));
-  // An enabled plugin that still needs its account is not ready: Sign in stands in for its status.
-  // A plugin that needs attention keeps that status, which sign-in would not resolve.
   const signIn = createMemo(() => {
     const entry = props.state.installedByCatalogId.get(props.plugin.id);
     const serverName =
@@ -310,6 +301,12 @@ function CatalogCard(props: {
             )}
           </div>
         </div>
+        {installed() &&
+          props.plugin.local.publishedOnlyCapabilityMatch &&
+          renderPluginRowMessage({
+            kind: "info",
+            text: t("pluginsPage.publishedOnlyCapabilityMatch"),
+          })}
         {!installed() && dictationInstall(voiceDetail())?.notice}
         {!retry() &&
           renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
@@ -324,14 +321,21 @@ function CatalogCard(props: {
   );
 }
 
-function renderError(error: string, onRetry: () => void, warning = false): JSX.Element {
+function renderError(
+  error: string,
+  onRetry: (() => void) | undefined,
+  warning = false,
+  retryLabel = t("pluginsPage.tryAgain"),
+): JSX.Element {
   return (
     <InlineAlert
       tone={warning ? "warning" : "danger"}
       action={
-        <button type="button" class="btn btn--sm" onClick={() => onRetry()}>
-          {t("pluginsPage.tryAgain")}
-        </button>
+        onRetry ? (
+          <button type="button" class="btn btn--sm" onClick={() => onRetry()}>
+            {retryLabel}
+          </button>
+        ) : undefined
       }
     >
       {formatUiExternalText(error)}
@@ -343,7 +347,6 @@ function createCatalogRead(
   source: () => Promise<PageReadResult> | null,
   readError?: () => string | null,
 ) {
-  // Unrelated artwork and install publications must not restart readiness.
   const receipt = createMemo(() => ({ promise: source() }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
@@ -424,17 +427,30 @@ function CatalogSection(params: {
 
 function BuiltinCategoryChips(props: PluginCatalogResultsProps): JSX.Element {
   return (
-    <For each={[["all", "pluginsPage.intentAll", "layoutGrid"], ...PROMOTED_SECTIONS] as const}>
-      {([intent, label, icon]) => (
-        <CatalogDiscoveryChip
-          active={props.intent === intent && (intent !== "all" || props.category === null)}
-          onClick={() => props.onIntentChange(intent)}
-          icon={<Icon name={icon} />}
-        >
-          {t(label)}
-        </CatalogDiscoveryChip>
-      )}
-    </For>
+    <>
+      <For each={props.capabilities?.split(",")}>
+        {(slug) => (
+          <CatalogDiscoveryChip
+            active
+            label={t("common.multiSelect.remove", { value: slug })}
+            onClick={() => props.onRemoveCapability(slug)}
+          >
+            {slug} ×
+          </CatalogDiscoveryChip>
+        )}
+      </For>
+      <For each={[["all", "pluginsPage.intentAll", "layoutGrid"], ...PROMOTED_SECTIONS] as const}>
+        {([intent, label, icon]) => (
+          <CatalogDiscoveryChip
+            active={props.intent === intent && (intent !== "all" || props.category === null)}
+            onClick={() => props.onIntentChange(intent)}
+            icon={<Icon name={icon} />}
+          >
+            {t(label)}
+          </CatalogDiscoveryChip>
+        )}
+      </For>
+    </>
   );
 }
 
@@ -512,23 +528,29 @@ function CatalogContinuation(props: CatalogResultsState): JSX.Element {
           when={ready() && props.hasCurrentResult && !props.remoteError && props.result?.nextCursor}
           keyed
         >
-          {(cursor) => (
-            <CatalogPageSentinel
-              initialCount={props.reads.more ? undefined : props.listed.length}
-              onLoadMore={() => {
-                if (cursor === props.result?.nextCursor) {
-                  props.onLoadMore();
-                }
-              }}
-            />
-          )}
+          {(cursor) =>
+            props.result?.manualContinuation ? (
+              <button type="button" class="btn btn--sm" onClick={() => props.onLoadMore()}>
+                {t("chat.messages.showMore")}
+              </button>
+            ) : (
+              <CatalogPageSentinel
+                initialCount={props.reads.more ? undefined : props.listed.length}
+                onLoadMore={() => {
+                  if (cursor === props.result?.nextCursor) {
+                    props.onLoadMore();
+                  }
+                }}
+              />
+            )
+          }
         </Show>
       </Errored>
     </Loading>
   );
 }
 
-function renderCatalogEmptyState(allInstalled: boolean): JSX.Element {
+function renderCatalogEmptyState(allInstalled: boolean, filtered: boolean): JSX.Element {
   return allInstalled ? (
     <PanelEmptyState
       heading={t("pluginsPage.allDiscoveryInstalled")}
@@ -538,7 +560,7 @@ function renderCatalogEmptyState(allInstalled: boolean): JSX.Element {
     <PanelEmptyState
       icon={<Icon name="search" />}
       heading={t("pluginsPage.noDiscoveryResults")}
-      description={t("pluginsPage.noDiscoveryResultsHint")}
+      description={filtered ? t("pluginsPage.noDiscoveryResultsHint") : undefined}
     />
   );
 }
@@ -550,7 +572,9 @@ function RawResults(props: CatalogResultsState): JSX.Element {
   return (
     <>
       {items().length === 0 && !props.result?.nextCursor ? (
-        !props.remoteError && renderCatalogEmptyState(Boolean(props.result?.items.length))
+        !props.remoteError &&
+        !props.result?.capabilityFilterIncomplete &&
+        renderCatalogEmptyState(Boolean(props.result?.items.length), true)
       ) : (
         <>
           {props.query.trim() && official().length > 0 && community().length > 0 ? (
@@ -576,7 +600,9 @@ function RawResults(props: CatalogResultsState): JSX.Element {
                   state={props}
                   contentRef={contentRef}
                   showInstalledLabel={
-                    props.intent === "featured" || isPinnedInCategory(plugin(), props.category)
+                    Boolean(props.capabilities) ||
+                    props.intent === "featured" ||
+                    isPinnedInCategory(plugin(), props.category)
                   }
                 />
               )}
@@ -633,7 +659,7 @@ function GroupedCatalog(
   return (
     <>
       {!hasAnySection() && !props.loading && !props.error && !props.remoteError ? (
-        renderCatalogEmptyState(props.listed.length < (props.result?.items.length ?? 0))
+        renderCatalogEmptyState(props.listed.length < (props.result?.items.length ?? 0), false)
       ) : (
         <>
           <For each={PROMOTED_SECTIONS}>
@@ -682,11 +708,9 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
   const intent = createMemo(() => props.intent);
   const category = createMemo(() => props.category);
   const connected = createMemo(() => props.connected);
-  // Keep newly installed rows under the pointer until the selection changes, even on
-  // discovery shelves that normally list only plugins to add.
   const installedHere = createMemo<{ selection: string; ids: ReadonlySet<string> }>(
     (previous) => {
-      const selection = JSON.stringify([intent(), category(), query()]);
+      const selection = JSON.stringify([intent(), category(), props.capabilities, query()]);
       const ids = new Set(previous?.selection === selection ? previous.ids : undefined);
       for (const key of [
         ...(props.installProgress?.keys() ?? []),
@@ -711,21 +735,19 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
   const listed = createMemo(
     () => {
       const items = props.result?.items ?? NO_ENTRIES;
-      return query() || intent() === "featured"
+      return query() || props.capabilities || intent() === "featured"
         ? items
         : items.filter((plugin) => listable(plugin, category()));
     },
     { equals: sameEntries },
   );
-  // Featured always keeps its curated lineup; Trending fills its preview with plugins to add.
   const trending = createMemo(() => props.trending.filter((plugin) => listable(plugin, null)), {
     equals: sameEntries,
   });
-  const grouped = () => !query() && intent() === "all" && category() === null;
-  // Publisher headers must not repeat the virtualizer's scroll compensation.
+  const grouped = () =>
+    !query() && intent() === "all" && category() === null && !props.capabilities;
   const windowed = () => !grouped() && listed().length > 60;
   const readCatalog = () => {
-    // Same-selection refreshes must not hold live installation state or card controls.
     if (props.hasCurrentResult) {
       latest(ready);
     } else {
@@ -748,17 +770,35 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
           onInput={(event) => props.onQueryChange(event.currentTarget.value)}
         />
       </CatalogDiscoverySearch>
-      {/* First results enter below the settled categories; later reads keep their own boundaries. */}
+      {}
       <Reveal collapsed>
         <CategoryChips {...props} categories={visibleCategories()} />
         {connected() && props.remoteError
           ? renderError(props.remoteError, props.onRetry, true)
           : undefined}
+        {connected() &&
+        props.hasCurrentResult &&
+        props.result?.capabilityFilterIncomplete === "unavailable"
+          ? renderError(
+              t("pluginsPage.capabilityVerificationUnavailable"),
+              props.result.nextCursor && (props.result.remoteError || props.loadMoreError)
+                ? undefined
+                : props.onRetry,
+              true,
+              t("pluginsPage.retryCapabilityCheck"),
+            )
+          : undefined}
+        {connected() &&
+        props.hasCurrentResult &&
+        props.result?.capabilityFilterIncomplete === "unsupported" ? (
+          <InlineAlert tone="warning">{t("pluginsPage.capabilityFilterUnsupported")}</InlineAlert>
+        ) : undefined}
         <Loading
           on={[
             query(),
             intent(),
             category(),
+            props.capabilities,
             connected(),
             recordedError(),
             resultAvailable() ? null : receipt().promise,

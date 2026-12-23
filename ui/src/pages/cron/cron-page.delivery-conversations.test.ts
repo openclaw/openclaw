@@ -1,10 +1,11 @@
 import type { ConversationListItem } from "@openclaw/gateway-protocol";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { getCronFeedback } from "../../lib/cron/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { click, expectCalls, inputValue, waitForElement } from "./cron-assertions.test-support.ts";
 import { cronListResponse, operatorHello, waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
@@ -73,10 +74,7 @@ function digestJob(id = "daily-digest", overrides: Partial<CronJob> = {}) {
   });
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("keeps primary account directory targets out of failure-alert suggestions", async () => {
   const savedJob = createCronViewJob("saved-route", {
@@ -98,7 +96,6 @@ it("keeps primary account directory targets out of failure-alert suggestions", a
       failureAlert: { channel: "telegram", accountId: "personal", to: "-100personal" },
     }),
   );
-  // Delivery settings live in the automation's settings, opened from Edit.
   (await waitForElement(page, '[data-test-id="cron-edit"]')).click();
   const optionsFor = (selector: string) => {
     const input = page.querySelector<HTMLInputElement>(selector);
@@ -136,6 +133,50 @@ it("keeps account and topic routing operator-authored without rediscovering cach
   page.patchForm({ deliveryThreadId: "42" });
   page.patchForm({ deliveryTo: "-100new" });
   expect(page.cron.cronForm).toMatchObject(workRoute);
+});
+
+it("uses the channel default when returning from a webhook without a recipient", async () => {
+  const request = cronRpc({
+    "conversations.list": () => directoryResult(),
+    "cron.update": () => {
+      throw new Error("Stop at the update boundary");
+    },
+  });
+  const { page } = await mountPage(request);
+  page.selectJob(
+    digestJob("daily", {
+      delivery: { mode: "announce", channel: "telegram", to: "-100saved" },
+    }),
+  );
+  page.patchForm({ deliveryMode: "webhook" });
+  expect(page.cron.cronForm.deliveryTo).toBe("");
+  page.patchForm({ deliveryTo: "https://example.test/inventory" });
+  page.patchForm({ deliveryMode: "announce" });
+  expect(page.cron.cronForm.deliveryTo).toBe("");
+  page.submitForm();
+  await waitForCronPage(() =>
+    expect(request).toHaveBeenCalledWith(
+      "cron.update",
+      expect.objectContaining({
+        id: "daily",
+        patch: expect.objectContaining({
+          delivery: expect.objectContaining({ mode: "announce", channel: "telegram", to: null }),
+        }),
+      }),
+    ),
+  );
+});
+
+it("keeps an explicit destination and clears the webhook even through Don't send", async () => {
+  const { page } = await mountPage(cronRpc({}));
+  page.patchForm({ ...announce, deliveryTo: "-100chat" });
+  page.patchForm({ deliveryMode: "none" });
+  expect(page.cron.cronForm.deliveryTo).toBe("-100chat");
+  page.patchForm({ deliveryMode: "webhook", deliveryTo: "https://example.test/inventory" });
+  expect(page.cron.cronForm.deliveryTo).toBe("https://example.test/inventory");
+  page.patchForm({ deliveryMode: "none" });
+  page.patchForm({ deliveryMode: "webhook" });
+  expect(page.cron.cronForm.deliveryTo).toBe("");
 });
 
 it("restores saved recipient suggestions when canceling an edit with a directory read pending", async () => {
@@ -332,8 +373,6 @@ it.each([
     await waitForTargets(page, ["-100fresh"]);
     expect(load).toHaveBeenCalledTimes(2);
     expect(page.deliveryDirectory.error).toBeNull();
-    // Transport retirement fences the save's draft changes as well as discovery;
-    // a scope change leaves its old state private while the accepted save settles.
     expect(retiredState.cronCreateOpen).toBe(rotation === "reconnect");
   },
 );

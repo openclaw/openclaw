@@ -306,7 +306,6 @@ describe("createTelegramBot channel_post media", () => {
         },
       });
       if (platformMb === 20) {
-        // A larger configured cap does not lift the cloud getFile limit.
         expect(getNextFile).not.toHaveBeenCalled();
         expectTelegramDownloadWarning(
           messageId + 2,
@@ -324,7 +323,6 @@ describe("createTelegramBot channel_post media", () => {
         expect(saveRemoteMedia).toHaveBeenLastCalledWith(
           expect.objectContaining({ maxBytes: 10 * 1024 * 1024 }),
         );
-        // Over the cloud limit, raising the setting cannot help; under it, it can.
         for (const [offset, sizeMb, expected] of [
           [
             4,
@@ -367,7 +365,6 @@ describe("createTelegramBot channel_post media", () => {
     ["fractional configured cap", 100022, 0.5, "512KB", false],
     ["non-binary-exact configured cap", 100023, 0.3, "307.20KB", false],
     ["permanent oversized media", 98077, undefined, "20MB", false],
-    // Only an aborted owner replays; the media deadline also fails with an abort.
     ["abort without an aborted owner", 98076, undefined, undefined, false],
   ] as const)(
     "reports and settles %s correctly (#98076)",
@@ -404,8 +401,6 @@ describe("createTelegramBot channel_post media", () => {
             }
           : {}),
       });
-      // Durable ingress reads the participant's settlement when the handler
-      // created one; the frame result covers handlers that never reached it.
       const { value: participantResult, result: frameResult } =
         await runWithTelegramUpdateProcessingFrame(async () => {
           const replay = await runWithTelegramSpooledReplayUpdate(update, async () => {
@@ -517,7 +512,6 @@ describe("createTelegramBot channel_post media", () => {
           buildContext: buildChannelInboundEventContext,
           testTimings: TELEGRAM_TEST_TIMINGS,
         });
-        // Admit both messages inside one window, including their awaited state writes.
         for (const [index, messageId] of messageIds.entries()) {
           const commandCaption = unauthorizedCommand && index === 1;
           const captions = unauthorizedCommand
@@ -536,7 +530,6 @@ describe("createTelegramBot channel_post media", () => {
         expect(getFile).not.toHaveBeenCalled();
         expect(albumWork()).toHaveLength(1);
         vi.advanceTimersByTime(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
-        // Queue settlement includes real state-worker writes after the controlled debounce.
         await Promise.all(albumWork());
         expect(getFile).toHaveBeenCalledTimes(unauthorizedCommand ? 0 : 2);
         expect(fetchSpy).toHaveBeenCalledTimes(deniedMention ? 1 : 0);
@@ -546,7 +539,6 @@ describe("createTelegramBot channel_post media", () => {
       } finally {
         try {
           vi.advanceTimersByTime(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
-          // Admitted work still owns these mocks if an assertion fails before settlement.
           await Promise.all(albumWork());
         } finally {
           enqueueSpy.mockRestore();
@@ -596,7 +588,6 @@ describe("createTelegramBot channel_post media", () => {
   });
 
   it("prints a failed media save on the console, not only in the log file", async () => {
-    // Container operators read stdout; the file log is often out of reach.
     setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "compact" });
     const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
@@ -654,7 +645,6 @@ describe("createTelegramBot channel_post media", () => {
       await flush(0);
       const results = await Promise.all(runs.map(({ deferredWork }) => deferredWork!.task));
       if (shutdownAbort) {
-        // The owner left mid-download: its successor replays the album.
         expect(results).toEqual([
           { kind: "failed-retryable", error: expect.any(MediaFetchError) },
           { kind: "failed-retryable", error: expect.any(MediaFetchError) },
@@ -662,7 +652,6 @@ describe("createTelegramBot channel_post media", () => {
         expectSilent();
         return;
       }
-      // A retry would hold the chat behind the album; deliver it without the photo.
       expect(results).toEqual([{ kind: "completed" }, { kind: "completed" }]);
       expect(replySpy).toHaveBeenCalledOnce();
     });

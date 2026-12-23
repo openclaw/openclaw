@@ -68,12 +68,10 @@ function toDefaultCommandName(rootDir: string, filePath: string): string {
 }
 
 function toDefaultDescription(promptTemplate: string): string {
-  // stripFrontmatterBlock already normalized line endings and trimmed the nonempty body.
   const lineEnd = promptTemplate.indexOf("\n");
   return (lineEnd < 0 ? promptTemplate : promptTemplate.slice(0, lineEnd)).trimEnd();
 }
 
-// De-duplicate noisy skill command diagnostics across large workspace scans.
 function logSkillCommandOnce(
   messageKey: string,
   message: string,
@@ -114,6 +112,7 @@ type WorkspaceSkillCommandOptions = {
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   reservedNames?: Set<string>;
+  libraryOnly?: boolean;
   gatewayOnly?: boolean;
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
@@ -134,13 +133,13 @@ function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
         resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
     eligibility: opts?.eligibility,
     pluginMetadataSnapshot: opts?.pluginMetadataSnapshot,
+    libraryOnly: opts?.libraryOnly,
     gatewayOnly: opts?.gatewayOnly,
     executionWorkspaceDir: opts?.executionWorkspaceDir,
     executionWorkspaceFileHost: opts?.executionWorkspaceFileHost,
   };
 }
 
-/** Builds user-invocable slash command specs for synchronous SDK consumers. */
 export function buildWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   opts?: WorkspaceSkillCommandOptions,
@@ -152,7 +151,6 @@ export function buildWorkspaceSkillCommandSpecs(
   return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
 }
 
-/** Prepares eligibility once before sharing the synchronous command assembly. */
 export async function prepareWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   opts: Omit<WorkspaceSkillCommandOptions, "entries" | "eligibility"> & {
@@ -205,7 +203,6 @@ function assembleWorkspaceSkillCommandSpecs(
     return unique;
   };
   for (const entry of eligible) {
-    // A chat can hide an eligible command, not grant one excluded by its channel or agent.
     if (
       !isSkillUserInvocable(entry) ||
       !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
@@ -255,6 +252,7 @@ function assembleWorkspaceSkillCommandSpecs(
       description,
       modelVisible: isSkillPromptVisible(entry),
       skillSource: resolveSkillTelemetrySource(entry.skill),
+      ...(entry.librarySlug ? { librarySlug: entry.librarySlug } : {}),
       ...(dispatch ? { dispatch } : {}),
     };
     const fileHost = resolveSkillFileHost(entry.skill);
@@ -264,7 +262,11 @@ function assembleWorkspaceSkillCommandSpecs(
     specs.push(spec);
   }
 
-  if (skillFilter?.length !== 0 && hasExplicitPluginConfig(opts?.config?.plugins)) {
+  if (
+    !opts?.libraryOnly &&
+    skillFilter?.length !== 0 &&
+    hasExplicitPluginConfig(opts?.config?.plugins)
+  ) {
     const registry = loadPluginManifestRegistryForPluginRegistry({
       workspaceDir,
       config: opts?.config,
@@ -337,6 +339,7 @@ function assembleWorkspaceSkillCommandSpecs(
             description,
             modelVisible: false,
             promptTemplate,
+            bundleFormat: record.bundleFormat,
             sourceFilePath: filePath,
           });
         }

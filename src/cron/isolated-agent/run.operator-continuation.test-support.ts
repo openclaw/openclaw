@@ -15,7 +15,6 @@ import { runCronSessionTurn } from "../session-run.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { runCronIsolatedAgentTurn } from "./run.js";
 
-/** The fixture uses the same session and detached execution owners as the Gateway. */
 export function createOperatorContinuationService(params: {
   config: OpenClawConfig;
   stateDir: string;
@@ -46,7 +45,6 @@ export function createOperatorContinuationService(params: {
           "explicit continuation session target",
         ),
       }),
-    // Scheduled runs take their job scope from the occurrence admission, as on the Gateway.
     admitScheduledOccurrence: ({ job }) =>
       admitScheduledOccurrence({ cfg: params.config, job, agentId: "main", trigger: "cron" }),
     runIsolatedAgentJob: (request) =>
@@ -91,7 +89,6 @@ export const publication: SessionGitHubPublicationPublished = {
   publisher: { source: "agent-override", accountId: 42, login: "roboclaw-bot" },
 };
 
-/** Synthetic GitHub response; the test retains authorization and effect assertions. */
 export function publicationCommandResult(merged: boolean) {
   return {
     code: 0,

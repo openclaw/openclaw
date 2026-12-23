@@ -9,6 +9,7 @@ import {
   type GatewayRequestHandler,
   type GatewayRequestMock,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayErrorFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   beginModelCatalogRead,
   beginModelCatalogSnapshot,
@@ -440,6 +441,35 @@ describe("automatic metadata admission", () => {
     expect(peekModelCatalog(client, retained)?.sessionModelRevision).toBe(sessionModelRevision);
   });
 
+  it("refreshes only the retrying session when its recording decision changes without a selection edit", async () => {
+    const sessionModelRevision = "unchanged";
+    let supported = true;
+    catalogRequest.mockImplementation(async () => ({
+      models,
+      sessionModelRevision,
+      recording: { supported, revision: supported ? "audio" : "unavailable" },
+    }));
+    const { settled } = autoRefresh();
+    await refresh().completed;
+    expect(peekModelCatalog(client, retained)?.recording?.supported).toBe(true);
+    wireRequest.mockClear();
+    supported = false;
+    const retry = (key: string) =>
+      sessionEvent({
+        reason: "model-retry",
+        catalogChanged: true,
+        sessionKey: key,
+        session: { key, sessionModelRevision },
+      });
+    retry("agent:main:other");
+    await settled();
+    expect(wireRequest).not.toHaveBeenCalled();
+    retry(retained.sessionKey);
+    await settled();
+    expect(methods()).toEqual(["models.list"]);
+    expect(peekModelCatalog(client, retained)?.recording?.supported).toBe(false);
+  });
+
   it("shares a published in-flight catalog with retired and concurrent readers", async () => {
     const catalog = pending({ models });
     catalogRequest
@@ -480,12 +510,7 @@ describe("automatic metadata admission", () => {
     const automatic = refresh({ kind: "startup" });
     const catalog = automatic.catalog.catch((error: unknown) => error);
     for (const [index, delay] of [500, 0].entries()) {
-      protocol.handleResponse({
-        type: "res",
-        id: sent[index]!.id,
-        ok: false,
-        error: startupError,
-      });
+      protocol.handleResponse(gatewayErrorFrame(sent[index]!.id, startupError));
       await vi.advanceTimersByTimeAsync(delay);
     }
     expect(sent).toHaveLength(2);

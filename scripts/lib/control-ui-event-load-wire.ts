@@ -10,7 +10,6 @@ import {
   type EventLoadRow,
 } from "./control-ui-event-load-producer.ts";
 
-/** A loopback event source: scheduling, fixture reconciliation and encoding stay off the page. */
 export async function createEventLoadWire(rows: EventLoadRow[]) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise<void>((resolve, reject) => {
@@ -92,8 +91,6 @@ export async function createEventLoadWire(rows: EventLoadRow[]) {
             if (socket?.readyState !== WebSocket.OPEN || !generation) {
               return;
             }
-            // Both processes run on this host; epoch-based monotonic clocks retain
-            // queue age without treating the fixture's synthetic timestamps as time.
             const eventLoadEmittedAt = performance.timeOrigin + performance.now();
             const raw = JSON.stringify({
               type: "event",
@@ -126,7 +123,6 @@ export async function createEventLoadWire(rows: EventLoadRow[]) {
       );
     },
     startBackground() {
-      // Initial live-tool preparation is outside the measured turn.
       foregroundFirstEmittedAt = 0;
       foregroundLastEmittedAt = 0;
       foregroundLastSequence = 0;

@@ -1,4 +1,3 @@
-/** Warm the same Doctor paths before per-case timing and mock resets. */
 export async function warmDoctorConfigFlow(
   collectDoctorWarnings: (config: Record<string, unknown>) => Promise<string[]>,
 ): Promise<void> {

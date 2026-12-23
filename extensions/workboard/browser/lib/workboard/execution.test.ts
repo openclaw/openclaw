@@ -12,16 +12,20 @@ describe("Workboard native execution", () => {
     const started = {
       ...card,
       status: "running",
-      sessionKey: "agent:main:subagent:worker",
-      runId: "run-1",
+      sessionKey: "subagent:workboard-default-card-1",
+      runId: "workboard:card-1:1000",
     };
     const state = getWorkboardState(host);
     state.loaded = true;
     state.cards = [card];
-    const client = createWorkboardTestClient({ "workboard.cards.start": { card: started } });
-    expect(await startWorkboardCard({ host, client, card })).toBe(started.sessionKey);
+    const acceptedSession = `agent:main:${started.sessionKey}`;
+    const client = createWorkboardTestClient({
+      "workboard.cards.start": { card: started, sessionKey: acceptedSession },
+    });
+    expect(await startWorkboardCard({ host, client, card })).toBe(acceptedSession);
+    expect(state.cards[0]?.sessionKey).toBe(started.sessionKey);
     expect(client.request.mock.calls.map(([method]) => method)).toEqual(["workboard.cards.start"]);
-    expect(state.cards[0]?.runId).toBe("run-1");
+    expect(state.cards[0]?.runId).toBe(started.runId);
   });
 
   it("does not suggest a duplicate start when manual session creation is unconfirmed", async () => {

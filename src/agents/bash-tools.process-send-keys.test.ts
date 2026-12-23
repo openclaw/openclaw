@@ -9,6 +9,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 afterEach(() => resetProcessRegistryForTests());
 
 test.each([
+  { name: "Ctrl+/ and plain slash", input: { keys: ["C-/", "/"] }, expected: "1f2f" },
   { name: "raw hex", input: { hex: ["80", "ff", "00", "0x0a"] }, expected: "80ff000a" },
   {
     name: "mixed input with unknown cursor mode",

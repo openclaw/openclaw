@@ -207,7 +207,6 @@ describe("repository workspace editor admission", () => {
           (job) => readCommand(job.request)?.type === "placementTurns.updateWorkspaceBaseManifest",
         ),
       ).toBe(true);
-      // The real predecessor has settled natively; only its ordinary reply holds the FIFO.
       const updated = await patchSessionEntryCore(
         sessionTarget,
         (entry) => ({ ...entry, repositoryWorkspaceId: replacement.workspaceId }),

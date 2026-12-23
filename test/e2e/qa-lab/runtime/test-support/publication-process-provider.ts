@@ -5,7 +5,6 @@ import {
   readRequestText,
 } from "../../../../helpers/gateway-integration-fixtures.js";
 
-/** Synthetic provider output only; the real dispatched worker executes the write. */
 export async function publicationProcessProvider() {
   let requests = 0;
   const server = createServer((request, response) => {

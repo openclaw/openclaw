@@ -14,7 +14,8 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { resolveStaleCronDeliveryError } from "../isolated-agent/delivery-dispatch-policy.js";
 import { projectCronRunHistoryPage } from "../run-history.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronJobPatch } from "../types.js";
+import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
 import { finalizeCronRunsInWorker } from "./run-finalization.worker.js";
 import { readCronRunRecordsInDatabase } from "./run-history.kernel.js";
@@ -159,7 +160,10 @@ function storedScheduler(label: string, jobs: CronJob[]) {
         cancelCronRequestsInWorker(database, { storeKey, receiptIds, nowMs, reason }),
       ),
     refresh: (
-      input: Omit<CronSchedulerOperations["cron.schedulerRefresh"]["input"], "storeKey"> = {},
+      input: Omit<
+        CronSchedulerOperations["cron.schedulerRefresh"]["input"],
+        "storeKey" | "monotonicMs"
+      > & { monotonicMs?: number } = {},
     ) =>
       run({
         type: "cron.schedulerRefresh",
@@ -286,6 +290,101 @@ it.each([
     }
   },
 );
+
+it("retains delivery eligibility when the user timezone changes while a reminder is paused", () => {
+  const due = Date.parse("2026-12-08T02:00:00Z");
+  const pausedAt = due + 4 * 60 * minute;
+  const changedAt = due + 8 * 60 * minute;
+  const scheduler = singleJobScheduler("paused-timezone-delivery", due, {
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    activeHours: { start: "08:00", end: "22:00", timezone: "user" },
+    state: {
+      nextRunAtMs: due,
+      admissionDeferred: {
+        reason: "Outside this automation's active hours",
+        sinceMs: due,
+        attempts: 1,
+        retryAtMs: pausedAt,
+      },
+    },
+  });
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  const update = (patch: CronJobPatch, nowMs: number) =>
+    withinWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: scheduler.storeKey,
+        jobMutation: {
+          kind: "update",
+          id: "paused-timezone-delivery",
+          patch,
+          options: { captured: false },
+        },
+        snapshot: { nowMs },
+      }),
+    );
+  scheduler.start(due, { snapshot: inZone("UTC") });
+  update({ enabled: false }, pausedAt);
+  scheduler.refresh({
+    nowMs: changedAt,
+    monotonicMs: changedAt - due,
+    snapshot: inZone("Asia/Tokyo"),
+  });
+  const paused = scheduler.tick(changedAt + 1, changedAt - due + 1);
+  expect(paused.launches).toEqual([]);
+  expect(paused.nextWakeAtMs).toBeUndefined();
+  update({ enabled: true, activeHours: null }, changedAt + 1);
+  const startedAt = changedAt + 2_000;
+  const result = scheduler.tick(startedAt, startedAt - due);
+  expect(result.launches).toHaveLength(1);
+  expect(
+    resolveStaleCronDeliveryError({
+      job: result.launches[0]!.job,
+      runStartedAt: startedAt,
+      cfgWithAgentDefaults: { agents: { defaults: { userTimezone: "Asia/Tokyo" } } },
+    }),
+  ).toBeUndefined();
+});
+
+it("keeps the old timezone's window for a reminder paused before it was due", () => {
+  const id = "paused-before-due-timezone";
+  const due = Date.parse("2026-12-08T02:00:00Z");
+  const pausedAt = due - 30 * minute;
+  const changedAt = due + 4 * 60 * minute;
+  const resumedAt = changedAt + 5 * minute;
+  const scheduler = singleJobScheduler(id, due, {
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    activeHours: { start: "08:00", end: "22:00", timezone: "user" },
+  });
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  const update = (patch: CronJobPatch, nowMs: number, userTimezone: string) => {
+    withinWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: scheduler.storeKey,
+        jobMutation: { kind: "update", id, patch, options: { captured: false } },
+        snapshot: { nowMs },
+      }),
+    );
+    scheduler.refresh({ nowMs, monotonicMs: nowMs - pausedAt, snapshot: inZone(userTimezone) });
+  };
+  scheduler.start(pausedAt, { snapshot: inZone("UTC") });
+  update({ enabled: false }, pausedAt, "UTC");
+  scheduler.refresh({
+    nowMs: changedAt,
+    monotonicMs: changedAt - pausedAt,
+    snapshot: inZone("Asia/Tokyo"),
+  });
+  update({ enabled: true }, resumedAt, "Asia/Tokyo");
+  const startedAt = resumedAt + 2_000;
+  const result = scheduler.tick(startedAt, startedAt - pausedAt);
+  expect(result.launches).toHaveLength(1);
+  expect(
+    resolveStaleCronDeliveryError({
+      job: result.launches[0]!.job,
+      runStartedAt: startedAt,
+      cfgWithAgentDefaults: { agents: { defaults: { userTimezone: "Asia/Tokyo" } } },
+    }),
+  ).toBeUndefined();
+});
 
 function observeWakes(channelName: string) {
   const receiver = new BroadcastChannel(channelName);
@@ -436,6 +535,20 @@ it.each(["every", "cron"] as const)(
     expect(history.entries).toMatchObject([{ status: "skipped", error: "cron service stopped" }]);
   },
 );
+
+it("keeps a paused empty subscriber and a removed job's live receipt attached", () => {
+  const scheduler = storedScheduler("empty-retention", []);
+  expect(scheduler.start(now, { paused: true }).canReleaseLease).toBeUndefined();
+  expect(scheduler.refresh({ paused: false }).canReleaseLease).toBe(true);
+
+  scheduler.save([job("running", now)]);
+  const launch = scheduler.tick(now, 0).launches[0]!;
+  expect(launch.job.id).toBe("running");
+  scheduler.save([]);
+  expect(scheduler.refresh().canReleaseLease).toBeUndefined();
+  finishRun(scheduler.storeKey, launch, now + 1);
+  expect(scheduler.refresh().canReleaseLease).toBe(true);
+});
 
 it("keeps startup work pending while its subscriber is paused", () => {
   const scheduler = storedScheduler("paused-start", [job("pending", now - minute)]);
@@ -781,12 +894,56 @@ it.each([
   );
   const config = { ...snapshot.config, cronConfig: { skipMissedJobs: skip !== undefined } };
   scheduler.start(now, { snapshot: { config } });
-  // A late wake moves wall and monotonic time together; a clock jump moves only the wall.
   const atMs = now + (skip?.endsWith("jump") ? 60 : elapsed) * minute;
   if (skip === "refreshed jump") {
     scheduler.refresh({ nowMs: atMs, monotonicMs: elapsed * minute });
   }
   expect(scheduler.tick(atMs, elapsed * minute).accepted).toHaveLength(accepted);
+});
+
+it("wakes a deferred restart resume before unrelated scheduled work", async () => {
+  const due = now + 1_000;
+  const scheduler = storedScheduler("deferred-resume", [
+    job("report", due, {
+      sessionTarget: "isolated",
+      idleOnly: true,
+      payload: { kind: "agentTurn", message: "Prepare the report" },
+    }),
+    job("later", now + 10 * minute, {
+      schedule: { kind: "at", at: new Date(now + 10 * minute).toISOString() },
+    }),
+  ]);
+  scheduler.start();
+  vi.setSystemTime(due);
+  const original = scheduler.tick(due, due - now).launches[0]!;
+  finishRun(scheduler.storeKey, original, due, {
+    status: "error",
+    completionStatus: "failed",
+    interruptedByRestart: true,
+    sessionId: "report-session",
+  });
+  const recovery = withinWorker(() =>
+    recoverCronRunsInWorker(database, { storeKey: scheduler.storeKey, nowMs: due }),
+  );
+  const resumed = await scheduler.restart(due, { skipJobIds: recovery.skipJobIds });
+  finishRun(scheduler.storeKey, resumed.launches[0]!, due, {
+    status: "skipped",
+    completionStatus: "failed",
+    admissionDeferred: true,
+    admissionDeferredReason: "busy",
+    executionStarted: false,
+  });
+  const retry = scheduler.job("report").state.admissionDeferred!.retryAtMs;
+  using wakes = observeWakes(scheduler.channelName);
+  scheduler.refresh({ nowMs: due });
+  await vi.advanceTimersByTimeAsync(retry - due - 1);
+  expect(wakes.posted).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wakes.posted).toHaveBeenCalledTimes(1);
+  const retried = scheduler.tick(retry, retry - due);
+  expect(retried.launches.map(({ runReceipt }) => runReceipt.receiptId)).toEqual([
+    original.runReceipt.receiptId,
+  ]);
 });
 
 it("backs off one deferred occurrence through restart and runs it once when admission clears", async () => {
@@ -822,7 +979,6 @@ it("backs off one deferred occurrence through restart and runs it once when admi
     expect(scheduler.receipts()).toHaveLength(1);
     atMs += delay;
     if (index === 5) {
-      // An elapsed wait remains the same occurrence, even with agent catch-up deferral enabled.
       await scheduler.restart(atMs + 1, { deferAgentWork: true });
       expect(scheduler.job("waiting").state.nextRunAtMs).toBe(dueAt);
       atMs += 2;

@@ -48,6 +48,7 @@ export default defineSingleProviderPluginEntry({
       dropReasoningFromHistory: false,
     }),
     ...buildProviderToolCompatFamilyHooks("openai"),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapGmiOpenAIToolReasoning,
     wrapSimpleCompletionStreamFn: wrapGmiOpenAIToolReasoning,
   },

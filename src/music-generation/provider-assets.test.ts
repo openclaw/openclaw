@@ -76,6 +76,37 @@ describe("downloadGeneratedMusicAsset", () => {
     expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
+  it.each([
+    [undefined, undefined, "audio/wav", "track-1.wav"],
+    ["application/octet-stream", "binary/octet-stream", "audio/wav", "track-1.wav"],
+    ["audio/mpeg", "audio/wav", "audio/mpeg", "track-1.mp3"],
+    ["application/octet-stream", "audio/mpeg", "audio/mpeg", "track-1.mp3"],
+  ] as const)(
+    "resolves audio with response %s and candidate %s",
+    async (header, hint, mimeType, fileName) => {
+      const audio = Buffer.from(
+        "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "base64",
+      );
+      const release = vi.fn(async () => undefined);
+      const asset = await downloadGeneratedMusicAsset({
+        candidate: { url: "https://cdn.example/track", mimeType: hint },
+        timeoutMs: 1000,
+        provider: "Example",
+        requestFailedMessage: "Example generated music download failed",
+        fetchFn: fetch,
+        fetchResponse: async () => ({
+          response: new Response(new Uint8Array(audio), {
+            headers: header ? { "content-type": header } : {},
+          }),
+          release,
+        }),
+      });
+      expect(asset).toMatchObject({ buffer: audio, mimeType, fileName });
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("preserves custom response MIME types and optional source metadata", async () => {
     const release = vi.fn(async () => undefined);
     const asset = await downloadGeneratedMusicAsset({

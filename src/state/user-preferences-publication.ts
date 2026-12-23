@@ -52,7 +52,6 @@ function affectsSidebarOrder(
   );
 }
 
-/** Only the preference owner retains this read-through projection; no read writes user data. */
 export function readPublishedSidebarOrder(
   admission: OpenClawStateDatabaseReadAdmission,
   profileId: string,
@@ -97,7 +96,6 @@ export function publishUserPreferencesChange(
   }
 }
 
-/** Fence readers before worker dispatch and retain the fence through native settlement. */
 export function beginUserPreferenceMutation(
   admission: OpenClawStateDatabaseReadAdmission,
   change?: PreferenceChange,
@@ -108,7 +106,6 @@ export function beginUserPreferenceMutation(
 
 function beginPublication(current: PreferencePublication, change?: PreferenceChange) {
   const invalidateSidebar = () => {
-    // Profile merges can move preferences between owners.
     if (!change) {
       current.sidebarOrders.clear();
       return;
@@ -169,7 +166,6 @@ export function captureUserPreferenceRead(admission: OpenClawStateDatabaseReadAd
   });
 }
 
-/** Called after a pin writer has published pending intent, before it reserves a worker. */
 export async function waitForUserPreferenceReadPermits(
   admission: OpenClawStateDatabaseReadAdmission,
 ) {
@@ -180,14 +176,12 @@ export async function waitForUserPreferenceReadPermits(
   admission.assertCurrent();
 }
 
-/** Native one-shot writes cannot wait while holding a synchronous transaction. */
 export function assertUserPreferenceWriteNotHeld(db: EngineConnection): void {
   if (publication(requireOpenClawStateDatabaseIdentity({ db }).key).readers.size) {
     throw new Error("Personal session pins are retained by session maintenance; retry the write.");
   }
 }
 
-/** Retain a validated snapshot only while this native cleanup can still commit. */
 export function retainUserPreferenceRead(
   admission: OpenClawStateDatabaseReadAdmission,
   isCurrent: () => boolean,
@@ -206,7 +200,6 @@ export function retainUserPreferenceRead(
   });
 }
 
-/** Result delivery may fail before the native owner is stopped. */
 export function afterUserPreferenceOperationSettled(
   operation: RetainedWorkerTransactionAdmission,
   finish: () => void,

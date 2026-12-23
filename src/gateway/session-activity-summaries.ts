@@ -26,7 +26,9 @@ import { computeBackoff } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import {
   isCronSessionKey,
   isIncognitoSessionKey,
@@ -304,7 +306,6 @@ export function createSessionActivitySummaries(deps: {
     if (!readSessionActivitySummary(state.entry) || state.readyAt > now()) {
       publish(state, "updating");
     }
-    // The tracked-session bound also bounds the queue, with at most one entry per session.
     if (!queue.includes(state)) {
       queue.push(state);
     }
@@ -320,6 +321,7 @@ export function createSessionActivitySummaries(deps: {
       state.calls = 0;
     }
     const { ref } = route;
+    const callsBeforeRun = state.calls;
     const priorBackoff = ref ? modelBackoffs.get(ref) : undefined;
     let authority: ReturnType<typeof createActivitySummaryAuthority> | undefined;
     let partial = false;
@@ -353,6 +355,7 @@ export function createSessionActivitySummaries(deps: {
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
+        cfg: deps.getConfig(),
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
         assertCurrent,
@@ -380,11 +383,8 @@ export function createSessionActivitySummaries(deps: {
         text = text.slice(0, -OMISSION_NOTICE.length).trimEnd();
       }
       const work = notes.length > 0 || Boolean(restyle && text);
-      // The owner's authority gates model work before "updating" or a timer; execution's
-      // fallback runner still picks the allowed model from this run's chain.
       const admission = await recapAuthority.prepare(work ? entry : undefined);
       if (admission.refused) {
-        // A refusal is published, never retried; the next activity asks again.
         publish(state, "unavailable");
         return;
       }
@@ -455,6 +455,7 @@ export function createSessionActivitySummaries(deps: {
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,
               streamParams: { temperature: 0.2 },
+              streamParamsMode: "preferred",
             });
             assertRequestCurrent();
             return result.text;
@@ -516,8 +517,6 @@ export function createSessionActivitySummaries(deps: {
         modelBackoffs.delete(ref);
       }
       partial = summary.coveredMessages < summary.totalMessages;
-      // A concurrent terminal event or rewrite can leave a stale
-      // optional recap until refresh. Readers compare its saved source watermark.
       publish(state, partial || state.dirty ? "updating" : "current", true);
     } catch (error) {
       if (current(state)) {
@@ -537,7 +536,13 @@ export function createSessionActivitySummaries(deps: {
             hasLongWindowRateLimitEvidence(formatErrorMessage(candidate)) ? true : undefined,
           );
         state.failures += 1;
-        state.retryPending = transient && state.failures <= MAX_RETRIES;
+        const busyRegistration =
+          state.calls === callsBeforeRun &&
+          error instanceof PluginStateStoreError &&
+          error.operation === "register" &&
+          error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+          isSqliteLockError(error.cause);
+        state.retryPending = (transient || busyRegistration) && state.failures <= MAX_RETRIES;
         let delay = RETRY_MS;
         if (transient && ref) {
           const failures = (modelBackoffs.get(ref)?.failures ?? 0) + 1;
@@ -552,7 +557,6 @@ export function createSessionActivitySummaries(deps: {
                 ? Math.max(direct, parsed ?? 0)
                 : parsed;
             }) ?? 0;
-          // Long provider retry floors cannot become repeated billable attempts or overflow timers.
           state.retryPending &&= Number.isFinite(retryAfter) && retryAfter <= HOUR_MS;
           delay = Math.max(computeBackoff(RETRY_BACKOFF, failures), retryAfter);
           modelBackoffs.set(ref, { until: now() + delay, failures });
@@ -567,8 +571,6 @@ export function createSessionActivitySummaries(deps: {
         });
       }
     } finally {
-      // Logical results can precede tracked cleanup. Retain this recap's slot
-      // through descendant settlement without draining its caller's scope.
       await AsyncWorkScope.runWhenAllIdle(
         () => [ownedWork],
         () => ownedWork.drain(),
@@ -622,8 +624,6 @@ export function createSessionActivitySummaries(deps: {
         continue;
       }
       const selected = route;
-      // Recaps outlive requesting runs, but still owe cleanup to inherited connection work.
-      // They select the current plugin generation, never the finished run's retiring one.
       const work = trackAsyncWork(() => inPublishedSessionUtilityScope(() => run(state, selected)))
         .catch((error: unknown) => {
           log.debug("Activity recap background work failed", { error: formatErrorMessage(error) });
@@ -711,7 +711,6 @@ export function createSessionActivitySummaries(deps: {
         const { active } = state;
         if (active?.operator && startedBy(active.target, active.operator)) {
           active.controller.abort(new ActivitySummaryCancelledError("unavailable"));
-          // Turn accounting can still be holding the cancelled recap for settlement.
           publish(state, "unavailable");
         }
       }

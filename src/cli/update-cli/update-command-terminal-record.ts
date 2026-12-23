@@ -13,7 +13,6 @@ import type { FinishUpdateParams } from "./update-command-finish-types.js";
 
 type Params = Pick<FinishUpdateParams, "opts" | "ownedManagedUpdateEnv">;
 
-/** Process-local publication data, never serialized or accepted as an update grant. */
 export type UpdateCommandTerminalRecord = NonNullable<
   Awaited<ReturnType<typeof captureUpdateCommandTerminalRecord>>
 >;
@@ -45,14 +44,10 @@ function matchesResult(record: UpdateRunRecord, result: UpdateRunResult): boolea
   ) {
     return false;
   }
-  // Gateway verification compares the exact build ID. Its committed row need
-  // not repeat the Git SHA already represented by that same verified build.
-  // Version equality alone cannot fill in an expected build ID or Git SHA.
   const key = result.after?.buildId ? "buildId" : result.after?.sha ? "sha" : "version";
   return Boolean(result.after?.[key] && record.after[key] === result.after[key]);
 }
 
-/** Capture an already completed outcome while its real executor still owns state. */
 export async function captureUpdateCommandTerminalRecord(
   params: Params,
   result: UpdateRunResult,
@@ -86,7 +81,6 @@ export async function captureUpdateCommandTerminalRecord(
   return captured;
 }
 
-/** Recheck identity without reopening released state or taking a live snapshot. */
 export function readUpdateCommandTerminalRecord(
   params: Params,
   result: UpdateRunResult,

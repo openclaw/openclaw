@@ -3,11 +3,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
-import {
-  isPrimarySessionTranscriptFileName,
-  isSessionArchiveArtifactName,
-  parseSessionArchiveTimestamp,
-} from "../config/sessions/artifacts.js";
+import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
@@ -33,6 +29,7 @@ import {
   loadCapturedSessionCostSummariesFromCache,
   runUsageReportAfterRefresh,
 } from "./session-cost-usage-cache-runtime.js";
+import { compareUsageArchiveNames } from "./session-cost-usage-collection.js";
 import {
   renderSessionLogPreview,
   usageTimestampMatcher,
@@ -45,7 +42,11 @@ import {
   parseUsageCostTranscriptEntryAsync,
 } from "./session-cost-usage-pricing-context.js";
 import { computeUsageTokenTotals } from "./session-cost-usage-pricing.js";
-import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
+import {
+  prepareUsageCostWorker,
+  resolveUsageCostSignal,
+  runUsageCostWorker,
+} from "./session-cost-usage-worker-runtime.js";
 import type { UsageDetailOperation } from "./session-cost-usage-worker.types.js";
 import type {
   DiscoveredSession,
@@ -85,7 +86,6 @@ async function withSessionUsageDiagnosticSource<
       authorize() {},
     });
   const result = await read(params, source.sessionFile, memory || undefined);
-  // Recheck the live caller at disclosure, after awaited pricing and transcript work.
   memory?.owner?.assertCurrent();
   memory?.authority.assertCurrent();
   return result;
@@ -104,39 +104,16 @@ export async function discoverAllSessions(params: {
     throw new Error("Usage worker returned an invalid session inventory");
   }
 
-  const discovered = new Map<string, DiscoveredSession>();
-
-  for (const file of result.files) {
-    // Do not exclude by endMs: a session can have activity in range even if it continued later.
-    const { sourcePath: sessionFile, sessionId } = file;
-    if (!sessionId) {
-      continue;
-    }
-    const isPrimaryTranscript =
-      file.kind === "sqlite" || isPrimarySessionTranscriptFileName(path.basename(sessionFile));
-
-    const existing = discovered.get(sessionId);
-    const existingIsPrimary = existing
-      ? isPrimarySessionTranscriptFileName(path.basename(existing.sessionFile))
-      : false;
-    const shouldReplace =
-      !existing ||
-      (isPrimaryTranscript && !existingIsPrimary) ||
-      (isPrimaryTranscript === existingIsPrimary && file.mtimeMs >= existing.mtime);
-
-    if (shouldReplace) {
-      discovered.set(sessionId, {
-        sessionId,
-        sessionFile,
-        mtime: file.mtimeMs,
-      });
-    }
-  }
-
-  return Array.from(discovered.values()).toSorted((a, b) => b.mtime - a.mtime);
+  return result.files
+    .flatMap(({ sessionId, sourcePath, mtimeMs }) =>
+      sessionId ? [{ sessionId, sessionFile: sourcePath, mtime: mtimeMs }] : [],
+    )
+    .toSorted((a, b) => b.mtime - a.mtime);
 }
 
 export async function loadSessionCostSummary(params: {
+  publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   sessionId?: string;
   sessionFile?: string;
   config?: OpenClawConfig;
@@ -151,13 +128,17 @@ export async function loadSessionCostSummary(params: {
   endMs?: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
+  onSourceCaptured?: () => void;
 }): Promise<SessionCostSummary | null> {
   const source = await resolveUsageSessionSource(params);
-  if (!source) {
+  params.reportSignal?.throwIfAborted();
+  const prepared =
+    source && prepareUsageCostWorker({ ...params, sessionFiles: [source.sessionFile] });
+  params.onSourceCaptured?.();
+  if (!source || !prepared) {
     return null;
   }
   const { sessionFile } = source;
-  const prepared = prepareUsageCostWorker({ ...params, sessionFiles: [sessionFile] });
   const result = await runUsageReportAfterRefresh(prepared, params, () =>
     loadCapturedSessionCostSummariesFromCache(
       {
@@ -302,8 +283,6 @@ export async function loadSessionLogs(
       if (!preview) {
         continue;
       }
-      // Logs share pricing and timestamp interpretation with summaries and charts.
-      // Recomputing here can turn unknown prices into zero or ignore tiered rates.
       const entry = await parseUsageCostTranscriptEntryAsync(parsed, prepareCost);
       const usage = preview.role === "assistant" ? entry?.usage : undefined;
 
@@ -313,8 +292,6 @@ export async function loadSessionLogs(
         tokens: usage ? computeUsageTokenTotals(usage).totalTokens : undefined,
         cost: usage ? entry?.costTotal : undefined,
       });
-      // Timestamps can arrive out of order, so keep a bounded sorted window instead
-      // of relying on transcript append order or retaining the whole file.
       if (logs.length > retentionLimit) {
         logs.sort((a, b) => a.timestamp - b.timestamp);
         logs.splice(0, logs.length - limit);
@@ -353,6 +330,7 @@ async function readMemoryUsageEvents(filePath: string, memory: MemoryUsageSource
 }
 
 export async function resolveUsageSessionSource(input: {
+  reportSignal?: AbortSignal;
   sessionId?: string;
   sessionFile?: string;
   agentId: string;
@@ -364,7 +342,7 @@ export async function resolveUsageSessionSource(input: {
   };
 }): Promise<{ sessionFile: string; entry?: SessionEntry } | undefined> {
   const params = input;
-  const signal = getAsyncWorkSignal();
+  const signal = resolveUsageCostSignal(params.reportSignal);
   const assertCurrent = () => signal?.throwIfAborted();
   assertCurrent();
   const sessionId = normalizeOptionalString(params.sessionId);
@@ -414,13 +392,12 @@ export async function resolveUsageSessionSource(input: {
       );
     }
     return withSessionEntryReadOnlyInWorker(
-      { agentId, sessionKey, storePath, projection: "list" },
+      { agentId, sessionKey, storePath, projection: "list", signal },
       assertCurrent,
       async (read, owner) => {
         if (!read.ok) {
           throw read.error;
         }
-        // A retained transcript can outlive its metadata row, but never its successor.
         if (read.value && read.value.sessionId !== targetSessionId) {
           return undefined;
         }
@@ -484,14 +461,10 @@ export async function resolveUsageSessionSource(input: {
       return { sessionFile: path.join(sessionsDir, primary.name) };
     }
 
-    const archiveTimestamp = (name: string) =>
-      parseSessionArchiveTimestamp(name, "deleted") ??
-      parseSessionArchiveTimestamp(name, "reset") ??
-      0;
     const latestArchive = entries
       .filter((entry) => isSessionArchiveArtifactName(entry.name))
       .map((entry) => entry.name)
-      .toSorted((a, b) => archiveTimestamp(b) - archiveTimestamp(a) || b.localeCompare(a))[0];
+      .toSorted(compareUsageArchiveNames)[0];
 
     const sessionFile = latestArchive ? path.join(sessionsDir, latestArchive) : candidate;
     return sessionFile ? { sessionFile } : undefined;

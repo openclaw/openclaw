@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
   isNativeAppUiClient,
@@ -17,6 +18,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isLongOperationRequest } from "../../../../packages/gateway-protocol/src/long-operation-receipts.js";
 import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
@@ -46,6 +48,8 @@ import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
+import { isGitHubPublicationReadMethod } from "../../session-method-policy.js";
+import { SessionMutationFactsUnavailableError } from "../../session-sharing-incognito.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
 import { workerCapacityErrorShape } from "../../worker-overload-error.js";
 import {
@@ -54,6 +58,7 @@ import {
   logWs,
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
+import type { GatewayFrameWriteObserver } from "../connection-transport.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -81,7 +86,9 @@ const DEVICE_CREDENTIAL_INVALIDATING_METHODS = new Set([
 export function createGatewayAuthenticatedRequestDispatcher(params: {
   handler: GatewayWsMessageHandlerParams;
   isWebchatConnect: (params: ConnectParams | null | undefined) => boolean;
+  waitForConnectWork?: (signal?: AbortSignal) => Promise<void>;
 }) {
+  const waitForConnectWork = params.waitForConnectWork;
   const {
     connId,
     clients,
@@ -118,7 +125,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       code: 4001,
       message: `client invalidated: ${reason}`,
       close: () => close(4001, `client invalidated: ${reason}`),
-      // Tentative policy and committed transport changes fence without ending accepted work.
       revokeSource: policyChanged && !isCommittedGrantCurrent(),
     });
     return true;
@@ -153,7 +159,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       if (!isGatewayAuthGrantCurrent(committedAuthPolicy, config)) {
         return false;
       }
-      // Keep equivalent issued policies; contextual ingress still rechecks its live grant.
       if (committedAuthPolicy && !committedAuthPolicy.browserOrigin?.remoteControlUiIngress) {
         committedAuthPolicy = captureGatewayAuthPolicy(config, committedAuthPolicy);
       }
@@ -165,11 +170,19 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (sendResponse === send && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
-    const diagnostics = createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
-      clientKind: client.connect.client.id,
-      source: sendResponse === send ? "wire" : "internal",
-      params: req.params,
-    });
+    const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
+    const requestTrace = upstreamTrace
+      ? createChildDiagnosticTraceContext(upstreamTrace)
+      : undefined;
+    const createDiagnostics = () =>
+      createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
+        clientKind: client.connect.client.id,
+        source: sendResponse === send ? "wire" : "internal",
+        params: req.params,
+      });
+    const inRequestTrace = <T>(run: () => T): T =>
+      requestTrace ? runWithDiagnosticTraceContext(requestTrace, run) : run();
+    const diagnostics = inRequestTrace(createDiagnostics);
     logWs("in", "req", { connId, id: req.id, method: req.method });
     const generationState = SharedGatewaySessionGenerationState.fromReader(
       getRequiredSharedGatewaySessionGeneration,
@@ -299,7 +312,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
               hasCurrentGatewayPolicyClientSource(client) &&
               isCommittedGrantCurrent(),
             subscribe: (onRevoked) => {
-              // Retained source grants must remain reachable by profile/origin revocation after the RPC returns.
               const releaseSourceClient = clients.retainRequest(client);
               remoteIngress?.signal.addEventListener("abort", onRevoked, { once: true });
               if (remoteIngress?.signal.aborted) {
@@ -334,11 +346,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         : undefined,
     );
     const hasCurrentClientAuthority = clientAuthority.isCurrent;
-    // Origin/profile policy still enumerates clients; keep this invocation visible
-    // after transport closure without adding it to presence or message fanout.
     const releaseAuthority = clients.retainRequest(client);
-    // Reserve receipt order before profile preparation can yield. A failed middle
-    // request must still carry the unfinished predecessor for later frames.
     const credentialMutationBarrier = deviceCredentialMutationBarrier;
     const mutationCompletion = DEVICE_CREDENTIAL_INVALIDATING_METHODS.has(req.method)
       ? createDeferredCore()
@@ -367,15 +375,17 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       return failure;
     };
     try {
+      const expectedProfileId = req.expectedProfileId;
       const expectedProfileBinding =
-        req.expectedProfileId === undefined
+        expectedProfileId === undefined
           ? undefined
-          : await createExpectedProfileBinding(req.expectedProfileId, client);
+          : await inRequestTrace(() => createExpectedProfileBinding(expectedProfileId, client));
       const publishResponse = (
         initialOk: boolean,
         initialPayload?: unknown,
         initialError?: ErrorShape,
         meta?: Record<string, unknown>,
+        observeWrite?: GatewayFrameWriteObserver,
       ) => {
         let ok = initialOk;
         let payload = initialPayload;
@@ -389,7 +399,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           if (!isOperatorAuthorityUnavailable(cause)) {
             throw cause;
           }
-          // A policy outage may disclose only its identity-free failure, never the payload.
           ok = false;
           payload = undefined;
           error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
@@ -400,7 +409,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           let responseOk = ok;
           let responseError = error;
-          let sendResult = sendResponse({ type: "res", id: req.id, ok, payload, error });
+          const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
+          let sendResult =
+            observeWrite && ok && sendResponse === send && clients.has(client)
+              ? send(frame, observeWrite)
+              : sendResponse(frame);
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);
@@ -463,7 +476,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             bytes: sendResult.kind === "sent" ? sendResult.bytes : undefined,
           }));
         } finally {
-          // ws queues frames in order: send the result before starting its close handshake.
           policyResponse?.finish();
           if (
             client.connect.role === "node" &&
@@ -471,8 +483,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             context.nodeRegistry.get(client.connect.device?.id ?? client.connect.client.id)
               ?.connId !== client.connId
           ) {
-            // A failed lookup or same-connection promotion can also reject an RPC.
-            // Retire only a connection that no longer owns the registered node.
             setCloseCause("node-pairing-changed", { method: req.method });
             close(4001, "node pairing changed; reconnect");
           }
@@ -486,9 +496,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         diagnostics?.bindTrace();
         const settled = createDeferredCore();
         let entry: GatewayRequestEntry | undefined;
-        // Ordinary mutations survive reconnects; an explicit reload wait instead
-        // belongs to its requester so disconnect can release its admission fence.
         const cancelOnDisconnect =
+          req.method === "gateway.suspend.prepare" ||
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
           req.method === "sessions.usage.logs" ||
@@ -506,13 +515,18 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             : remoteIngress.signal
           : operatorAccessSignal;
         const signal = requestController
-          ? accessSignal
-            ? AbortSignal.any([requestController.signal, accessSignal])
-            : requestController.signal
+          ? AbortSignal.any([
+              requestController.signal,
+              ...(accessSignal ? [accessSignal] : []),
+              ...(client.connectionSignal ? [client.connectionSignal] : []),
+            ])
           : accessSignal;
         const cancelRequest = () => requestController?.abort();
         if (requestController) {
           client.socket.once("close", cancelRequest);
+          if (isClosed()) {
+            cancelRequest();
+          }
         }
         let dispatchOutcome: "returned" | "threw" = "returned";
         try {
@@ -522,8 +536,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
               credentialMutationBarrier,
               context.requestEntryLifetime?.signal,
             ).catch(() => undefined);
-            // Refuse within the preparation lease so its response settles before the
-            // preparation join; the mutating handler retains its execution owner.
             entry?.assertOpen();
             if (isClosed()) {
               return;
@@ -534,8 +546,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           }
           const { handleGatewayRequest } = await loadGatewayServerMethods();
           entry?.assertOpen();
-          // Node completion traffic retains its native yielding and existing close-drain
-          // deadline. Operator requests share bounded starts without serializing completion.
           if (client.connect.role === "operator") {
             diagnostics?.startQueue();
             const start = scheduleGatewayRequestStart(
@@ -566,8 +576,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             }
           }
           entry?.assertOpen();
-          // Waiting never grants authority. Ordinary requests may outlive their socket;
-          // only request-owned cancellation and current authority fence their start.
           if (signal?.aborted || !hasCurrentClientAuthority()) {
             return;
           }
@@ -587,8 +595,26 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 context,
                 ...(admission ? { admission } : {}),
                 requestEntry: entry,
+                preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
+                prepareDispatchCurrent:
+                  req.method === "gateway.suspend.prepare" && waitForConnectWork
+                    ? () => {
+                        const lifetimeSignal = context.requestEntryLifetime?.signal;
+                        return waitForConnectWork(
+                          signal && lifetimeSignal
+                            ? AbortSignal.any([signal, lifetimeSignal])
+                            : (signal ?? lifetimeSignal),
+                        );
+                      }
+                    : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
+                  if (
+                    client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) &&
+                    isLongOperationRequest(req.method, req.params)
+                  ) {
+                    respond(true, { status: "accepted" });
+                  }
                 },
                 ...(signal ? { signal } : {}),
               },
@@ -598,9 +624,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         } catch (err) {
           const startTimedOut = err instanceof GatewayRequestStartTimeoutError;
           dispatchOutcome = startTimedOut ? "returned" : "threw";
-          // Failure diagnostics and responses belong to the same request trace as the handler.
           if (!startTimedOut && client.connectionSignal?.aborted) {
-            // The requester has gone and its close is already logged; nobody can act on this.
             logGateway.debug(
               `request handler failed after disconnect: ${formatRequestHandlerErrorForLog(err)}`,
             );
@@ -619,14 +643,16 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                   ? {
                       retryable: err.retryable,
                       retryAfterMs: err.retryAfterMs,
-                      // Clients retry a startup refusal only when it names their request's method.
                       details: isRetryableGatewayStartupUnavailableError(err)
                         ? { ...asOptionalRecord(err.details), method: req.method }
                         : err.details,
                     }
                   : startTimedOut
                     ? { retryable: true, details: { reason: "request-start-timeout" } }
-                    : undefined),
+                    : err instanceof SessionMutationFactsUnavailableError &&
+                        isGitHubPublicationReadMethod(req.method)
+                      ? { retryable: err.retryable }
+                      : undefined),
               }),
           );
         } finally {
@@ -639,14 +665,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           }
         }
       };
-      const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
-      const dispatchRequest = () =>
-        upstreamTrace
-          ? runWithDiagnosticTraceContext(
-              createChildDiagnosticTraceContext(upstreamTrace),
-              executeRequest,
-            )
-          : executeRequest();
+      const dispatchRequest = () => inRequestTrace(executeRequest);
       const requestDispatch =
         client.connect.role === "node"
           ? params.handler.nodeLifecycleDispatch.dispatch(req.method, dispatchRequest)
@@ -656,7 +675,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       if (!isOperatorAuthorityUnavailable(error)) {
         throw error;
       }
-      // Profile binding can fail before the ordinary response guard has been installed.
       sendResponse({
         type: "res",
         id: req.id,

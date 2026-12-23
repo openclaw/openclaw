@@ -58,8 +58,6 @@ function createUsageDetailRequest<T>(
       { signal },
     ) => ({
       target,
-      // Qualified keys can name disk-backed owners outside the configured roster.
-      // Keep key-only wire routing while retaining the full local target identity.
       data: await request(
         client,
         {
@@ -240,7 +238,6 @@ export function createUsageDetails(
   };
 }
 
-/** Use the authoritative Usage owner, including raw global keys outside the active agent. */
 export function resolveUsageConversationTarget(
   context: ApplicationContext,
   selectedSession: UsageSessionEntry | null,
