@@ -777,6 +777,7 @@ it("keeps a long profile and agent recovery command intact in the refusal", asyn
 });
 
 it("keeps long raw diagnostics out of the refusal notices when no recovery hint applies", async () => {
+  seedEntry("long-raw-diagnostic", { pendingFinalDelivery: true });
   const longDiagnostic =
     "synthetic database read failure at /home/alice/private/state/" + "x".repeat(180) + ".db";
   vi.spyOn(entryRepairs, "scanDoctorSessionEntryRecords").mockImplementationOnce(() => {
