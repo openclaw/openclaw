@@ -8,8 +8,10 @@ import {
 } from "./provider-login-options.js";
 
 const declarations = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock("./provider-auth-choices.js", () => ({
+vi.mock("./provider-auth-choices.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-auth-choices.js")>()),
   resolveManifestDeclaredProviderAuthChoices: declarations.read,
+  resolveManifestProviderAuthChoices: declarations.read,
 }));
 
 function choice(overrides: Partial<ProviderAuthChoiceMetadata> = {}): ProviderAuthChoiceMetadata {
@@ -191,28 +193,18 @@ describe("provider login choices", () => {
       status: "resolved",
       choice: { mode: "setup" },
     });
+    const setup = choice({ credentialOnly: undefined, appGuidedAuth: undefined });
     declarations.read.mockReturnValue([
-      choice({
-        choiceId: "vllm",
-        methodId: "custom",
-        credentialOnly: undefined,
-        appGuidedAuth: undefined,
-        appGuidedSecret: undefined,
-      }),
-      choice({
-        choiceId: "acme-api-key",
-        methodId: "api-key",
-        credentialOnly: undefined,
-        appGuidedAuth: undefined,
-        appGuidedSecret: true,
-      }),
+      { ...setup, choiceId: "vllm", methodId: "custom" },
+      { ...setup, choiceId: "acme-api-key", methodId: "api-key", appGuidedSecret: true },
     ]);
-    // Only setup methods the Connect a provider catalog omits need the wizard-only flag.
-    expect(resolveProviderChannelLoginChoice("demo/vllm")).toMatchObject({
+    declarations.read.mockClear();
+    for (const input of ["demo/vllm", "demo/acme-api-key", "missing"]) {
+      resolveProviderChannelLoginChoice(input);
+    }
+    expect(declarations.read).toHaveBeenCalledTimes(3);
+    expect(resolveProviderChannelLoginChoice("demo/vllm", undefined, "handoff")).toMatchObject({
       choice: { mode: "setup", appSetupWizardOnly: true },
-    });
-    expect(resolveProviderChannelLoginChoice("demo/acme-api-key")).not.toMatchObject({
-      choice: { appSetupWizardOnly: true },
     });
   });
 

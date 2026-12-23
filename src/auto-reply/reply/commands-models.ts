@@ -28,7 +28,7 @@ const PAGE_SIZE_MAX = 100;
 const MODELS_ADD_DEPRECATED_TEXT =
   "⚠️ /models add is deprecated. Use /models to browse providers and /model to switch models.";
 const MODELS_NO_PROVIDERS_GUIDANCE =
-  "No providers are connected yet. Run /login to see connectable providers, or set up a model in the OpenClaw app under Models.";
+  "No models are available to this agent. Ask the Gateway owner to connect a provider. If you're the owner, run /login in a private chat with OpenClaw or open Models in the OpenClaw app.";
 export const MODEL_PICKER_CHANGED_MESSAGE =
   "Available models changed. Open /models and choose again.";
 
@@ -204,6 +204,11 @@ export async function resolveModelsCommandReply(
       return { text: MODEL_PICKER_CHANGED_MESSAGE };
     }
     throw error;
+  }
+  if (data.refreshWarning && data.providers.length === 0 && parsed.action !== "add") {
+    return {
+      text: "The model catalog could not be refreshed. No models are visible to this agent. Try /models again shortly.",
+    };
   }
   const reply = await buildModelsCommandReply(params, parsed, data);
   return { ...reply, text: [data.refreshWarning, reply.text].filter(Boolean).join("\n\n") };

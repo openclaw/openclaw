@@ -267,13 +267,17 @@ describe("handleModelsCommand", () => {
   });
 
   it.each(["/models", "/models ollama"])(
-    "explains setup for %s instead of dead-ending when nothing is connected",
+    "explains an empty %s view even with provider credentials",
     async (command) => {
-      setCredentials([]);
+      setCredentials(["openai"]);
       catalog = [];
       const result = await runModels(command, { model: undefined });
-      expect(result?.reply?.text).not.toContain("Providers:");
-      expect(result?.reply?.text).toContain("/login");
+      expectText(
+        result?.reply?.text,
+        "No models are available to this agent.",
+        "Ask the Gateway owner to connect a provider.",
+        "If you're the owner, run /login in a private chat with OpenClaw or open Models in the OpenClaw app.",
+      );
     },
   );
 

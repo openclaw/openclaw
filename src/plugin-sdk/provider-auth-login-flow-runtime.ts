@@ -223,10 +223,14 @@ export async function prepareProviderChannelLogin(params: {
       },
     };
   }
-  const resolution = resolveProviderChannelLoginChoice(match[1]?.trim() || undefined, {
-    config: params.config,
-    workspaceDir: params.workspaceDir,
-  });
+  const resolution = resolveProviderChannelLoginChoice(
+    match[1]?.trim() || undefined,
+    {
+      config: params.config,
+      workspaceDir: params.workspaceDir,
+    },
+    "handoff",
+  );
   if (resolution.status !== "resolved") {
     return { status: "reply", reply: buildProviderLoginChoicesReply(resolution) };
   }
@@ -364,7 +368,7 @@ function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice)
     if (choice.appSetupWizardOnly) {
       return `${choice.label} needs provider setup. In the OpenClaw app, open Models → Find local models, then set up “${choice.label}”.`;
     }
-    return `${choice.label} needs provider setup. In the OpenClaw app, open Models → Connect a provider, then choose “${choice.label}”.`;
+    return `${choice.label} needs provider setup. In the OpenClaw app, open Models and select Connect on the provider’s card.`;
   }
   return choice.mode === "secret"
     ? `${choice.label} needs secure input that chat must not store. In the OpenClaw app, open Models → Connect provider, then choose “${choice.label}”.`

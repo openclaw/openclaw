@@ -145,7 +145,7 @@ describe("provider channel login runtime", () => {
   it.each([
     ["Ollama", "/login ollama/ollama", { appGuidedDiscovery: true as const }, "Find local models"],
     ["vLLM", "/login vllm/vllm", { appSetupWizardOnly: true as const }, "Find local models"],
-    ["Acme", "/login acme/acme", {}, "Connect a provider"],
+    ["Acme", "/login acme/acme", {}, "select Connect on the provider’s card"],
   ])(
     "points a %s setup handoff at the Models control that lists it",
     async (label, commandText, extra, target) => {
@@ -165,7 +165,7 @@ describe("provider channel login runtime", () => {
       const text = (prepared?.status === "reply" ? prepared.reply : expect.unreachable()).text;
       expect(text).toContain(target);
       expect(text).not.toContain(
-        target === "Find local models" ? "Connect a provider" : "Find local models",
+        target === "Find local models" ? "select Connect" : "Find local models",
       );
       expect(text).not.toContain("Configure Models");
     },
