@@ -834,6 +834,7 @@ else
     --no-install-daemon \
     --gateway-auth token \
     --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
+    --skip-health \
     --skip-ui \
     --suppress-gateway-token-output
 fi
