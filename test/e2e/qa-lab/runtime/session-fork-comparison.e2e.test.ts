@@ -26,6 +26,7 @@ import { runQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { messageText } from "./agent-session.test-support.js";
 import { type GatewayChatHistory, sendChat, waitForRun } from "./gateway-recovery.test-support.js";
 import { nativeModel, writeNativeCompletion } from "./native-provider-proof-fixture.js";
+import { readForkOwnerDiagnostics } from "./session-fork-comparison-diagnostics.test-support.js";
 
 const enabled = process.env.OPENCLAW_E2E_FORK_COMPARISON === "1";
 const shape = process.env.OPENCLAW_E2E_FORK_COMPARISON_SHAPE ?? "smoke";
@@ -574,6 +575,16 @@ describe.runIf(enabled)("isolated V1/V2 fork and first-provider-request comparis
     afterAll(async () => {
       await runQaGatewayFixture(
         async () => {
+          if (gateway && children.length > 0) {
+            const diagnostics = await readForkOwnerDiagnostics(gateway);
+            emit({
+              phase: "owner-diagnostics",
+              storage,
+              available: Number(diagnostics.available),
+              notices: diagnostics.notices,
+              records: JSON.stringify(diagnostics.records),
+            });
+          }
           const result = await owner.stop({
             keepTemp: false,
             beforeTempCleanup: async () => {
