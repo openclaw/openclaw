@@ -155,7 +155,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
     await captureScreenshot(page, "all-section-after.png", "content");
   });
 
-  it("clears a linked web capability from the filter menu by keyboard without losing the category", async () => {
+  it("clears a linked capability by keyboard and restores rapid filter changes on Back", async () => {
     const items = [
       ["Page Reader", "Fetch the contents of a web page."],
       ["Site Finder", "Search for pages across the web."],
@@ -212,6 +212,25 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
     await page.goBack();
     await filtered.waitFor();
     expect(await searchOnly.count()).toBe(0);
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
+
+    await filtered.focus();
+    await page.keyboard.press("Enter");
+    await fetching.waitFor();
+    await page.getByRole("menuitemcheckbox", { name: "Web search", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Official only", exact: true }).click();
+    await page.getByRole("button", { name: "Filter plugins, 3 active", exact: true }).waitFor();
+    await expect
+      .poll(() => Object.fromEntries(new URL(page.url()).searchParams))
+      .toEqual({ category: "web", intent: "official", capabilities: "web-fetch,web-search" });
+    await page.goBack();
+    await page.getByRole("button", { name: "Filter plugins, 2 active", exact: true }).waitFor();
+    await page.getByRole("menuitemcheckbox", { name: "Web search", exact: true }).click();
+    await filtered.waitFor();
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
+      category: "web",
+      capabilities: "web-fetch",
+    });
     expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
   });
 

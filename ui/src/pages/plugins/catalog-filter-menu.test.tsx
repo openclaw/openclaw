@@ -12,19 +12,23 @@ import {
 
 afterEach(cleanupSolid);
 
-function mount(search: string, routing: "immediate" | "manual" = "immediate") {
-  const [selection, setSelection] = createSignal(pluginDiscoverySelectionFromSearch(search));
-  const route = (next: PluginDiscoverySelection) => {
-    setSelection(next);
+function mount(search: string, presentation: "immediate" | "deferred" = "immediate") {
+  let current = pluginDiscoverySelectionFromSearch(search);
+  const [selection, setSelection] = createSignal(current);
+  const present = () => {
+    setSelection(current);
     flush();
   };
-  const onChange = vi.fn((next: PluginDiscoverySelection) => {
-    if (routing === "immediate") {
-      route(next);
-    }
-  });
+  const onUpdate = vi.fn(
+    (update: (selection: PluginDiscoverySelection) => PluginDiscoverySelection) => {
+      current = update(current);
+      if (presentation === "immediate") {
+        present();
+      }
+    },
+  );
   const view = mountSolid(() => (
-    <PluginCatalogFilterMenu selection={selection()} onChange={onChange} />
+    <PluginCatalogFilterMenu selection={selection()} onUpdate={onUpdate} />
   ));
   flush();
   const trigger = view.container.querySelector<HTMLButtonElement>(".plugin-filter-menu__trigger")!;
@@ -52,7 +56,7 @@ function mount(search: string, routing: "immediate" | "manual" = "immediate") {
   };
   const press = (target: Element, key: string) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  return { trigger, surface, items, item, open, press, onChange, route };
+  return { trigger, surface, items, item, open, press, onUpdate, present, current: () => current };
 }
 
 it("names the trigger with the number of active filters", () => {
@@ -79,13 +83,13 @@ it("lists the selected capabilities first and toggles filters without closing", 
   expect(menu.items().at(-2)).toEqual({ label: "Official only", checked: "false" });
 
   menu.item("Web fetching").click();
-  expect(menu.onChange).toHaveBeenLastCalledWith({
+  expect(menu.current()).toEqual({
     intent: "all",
     category: "web",
     capabilities: "web-fetch,web-search",
   });
   menu.item("Official only").click();
-  expect(menu.onChange).toHaveBeenLastCalledWith({
+  expect(menu.current()).toEqual({
     intent: "official",
     category: "web",
     capabilities: "web-fetch,web-search",
@@ -102,52 +106,34 @@ it("lists the selected capabilities first and toggles filters without closing", 
   clear.focus();
   menu.press(clear, "Enter");
   await waitForSolid(() =>
-    expect(menu.onChange).toHaveBeenLastCalledWith({
-      intent: "all",
-      category: "web",
-      capabilities: undefined,
-    }),
+    expect(menu.current()).toEqual({ intent: "all", category: "web", capabilities: undefined }),
   );
   await waitForSolid(() => expect(clear.getAttribute("aria-disabled")).toBe("true"));
   expect(document.activeElement).toBe(clear);
   expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins");
-  const changes = menu.onChange.mock.calls.length;
+  const updates = menu.onUpdate.mock.calls.length;
   clear.click();
-  expect(menu.onChange).toHaveBeenCalledTimes(changes);
+  expect(menu.onUpdate).toHaveBeenCalledTimes(updates);
 });
 
-it("combines filters chosen before the page has applied the previous one", async () => {
-  const menu = mount("?category=web", "manual");
+it("asks for each change against the page's selection, not the one it last rendered", async () => {
+  const menu = mount("?category=web", "deferred");
   menu.open();
   await waitForSolid(() => expect(menu.trigger.getAttribute("aria-expanded")).toBe("true"));
 
   menu.item("Web fetching").click();
   menu.item("Web search").click();
   menu.item("Official only").click();
-  const chosen = { intent: "official", category: "web", capabilities: "web-fetch,web-search" };
-  expect(menu.onChange).toHaveBeenLastCalledWith(chosen);
-  await waitForSolid(() =>
-    expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins, 3 active"),
-  );
-
-  menu.route({ intent: "all", category: "web", capabilities: "web-fetch" });
-  expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins, 3 active");
-  menu.route({ intent: "official", category: "web", capabilities: "web-fetch,web-search" });
-  expect(menu.item("Official only").getAttribute("aria-checked")).toBe("true");
-
-  menu.route({ intent: "all", category: "voice", capabilities: undefined });
-  await waitForSolid(() => expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins"));
-  expect(menu.item("Web fetching").getAttribute("aria-checked")).toBe("false");
-
-  menu.item("Web search").click();
-  expect(menu.onChange).toHaveBeenLastCalledWith({
-    intent: "all",
-    category: "voice",
-    capabilities: "web-search",
-  });
-  menu.press(document.activeElement ?? menu.surface(), "Escape");
-  await waitForSolid(() => expect(menu.trigger.getAttribute("aria-expanded")).toBe("false"));
   expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins");
+  expect(menu.current()).toEqual({
+    intent: "official",
+    category: "web",
+    capabilities: "web-fetch,web-search",
+  });
+
+  menu.present();
+  expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins, 3 active");
+  expect(menu.item("Official only").getAttribute("aria-checked")).toBe("true");
 });
 
 it("moves from the capability search into the list and returns focus on Escape", async () => {
@@ -174,11 +160,7 @@ it("moves from the capability search into the list and returns focus on Escape",
   await waitForSolid(() => expect(document.activeElement).toBe(menu.item("Web fetching")));
   menu.press(menu.item("Web fetching"), "Enter");
   await waitForSolid(() =>
-    expect(menu.onChange).toHaveBeenLastCalledWith({
-      intent: "all",
-      category: null,
-      capabilities: "web-fetch",
-    }),
+    expect(menu.current()).toEqual({ intent: "all", category: null, capabilities: "web-fetch" }),
   );
   expect(menu.trigger.getAttribute("aria-expanded")).toBe("true");
 
@@ -194,9 +176,5 @@ it("keeps a linked capability without a label removable", async () => {
   menu.open();
   await waitForSolid(() => expect(menu.items()[0]).toEqual({ label: "storage", checked: "true" }));
   menu.item("storage").click();
-  expect(menu.onChange).toHaveBeenLastCalledWith({
-    intent: "all",
-    category: null,
-    capabilities: undefined,
-  });
+  expect(menu.current()).toEqual({ intent: "all", category: null, capabilities: undefined });
 });

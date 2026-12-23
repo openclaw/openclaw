@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { parsePluginCapabilities } from "../../../../packages/plugin-package-contract/src/capabilities.js";
-import { isMobileNavLayout } from "../../app/mobile-nav-layout.ts";
+import { isMobileNavLayout, mobileNavLayoutMediaQuery } from "../../app/mobile-nav-layout.ts";
+import { HeaderSearch } from "../../components/solid/header-search.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../../components/solid/menu.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { PLUGIN_CAPABILITY_FAMILIES, PluginCapabilityIcon } from "./capability-families.tsx";
 import {
   clearPluginDiscoveryFilters,
@@ -27,52 +29,17 @@ const OFFICIAL_ITEM_ID = "official";
 const CLEAR_ITEM_ID = "clear";
 
 const normalize = (value: string) => value.toLocaleLowerCase().normalize("NFC");
-const selectionKey = (selection: PluginDiscoverySelection) =>
-  JSON.stringify([selection.intent, selection.category, selection.capabilities ?? null]);
 
 export function PluginCatalogFilterMenu(props: {
   selection: PluginDiscoverySelection;
-  onChange: (selection: PluginDiscoverySelection) => void;
+  onUpdate: (update: (current: PluginDiscoverySelection) => PluginDiscoverySelection) => void;
 }) {
   const controls = createMenuControls();
+  const mobile = createMediaQuery(mobileNavLayoutMediaQuery(), isMobileNavLayout());
   const [query, setQuery] = createSignal("");
   const [pinnedAtOpen, setPinnedAtOpen] = createSignal<readonly string[]>([]);
-  const [intended, setIntended] = createSignal<PluginDiscoverySelection>();
-  let latest: PluginDiscoverySelection | undefined;
-  let expected: string[] = [];
-  const settle = () => {
-    latest = undefined;
-    expected = [];
-    setIntended(undefined);
-  };
-  const routedKey = createMemo(() => selectionKey(props.selection));
-  createEffect(
-    () => routedKey(),
-    (routed) => {
-      const reached = expected.indexOf(routed);
-      expected = reached < 0 ? [] : expected.slice(reached + 1);
-      if (expected.length === 0) {
-        settle();
-      }
-    },
-  );
-  const selection = createMemo(
-    (): PluginDiscoverySelection =>
-      intended() ?? {
-        intent: props.selection.intent,
-        category: props.selection.category,
-        capabilities: props.selection.capabilities,
-      },
-  );
-  const change = (update: (current: PluginDiscoverySelection) => PluginDiscoverySelection) => {
-    const next = update(latest ?? selection());
-    latest = next;
-    expected.push(selectionKey(next));
-    setIntended(next);
-    props.onChange(next);
-  };
-  const selected = createMemo(() => parsePluginCapabilities(selection().capabilities));
-  const count = createMemo(() => pluginDiscoveryFilterCount(selection()));
+  const selected = createMemo(() => parsePluginCapabilities(props.selection.capabilities));
+  const count = createMemo(() => pluginDiscoveryFilterCount(props.selection));
   const label = () =>
     count() > 0
       ? t("pluginsPage.filters.labelActive", { count: String(count()) })
@@ -103,11 +70,7 @@ export function PluginCatalogFilterMenu(props: {
     content: (
       <MenuHeading
         label={t("pluginsPage.filters.capabilities")}
-        trailing={
-          <span class="oc-menu-heading__value plugin-filter-menu__hint">
-            {t("pluginsPage.filters.matchAll")}
-          </span>
-        }
+        trailing={<span class="oc-menu-heading__value">{t("pluginsPage.filters.matchAll")}</span>}
       />
     ),
   };
@@ -115,29 +78,21 @@ export function PluginCatalogFilterMenu(props: {
     kind: "content",
     id: "capabilities-search",
     content: (
-      <div class="plugin-filter-menu__search">
-        <Icon name="search" />
-        <input
-          ref={controls.ref()}
-          type="text"
-          data-search=""
-          data-form-control=""
-          data-initial-focus={isMobileNavLayout() ? undefined : ""}
-          autocomplete="off"
-          spellcheck="false"
-          aria-label={t("pluginsPage.filters.searchCapabilities")}
-          placeholder={t("pluginsPage.filters.searchCapabilities")}
-          value={query()}
-          onInput={(event) => setQuery(event.currentTarget.value)}
-        />
-      </div>
+      <HeaderSearch
+        label={t("pluginsPage.filters.searchCapabilities")}
+        query={query()}
+        autofocus={mobile() ? undefined : "menu"}
+        controlRef={() => controls.ref()}
+        inputProps={{ "data-search": "", "data-form-control": "" }}
+        onQueryChange={setQuery}
+      />
     ),
   };
   const emptyEntry: MenuEntry = {
     kind: "content",
     id: "capabilities-empty",
     content: (
-      <div class="plugin-filter-menu__empty" role="status">
+      <div class="oc-menu-item muted" role="status">
         {t("pluginsPage.filters.noCapabilities", { query: query().trim() })}
       </div>
     ),
@@ -177,7 +132,6 @@ export function PluginCatalogFilterMenu(props: {
       {
         kind: "group",
         id: "capabilities",
-        class: "plugin-filter-menu__list",
         items:
           pinned.length + rest.length === 0
             ? [emptyEntry]
@@ -192,7 +146,7 @@ export function PluginCatalogFilterMenu(props: {
         id: OFFICIAL_ITEM_ID,
         label: t("pluginsPage.filters.officialOnly"),
         type: "checkbox",
-        checked: selection().intent === "official",
+        checked: props.selection.intent === "official",
         closeOnSelect: false,
         icon: <Icon name="badgeCheck" />,
       },
@@ -213,12 +167,7 @@ export function PluginCatalogFilterMenu(props: {
       lazy="while-open"
       label={label()}
       class="plugin-filter-menu"
-      panelClass="plugin-filter-menu__panel"
-      triggerClass={[
-        "btn btn--sm btn--icon plugins-hub-header__secondary oc-action oc-action-secondary",
-        "plugin-filter-menu__trigger",
-        { "plugin-filter-menu__trigger--active": count() > 0 },
-      ]}
+      triggerClass="btn btn--sm btn--icon plugins-hub-header__secondary oc-action oc-action-secondary plugin-filter-menu__trigger"
       triggerAttributes={{ title: label() }}
       placement="bottom-end"
       controls={controls}
@@ -227,26 +176,21 @@ export function PluginCatalogFilterMenu(props: {
         setQuery("");
         setPinnedAtOpen(selected());
       }}
-      onOpenChange={(open) => {
-        if (!open) {
-          settle();
-        }
-      }}
       onSelect={(item) => {
         if (item.id === OFFICIAL_ITEM_ID) {
-          change(togglePluginDiscoveryOfficial);
+          props.onUpdate(togglePluginDiscoveryOfficial);
         } else if (item.id === CLEAR_ITEM_ID) {
-          change(clearPluginDiscoveryFilters);
+          props.onUpdate(clearPluginDiscoveryFilters);
         } else if (item.id.startsWith(CAPABILITY_ITEM_PREFIX)) {
           const slug = item.id.slice(CAPABILITY_ITEM_PREFIX.length);
-          change((current) => togglePluginDiscoveryCapability(current, slug));
+          props.onUpdate((current) => togglePluginDiscoveryCapability(current, slug));
         }
       }}
       trigger={
         <>
           <Icon name="listFilter" />
           <Show when={count() > 0}>
-            <span class="plugin-filter-menu__count" aria-hidden="true">
+            <span class="plugin-filter-menu__count settings-count" aria-hidden="true">
               {count()}
             </span>
           </Show>

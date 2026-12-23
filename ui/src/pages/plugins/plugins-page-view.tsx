@@ -447,7 +447,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           filter={() => (
             <PluginCatalogFilterMenu
               selection={discovery()}
-              onChange={(selection) => page().selectDiscovery(selection)}
+              onUpdate={(update) => page().selectDiscovery(update)}
             />
           )}
           secondaryAction={{
@@ -553,18 +553,16 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   inventory={page().state.result?.plugins}
                   entryHref={(id) => pathForPluginCatalogEntry(id, page().context.basePath)}
                   onIntentChange={(intent) =>
-                    page().selectDiscovery(
-                      selectPluginDiscoveryShelf(discovery(), { intent, category: null }),
+                    page().selectDiscovery((current) =>
+                      selectPluginDiscoveryShelf(current, { intent, category: null }),
                     )
                   }
                   onCategoryChange={(category) =>
-                    page().selectDiscovery(
-                      selectPluginDiscoveryShelf(discovery(), { intent: "all", category }),
+                    page().selectDiscovery((current) =>
+                      selectPluginDiscoveryShelf(current, { intent: "all", category }),
                     )
                   }
-                  onClearFilters={() =>
-                    page().selectDiscovery(clearPluginDiscoveryFilters(discovery()))
-                  }
+                  onClearFilters={() => page().selectDiscovery(clearPluginDiscoveryFilters)}
                   onQueryChange={(nextQuery) => page().updateDiscoveryQuery(nextQuery)}
                   onOpenEntry={(id) => {
                     const top = catalogPanel.closest<HTMLElement>(".content")?.scrollTop;

@@ -75,7 +75,7 @@ export function PluginsHubHeader(props: {
       actions={
         props.actions ??
         (props.filter ? (
-          <div class="plugins-hub-header__actions">
+          <div class="plugins-hub-header__actions row">
             {props.filter()}
             {secondaryAction()}
           </div>
