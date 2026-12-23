@@ -133,3 +133,28 @@ it.each([321, 0, undefined])(
       });
     }),
 );
+
+it.each(["sqlite", "artifact"] as const)(
+  "omits a %s transcript cost when any turn has no known price",
+  (source) => {
+    const turn = (cost: Record<string, unknown>) => ({
+      role: "assistant",
+      provider: "fixture",
+      model: "fixture",
+      usage: { input: 10, output: 2, cost },
+    });
+    const priced = turn({ total: 0.25 });
+    const free = turn({ total: 0 });
+    for (const marker of [{ totalOrigin: "unpriced" }, { status: "partial" }]) {
+      const snapshot = aggregateSessionTranscriptUsage(
+        [turn({ total: 0.1, ...marker }), priced],
+        source,
+      );
+      expect(snapshot).toMatchObject({ inputTokens: 20, costPartial: true });
+      expect(snapshot).not.toHaveProperty("costUsd");
+    }
+    const complete = aggregateSessionTranscriptUsage([priced, free], source);
+    expect(complete?.costUsd).toBe(0.25);
+    expect(complete).not.toHaveProperty("costPartial");
+  },
+);
