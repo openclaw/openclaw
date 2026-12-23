@@ -4,7 +4,7 @@ import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-clien
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommandForGateway } from "../cli/command-format.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
 import {
@@ -150,20 +150,7 @@ async function readLocalGatewayCrashFindings(
   try {
     return gatewayCrashFinding(await readGatewayRecentCrashesAsync(env));
   } catch (error) {
-    const inheritedDevProfile =
-      env.OPENCLAW_PROFILE?.trim() === "dev" &&
-      !env.OPENCLAW_GATEWAY_PORT?.trim() &&
-      !env.OPENCLAW_CONTAINER_HINT?.trim();
-    let statusCommand = formatRecoveryCommand(
-      "openclaw gateway status --deep",
-      inheritedDevProfile ? { ...env, OPENCLAW_PROFILE: undefined } : env,
-    );
-    if (inheritedDevProfile) {
-      statusCommand =
-        process.platform === "win32"
-          ? `cmd /d /c "set OPENCLAW_PROFILE=dev&& ${statusCommand}"`
-          : `env OPENCLAW_PROFILE=dev ${statusCommand}`;
-    }
+    const statusCommand = formatRecoveryCommandForGateway("openclaw gateway status --deep", env);
     return [
       {
         checkId: "core/doctor/gateway-health",
