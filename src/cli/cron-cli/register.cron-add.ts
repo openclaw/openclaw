@@ -113,7 +113,6 @@ export function registerCronAddCommand(cron: Command) {
             const deliveryPolicy = parseCronDeliveryPolicyOptions(opts);
             for (const [flag, cwd] of [
               ["--command-cwd", opts.commandCwd],
-              ["--on-exit-cwd", opts.onExitCwd],
               ["--stream-cwd", opts.streamCwd],
             ] as const) {
               if (typeof cwd === "string" && !normalizeOptionalString(cwd)) {

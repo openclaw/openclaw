@@ -14,6 +14,7 @@ import {
   parseCronTimezoneOption,
   parsePositiveCronDurationMs,
 } from "./input-options.js";
+import { parseCronStringOption } from "./shared.js";
 
 type ScheduleOptionInput = {
   at?: unknown;
@@ -159,7 +160,7 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
     }
   }
   const onExitCommand = readNonBlankString(options.onExit) ?? "";
-  const onExitCwd = readNonBlankString(options.onExitCwd);
+  const onExitCwd = parseCronStringOption(options.onExitCwd, "--on-exit-cwd", readNonBlankString);
   if (onExitCwd && !onExitCommand) {
     throw new CronCliError("--on-exit-cwd requires --on-exit.");
   }
@@ -196,7 +197,10 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
     onExitCommand,
     onExitCwd,
     streamCommand: parseCronStreamCommandArgv(options.streamCommand),
-    streamCwd: readNonBlankString(options.streamCwd),
+    streamCwd:
+      options.streamCwd === ""
+        ? undefined
+        : parseCronStringOption(options.streamCwd, "--stream-cwd", readNonBlankString),
     streamCwdSupplied: options.streamCwd !== undefined,
     streamMode,
     streamModeSupplied,
