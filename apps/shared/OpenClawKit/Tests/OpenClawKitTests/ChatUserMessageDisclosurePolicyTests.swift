@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import OpenClawChatUI
 
@@ -12,19 +13,30 @@ struct ChatUserMessageDisclosurePolicyTests {
     }
 
     @Test func `long prompts produce a bounded plain text preview`() {
-        let lines = Array(repeating: "line", count: 13).joined(separator: "\n")
+        let lines = Array(repeating: "line", count: 14).joined(separator: "\n")
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(lines) ==
-            Array(repeating: "line", count: 12).joined(separator: "\n"))
+            Array(repeating: "line", count: 13).joined(separator: "\n"))
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(
-            String(repeating: "a", count: 701)) == String(repeating: "a", count: 700))
+            String(repeating: "a", count: 701)) == String(repeating: "a", count: 701))
     }
 
     @Test func `mixed CRLF and LF count as lines and keep the original preview text`() {
         let twelveLines = "x\r\nx" + String(repeating: "\nx", count: 10)
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(twelveLines) == nil)
-        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(twelveLines + "\nx") == twelveLines)
+        #expect(ChatUserMessageDisclosurePolicy.prefix(twelveLines + "\nx") == twelveLines)
 
         let twelveLFLines = Array(repeating: "x", count: 12).joined(separator: "\n")
-        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(twelveLFLines + "\r\nx") == twelveLFLines)
+        #expect(ChatUserMessageDisclosurePolicy.prefix(twelveLFLines + "\r\nx") == twelveLFLines)
+    }
+
+    @Test func `source height uses link destinations and retains native equations`() {
+        let link = "[trail](https://example.org/" + String(repeating: "a", count: 40) + ") "
+        let links = String(repeating: link, count: 10)
+        #expect(ChatUserMessageDisclosurePolicy.prefix(links + String(repeating: "trail ", count: 150)) ==
+            links.trimmingCharacters(in: .whitespaces))
+        let equations = Array(repeating: "$$E = mc^2$$", count: 13)
+        let text = equations.joined(separator: "\n")
+        #expect(ChatUserMessageDisclosurePolicy.prefix(text) == equations.prefix(12).joined(separator: "\n"))
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == text)
     }
 }

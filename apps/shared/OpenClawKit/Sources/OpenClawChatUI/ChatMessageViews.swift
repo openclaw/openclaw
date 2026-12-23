@@ -590,7 +590,8 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     /// Another person wrote this message; it leads and takes their color.
     @Environment(\.openClawChatPeer) var chatPeer
     @Environment(\.openClawChatForwardedRun) private var isForwardedRun
-    @State private var forwardedPreviewFits = false
+    @State private var previewFits = false
+    @State private var sourceHeight: CGFloat?
     let message: OpenClawChatMessage
     var liveToolCalls: [OpenClawChatPendingToolCall] = []
     var metadata: ChatMessageMetadata?
@@ -775,14 +776,18 @@ enum ChatUserMessageDisclosurePolicy {
     static let collapsedCharacterLimit = 700
     static let forwardedLineLimit = 2
 
-    /// A forwarded message folds only when that hides more than the "Show more" line adds.
-    /// The preview only bounds the work; `ChatPreviewFade` cuts it at the last visible line.
     static func forwardedPreview(_ text: String) -> String? {
-        guard self.collapsedPreview(text, lines: 6, characters: 200) != nil else { return nil }
-        return self.collapsedPreview(text) ?? text
+        guard self.prefix(text, lines: 6, characters: 200) != nil else { return nil }
+        return self.prefix(text) ?? text
     }
 
-    static func collapsedPreview(
+    static func collapsedPreview(_ text: String) -> String? {
+        guard self.prefix(text) != nil else { return nil }
+        return self
+            .prefix(text, lines: self.collapsedLineLimit + 1, characters: self.collapsedCharacterLimit * 2) ?? text
+    }
+
+    static func prefix(
         _ text: String,
         lines lineLimit: Int = Self.collapsedLineLimit,
         characters: Int = Self.collapsedCharacterLimit) -> String?
@@ -811,39 +816,37 @@ enum ChatUserMessageDisclosurePolicy {
 private struct ChatPreviewFade: ViewModifier {
     let isCollapsed: Bool
     let lineLimit: Int?
-    /// The limit would hide no more than the "Show more" line adds, so the message shows in full.
+    let sourceHeight: CGFloat?
     @Binding var fits: Bool
 
-    /// Two lines of prose, until the rendered lines are measured.
     @ScaledMetric(relativeTo: .body) private var expectedHeight: CGFloat = 40
     @State private var measuredHeight: CGFloat?
 
     func body(content: Content) -> some View {
         if self.isCollapsed {
             content
-                .fixedSize(horizontal: false, vertical: self.lineLimit != nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
                     GeometryReader { proxy in
                         let lines = Self.lines(layouts, in: proxy)
-                        if let last = lines.prefix(self.lineLimit ?? lines.count).last {
-                            VStack(spacing: 0) {
-                                Color.clear.frame(height: max(0, last.lowerBound))
-                                LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: last.upperBound - last.lowerBound)
-                                Color.white
-                            }
-                            .opacity(self.fits ? 0 : 1)
-                            .onChange(of: last.upperBound, initial: true) { _, bottom in
-                                guard self.lineLimit != nil else { return }
-                                // Storing rounding noise would lay the row out again forever.
-                                if abs(bottom - (self.measuredHeight ?? 0)) > 0.5 { self.measuredHeight = bottom }
-                            }
-                            .onChange(
-                                of: proxy.size.height - last.upperBound <= last.upperBound - last.lowerBound,
-                                initial: true)
-                            { _, fits in
-                                if self.lineLimit != nil { self.fits = fits }
-                            }
+                        let last = self.lastLine(lines, height: proxy.size.height)
+                        let hidden = proxy.size.height - last.upperBound
+                        let lineHeight = last.upperBound - last.lowerBound
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: max(0, last.lowerBound))
+                            LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
+                                .frame(height: last.upperBound - last.lowerBound)
+                            Color.white
+                        }
+                        .opacity(self.fits ? 0 : 1)
+                        .onChange(of: last.upperBound, initial: true) { _, bottom in
+                            if abs(bottom - (self.measuredHeight ?? 0)) > 0.5 { self.measuredHeight = bottom }
+                        }
+                        .onChange(
+                            of: hidden <= lineHeight * (self.lineLimit == nil ? 1.5 : 1),
+                            initial: true)
+                        { _, fits in
+                            self.fits = fits
                         }
                     }
                     .allowsHitTesting(false)
@@ -851,9 +854,7 @@ private struct ChatPreviewFade: ViewModifier {
                     .blendMode(.destinationOut)
                 }
                 .compositingGroup()
-                .frame(
-                    height: self.lineLimit == nil || self.fits ? nil : self.measuredHeight ?? self.expectedHeight,
-                    alignment: .top)
+                .frame(height: self.fits ? nil : self.measuredHeight ?? self.sourceHeight, alignment: .top)
                 .clipped()
                 .contentShape(Rectangle())
         } else {
@@ -861,7 +862,17 @@ private struct ChatPreviewFade: ViewModifier {
         }
     }
 
-    /// Vertical extent of each rendered line. Text side by side, such as a list marker and its item, is one line.
+    private func lastLine(_ lines: [ClosedRange<CGFloat>], height: CGFloat) -> ClosedRange<CGFloat> {
+        if let lineLimit, let last = lines.prefix(lineLimit).last { return last }
+        let bottom = min(self.sourceHeight ?? height, height)
+        if let last = lines.last(where: { ($0.lowerBound + $0.upperBound) / 2 <= bottom }),
+           bottom - last.upperBound < last.upperBound - last.lowerBound
+        {
+            return last
+        }
+        return max(0, bottom - self.expectedHeight / 2)...bottom
+    }
+
     private static func lines(_ layouts: Text.LayoutKey.Value, in proxy: GeometryProxy) -> [ClosedRange<CGFloat>] {
         let extents = layouts.flatMap { text in
             let top = proxy[text.origin].y
@@ -1132,29 +1143,44 @@ extension ChatMessageBubble {
     }
     #endif
 
-    @ViewBuilder
-    private func collapsibleText(text: String, textColor: Color) -> some View {
-        let preview = self.isForwardedRun
-            ? ChatUserMessageDisclosurePolicy.forwardedPreview(text)
-            : ChatUserMessageDisclosurePolicy.collapsedPreview(text)
-        let shown = (self.userMessageExpanded ? nil : preview) ?? text
-        // A shortened preview always has more to show, even when its own lines fit.
-        let fits = self.forwardedPreviewFits && shown == text
-
-        // The web clamps the rendered Markdown, so a collapsed prompt keeps its quotes and formatting.
+    private func messageMarkdown(_ text: String, textColor: Color, includeMentions: Bool) -> some View {
         ChatMarkdownRenderer(
             text: ChatHumanMentions.markdown(
-                shown,
-                mentions: shown == text ? self.message.sourceMetadata?.humanMentions : nil),
+                text,
+                mentions: includeMentions ? self.message.sourceMetadata?.humanMentions : nil),
             context: self.isUser ? .user : .assistant,
             variant: self.markdownVariant,
             typography: .response,
             textColor: textColor)
             .chatMarkdownFileLinks()
+    }
+
+    @ViewBuilder
+    private func collapsibleText(text: String, textColor: Color) -> some View {
+        let preview = self.isForwardedRun
+            ? ChatUserMessageDisclosurePolicy.forwardedPreview(text)
+            : ChatUserMessageDisclosurePolicy.collapsedPreview(text)
+        let collapsed = preview != nil && !self.userMessageExpanded
+        let shown = collapsed ? preview ?? text : text
+        let fits = self.previewFits && shown == text
+
+        self.messageMarkdown(shown, textColor: textColor, includeMentions: shown == text)
             .modifier(ChatPreviewFade(
-                isCollapsed: preview != nil && !self.userMessageExpanded,
+                isCollapsed: collapsed,
                 lineLimit: self.isForwardedRun ? ChatUserMessageDisclosurePolicy.forwardedLineLimit : nil,
-                fits: Binding(get: { fits }, set: { self.forwardedPreviewFits = $0 })))
+                sourceHeight: self.isForwardedRun ? nil : self.sourceHeight,
+                fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
+            .background {
+                if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
+                    self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(
+                            for: CGFloat.self,
+                            of: { $0.size.height.rounded(.up) },
+                            action: { self.sourceHeight = $0 })
+                        .hidden()
+                }
+            }
 
         if preview != nil, self.userMessageExpanded || !fits {
             Button {
