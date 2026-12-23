@@ -129,16 +129,16 @@ final class ChatHistoryProjectionTests: XCTestCase {
             [true, false, false, nil, nil, nil, nil])
     }
 
-    func testForwardedMessageFoldsOnlyWhenItHidesSeveralLines() throws {
+    func testForwardedMessageFoldsOnlyWhenItHidesSeveralLines() {
         XCTAssertNil(ChatUserMessageDisclosurePolicy.forwardedPreview("The north trail is open again."))
         XCTAssertNil(ChatUserMessageDisclosurePolicy.forwardedPreview("One\nTwo\nThree\nFour\nFive"))
-        let list = (1...8).map { "- Stop \($0)" }.joined(separator: "\n")
+        for text in [(1...8).map { "- Stop \($0)" }.joined(separator: "\n"), String(repeating: "Trail ", count: 60)] {
+            XCTAssertEqual(ChatUserMessageDisclosurePolicy.forwardedPreview(text), text)
+        }
+        let long = String(repeating: "Trail ", count: 600)
         XCTAssertEqual(
-            ChatUserMessageDisclosurePolicy.forwardedPreview(list), "- Stop 1\n- Stop 2\n- Stop 3")
-        let long = String(repeating: "Trail ", count: 60)
-        let preview = try XCTUnwrap(ChatUserMessageDisclosurePolicy.forwardedPreview(long))
-        XCTAssertTrue(long.hasPrefix(preview))
-        XCTAssertLessThanOrEqual(preview.count, 100)
+            ChatUserMessageDisclosurePolicy.forwardedPreview(long),
+            ChatUserMessageDisclosurePolicy.collapsedPreview(long))
     }
 
     func testWorkReplyClassificationPreservesVisibleText() {
