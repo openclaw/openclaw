@@ -220,11 +220,13 @@ it.skipIf(process.platform !== "win32").each([
       }
       output = run(`${recoveryCommand} qr 'argument with spaces'`, commandEnv);
     } else {
-      output = actual.execFileSync(
+      const result = actual.spawnSync(
         process.env.ComSpec ?? "cmd.exe",
         ["/d", "/c", gateway ? 'openclaw qr "argument with spaces"' : "openclaw qr"],
         { encoding: "utf8", env: commandEnv, windowsVerbatimArguments: true },
       );
+      expect(result.error ?? result.status, result.stderr).toBe(0);
+      output = result.stdout;
     }
     if (gateway) {
       expect(JSON.parse(output)).toEqual({
