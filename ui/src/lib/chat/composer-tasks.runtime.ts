@@ -1,7 +1,10 @@
 import { createStore } from "solid-js";
+import { registerChatUnsentEnglish } from "../../i18n/locales/en-chat-unsent.ts";
 import { focusComposerInput, readComposerEditor } from "../composer-input.ts";
-import { t } from "../reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
 import { listen } from "../reactive/listener.ts";
+
+registerEnglishCatalog(registerChatUnsentEnglish);
 
 type ComposerProposalOutcome = "accepted" | "dismissed";
 type ComposerTaskStep = { label: string; state: "running" | "done" | "failed" };

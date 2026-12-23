@@ -34,6 +34,7 @@ describe("composer tasks", () => {
       expect(tasks.accept(textarea)).toBe(false);
       flush();
       expect(tasks.card?.kind).toBe("proposal");
+      expect(tasks.announcement).toContain("Rewrite. Press Tab to use it");
       expect(textarea.value).toBe("my draft");
       textarea.readOnly = false;
       expect(tasks.accept(textarea)).toBe(true);
