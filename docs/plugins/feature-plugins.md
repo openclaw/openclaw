@@ -218,12 +218,6 @@ plugin page, which can then call `openPanel`.
 same widget `id`, and its `requiredScopes`. The view renders only when that
 descriptor is advertised.
 
-To give your widget the whole dashboard, pin it with `board.widget.put`,
-`placement: { size: "full" }`, and `presentation: "full-bleed"`. While it is the
-only widget on its tab, it fills the dashboard beside chat. In the iPhone and iPad
-app, it fills the space below its widget bar. Pinning it does not open the dashboard
-beside chat.
-
 **Run failure feedback.** The `run-failure-feedback` replacement occupies only the
 feedback action beside a terminal run failure. Its props are `{ sessionKey, agentId,
 runId, repeatCount }`. There is no built-in default, so

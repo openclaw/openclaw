@@ -101,6 +101,10 @@ To replace a widget with a different kind, remove it first. API clients can save
 opening view with `sessions.patch`: `boardFace: "dashboard"` and `boardPresentation`.
 Set `boardPresentation: null` to restore the default.
 
+A plugin can pin its own full-page board with `board.widget.put`,
+`placement: { size: "full" }`, and `presentation: "full-bleed"`. Alone on its tab, it
+fills the dashboard; in the iPhone and iPad app, below the widget bar.
+
 ## Show a website fullscreen
 
 Ask your agent:
