@@ -25,6 +25,7 @@ import {
   agentSessionSetContextReplacementHook,
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
+import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import { estimateTokens } from "../sessions/compaction/compaction.js";
 import { getModelRegistryRuntime } from "../sessions/model-registry-runtime.js";
 import { DefaultResourceLoader } from "../sessions/resource-loader.js";
@@ -439,20 +440,30 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       } catch (err) {
         const failure = resolveCompactionFailure({ error: err, abortSignal: params.abortSignal });
         assertActive();
-        const fallbackThinking = pickFallbackThinkingLevel({
-          message: formatErrorMessage(failure.error),
-          model: effectiveModel,
-          attempted: attemptedThinking,
-          canRetry: (level) => {
-            retryPolicy ??= prepareThinkingPolicy({
-              provider: effectiveModel.provider,
-              model: effectiveModel.id,
-              catalogResolver: () => effectiveModel,
-              agentRuntime: runtime.preparedHarnessRuntime,
-            });
-            return retryPolicy.canRetry(level);
-          },
-        });
+        const requests =
+          failure.error instanceof CheckpointSummaryError
+            ? failure.error.requestFailures
+            : [{ message: formatErrorMessage(failure.error) }];
+        let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
+        for (const request of requests) {
+          fallbackThinking = pickFallbackThinkingLevel({
+            ...request,
+            model: effectiveModel,
+            attempted: attemptedThinking,
+            canRetry: (level) => {
+              retryPolicy ??= prepareThinkingPolicy({
+                provider: effectiveModel.provider,
+                model: effectiveModel.id,
+                catalogResolver: () => effectiveModel,
+                agentRuntime: runtime.preparedHarnessRuntime,
+              });
+              return retryPolicy.canRetry(level);
+            },
+          });
+          if (fallbackThinking) {
+            break;
+          }
+        }
         if (fallbackThinking) {
           log.warn(
             `[compaction] request rejected for ${provider}/${modelId}; retrying with ${fallbackThinking}`,

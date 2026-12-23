@@ -552,6 +552,74 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     },
   );
 
+  it.each(["openai-responses", "openai-completions"])(
+    "compares summary retries on the responding %s API",
+    async (responseApi) => {
+      const id = "gpt-6.2-astra";
+      // Load the error class after the compaction harness resets the module registry.
+      const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
+      resolveModelMock.mockImplementation((provider, modelId) => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            api: "openai-completions",
+            reasoning: true,
+            compactionThinkingDefault: "max",
+            compat: {
+              thinkingLevels: ["xhigh", "max"],
+              supportedReasoningEfforts: ["xhigh", "max"],
+            },
+          },
+        };
+      });
+      const message = "Unsupported reasoning_effort. Supported values are: xhigh.";
+      sessionCompactImpl.mockRejectedValueOnce(
+        new CheckpointSummaryError(message, [
+          { message: "busy", responseApi: "openai-completions" },
+          { message, responseApi },
+        ]),
+      );
+      const redirected = responseApi === "openai-responses";
+      if (redirected) {
+        sessionCompactImpl.mockResolvedValueOnce(
+          compactionSummary("fallback summary", "entry-fallback"),
+        );
+      }
+      const result = await compactDirect({
+        provider: "openai",
+        model: id,
+        agentHarnessId: "openclaw",
+        // Start on the explicitly configured Completions route. The native
+        // tool redirect happens after the account and model are selected.
+        runtimeAuthPlan: authPlan(
+          {
+            modelRoute: { ...openaiRoute(undefined, id), api: "openai-completions" },
+            forwardedAuthProfileId: "openai:test",
+            forwardedAuthProfileSource: "auto",
+            forwardedAuthProfileCandidateIds: ["openai:test"],
+          },
+          id,
+        ),
+        config: providerConfig("openai", {
+          api: "openai-completions",
+          baseUrl: "https://api.openai.com/v1",
+          models: [],
+        }),
+      });
+      expect(createAgentSessionMock.mock.calls[0]?.[0], result.reason).toMatchObject({
+        model: { provider: "openai", id, api: "openai-completions" },
+      });
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+        redirected
+          ? [{ thinkingLevel: "max" }, { thinkingLevel: "xhigh" }]
+          : [{ thinkingLevel: "max" }],
+      );
+      expect(result).toMatchObject(redirected ? compacted : notCompacted);
+    },
+  );
+
   it("stops compaction when implicit off would repeat the rejected request", async () => {
     resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
       const resolved = createCompactHooksResolvedModel(provider, modelId);

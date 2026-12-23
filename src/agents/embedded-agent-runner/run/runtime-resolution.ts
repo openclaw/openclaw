@@ -109,7 +109,7 @@ export function resolveAttemptTrajectoryAttribution(params: {
   };
 }
 
-export function resolveInitialThinkLevel(params: {
+type InitialThinkLevelParams = {
   requested?: ThinkLevel;
   config?: RunEmbeddedAgentParams["config"];
   agentId?: string;
@@ -131,7 +131,37 @@ export function resolveInitialThinkLevel(params: {
   agentRuntime?: string;
   preparedModelProfile?: PreparedCandidateModelProfile;
   policy?: ReturnType<typeof prepareThinkingPolicy>;
-}): ThinkLevel {
+};
+
+export function resolveAttemptThinkLevel(
+  params: InitialThinkLevelParams & {
+    admittedLevel?: ThinkLevel;
+    rotated: boolean;
+    modelSelectionChangedByHook: boolean;
+    policy: ReturnType<typeof prepareThinkingPolicy>;
+  },
+): ThinkLevel {
+  const { requested, admittedLevel, policy } = params;
+  const embedded = params.agentRuntime === "openclaw";
+  // A standalone call has no admitted catalog choice to discard on rotation.
+  // Reapply its own default, then constrain it to the active account.
+  const reselect = params.rotated && admittedLevel !== undefined;
+  if (params.modelSelectionChangedByHook || (embedded && (reselect || requested !== undefined))) {
+    return policy.select(
+      requested ??
+        resolveConfiguredThinkingDefault({
+          cfg: params.config ?? {},
+          agentId: params.agentId,
+          provider: params.provider,
+          model: params.modelId,
+        }),
+    ).level;
+  }
+  const initial = resolveInitialThinkLevel({ ...params, requested: admittedLevel });
+  return embedded ? policy.select(initial).level : initial;
+}
+
+export function resolveInitialThinkLevel(params: InitialThinkLevelParams): ThinkLevel {
   if (params.requested) {
     return params.requested;
   }

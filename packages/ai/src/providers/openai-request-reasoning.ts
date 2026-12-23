@@ -5,6 +5,7 @@ import {
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { clampThinkingLevel } from "../model-utils.js";
 import {
+  detectOpenAICompletionsCompat,
   isNativeOpenAIEndpoint,
   resolveOpenAIRequestReasoningEfforts,
 } from "../transports/openai-completions-compat.js";
@@ -21,15 +22,29 @@ export type OpenAIRequestReasoningEffort = ModelThinkingLevel | "none";
 
 // These formats send a switch instead of an effort. A chat template can
 // additionally encode a scalar when the endpoint lists its accepted values.
-export function usesOpenAICompletionsThinkingSwitch(compat: unknown): boolean {
-  const settings = asOptionalObjectRecord(compat);
+export function usesOpenAICompletionsThinkingSwitch(
+  model: Pick<Model, "provider" | "id" | "reasoning"> & { compat?: unknown; baseUrl?: string },
+  resolvedFormat?: string,
+): boolean {
+  const settings = asOptionalObjectRecord(model.compat);
+  const efforts = settings?.supportedReasoningEfforts;
+  const format = resolvedFormat ?? settings?.thinkingFormat;
+  if (format === "qwen" || format === "qwen-chat-template") {
+    return format === "qwen" || !(Array.isArray(efforts) && efforts.length);
+  }
+  if (
+    settings?.supportsReasoningEffort !== false &&
+    !(Array.isArray(efforts) && efforts.length === 0)
+  ) {
+    return false;
+  }
+  // A routed model can inherit the format from its endpoint. The encoder
+  // supplies its resolved value, a retry only has the model that failed.
+  const { provider, id, reasoning, baseUrl = "" } = model;
   return (
-    settings?.thinkingFormat === "qwen" ||
-    (settings?.thinkingFormat === "qwen-chat-template" &&
-      !(
-        Array.isArray(settings.supportedReasoningEfforts) &&
-        settings.supportedReasoningEfforts.length
-      ))
+    (format ??
+      detectOpenAICompletionsCompat({ provider, id, reasoning, baseUrl }).defaults
+        .thinkingFormat) === "openrouter"
   );
 }
 

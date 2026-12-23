@@ -7,7 +7,6 @@ import { isAgentHarnessV3 } from "../../harness/types.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
-import { resolveConfiguredThinkingDefault } from "../../model-thinking-default.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
@@ -32,7 +31,7 @@ import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
 import { resolveEmbeddedRunEffectiveModel, selectEmbeddedRunHarness } from "./model-harness.js";
 import { resolveEmbeddedRunModelSetup } from "./model-setup.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
-import { resolveInitialThinkLevel } from "./runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "./runtime-resolution.js";
 import type { EmbeddedRunThinking } from "./types.js";
 
 type AttemptThinkingDecision = {
@@ -300,36 +299,23 @@ export async function prepareEmbeddedRunTransport(input: {
       agentRuntime: agentHarness.id,
       preparedModelProfile,
     });
-    const embedded = agentHarness.id === "openclaw";
-    const requested =
-      params.thinkingExplicit === false
-        ? undefined
-        : (params.requestedThinkLevel ?? params.thinkLevel);
-    let level: ThinkLevel;
-    if (modelSelectionChangedByHook || (embedded && (rotated || requested !== undefined))) {
-      level = policy.select(
-        requested ??
-          resolveConfiguredThinkingDefault({
-            cfg: params.config ?? {},
-            agentId: params.agentId,
-            provider,
-            model: modelId,
-          }),
-      ).level;
-    } else {
-      const initial = resolveInitialThinkLevel({
-        requested: params.thinkLevel,
-        config: params.config,
-        agentId: params.agentId,
-        provider,
-        modelId,
-        model: activeModel,
-        agentRuntime: agentHarness.id,
-        preparedModelProfile,
-        policy,
-      });
-      level = embedded ? policy.select(initial).level : initial;
-    }
+    const level = resolveAttemptThinkLevel({
+      requested:
+        params.thinkingExplicit === false
+          ? undefined
+          : (params.requestedThinkLevel ?? params.thinkLevel),
+      admittedLevel: params.thinkLevel,
+      rotated,
+      modelSelectionChangedByHook,
+      config: params.config,
+      agentId: params.agentId,
+      provider,
+      modelId,
+      model: activeModel,
+      agentRuntime: agentHarness.id,
+      preparedModelProfile,
+      policy,
+    });
     return {
       thinking: { kind: "resolved", level },
       canRetryThinkingLevel: policy.canRetry,

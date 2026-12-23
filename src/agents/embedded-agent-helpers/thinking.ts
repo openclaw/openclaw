@@ -59,7 +59,8 @@ export function pickFallbackThinkingLevel(params: {
     resolveOpenAIThinkingApi(params.responseApi) ?? resolveOpenAIThinkingApi(params.model?.api);
   const selected = api ? params.model : undefined;
   const model = api && selected && api !== selected.api ? { ...selected, api } : selected;
-  const binary = api === "openai-completions" && usesOpenAICompletionsThinkingSwitch(model?.compat);
+  const binary =
+    api === "openai-completions" && model && usesOpenAICompletionsThinkingSwitch(model);
   const wireEffort = (level: ThinkLevel) => {
     if (!model || !isProviderThinkLevel(level)) {
       return level;

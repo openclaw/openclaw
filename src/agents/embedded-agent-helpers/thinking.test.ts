@@ -202,6 +202,27 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick("high", true)).toBeUndefined();
   });
 
+  it.each([
+    { thinkingFormat: "openrouter", supportsReasoningEffort: false },
+    { supportedReasoningEfforts: [] },
+  ])("retries an OpenRouter switch only once with %j", (compat) => {
+    const pick = (level: "low" | "off") =>
+      pickFallbackThinkingLevel({
+        message: "Unsupported reasoning_effort. Supported values are: on.",
+        model: {
+          provider: "openrouter",
+          api: "openai-completions",
+          id: "binary",
+          reasoning: true,
+          compat,
+        },
+        attempted: new Set([level]),
+        canRetry: (candidate) => candidate === "low" || candidate === "off",
+      });
+    expect(pick("off")).toBe("low");
+    expect(pick("low")).toBeUndefined();
+  });
+
   it("matches a mandatory effort against the endpoint's request mapping", () => {
     const model = {
       api: "openai-completions",

@@ -25,6 +25,7 @@ import {
   projectOpenAICompletionsEffort,
   resolveOpenAIRequestReasoning,
   resolveOpenAISimpleReasoningEffort,
+  usesOpenAICompletionsThinkingSwitch,
 } from "../providers/openai-request-reasoning.js";
 import {
   resolveOpenAICompletionsResponseFormat,
@@ -528,9 +529,7 @@ export function buildOpenAICompletionsRequest(
   }
   const isOpenRouter = compat.thinkingFormat === "openrouter";
   const usesBinaryOpenRouterThinking =
-    isOpenRouter &&
-    (model.compat?.supportsReasoningEffort === false ||
-      model.compat?.supportedReasoningEfforts?.length === 0);
+    isOpenRouter && usesOpenAICompletionsThinkingSwitch(model, compat.thinkingFormat);
   const simpleReasoning = options?.reasoning;
   const requestedEffort =
     policy.mode === "direct"
