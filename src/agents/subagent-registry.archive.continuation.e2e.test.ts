@@ -5,6 +5,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { callGateway } from "../gateway/call.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 
@@ -280,11 +281,15 @@ describe("subagent registry archive behavior (continuation work)", () => {
     // authoritative custody, so a stale projection can never delete a session
     // that still owns continuation custody.
     const childSessionKey = "agent:main:subagent:delete-custody-live";
-    sessionAccessorMocks.loadSessionEntryReadOnly.mockReturnValue({
-      sessionId: "session-delete-custody-live",
-      lifecycleRevision: "lifecycle-delete-custody-live",
-      updatedAt: Date.now(),
-    });
+    // Since #228905 the sweep reads the stored child session before it asks custody.
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: childSessionKey },
+      {
+        sessionId: "session-delete-custody-live",
+        lifecycleRevision: "lifecycle-delete-custody-live",
+        updatedAt: Date.now(),
+      },
+    );
     // Since #167966 the sweep deletes only a recorded child incarnation.
     await addCanonicalSubagentRunForTests({
       runId: "run-delete-custody-live",
