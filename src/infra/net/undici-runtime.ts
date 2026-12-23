@@ -4,7 +4,7 @@ import {
   buildHttp1AgentOptions,
   buildHttp1ProxyAgentOptions,
   buildProxyConnectOptions,
-  type Http1AgentOptions,
+  createUndiciOriginDispatcher,
   loadUndiciModule,
 } from "./undici-dispatcher-options.js";
 import { withUndiciErrorDiagnostics } from "./undici-error-diagnostics.js";
@@ -45,12 +45,16 @@ export function createHttp1Agent(
   const { Agent } = loadUndiciRuntimeDeps();
   const agentOptions = buildHttp1AgentOptions(options, timeoutMs);
   // Undici's Agent[kClose] clears kClients before its children settle, so a
-  // later Agent[kDestroy] misses a child holding an unfinished stream. Track
-  // each child the factory creates so the destroy fallback can still reach it.
+  // later Agent[kDestroy] misses a child holding an unfinished stream. Only the
+  // default origin factory is wrapped: a caller-supplied factory must keep
+  // Undici's method-receiver `this` binding and constructor validation, so we
+  // pass it through untouched and skip tracking for that path.
+  if (options?.factory !== undefined) {
+    return withUndiciErrorDiagnostics(new Agent(agentOptions));
+  }
   const ownedOriginDispatchers = new Set<import("undici").Dispatcher>();
-  const createOriginDispatcher = agentOptions.factory;
-  const factory: Http1AgentOptions["factory"] = (origin, childOptions) => {
-    const child = createOriginDispatcher(origin, childOptions);
+  const factory = (origin: string | URL, childOptions: import("undici").Agent.Options) => {
+    const child = createUndiciOriginDispatcher(origin, childOptions);
     for (const tracked of ownedOriginDispatchers) {
       if (Reflect.get(tracked, "destroyed") === true) {
         ownedOriginDispatchers.delete(tracked);
@@ -60,20 +64,25 @@ export function createHttp1Agent(
     return child;
   };
   const agent = withUndiciErrorDiagnostics(new Agent({ ...agentOptions, factory }));
+  // A single cached teardown so concurrent/repeat destroy calls all await the
+  // same completion. The native destroy reaches children still in its map; only
+  // a child close() already dropped (still undestroyed) needs the explicit sweep.
+  let teardown: Promise<void> | undefined;
+  const runTeardown = (error: Error | null): Promise<void> =>
+    (teardown ??= (async () => {
+      await agent.destroy(error);
+      const stranded = [...ownedOriginDispatchers].filter(
+        (child) => Reflect.get(child, "destroyed") !== true,
+      );
+      ownedOriginDispatchers.clear();
+      await Promise.all(stranded.map((child) => child.destroy(error)));
+    })());
   return new Proxy(agent, {
     get(target, property, receiver) {
       if (property === "destroy") {
         return (first?: Error | null | LifecycleCallback, second?: LifecycleCallback) =>
           completeProxyLifecycle(
-            () => {
-              const error = typeof first === "function" ? null : (first ?? null);
-              const owned = [...ownedOriginDispatchers];
-              ownedOriginDispatchers.clear();
-              return Promise.all([
-                target.destroy(error),
-                ...owned.map((child) => child.destroy(error)),
-              ]);
-            },
+            () => runTeardown(typeof first === "function" ? null : (first ?? null)),
             typeof first === "function" ? first : second,
           );
       }

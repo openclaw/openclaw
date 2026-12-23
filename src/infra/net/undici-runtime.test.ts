@@ -27,6 +27,7 @@ afterEach(() => {
 
 class MockClient extends EventEmitter {
   destroyed = false;
+  destroyCalls = 0;
   constructor(
     public readonly origin: unknown,
     public readonly options: unknown,
@@ -35,6 +36,7 @@ class MockClient extends EventEmitter {
   }
 
   destroy(): Promise<void> {
+    this.destroyCalls += 1;
     this.destroyed = true;
     return Promise.resolve();
   }
@@ -42,8 +44,14 @@ class MockClient extends EventEmitter {
 
 class MockAgent extends EventEmitter {
   destroyed = false;
+  // Mirrors Undici's kClients map that close() clears before children settle.
+  clients = new Map<string, MockClient>();
   constructor(public readonly options?: Record<string, unknown>) {
     super();
+    // Undici validates the factory at construction time.
+    if (options?.factory !== undefined && typeof options.factory !== "function") {
+      throw new Error("factory must be a function.");
+    }
   }
 
   createOriginDispatcher(options: Record<string, unknown>): EventEmitter {
@@ -51,11 +59,23 @@ class MockAgent extends EventEmitter {
     if (typeof factory !== "function") {
       throw new Error("expected origin dispatcher factory");
     }
-    return factory(new URL("https://service.test"), options) as EventEmitter;
+    const child = factory(new URL("https://service.test"), options) as MockClient;
+    this.clients.set(String(child.origin), child);
+    return child;
+  }
+
+  close(): Promise<void> {
+    // Undici clears kClients before its children settle.
+    this.clients.clear();
+    return Promise.resolve();
   }
 
   destroy(): Promise<void> {
     this.destroyed = true;
+    for (const child of this.clients.values()) {
+      void child.destroy();
+    }
+    this.clients.clear();
     return Promise.resolve();
   }
 }
@@ -225,8 +245,52 @@ it("destroys factory-created origin dispatchers even after close drops them", as
   expect(child.destroyed).toBe(false);
 
   // Simulate close() dropping the agent's child map before destroy runs.
+  await agent.close();
+  expect(child.destroyed).toBe(false);
+
   await agent.destroy();
 
   expect(agent.destroyed).toBe(true);
   expect(child.destroyed).toBe(true);
+});
+
+it("does not double-destroy a child the native agent still owns", async () => {
+  // destroy before close: the native Agent still holds the child in kClients and
+  // destroys it; the wrapper must not destroy it a second time.
+  const agent = createHttp1Agent() as unknown as MockAgent;
+  const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
+
+  await agent.destroy();
+
+  expect(child.destroyed).toBe(true);
+  expect(child.destroyCalls).toBe(1);
+});
+
+it("shares one teardown across repeat destroy calls", async () => {
+  // A second destroy issued while the first is still closing must await the same
+  // teardown and not run its own empty-native-only pass.
+  const agent = createHttp1Agent() as unknown as MockAgent;
+  const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
+  await agent.close();
+
+  const [first, second] = await Promise.all([agent.destroy(), agent.destroy()]);
+  expect(first).toBeUndefined();
+  expect(second).toBeUndefined();
+  expect(child.destroyed).toBe(true);
+  expect(child.destroyCalls).toBe(1);
+});
+
+it("passes a caller-supplied origin factory through without wrapping it", () => {
+  // Undici invokes the factory as an Agent method and validates it at
+  // construction. A wrapper would drop that `this` binding and hide `null` from
+  // the constructor check, so custom factories must reach Undici untouched.
+  const customFactory = vi.fn(() => new MockClient("x", {}));
+  const agent = createHttp1Agent({ factory: customFactory }) as unknown as MockAgent;
+  expect(agent.options?.factory).toBe(customFactory);
+});
+
+it("keeps Undici's invalid-factory constructor error for a null factory", () => {
+  expect(() => createHttp1Agent({ factory: null as unknown as never })).toThrow(
+    /factory must be a function/,
+  );
 });
