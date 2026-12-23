@@ -1270,7 +1270,8 @@ describe("update-startup", () => {
   it("preserves the pending restart notice when a scheduled update skips", async () => {
     mockPackageUpdateStatus("beta", "2.0.0-beta.1");
     const { readRestartSentinelSnapshot } = await import("./restart-sentinel.js");
-    const { deferGatewayRestartUntilIdle } = await import("./restart.js");
+    const { deferGatewayRestartUntilIdle } =
+      await vi.importActual<typeof import("./restart.js")>("./restart.js");
     await writeRestartSentinel({
       kind: "config-patch",
       status: "ok",
