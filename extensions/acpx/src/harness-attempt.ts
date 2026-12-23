@@ -11,13 +11,12 @@ import {
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
   clearActiveEmbeddedRun,
-  createAgentRunRestartAbortError,
   emitAgentEvent,
   formatErrorMessage,
-  isAgentRunRestartAbortReason,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
+  resolveAgentRunAbortLifecycleFields,
   runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
@@ -36,6 +35,13 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+
+export function createAcpRestartAbortError(): Error {
+  return Object.assign(new Error("agent run aborted for restart"), {
+    name: "AbortError",
+    code: "OPENCLAW_RESTART_ABORT",
+  });
+}
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -118,7 +124,7 @@ export async function runAcpHarnessAttempt(params: {
   let messages: AgentMessage[] = [];
   type ActiveRun = Parameters<typeof setActiveEmbeddedRun>[1];
   const abort: NonNullable<ActiveRun["cancel"]> = (reason) =>
-    controller.abort(reason === "restart" ? createAgentRunRestartAbortError() : undefined);
+    controller.abort(reason === "restart" ? createAcpRestartAbortError() : undefined);
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -514,7 +520,6 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
-    // The final text flush can outlive host authority even without an assistant row.
     assertActive();
     if (!cancelled || text.trim() || reasoning.trim()) {
       const usage = (await runtime.getStatus({ handle, signal })).usage?.perRequest?.[requestId];
@@ -588,11 +593,13 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
-  const restartAbort = isAgentRunRestartAbortReason(signal.reason)
-    ? signal.reason
-    : isAgentRunRestartAbortReason(failure)
-      ? failure
-      : undefined;
+  const restartAbort =
+    resolveAgentRunAbortLifecycleFields(signal).stopReason === "restart"
+      ? signal.reason
+      : failure !== undefined &&
+          resolveAgentRunAbortLifecycleFields(AbortSignal.abort(failure)).stopReason === "restart"
+        ? failure
+        : undefined;
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }

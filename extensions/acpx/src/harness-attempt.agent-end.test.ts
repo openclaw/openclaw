@@ -3,7 +3,6 @@ import type { AcpRuntimeEvent } from "acpx/runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
   abortAgentHarnessRun,
-  createAgentRunRestartAbortError,
   type AgentHarnessAttemptParamsV2,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -17,7 +16,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import { createAcpRestartAbortError, runAcpHarnessAttempt } from "./harness-attempt.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({
@@ -416,29 +415,28 @@ describe("ACP tool-only turn settlement", () => {
     >("openclaw/plugin-sdk/acp-runtime");
     streamMock.consume.mockImplementation(consumeAcpTurnStream);
     const controller = new AbortController();
-    const reason = createAgentRunRestartAbortError();
+    const reason = createAcpRestartAbortError();
     const runtime = makeRuntime();
     runtime.runTurn = async function* () {
       yield { type: "tool_call", status: "in_progress", text: "Reading" };
       yield { type: "done", status: "cancelled" };
-      // Backend cleanup finishes after reporting cancellation; it need not throw.
       controller.abort(reason);
     };
     const result = await runAttempt(makeInput({ abortSignal: controller.signal }), runtime);
-    await expect(streamMock.consume.mock.results[0].value).resolves.toMatchObject({
-      terminalStatus: "cancelled",
-    });
+    expect(streamMock.consume).toHaveNthResolvedWith(
+      1,
+      expect.objectContaining({ terminalStatus: "cancelled" }),
+    );
     expect(result.terminal.kind === "aborted" && result.terminal.failure?.error).toBe(reason);
-    expect(runtime.getStatus).toHaveBeenCalledTimes(1); // Initial model status only.
+    expect(runtime.getStatus).toHaveBeenCalledTimes(1);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
   it("preserves a host restart during empty cancellation settlement", async () => {
     const input = makeInput();
-    const reason = createAgentRunRestartAbortError();
+    const reason = createAcpRestartAbortError();
     const assertActive = vi.spyOn(input.hostCapabilities, "assertActive");
     streamMock.consume.mockImplementation(async () => {
-      // The post-stream check passes; the host restarts during the awaited text flush.
       assertActive
         .mockImplementationOnce(() => {})
         .mockImplementation(() => {
@@ -455,9 +453,9 @@ describe("ACP tool-only turn settlement", () => {
     "keeps the restart marker from the %s when cancellation and failure coincide",
     async (source) => {
       const controller = new AbortController();
-      const signalReason = source === "failure" ? undefined : createAgentRunRestartAbortError();
+      const signalReason = source === "failure" ? undefined : createAcpRestartAbortError();
       const failure =
-        source === "signal" ? new Error("Backend stopped") : createAgentRunRestartAbortError();
+        source === "signal" ? new Error("Backend stopped") : createAcpRestartAbortError();
       streamMock.consume.mockImplementation(async () => {
         controller.abort(signalReason);
         throw failure;
@@ -482,9 +480,8 @@ describe("ACP tool-only turn settlement", () => {
   it("does not read final usage after a restart during the last partial reply", async () => {
     const runtime = makeRuntime();
     const controller = new AbortController();
-    const reason = createAgentRunRestartAbortError();
+    const reason = createAcpRestartAbortError();
     streamMock.consume.mockImplementation(async ({ onOutputEvent }) => {
-      // A possible NO_REPLY prefix is only flushed once the stream settles.
       await onOutputEvent({ type: "text_delta", stream: "output", text: "NO_" });
       return { terminalStatus: "cancelled" };
     });
