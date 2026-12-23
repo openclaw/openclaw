@@ -1890,6 +1890,37 @@ describe("capability cli", () => {
     expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the selected agent's memory embedding model when --provider names the same provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 1024,
+    });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "embedding",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 1024,
+    });
+    mocks.createEmbeddingProvider.mockClear();
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    await runCapability("embedding", "create", "--provider", "openai", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({ provider: "openai", model: "" });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+  });
+
   registerEmbeddingCapabilityCliTests({
     embedBatch: mocks.embedBatch,
     closeProvider: closeEmbeddingProviderMock,

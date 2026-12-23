@@ -73,10 +73,13 @@ it("uses the agent's configured and explicitly requested ClawRouter embeddings w
       vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
         throw new Error(`exit ${code}`);
       });
-      const run = async (model?: string) => {
+      const run = async (options: { model?: string; provider?: string } = {}) => {
         const argv = "infer embedding create --agent main --json".split(" ");
-        if (model) {
-          argv.push("--model", `clawrouter/${model}`);
+        if (options.model) {
+          argv.push("--model", `clawrouter/${options.model}`);
+        }
+        if (options.provider) {
+          argv.push("--provider", options.provider);
         }
         argv.push(...inputs.flatMap((text) => ["--text", text]));
         const program = new Command();
@@ -96,19 +99,30 @@ it("uses the agent's configured and explicitly requested ClawRouter embeddings w
         }),
         2,
       );
+      await run({ provider: "clawrouter" });
+      expect(output).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: true,
+          provider: "openai-compatible",
+          model: configuredModel,
+        }),
+        2,
+      );
       for (const [model, status, message] of failures) {
-        await expect(run(model)).rejects.toThrow("exit 1");
+        await expect(run({ model })).rejects.toThrow("exit 1");
         expect(errors.mock.calls.at(-1)?.[0]).toContain(`HTTP ${status}`);
         expect(errors.mock.calls.at(-1)?.[0]).toContain(message);
       }
-      await run(embeddingModel);
-      expect(output).toHaveBeenCalledTimes(2);
+      await run({ model: embeddingModel });
+      expect(output).toHaveBeenCalledTimes(3);
       expect(requests).toEqual(
-        [configuredModel, ...failures.map(([model]) => model), embeddingModel].map((model) => ({
-          url: "/v1/embeddings",
-          authorization: "Bearer synthetic-router-key",
-          body: { model, input: inputs },
-        })),
+        [configuredModel, configuredModel, ...failures.map(([model]) => model), embeddingModel].map(
+          (model) => ({
+            url: "/v1/embeddings",
+            authorization: "Bearer synthetic-router-key",
+            body: { model, input: inputs },
+          }),
+        ),
       );
     });
   } finally {
