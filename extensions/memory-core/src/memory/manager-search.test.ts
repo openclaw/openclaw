@@ -74,6 +74,34 @@ itWithTrigramFts("ranks whole-word trigram hits before limiting candidates", asy
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
 
+itWithTrigramFts.each([1, 2])(
+  "keeps exact-file passages alongside %i ordinary candidates",
+  async (limit) => {
+    const { db, search } = createKeywordSearch("trigram");
+    for (const row of [
+      { id: "intro", path: "memory/port.md", text: "Unrelated introduction." },
+      { id: "passage", path: "memory/port.md", text: "Support backup", startLine: 30 },
+      ...(limit === 2 ? [{ id: "partial", path: "memory/plain.md", text: "Support" }] : []),
+      { id: "literal", path: "memory/device.md", text: "port " + "other ".repeat(80) },
+    ]) {
+      insertKeywordFixture(db, row);
+    }
+    const options = { boostFallbackRanking: true };
+    const all = await search("port", options);
+    const limited = await search("port", { ...options, limit });
+    expect(limited.map((row) => row.id).toSorted()).toEqual(
+      limit === 1 ? ["literal", "passage"] : ["literal", "partial", "passage"],
+    );
+    expect(limited.find((row) => row.id === "passage")).toEqual(
+      all.find((row) => row.id === "passage"),
+    );
+    expect(limited.find((row) => row.id === "passage")).toMatchObject({
+      startLine: 30,
+      snippet: "Support backup",
+    });
+  },
+);
+
 itWithTrigramFts.each([
   { query: "AI UK port", prefix: "UK port ", substringScored: false },
   { query: "AI 退款 port", prefix: "退款 port ", substringScored: true },

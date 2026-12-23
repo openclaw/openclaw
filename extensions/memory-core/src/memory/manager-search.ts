@@ -428,16 +428,17 @@ export async function searchKeyword(
     : [];
   const preferWholeWords =
     params.boostFallbackRanking === true && params.ftsTokenizer === "trigram";
+  const matchExactPath = prepareExactPathMatcher(params.query);
+  const exactPathIds = new Set<string>();
+  const recoveredIds = new Set<string>();
   const prioritizeCoverage =
     params.matchAny === true &&
     params.boostFallbackRanking === true &&
     plan.matchQuery !== null &&
     plan.substringTerms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
-  const loadRows = (
-    matchQuery: TextQuery | null,
-    terms: string[],
-  ): Array<MemorySearchRow & { rank: number | null; whole_words: number }> => {
+  type RankedRow = MemorySearchRow & { rank: number | null; whole_words: number };
+  const loadRows = (matchQuery: TextQuery | null, terms: string[]): RankedRow[] => {
     let filter = buildSubstringFilter(terms, "text", params.matchAny);
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
     const useWordMatchers = terms.length > 0 || preferWholeWords;
@@ -466,60 +467,69 @@ export async function searchKeyword(
     const matchClause = match?.sql ?? "1=1";
     const columns = `id, path, source, start_line, end_line, text,
       ${wholeWordOrder ? `${WHOLE_WORDS_SQL_FUNCTION}(text)` : "0"} AS whole_words`;
-    const ranked = `SELECT ${columns}, ${rank} AS rank
+    const ranked = (wordOrder: string) => `SELECT ${columns}, ${rank} AS rank
       FROM ${params.ftsTable}
       WHERE ${matchClause}${mixedOr ? "" : filter}${liveChunkClause}${sourceFilter.sql}
-      ORDER BY ${wholeWordOrder ? `${wholeWordOrder}, ` : ""}rank ${rankOrder} LIMIT +?`;
+      ORDER BY ${wordOrder ? `${wordOrder}, ` : ""}rank ${rankOrder} LIMIT +?`;
     const substrings = `SELECT ${columns}, NULL AS rank FROM memory_index_chunks AS ${params.ftsTable}
       WHERE 1=1${filter}${sourceFilter.sql}
       ${mixedOr ? "AND id NOT IN (SELECT id FROM matches)" : ""}
       ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
     const sql = mixedOr
-      ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
+      ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked(wholeWordOrder)}), substrings AS (
            ${substrings} LIMIT ${preferWholeWords ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
          )
          SELECT * FROM matches UNION ALL SELECT * FROM substrings
          ORDER BY rank ${rankOrder} NULLS LAST`
       : matchQuery
-        ? ranked
+        ? ranked(wholeWordOrder)
         : `${substrings} LIMIT +?`;
-    const rows = executeSqliteQuerySync<
-      MemorySearchRow & { rank: number | null; whole_words: number }
-    >(params.db, {
+    const substringParams = [...(asciiTerm ? [escapeLikePattern(asciiTerm)] : []), ...terms];
+    const rankedParams = [
+      ...(match?.parameters ?? []),
+      ...(mixedOr ? [] : substringParams),
+      ...sourceFilter.params,
+      params.limit,
+    ];
+    const rows = executeSqliteQuerySync<RankedRow>(params.db, {
       compile: () =>
-        CompiledQuery.raw(sql, [
-          ...(match?.parameters ?? []),
-          ...(mixedOr ? [...sourceFilter.params, params.limit] : []),
-          ...(asciiTerm ? [escapeLikePattern(asciiTerm)] : []),
-          ...terms,
-          ...sourceFilter.params,
-          params.limit,
-        ]),
+        CompiledQuery.raw(
+          sql,
+          mixedOr
+            ? [...rankedParams, ...substringParams, ...sourceFilter.params, params.limit]
+            : rankedParams,
+        ),
     }).rows;
     if (
-      mixedOr &&
+      matchQuery &&
       preferWholeWords &&
       rows.filter((row) => row.rank !== null).length === params.limit
     ) {
-      const scoringRows = executeSqliteQuerySync<{ id: string; rank: number | null }>(params.db, {
-        compile: () =>
-          CompiledQuery.raw(
-            `SELECT id, ${rank} AS rank FROM ${params.ftsTable}
-             WHERE ${matchClause}${liveChunkClause}${sourceFilter.sql}
-             ORDER BY rank ${rankOrder} LIMIT +?`,
-            [...(match?.parameters ?? []), ...sourceFilter.params, params.limit],
-          ),
+      const scoringRows = executeSqliteQuerySync<RankedRow>(params.db, {
+        compile: () => CompiledQuery.raw(ranked(""), rankedParams),
       }).rows;
-      const scoringRanks = new Map(scoringRows.map((row) => [row.id, row.rank]));
-      const matchers = resolveSearchSqlFunctions(params.db).substringMatchers;
-      for (const row of rows) {
-        const scoringRank = scoringRanks.get(row.id);
-        if (scoringRank !== undefined) {
-          row.rank = scoringRank;
-        } else if (prioritizeCoverage && row.rank !== null) {
-          const text = row.text.normalize("NFC");
-          if (terms.some((shortTerm) => matchers.get(shortTerm)?.test(text))) {
-            row.rank = null;
+      if (mixedOr) {
+        const scoringRanks = new Map(scoringRows.map((row) => [row.id, row.rank]));
+        const matchers = resolveSearchSqlFunctions(params.db).substringMatchers;
+        for (const row of rows) {
+          const scoringRank = scoringRanks.get(row.id);
+          if (scoringRank !== undefined) {
+            row.rank = scoringRank;
+          } else if (prioritizeCoverage && row.rank !== null) {
+            const text = row.text.normalize("NFC");
+            if (terms.some((shortTerm) => matchers.get(shortTerm)?.test(text))) {
+              row.rank = null;
+            }
+          }
+        }
+      }
+      const retainedIds = new Set(rows.map((row) => row.id));
+      for (const row of scoringRows) {
+        if (matchExactPath(row.path) > 0) {
+          exactPathIds.add(row.id);
+          if (!retainedIds.has(row.id)) {
+            recoveredIds.add(row.id);
+            rows.push(row);
           }
         }
       }
@@ -563,19 +573,22 @@ export async function searchKeyword(
     return Object.assign(result, {
       textScore,
       hasBodyMatch: true as const,
-      ...(preferWholeWords
-        ? { orderingScore: (row.whole_words + score) / (queryTokens.length + 1) }
-        : {}),
+      ...(preferWholeWords ? { orderingScore: row.whole_words + score } : {}),
     });
   });
-  return results.length > params.limit
-    ? results
-        .toSorted(
-          (left, right) =>
-            (right.orderingScore ?? right.score) - (left.orderingScore ?? left.score),
-        )
-        .slice(0, params.limit)
-    : results;
+  if (results.length <= params.limit) {
+    return results;
+  }
+  const selected = results
+    .filter((row) => !recoveredIds.has(row.id))
+    .toSorted(
+      (left, right) => (right.orderingScore ?? right.score) - (left.orderingScore ?? left.score),
+    )
+    .slice(0, params.limit);
+  const selectedIds = new Set(selected.map((row) => row.id));
+  return selected.concat(
+    results.filter((row) => exactPathIds.has(row.id) && !selectedIds.has(row.id)),
+  );
 }
 
 export async function searchPathKeyword(

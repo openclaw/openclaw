@@ -456,6 +456,22 @@ describe("memory index", () => {
     }
   });
 
+  it("keeps partial body hits ahead of weaker filename hits", async () => {
+    const manager = await keywordManager({ minScore: 0.35, ftsTokenizer: "trigram" });
+    expect(manager.status().fts?.available).toBe(true);
+    await writeFiles({
+      "body-aa.md": "Support",
+      "support.md": "Neutral",
+      ...Object.fromEntries(
+        Array.from({ length: 18 }, (_, index) => [`note-${index}.md`, "Neutral"]),
+      ),
+    });
+    await manager.sync({ reason: "test" });
+    const results = await manager.search("port", { maxResults: 1 });
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ path: "memory/body-aa.md", snippet: "Support" });
+  });
+
   it("keeps boosted score ordering for non-exact FTS-only body matches", async () => {
     const manager = await keywordManager();
     if (!manager.status().fts?.available) {
