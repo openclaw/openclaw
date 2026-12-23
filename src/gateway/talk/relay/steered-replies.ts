@@ -7,16 +7,22 @@ import {
 } from "./forced-consults.js";
 import { relaySessions, type RelaySession } from "./state.js";
 
-const streamedRuns = new WeakMap<RelaySession, Set<string>>();
+const streamedRuns = new WeakMap<RelaySession, Map<string, (text: string) => void>>();
 
-export function streamSteeredRelayReplies(session: RelaySession): void {
+export function streamSteeredRelayReplies(
+  session: RelaySession,
+): ((text: string) => void) | undefined {
   const target = resolveOwnedActiveTalkRunTarget({
     clientConnId: session.connId,
     sessionTarget: session.sessionTarget,
     scope: { kind: "voice-session", voiceSessionId: session.id },
   });
-  if (!target?.signal || streamedRuns.get(session)?.has(target.runId)) {
+  if (!target?.signal) {
     return;
+  }
+  const existing = streamedRuns.get(session)?.get(target.runId);
+  if (existing) {
+    return existing;
   }
   const slot = [...session.activeAgentToolCalls].find(
     ([, registration]) => registration.run.runId === target.runId && registration.isCurrent(),
@@ -27,9 +33,6 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
     return;
   }
   const registration = slot[1];
-  const runs = streamedRuns.get(session) ?? new Set<string>();
-  runs.add(target.runId);
-  streamedRuns.set(session, runs);
   const signal = target.signal;
   const epoch = session.toolResultEpoch;
   let unsubscribe = () => {};
@@ -38,7 +41,13 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
     signal.removeEventListener("abort", stop);
   };
   const deliver = (text: string) => {
-    if (!text.trim()) {
+    if (
+      !text.trim() ||
+      !registration.isCurrent("completion") ||
+      signal.aborted ||
+      session.toolResultEpoch !== epoch ||
+      relaySessions.get(session.id) !== session
+    ) {
       return;
     }
     const fail = () => session.failSession("Talk could not deliver the reply. Please reconnect.");
@@ -52,6 +61,9 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
       fail();
     }
   };
+  const runs = streamedRuns.get(session) ?? new Map<string, (text: string) => void>();
+  runs.set(target.runId, deliver);
+  streamedRuns.set(session, runs);
   let cursor: { itemId?: string; text: string; start: number } | undefined;
   const flush = () => {
     if (cursor) {
@@ -116,6 +128,7 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
     }
   });
   signal.addEventListener("abort", stop, { once: true });
+  return deliver;
 }
 
 export async function settleSteeredRelayConsult(runId: string, targetRunId: string): Promise<void> {

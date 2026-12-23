@@ -207,6 +207,12 @@ export function createTalkRealtimeRelaySession(
       const relay = getActiveRelay();
       return Boolean(relay && pruneInactiveRelayAgentRuns(relay) > 0);
     },
+    prepareSpokenSteerReply: () => {
+      const relay = getActiveRelay();
+      return relay?.forceAgentConsultOnFinalTranscript
+        ? streamSteeredRelayReplies(relay)
+        : undefined;
+    },
     prepare: (args) => {
       const relay = getActiveRelay();
       if (!relay || !args || typeof args !== "object" || Array.isArray(args)) {
