@@ -161,6 +161,47 @@ describe("pickFallbackThinkingLevel", () => {
     expect(result).toBe("medium");
   });
 
+  it("deduplicates an implicit off retry for every configured off mapping", () => {
+    const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+    for (const off of levels) {
+      for (const level of [off, "off"] as const) {
+        expect(
+          pickFallbackThinkingLevel({
+            model: {
+              api: "openai-completions",
+              provider: "example",
+              id: "mapped",
+              reasoning: true,
+              thinkingLevelMap: { off },
+            },
+            message: "400 think value is not supported",
+            attempted: new Set([level]),
+          }),
+        ).toBeUndefined();
+      }
+    }
+  });
+
+  it.each(["on", "low"])("matches %s to an enabled binary switch only once", (value) => {
+    const pick = (attempted: "off" | "high", mandatory = false) =>
+      pickFallbackThinkingLevel({
+        model: {
+          api: "openai-completions",
+          provider: "example",
+          id: "binary",
+          reasoning: true,
+          compat: { thinkingFormat: "qwen" },
+        },
+        message: `${mandatory ? "Reasoning is mandatory for this endpoint" : "Unsupported reasoning_effort"}. Supported values are: ${value}.`,
+        attempted: new Set([attempted]),
+        canRetry: (level) => level === "off" || level === "low" || level === "high",
+      });
+    expect(pick("off")).toBe("low");
+    expect(pick("high")).toBeUndefined();
+    expect(pick("off", true)).toBe("low");
+    expect(pick("high", true)).toBeUndefined();
+  });
+
   it("matches a mandatory effort against the endpoint's request mapping", () => {
     const model = {
       api: "openai-completions",

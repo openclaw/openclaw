@@ -630,6 +630,30 @@ describe("handleEmbeddedAssistantFailure", () => {
     });
   });
 
+  it("uses the responding API for an effort retry after a native tool redirect", async () => {
+    const model = makeProviderModelFixture({
+      provider: "openai",
+      id: "gpt-6.2-astra",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["xhigh", "max"] },
+    });
+    const input = makeAssistantFailureInput({
+      provider: model.provider,
+      model: model.id,
+      api: "openai-responses",
+      errorMessage: "Unsupported reasoning_effort. Supported values are: xhigh.",
+    });
+    input.runtime.effectiveModel = model;
+    input.runtime.attemptedThinking = new Set(["max"]);
+    input.runtime.canRetryThinkingLevel = (level) => level === "xhigh" || level === "max";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "xhigh",
+    });
+  });
+
   it("skips a disallowed effort suggested by an assistant failure", async () => {
     const input = makeAssistantFailureInput(
       buildEmbeddedRunnerAssistant({

@@ -2,6 +2,7 @@ import {
   MODEL_CATALOG_THINKING_LEVELS,
   resolveOpenAIThinkingApi,
 } from "@openclaw/model-catalog-core/model-catalog-types";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { clampThinkingLevel } from "../model-utils.js";
 import {
   isNativeOpenAIEndpoint,
@@ -17,6 +18,20 @@ import {
 } from "./openai-reasoning-effort.js";
 
 export type OpenAIRequestReasoningEffort = ModelThinkingLevel | "none";
+
+// These formats send a switch instead of an effort. A chat template can
+// additionally encode a scalar when the endpoint lists its accepted values.
+export function usesOpenAICompletionsThinkingSwitch(compat: unknown): boolean {
+  const settings = asOptionalObjectRecord(compat);
+  return (
+    settings?.thinkingFormat === "qwen" ||
+    (settings?.thinkingFormat === "qwen-chat-template" &&
+      !(
+        Array.isArray(settings.supportedReasoningEfforts) &&
+        settings.supportedReasoningEfforts.length
+      ))
+  );
+}
 
 // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
 // Keep the model's max capability for requests routed to Responses.

@@ -552,6 +552,26 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     },
   );
 
+  it("stops compaction when implicit off would repeat the rejected request", async () => {
+    resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+      const resolved = createCompactHooksResolvedModel(provider, modelId);
+      return {
+        ...resolved,
+        model: {
+          ...resolved.model,
+          reasoning: true,
+          compactionThinkingDefault: "high",
+          thinkingLevelMap: { off: "high" },
+          compat: { thinkingLevels: ["off", "high"] },
+        },
+      };
+    });
+    sessionCompactImpl.mockRejectedValueOnce(new Error("400 think value is not supported"));
+    expect(await compactDirect()).toMatchObject(notCompacted);
+    expect(createAgentSessionMock).toHaveBeenCalledOnce();
+    expect(sessionCompactImpl).toHaveBeenCalledOnce();
+  });
+
   it("preserves timeouts after summary generation", async () => {
     const createAgentSession = expectDefined(
       createAgentSessionMock.getMockImplementation(),
