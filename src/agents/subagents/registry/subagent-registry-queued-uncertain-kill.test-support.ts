@@ -41,7 +41,13 @@ export function registerQueuedUnknownKillAuthorityTest() {
         expect(f.runs.size).toBe(0);
         expect(f.stored()).toBeUndefined();
         await restoreSubagentRunsFromDisk({ runs: f.runs });
-        await expect(f.register()).resolves.toBeUndefined();
+        await expect(f.register()).resolves.toMatchObject({
+          status: "new-row-committed",
+          attempted: {
+            runId: f.registration.runId,
+            childSessionKey: f.registration.childSessionKey,
+          },
+        });
         expect(f.current().execution.status).toBe("queued");
       } finally {
         beforeWrite.release();
