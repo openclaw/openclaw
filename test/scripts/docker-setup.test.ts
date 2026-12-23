@@ -326,7 +326,7 @@ describe("scripts/docker/setup.sh", () => {
       expect(line).not.toContain("/mnt/c");
     }
     expect(log).toContain(
-      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output`,
+      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output`,
     );
     expect(log).toContain(
       `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]`,
@@ -337,16 +337,6 @@ describe("scripts/docker/setup.sh", () => {
     expect(result.stdout).not.toContain("node dist/index.js health --token");
     expect(result.stdout).not.toContain("test-token");
     expect(result.stdout).not.toContain("#token=");
-  });
-
-  it("passes an explicit Gateway bind to onboarding without changing it", async () => {
-    const result = runDockerSetup(sandbox, { OPENCLAW_GATEWAY_BIND: "loopback" });
-    expect(result.status).toBe(0);
-    const log = await readDockerLog(sandbox);
-    expect(log).toContain("onboard --mode local --no-install-daemon --gateway-bind loopback");
-    expect(log).toContain(
-      'config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"loopback"}]',
-    );
   });
 
   it("allows ordinary spaces in host persistence paths and quotes generated mounts", async () => {
@@ -802,7 +792,9 @@ describe("scripts/docker/setup.sh", () => {
     });
     expect(services["openclaw-cli"]).not.toHaveProperty("init");
     const listenerPort = gateway.command[gateway.command.indexOf("--port") + 1];
+    const runtimeBind = gateway.command[gateway.command.indexOf("--bind") + 1];
     expect(listenerPort).toBe("18789");
+    expect(runtimeBind).toBe("${OPENCLAW_GATEWAY_BIND:-lan}");
     expect(gateway.ports).toContain(`\${OPENCLAW_GATEWAY_PORT:-18789}:${listenerPort}`);
     for (const name of ["openclaw-gateway", "openclaw-cli"] as const) {
       expect(services[name]).toMatchObject({ env_file: [{ path: ".env", required: false }] });
@@ -820,6 +812,7 @@ describe("scripts/docker/setup.sh", () => {
         OPENCLAW_CONFIG_DIR: "/home/node/.openclaw",
         OPENCLAW_WORKSPACE_DIR: "/home/node/.openclaw/workspace",
         OPENCLAW_GATEWAY_PORT: listenerPort,
+        OPENCLAW_GATEWAY_BIND: runtimeBind,
         OPENCLAW_GATEWAY_TOKEN: "${OPENCLAW_GATEWAY_TOKEN:-}",
       });
     }

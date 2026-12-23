@@ -13,6 +13,12 @@ import type { WizardPrompter, WizardSelectParams } from "./prompts.js";
 const mocks = vi.hoisted(() => ({
   randomToken: vi.fn(),
   getTailnetHostname: vi.fn(),
+  isContainerEnvironment: vi.fn(() => false),
+}));
+
+vi.mock("../infra/container-environment.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/container-environment.js")>()),
+  isContainerEnvironment: mocks.isContainerEnvironment,
 }));
 
 vi.mock("../commands/onboard-helpers.js", async (importActual) => {
@@ -29,10 +35,16 @@ vi.mock("../infra/tailscale.js", () => ({
 }));
 
 import { configureGatewayForSetup } from "./setup.gateway-config.js";
-import { resolveQuickstartGatewayDefaults } from "./setup.shared.js";
+import {
+  formatQuickstartGatewaySummary,
+  resolveQuickstartGatewayDefaults,
+} from "./setup.shared.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => closeOpenClawStateDatabaseAsync());
+afterEach(async () => {
+  mocks.isContainerEnvironment.mockReset();
+  await closeOpenClawStateDatabaseAsync();
+});
 
 describe("configureGatewayForSetup", () => {
   function createPrompter(params: { selectQueue: string[]; textQueue: Array<string | undefined> }) {
@@ -126,6 +138,55 @@ describe("configureGatewayForSetup", () => {
     expect(result.nextConfig.gateway?.nodes?.commands).toBeUndefined();
     expect(result.nextConfig.gateway?.controlUi).toBeUndefined();
   });
+
+  it.each([
+    { container: true, runtimeBind: "lan", allowedOrigins: undefined, label: "LAN (0.0.0.0)" },
+    { container: true, runtimeBind: "lan", allowedOrigins: [], label: "LAN (0.0.0.0)" },
+    {
+      container: true,
+      runtimeBind: "lan",
+      allowedOrigins: ["https://explicit.example.test"],
+      label: "LAN (0.0.0.0)",
+    },
+    {
+      container: true,
+      runtimeBind: "loopback",
+      storedBind: "lan" as const,
+      allowedOrigins: ["https://explicit.example.test"],
+      label: "Loopback (127.0.0.1)",
+    },
+    {
+      container: false,
+      runtimeBind: "lan",
+      allowedOrigins: undefined,
+      label: "Loopback (127.0.0.1)",
+    },
+  ])(
+    "summarizes the runtime bind without changing config: %j",
+    async ({ container, runtimeBind, storedBind, allowedOrigins, label }) => {
+      mocks.isContainerEnvironment.mockReturnValue(container);
+      await withEnvAsync({ OPENCLAW_GATEWAY_BIND: runtimeBind }, async () => {
+        const bind = storedBind ?? ("loopback" as const);
+        const baseConfig = {
+          gateway: {
+            bind,
+            ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
+          },
+        };
+        const defaults = resolveQuickstartGatewayDefaults(baseConfig);
+        expect(formatQuickstartGatewaySummary(defaults, false)).toContain(`Gateway bind: ${label}`);
+        const result = await configure({
+          flow: "quickstart",
+          baseConfig,
+          nextConfig: baseConfig,
+          quickstartGateway: defaults,
+        });
+        expect(result.settings.bind).toBe(bind);
+        expect(result.nextConfig.gateway?.bind).toBe(bind);
+        expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
+      });
+    },
+  );
 
   it("preserves an existing password-mode config without an auth prompt", async () => {
     const baseConfig = {
