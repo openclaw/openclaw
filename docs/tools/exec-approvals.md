@@ -505,6 +505,8 @@ document stays stricter than config, the stricter host policy still wins.
 
 ## Allowlist (per agent)
 
+Standalone assignments, including literal values, and arithmetic loops fail allowlist analysis.
+
 Allowlists are **per agent**. If multiple agents exist, switch which agent
 you are editing in the macOS app. Patterns are glob matches.
 

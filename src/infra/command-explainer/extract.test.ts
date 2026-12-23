@@ -41,10 +41,8 @@ describe("command explainer tree-sitter runtime", () => {
   it("bounds live native trees across concurrent wrapper explanations", async () => {
     const liveTrees = new Set<Tree>();
     let peakLiveTrees = 0;
-    // oxlint-disable typescript/unbound-method -- The spies invoke both native methods with their original receiver below.
-    const parse = Parser.prototype.parse;
-    const deleteTree = Tree.prototype.delete;
-    // oxlint-enable typescript/unbound-method
+    const parse = Reflect.get(Parser.prototype, "parse");
+    const deleteTree = Reflect.get(Tree.prototype, "delete");
     const parseSpy = vi.spyOn(Parser.prototype, "parse").mockImplementation(function (
       this: Parser,
       ...args
@@ -78,8 +76,7 @@ describe("command explainer tree-sitter runtime", () => {
   it("decodes ordinary argument text only once without preparing wrapper offsets", async () => {
     await getBashParserForCommandExplanation();
     const word = "buf149_decode_once";
-    // oxlint-disable-next-line typescript/unbound-method -- Called with its original receiver below.
-    const charAt = String.prototype.charAt;
+    const charAt = Reflect.get(String.prototype, "charAt");
     let decodedCharacters = 0;
     const spy = vi.spyOn(String.prototype, "charAt").mockImplementation(function (
       this: string,
@@ -309,6 +306,9 @@ describe("command explainer tree-sitter runtime", () => {
   });
 
   it.each([
+    ["label=blue", true],
+    ["label=blue true", false],
+    ["declare label=blue", false],
     ["x=$((y)); :", true],
     ["x=${z:y}; :", true],
     ["x=${!y}; :", true],
@@ -319,12 +319,12 @@ describe("command explainer tree-sitter runtime", () => {
     ["x=([y]+=1); :", true],
     ["x+=([y]=1); :", true],
     ["x=([0]=1); :", true],
-    ["x=(one two); :", false],
-    ["x=$HOME; :", false],
-    ["x='$((y))'; :", false],
+    ["x=(one two); :", true],
+    ["x=$HOME; :", true],
+    ["x='$((y))'; :", true],
     ["x=$((y)) env", false],
     ["declare x=${y:z}", false],
-  ])("marks recursively evaluated standalone assignments: %s", async (source, flagged) => {
+  ])("marks standalone assignments regardless of literal syntax: %s", async (source, flagged) => {
     const explanation = await explainShellCommand(source);
     expect(explanation.risks.some((risk) => risk.kind === "dynamic-assignment")).toBe(flagged);
   });
