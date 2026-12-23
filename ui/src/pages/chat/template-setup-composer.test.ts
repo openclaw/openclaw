@@ -48,6 +48,8 @@ it.each([true, false])(
 );
 
 it("keeps a live dock's setup input independent of the page route", async () => {
+  // Resolve the real lazy module before timing the state transition.
+  await import("../new-session/creation-composer-render.tsx");
   vi.stubGlobal("localStorage", createStorageMock());
   vi.stubGlobal("sessionStorage", createStorageMock());
   const key = "agent:main:template-setup";

@@ -116,6 +116,8 @@ it.each([
 });
 
 it("refreshes participation after profile and config changes and rejects an older reply", async () => {
+  // Resolve the real lazy module before timing the state transition.
+  await import("./components/chat-session-sharing-content.tsx");
   const row: GatewaySessionRow = {
     ...baseRow,
     key: "agent:main:permissions",
