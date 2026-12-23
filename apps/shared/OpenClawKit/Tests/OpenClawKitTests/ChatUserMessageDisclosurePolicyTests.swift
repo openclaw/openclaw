@@ -39,4 +39,12 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatUserMessageDisclosurePolicy.prefix(text) == equations.prefix(12).joined(separator: "\n"))
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == text)
     }
+
+    @Test func `a compact link does not expose the partial word at the lookahead limit`() throws {
+        let title = String(repeating: "ridge ", count: 160)
+        let text = "[Trail](https://example.org/ \"\(title)\") " + String(repeating: "forecast ", count: 100)
+        let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(preview.hasSuffix("forecast"))
+        #expect(preview.utf16.count <= 1400)
+    }
 }

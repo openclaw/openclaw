@@ -784,13 +784,18 @@ enum ChatUserMessageDisclosurePolicy {
     static func collapsedPreview(_ text: String) -> String? {
         guard self.prefix(text) != nil else { return nil }
         return self
-            .prefix(text, lines: self.collapsedLineLimit + 1, characters: self.collapsedCharacterLimit * 2) ?? text
+            .prefix(
+                text,
+                lines: self.collapsedLineLimit + 1,
+                characters: self.collapsedCharacterLimit * 2,
+                finishWord: true) ?? text
     }
 
     static func prefix(
         _ text: String,
         lines lineLimit: Int = Self.collapsedLineLimit,
-        characters: Int = Self.collapsedCharacterLimit) -> String?
+        characters: Int = Self.collapsedCharacterLimit,
+        finishWord: Bool = false) -> String?
     {
         let units = text.utf16
         var end = units.startIndex
@@ -806,6 +811,11 @@ enum ChatUserMessageDisclosurePolicy {
         guard end < text.endIndex else { return nil }
         while String.Index(end, within: text) == nil {
             units.formIndex(before: &end)
+        }
+        if finishWord, !text[end].isWhitespace, let space = text[..<end].lastIndex(where: \.isWhitespace),
+           units.distance(from: units.startIndex, to: space) >= self.collapsedCharacterLimit
+        {
+            end = space
         }
         return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -863,7 +873,9 @@ private struct ChatPreviewFade: ViewModifier {
     }
 
     private func lastLine(_ lines: [ClosedRange<CGFloat>], height: CGFloat) -> ClosedRange<CGFloat> {
-        if let lineLimit, let last = lines.prefix(lineLimit).last { return last }
+        if let lineLimit {
+            return lines.prefix(lineLimit).last ?? 0...min(height, self.expectedHeight)
+        }
         let bottom = min(self.sourceHeight ?? height, height)
         if let last = lines.last(where: { ($0.lowerBound + $0.upperBound) / 2 <= bottom }),
            bottom - last.upperBound < last.upperBound - last.lowerBound
@@ -1164,15 +1176,17 @@ extension ChatMessageBubble {
         let shown = collapsed ? preview ?? text : text
         let fits = self.previewFits && shown == text
 
-        self.messageMarkdown(shown, textColor: textColor, includeMentions: shown == text)
+        let rendered = self.messageMarkdown(shown, textColor: textColor, includeMentions: shown == text)
             .modifier(ChatPreviewFade(
                 isCollapsed: collapsed,
                 lineLimit: self.isForwardedRun ? ChatUserMessageDisclosurePolicy.forwardedLineLimit : nil,
                 sourceHeight: self.isForwardedRun ? nil : self.sourceHeight,
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
-            .background {
-                if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
-                    self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
+        if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
+            let excerpt = self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
+            rendered
+                .background {
+                    excerpt
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(
                             for: CGFloat.self,
@@ -1180,7 +1194,16 @@ extension ChatMessageBubble {
                             action: { self.sourceHeight = $0 })
                         .hidden()
                 }
-            }
+                .accessibilityRepresentation {
+                    if fits {
+                        self.messageMarkdown(text, textColor: textColor, includeMentions: true)
+                    } else {
+                        excerpt
+                    }
+                }
+        } else {
+            rendered
+        }
 
         if preview != nil, self.userMessageExpanded || !fits {
             Button {
