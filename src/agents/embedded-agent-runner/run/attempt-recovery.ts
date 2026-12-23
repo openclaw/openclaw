@@ -554,7 +554,12 @@ export async function recoverEmbeddedRunAttempt(input: {
     runInput.fallbackConfigured &&
     params.isFinalFallbackAttempt === false &&
     runContext !== undefined;
-  const commandStillRunning = hasRunningCommandFromRun(params.runId);
+  const failoverRefusal =
+    canFallback &&
+    !promptError &&
+    isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant));
+  const commandStillRunning =
+    canFallback && (modelWentSilent || failoverRefusal) && hasRunningCommandFromRun(params.runId);
   const canHandOffSilentTurn =
     modelWentSilent &&
     canFallback &&
@@ -712,10 +717,8 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   let keepPromptFailureOnModel = false;
   const refusalHandoff =
-    canFallback &&
+    failoverRefusal &&
     !commandStillRunning &&
-    !promptError &&
-    isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant)) &&
     (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
   const modelHandoff =
     refusalHandoff ||
@@ -744,7 +747,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       !canContinueTranscript ||
       !canContinueToolResults ||
       attempt.itemLifecycle.activeCount !== 0 ||
-      (modelWentSilent && canFallback && commandStillRunning) ||
+      (modelWentSilent && commandStillRunning) ||
       (terminalAssistantError && !refusalHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");

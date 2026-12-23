@@ -920,7 +920,12 @@ export function listRunningSessions() {
 }
 
 export function hasRunningCommandFromRun(runId: string): boolean {
-  return listRunningSessions().some((session) => session.startedByRunId === runId);
+  for (const session of runningSessions.values()) {
+    if (session.backgrounded && session.startedByRunId === runId) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function listFinishedSessions() {

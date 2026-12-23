@@ -708,7 +708,7 @@ export function createChatSendReplyDispatch(params: {
     hasAppendedWebchatAgentMedia: () => finalizedAgentMediaTranscriptKeys.size > 0,
     onModelSelected,
     prepareAssistantTranscriptMessage: commentaryMedia.prepareAssistantTranscriptMessage,
-    resolveReplyDelivery: async (minimum, refused) =>
+    resolveReplyDelivery: async (minimum?: number, refused?: number) =>
       (await resolveReplyDeliveryFacts(minimum, refused)).terminal,
     resolveReplyDeliveryFacts,
     runAgentMediaTranscript,
