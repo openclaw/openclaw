@@ -25,6 +25,7 @@ import { log } from "../logger.js";
 import { buildOutputLimitNoticeText } from "./incomplete-turn-recovery.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import {
+  backgroundTranscripts,
   buildContextEngineCompactionSessionTarget,
   prepareInitialSessionWriter,
 } from "./session-bootstrap.js";
@@ -255,14 +256,15 @@ export async function createEmbeddedRunSessionPromptState(input: {
         if (backgroundTranscript) {
           const manager = backgroundTranscript;
           const owner = params.replyOperation && getBackgroundSessionOwner(params.replyOperation);
+          const release = () => manager[sessionManagerReleaseTranscript]();
           if (owner) {
-            owner.transcript = {
-              manager,
-              lifecycleRevision: params.sessionTarget?.expectedLifecycleRevision,
-              release: () => manager[sessionManagerReleaseTranscript](),
-            };
+            backgroundTranscripts.set(owner, {
+              sessionManager: manager,
+              sessionTarget: { ...params.sessionTarget, expectedWriterRunId: undefined },
+            });
+            owner.releaseTranscript = release;
           } else {
-            manager[sessionManagerReleaseTranscript]();
+            release();
           }
         }
         releaseContinuation();

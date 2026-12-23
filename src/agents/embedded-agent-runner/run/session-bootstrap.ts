@@ -81,6 +81,11 @@ import type { RunEmbeddedAgentParams } from "./params.js";
 import { revokeAgentSessionWriterClaim } from "./session-writer-revocation.js";
 import { resolveAgentHarnessRunAdmissionError } from "./setup.js";
 
+export const backgroundTranscripts = new WeakMap<
+  NonNullable<ReturnType<typeof getBackgroundSessionOwner>>,
+  Pick<RunEmbeddedAgentParams, "sessionManager" | "sessionTarget">
+>();
+
 function resolveSessionTargetAgentId(
   params: Pick<RunEmbeddedAgentParams, "agentId" | "config" | "sessionTarget">,
   sessionKey: string | undefined,
@@ -234,16 +239,17 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
     normalizeOptionalString(paramsInput.sessionTarget?.agentId) ??
     normalizeOptionalString(paramsInput.agentId);
   const queuedLifecycleGeneration = getAgentEventLifecycleGeneration();
-  const supplied = { ...applyAgentRunSessionTargetIdentity(paramsInput) };
-  const operation = supplied.replyOperation;
-  const transcript = operation && getBackgroundSessionOwner(operation)?.transcript;
-  if (getBackgroundSessionOperation(operation)) {
-    if (!transcript || transcript.manager.getSessionId() !== supplied.sessionId) {
-      throw new SessionTranscriptWriterClaimReboundError();
-    }
-    supplied.sessionManager = transcript.manager;
-    supplied.sessionPersistence = "detached";
+  const operation = paramsInput.replyOperation;
+  const owner = operation && getBackgroundSessionOwner(operation);
+  const transcript = owner && backgroundTranscripts.get(owner);
+  if (!transcript && getBackgroundSessionOperation(operation)) {
+    throw new SessionTranscriptWriterClaimReboundError();
   }
+  const supplied = applyAgentRunSessionTargetIdentity(
+    transcript
+      ? { ...paramsInput, ...transcript, sessionPersistence: "detached" as const }
+      : paramsInput,
+  );
   const paramsBase = {
     ...supplied,
     ...(await backfillSessionIdentity(supplied)),
@@ -284,15 +290,12 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
     { ...paramsBase, missingSessionKey: "create" },
     prepareTarget,
   );
-  if (transcript) {
-    runSessionTarget.expectedLifecycleRevision = transcript.lifecycleRevision;
-  }
   const params: RunEmbeddedAgentParamsWithSessionFile = {
     ...paramsBase,
     agentId: runSessionTarget.agentId,
     sessionId: runSessionTarget.sessionId,
     sessionKey: runSessionTarget.sessionKey,
-    sessionTarget: runSessionTarget,
+    sessionTarget: transcript?.sessionTarget ?? runSessionTarget,
     sessionFile: runSessionTarget.sessionKey,
   };
   return {
