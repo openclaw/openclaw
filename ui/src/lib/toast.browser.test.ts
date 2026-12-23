@@ -454,6 +454,8 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     );
     for (const { toast, action, dismiss } of [center, arrival]) {
       expect(dismiss.offsetHeight).toBe(22);
+      expect(dismiss.offsetTop).toBe(-8);
+      expect(dismiss.offsetLeft + dismiss.offsetWidth).toBe(toast.offsetWidth + 8);
       if (width === 390) {
         expect(getComputedStyle(dismiss).opacity).toBe("1");
       }
