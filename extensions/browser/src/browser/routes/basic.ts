@@ -85,6 +85,31 @@ async function withProfilesServiceMutation(params: {
   );
 }
 
+function formatCdpBlockRemedy(
+  reason: "private" | "blocklist" | "authority-change",
+  profileName?: string,
+): string {
+  if (reason === "blocklist") {
+    return (
+      "The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list " +
+      "if this endpoint is trusted."
+    );
+  }
+  if (reason === "authority-change") {
+    return (
+      `Chrome advertises a debugger endpoint with a different authority than the configured ` +
+      `cdpUrl${profileName ? ` (browser.profiles.${profileName}.cdpUrl)` : ""}. Point cdpUrl at ` +
+      "the endpoint Chrome actually advertises, or allow the discovered authority change via " +
+      "browser.ssrfPolicy."
+    );
+  }
+  return (
+    "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
+    "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+    "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
+  );
+}
+
 async function buildBrowserStatus(
   ctx: BrowserRouteContext,
   profileCtx: ProfileContext,
@@ -118,7 +143,11 @@ async function buildBrowserStatus(
   const profileState = current.profiles.get(profileCtx.profile.name);
   const lifecycle = profileState ? getProfileLifecycle(profileState) : null;
   const running = profileState?.running;
-  const cdpBlockedByPolicy = !cdpReady && profileState?.cdpFailure?.kind === "policy-blocked";
+  const cdpFailure = profileState?.cdpFailure;
+  const cdpBlockedByPolicy = !cdpReady && cdpFailure?.kind === "policy-blocked";
+  const cdpBlockRemedy = cdpBlockedByPolicy
+    ? formatCdpBlockRemedy(cdpFailure.reason, profileCtx.profile.name)
+    : undefined;
   const canInspectManagedGraphics =
     inspectGraphics &&
     capabilities.mode === "local-managed" &&
@@ -178,6 +207,7 @@ async function buildBrowserStatus(
     cdpReady,
     cdpHttp,
     cdpBlockedByPolicy,
+    cdpBlockRemedy,
     pageReady,
     pid: capabilities.usesChromeMcp
       ? getChromeMcpPid(profileCtx.profile.name)

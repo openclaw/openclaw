@@ -176,10 +176,7 @@ export function buildBrowserDoctorReport(params: {
         ? {}
         : status.cdpBlockedByPolicy
           ? {
-              fixHint:
-                "Add the CDP host to browser.ssrfPolicy.allowedHostnames, or set " +
-                "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
-                "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
+              fixHint: status.cdpBlockRemedy,
             }
           : !status.running
             ? {}
@@ -210,10 +207,7 @@ export function buildBrowserDoctorReport(params: {
         ? {}
         : status.cdpBlockedByPolicy
           ? {
-              fixHint:
-                "Add the CDP host to browser.ssrfPolicy.allowedHostnames, or set " +
-                "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
-                "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
+              fixHint: status.cdpBlockRemedy,
             }
           : !status.running
             ? {}

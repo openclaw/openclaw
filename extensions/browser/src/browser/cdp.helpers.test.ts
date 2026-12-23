@@ -43,6 +43,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
 
 import {
   assertCdpEndpointAllowed,
+  classifyCdpFailure,
   type CdpSendFn,
   fetchCdpChecked,
   openCdpWebSocket,
@@ -661,4 +662,39 @@ it("keeps WebSocket credentials out of the URL and managed-proxy bypass", async 
   expect(await authorization.promise).toBe(`Basic ${Buffer.from("alice:p@ss").toString("base64")}`);
   expect(mocks.bypass).toHaveBeenCalledWith(wsUrl(server));
   expect(release).toHaveBeenCalledOnce();
+});
+
+it("classifies CDP failures by kind and block reason", () => {
+  const blocked = new BrowserCdpEndpointBlockedError({
+    cause: new SsrFBlockedError(
+      "Domain policy: Blocked hostname (not in allowlist): example.test. Permitted hostname patterns: . Try a URL on a permitted domain.",
+    ),
+  });
+  expect(classifyCdpFailure(blocked)).toEqual({ kind: "policy-blocked", reason: "blocklist" });
+
+  const authority = new BrowserCdpEndpointBlockedError({
+    cause: new SsrFBlockedError("discovered CDP endpoint changed configured authority"),
+  });
+  expect(classifyCdpFailure(authority)).toEqual({
+    kind: "policy-blocked",
+    reason: "authority-change",
+  });
+
+  const privateBlock = new BrowserCdpEndpointBlockedError({
+    cause: new SsrFBlockedError("Blocked hostname or private/internal/special-use IP address"),
+  });
+  expect(classifyCdpFailure(privateBlock)).toEqual({ kind: "policy-blocked", reason: "private" });
+
+  const dns = Object.assign(new Error("getaddrinfo ENOTFOUND missing.test"), { code: "ENOTFOUND" });
+  expect(classifyCdpFailure(dns)).toEqual({ kind: "dns", terminal: true });
+
+  const transient = Object.assign(new Error("getaddrinfo EAI_AGAIN missing.test"), {
+    code: "EAI_AGAIN",
+  });
+  expect(classifyCdpFailure(transient)).toEqual({ kind: "dns", terminal: false });
+
+  const noAddresses = new Error("Unable to resolve hostname: missing.test");
+  expect(classifyCdpFailure(noAddresses)).toEqual({ kind: "dns", terminal: true });
+
+  expect(classifyCdpFailure(new Error("HTTP 503"))).toEqual({ kind: "other" });
 });

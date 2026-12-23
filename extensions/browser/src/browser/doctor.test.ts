@@ -137,6 +137,10 @@ it("reports an SSRF policy block as its own failing CDP state with a fix hint", 
     cdpReady: false,
     cdpHttp: false,
     cdpBlockedByPolicy: true,
+    cdpBlockRemedy:
+      "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
+      "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+      "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
     cdpUrl: "http://100.64.250.4:9223",
   });
   expect(report.ok).toBe(false);
@@ -146,6 +150,21 @@ it("reports an SSRF policy block as its own failing CDP state with a fix hint", 
     expect(cdpCheck?.summary).toContain("blocked by the browser SSRF policy");
     expect(cdpCheck?.fixHint).toContain("browser.ssrfPolicy.allowedHostnames");
   }
+});
+
+it("surfaces a blocklist denial with its specific remedy", () => {
+  const report = reportFor({
+    running: false,
+    cdpReady: false,
+    cdpHttp: false,
+    cdpBlockedByPolicy: true,
+    cdpBlockRemedy:
+      "The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list " +
+      "if this endpoint is trusted.",
+  });
+  const cdpHttp = check(report, "cdp-http");
+  expect(cdpHttp?.fixHint).toContain("blockedHostnames");
+  expect(cdpHttp?.fixHint).not.toContain("allowedHostnames");
 });
 
 it("keeps the reachable-state fix hint when the transport is merely down", () => {

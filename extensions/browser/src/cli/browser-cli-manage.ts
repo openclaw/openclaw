@@ -194,7 +194,7 @@ async function runBrowserDoctor(
     detail: status.running
       ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
       : status.cdpBlockedByPolicy
-        ? `CDP endpoint blocked by the browser SSRF policy${cdpBlockedFixHint ? `; ${cdpBlockedFixHint}` : ""}`
+        ? `CDP endpoint blocked by the browser SSRF policy${(status.cdpBlockRemedy ?? cdpBlockedFixHint) ? `; ${status.cdpBlockRemedy ?? cdpBlockedFixHint}` : ""}`
         : executableFailure
           ? `not running; Chromium executable: ${executableFailure}`
           : "not running; run `openclaw browser start`",
