@@ -363,7 +363,8 @@ export function bootstrapApplication(
     shouldOpenExternally,
   });
   const nativeLinkRouting = startNativeLinkRouting({
-    shouldOpenExternally,
+    shouldOpenExternally: (hostname) =>
+      theme.settings.openLinksExternally === true || shouldOpenExternally(hostname),
     signal: startupLifecycle.signal,
     canPresentBrowserPanel: () => {
       return (
