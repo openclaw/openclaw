@@ -98,7 +98,7 @@ With `tailscale.mode: "serve"` and `gateway.auth.allowTailscale: true`, people o
 
 It covers:
 
-- The Control UI WebSocket and profile pictures.
+- The Control UI WebSocket, profile pictures, and [your own background, theme art and installed plugin, tool and provider icons](/gateway/protocol/auth).
 - Browser sessions with a device identity, which skip the pairing step.
 - Native apps with a paired device token. [Operator roles](/gateway/operator-scopes) apply to that person.
 
