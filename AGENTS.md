@@ -30,7 +30,7 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 
 ## Proof and delivery
 
-- Testing: follow [OpenClaw testing](.agents/skills/openclaw-testing/SKILL.md) for regression selection and verification. When writing tests, follow the [authoring guide](contributing/help/testing/writing-tests.md). Report results and gaps in the PR. Never mask failures.
+- Testing: include [cleanup of existing coverage](.agents/skills/openclaw-testing/SKILL.md#what-to-keep) in the change. Follow that guide for verification. When writing tests, follow the [authoring guide](contributing/help/testing/writing-tests.md). Report results and gaps in the PR. Never mask failures.
 - Test fixtures: use the least setup that still exposes the fault. A useful assertion can have an expensive fixture. Prefer an existing helper when it preserves the same behavior. For removals, follow [test audit](.agents/skills/test-audit/SKILL.md).
 - Docs only: docs sanity and `git diff --check`.
 - For visual changes, inspect sanitized before/after screenshots, share in chat and embed in the PR before completion or merge ([media](.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate)).
