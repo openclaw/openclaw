@@ -84,6 +84,7 @@ import {
   GatewayOperatorAccessDeniedError,
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
+import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
@@ -270,8 +271,9 @@ function resolveAdmissionAuth(context: OperatorAdmissionContext, config: OpenCla
 export async function assertSignInRemains(
   identity: PreparedUserProfileIdentity,
   context: OperatorAdmissionContext,
-  config: OpenClawConfig,
+  verifiedIdentity: string | undefined,
 ): Promise<void> {
+  const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
   const { profile } = identity.readCurrentFacts();
   const accounts = profile.openclawIdAccountIds;
   const auth = resolveAdmissionAuth(context, config);
@@ -279,7 +281,14 @@ export async function assertSignInRemains(
   const removedFromProxy =
     profile.emails.length > 0 &&
     allowUsers?.length &&
-    !allowUsers.some((user) => profile.emails.includes(user.trim().toLowerCase()));
+    !allowUsers.some((user) => {
+      const alias = user.toLowerCase();
+      return (
+        profile.emails.includes(alias) &&
+        (alias !== verifiedIdentity?.toLowerCase() ||
+          matchesVerifiedIdentity(user, verifiedIdentity))
+      );
+    });
   if (
     (!removedFromProxy &&
       (!accounts?.length || profile.emails.length > 0 || profile.hasOtherIdentity)) ||

@@ -7,7 +7,9 @@ import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
+import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.js";
 import { isOpenClawIdScheduledPrincipalCurrent } from "./openclaw-id/tunnel-principal.js";
+import { assertSignInRemains } from "./operator-admission.js";
 import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { isScheduledOnlyOperatorAuthority } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
@@ -134,6 +136,7 @@ export async function restoreSessionOperatorSource(
   params: SessionTarget & {
     context: GatewayRequestContext;
     profileId: string;
+    identity: PreparedUserProfileIdentity;
     memberOnly?: boolean;
     assertCurrent: () => void;
   },
@@ -149,6 +152,12 @@ export async function restoreSessionOperatorSource(
     snapshot.profileId !== params.profileId ||
     (params.memberOnly && snapshot.openclawIdPrincipal?.kind !== "member")
   ) {
+    await assertSignInRemains(
+      params.identity,
+      params.context,
+      snapshot?.authPolicy.verifiedIdentity,
+    );
+    params.assertCurrent();
     return undefined;
   }
   return restoreGatewayQueuedOperatorRecovery({

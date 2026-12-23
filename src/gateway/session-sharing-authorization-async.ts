@@ -33,7 +33,6 @@ import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import {
   admitSessionPrincipalScope,
-  assertSignInRemains,
   decideOperatorAdmission,
   prepareOperatorAdmission,
   refuseSessionPrincipalAccess,
@@ -182,6 +181,7 @@ export async function prepareSessionPrincipalRunAuthority(
       admitted = await restoreSessionOperatorSource({
         context: params.context,
         profileId: params.profileId,
+        identity,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         storePath: params.storePath,
@@ -194,10 +194,6 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
-      if (identity) {
-        await assertSignInRemains(identity, params.context, getConfig());
-        assertCurrent();
-      }
       const facts = {
         kind: "person",
         operation: params.operation,
