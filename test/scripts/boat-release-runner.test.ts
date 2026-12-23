@@ -28,7 +28,14 @@ if (args[0] === "warmup") {
   fs.writeFileSync(statePath, JSON.stringify({leaseID: value("--lease-id"), createdAt: new Date().toISOString()}));
   process.exit(process.env.FIXTURE_MODE === "warmup-failed" ? 1 : 0);
 }
-if (args[0] === "inspect") console.log(JSON.stringify({id: state.leaseID, serverId: "bx_owned", labels: {ascii_box_created_at: state.createdAt, private: "fixture-secret"}, sshKey: "fixture-private-key", expiresAt: new Date(Date.now() + (process.env.FIXTURE_MODE === "short-ttl" ? 3600000 : 86400000)).toISOString()}));
+if (args[0] === "inspect") {
+  if (process.env.FIXTURE_INSPECT_FAILURE === "signal") process.kill(process.pid, "SIGTERM");
+  if (process.env.FIXTURE_INSPECT_FAILURE === "exit") {
+    console.error("fixture-secret fixture-private-key");
+    process.exit(7);
+  }
+  console.log(JSON.stringify({id: state.leaseID, serverId: "bx_owned", labels: {ascii_box_created_at: state.createdAt, private: "fixture-secret"}, sshKey: "fixture-private-key", expiresAt: new Date(Date.now() + (process.env.FIXTURE_MODE === "short-ttl" ? 3600000 : 86400000)).toISOString()}));
+}
 if (args[0] === "actions" && args[1] === "register") {
   fs.writeFileSync(value("--receipt"), JSON.stringify({version: 1, leaseID: value("--id"), scope: "orgs/example", runnerID: 43, name: value("--name")}));
   if (process.env.FIXTURE_MODE === "register-failed") {
@@ -89,7 +96,7 @@ if (args.includes("deletion")) {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as string[]);
-  return { run, value, calls };
+  return { run, value, calls, output };
 }
 
 linuxRunnerTest("publishes only public identities and cleans up both resources", () => {
@@ -121,6 +128,24 @@ linuxRunnerTest("publishes only public identities and cleans up both resources",
   expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
   expect(f.calls().filter((args) => args[1] === "unregister")).toHaveLength(1);
 });
+
+linuxRunnerTest.each([
+  { mode: "", failure: "exit", warmup: "0", inspection: "7" },
+  { mode: "warmup-failed", failure: "exit", warmup: "1", inspection: "7" },
+  { mode: "", failure: "signal", warmup: "0", inspection: "SIGTERM" },
+])(
+  "reports safe provisioning failures: $mode/$failure",
+  ({ mode, failure, warmup, inspection }) => {
+    const f = fixture(mode);
+    const result = f.run("provision", { FIXTURE_INSPECT_FAILURE: failure });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      `Boat VM identity is unconfirmed (warmup=${warmup}, inspect=${inspection}); inspect the task lease before retrying.`,
+    );
+    expect(`${result.stdout}${result.stderr}`).not.toMatch(/fixture-secret|fixture-private-key/);
+    expect(readFileSync(f.output, "utf8")).toBe("");
+  },
+);
 
 linuxRunnerTest.each(["short-ttl", "warmup-failed"])(
   "retains cleanup identity after %s",
