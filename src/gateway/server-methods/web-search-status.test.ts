@@ -194,6 +194,24 @@ it("reports chat search unavailable on a tool-free Claude model without hiding t
   expect(status?.testProvider?.id).toBe("example");
 });
 
+it.each([false, true])(
+  "explains available-but-off Web IQ without replacing the effective route (managed=%s)",
+  async (managed) => {
+    config = {};
+    mocks.native.mockReturnValue({ kind: "managed", availableButOff: "Microsoft Web IQ" });
+    mocks.selection.mockReturnValue(managed ? "example" : undefined);
+    const result = await readStatus({ modelProvider: "local", modelId: "local-model" });
+    expect(result.route).toMatchObject({
+      kind: managed ? "managed" : "unavailable",
+      label: managed ? "Example Search" : "Microsoft Web IQ is off",
+      testable: managed,
+      reason: expect.stringContaining(
+        "Microsoft Web IQ is available for this model but is turned off.",
+      ),
+    });
+  },
+);
+
 it("uses the authenticated requester's existing model account decision", async () => {
   mocks.decisions.mockImplementation(({ requesterProfileId }: { requesterProfileId?: string }) => ({
     evaluateEntry: () => ({

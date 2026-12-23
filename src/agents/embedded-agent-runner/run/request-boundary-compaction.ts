@@ -1,12 +1,18 @@
 import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
-import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import {
+  isHostedWebSearchTool,
+  isToolChoiceCacheNeutral,
+  resolveCompactionThreshold,
+} from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { wrapProviderPayloadHook } from "../../../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
@@ -62,6 +68,20 @@ import {
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+
+function restrictHostedSummarySearch(payload: unknown, replacement: unknown) {
+  const input = asOptionalRecord(payload);
+  const output = asOptionalRecord(replacement) ?? input;
+  if (
+    output &&
+    [input?.tools, output.tools].some(
+      (tools) => Array.isArray(tools) && tools.some(isHostedWebSearchTool),
+    )
+  ) {
+    output.tool_choice = "none";
+  }
+  return replacement;
+}
 
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
@@ -550,9 +570,20 @@ export function createRequestBoundaryCompaction(params: {
         : {}),
       assertActive,
     });
-    const summaryOptions = isToolChoiceCacheNeutral(model.api)
-      ? { ...requestOptions, toolChoice: "none" as const }
-      : requestOptions;
+    const summaryOptions = {
+      ...requestOptions,
+      ...(isToolChoiceCacheNeutral(model.api) ? { toolChoice: "none" as const } : {}),
+      ...(model.api === "azure-openai-responses" || model.api === "openai-responses"
+        ? {
+            onPayload: wrapProviderPayloadHook(
+              requestOptions.onPayload,
+              restrictHostedSummarySearch,
+              undefined,
+              true,
+            ),
+          }
+        : {}),
+    };
     const summaryOutputTokens = mutable
       ? maxOutputTokens
       : transport.outputClamp

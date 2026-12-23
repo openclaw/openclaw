@@ -239,6 +239,20 @@ Denying `web_search` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevate
 `network: "none"` do not, because hosted search runs on OpenAI's servers. The hosted tool adds
 input tokens to each request, so deny it on agents that don't need it.
 
+## Azure OpenAI and Microsoft Foundry
+
+**Off by default.** In **Settings → Search**, enable **Microsoft Web IQ for Azure GPT**
+(`tools.web.search.azureWebIQ.enabled: true`). Web IQ searches Microsoft's index.
+Queries may leave the Azure compliance boundary, Microsoft [bills per search request](https://learn.microsoft.com/en-us/web-iq/resources/pricing),
+and a subscription administrator can [block it](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/web-search#manage-web-search-tool).
+OpenClaw records reported search requests; token-cost estimates exclude unpriced search fees and are marked partial.
+
+Upgrades keep managed search or none until you opt in. Embedded Azure chat needs an eligible GPT
+deployment at its configured `/openai/v1` endpoint. SDK resource overrides do not retarget embedded chat;
+legacy URLs stay unchanged. Compatible v1 clients ignore dated image API versions. Foundry needs a backing model identified separately
+from the deployment label or generic family hint. A selected managed provider wins. Disabling search or
+denying `web_search` removes hosted search; `web_fetch` is unchanged.
+
 ## Native Codex web search
 
 The Codex app-server runtime uses Codex's hosted `web_search` automatically when web search is enabled and

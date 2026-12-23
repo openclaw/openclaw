@@ -1083,6 +1083,36 @@ describe("buildOpenAIProvider", () => {
     expect(proxiedAllowedHostedToolTypes).toEqual(new Set());
   });
 
+  it.each([
+    { enabled: false, grant: true, hosted: false },
+    { enabled: true, grant: true, hosted: true },
+    { enabled: true, grant: undefined, hosted: false },
+  ])(
+    "respects Web IQ opt-in and chat admission on the Azure Responses transport (%j)",
+    async ({ enabled, grant, hosted }) => {
+      const result = await runWrappedPayloadCase({
+        nativeWebSearchAllowedByToolPolicy: grant,
+        cfg: enabled ? { tools: { web: { search: { azureWebIQ: { enabled: true } } } } } : {},
+        model: {
+          ...createOpenAIResponsesTestModel(),
+          api: "azure-openai-responses",
+          provider: "azure-openai-responses",
+          baseUrl: "https://example.openai.azure.com/openai/v1",
+        },
+        payload: {
+          tools: [
+            { type: "function", name: "lookup" },
+            { type: "function", name: "web_search" },
+          ],
+        },
+      });
+      expect(result.payload.tools).toEqual([
+        { type: "function", name: "lookup" },
+        hosted ? { type: "web_search" } : { type: "function", name: "web_search" },
+      ]);
+    },
+  );
+
   it("keeps managed web_search when another search provider is configured", async () => {
     const allowedHostedToolTypes = new Set<string>();
     const result = await runWrappedPayloadCase({

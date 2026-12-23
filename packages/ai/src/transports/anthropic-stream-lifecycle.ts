@@ -1,12 +1,13 @@
 import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages.js";
 import type { AssistantMessageEvent, Context, MaybePromise, Model } from "@openclaw/llm-core";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import {
   asRecord,
   asOptionalObjectRecord,
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
-import { calculateCost } from "../model-utils.js";
+import { calculateCost, markUnpricedHostedSearch } from "../model-utils.js";
 import { providerToolResultObserver, type AnthropicOptions } from "../provider-options.js";
 import {
   usesClaudeStreamingRefusalContract,
@@ -256,8 +257,11 @@ export async function runAnthropicStreamLifecycle(params: {
       let terminalSearchUsed: boolean | undefined;
       let observedSearch = false;
       const observeSearchUsage = (usage: Record<string, unknown> | undefined, terminal = false) => {
-        const count = asOptionalObjectRecord(usage?.server_tool_use)?.web_search_requests;
-        if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
+        const count = asSafeIntegerInRange(
+          asOptionalObjectRecord(usage?.server_tool_use)?.web_search_requests,
+          { min: 0 },
+        );
+        if (count !== undefined) {
           if (terminal) {
             terminalSearchUsed = count > 0;
           } else if (count > 0) {
@@ -769,13 +773,8 @@ export async function runAnthropicStreamLifecycle(params: {
         }
         refusalBuffer?.flush();
       } finally {
-        const unpricedSearch = terminalSearchUsed ?? observedSearch;
-        if (
-          unpricedSearch &&
-          output.usage.cost.totalOrigin !== "provider-billed" &&
-          output.usage.cost.status !== "unavailable"
-        ) {
-          output.usage.cost.status = "partial";
+        if (terminalSearchUsed ?? observedSearch) {
+          markUnpricedHostedSearch(output.usage);
         }
         logAnthropicThinkingDrops(inputTransformations);
       }

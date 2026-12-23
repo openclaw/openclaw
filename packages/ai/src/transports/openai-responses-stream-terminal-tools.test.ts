@@ -31,6 +31,78 @@ const argumentEvent = (type: string, slot: number, fields: Record<string, unknow
 const cipher = "synthetic-ciphertext";
 
 it.each([
+  { requests: 3, partial: true },
+  { requests: 0, partial: false },
+  { requests: 3, billed: 0, partial: false },
+])(
+  "renders Azure citations and meters the receipt, not output items: %j",
+  async ({ requests, billed, partial }) => {
+    const model = makeOpenAIProviderModel("azure-openai-responses", {
+      provider: "azure-openai-responses",
+      baseUrl: "https://example.openai.azure.com/openai/v1",
+      cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+    });
+    const output = createAssistantOutput(model);
+    async function* source() {
+      const event = completed("resp", [
+        {
+          type: "web_search_call",
+          id: "ws",
+          status: "completed",
+          action: { type: "search", query: "weather" },
+        },
+        {
+          type: "message",
+          id: "msg",
+          role: "assistant",
+          status: "completed",
+          content: [
+            {
+              type: "output_text",
+              text: "Forecast",
+              annotations: [
+                {
+                  type: "url_citation",
+                  url: "https://weather.example/",
+                  title: "Weather",
+                  start_index: 0,
+                  end_index: 8,
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+      yield {
+        ...event,
+        response: {
+          ...event.response,
+          usage: {
+            input_tokens: 20,
+            output_tokens: 10,
+            total_tokens: 30,
+            ...(billed === undefined ? {} : { cost_in_usd_ticks: billed }),
+          },
+          tool_usage: { web_search: { num_requests: requests } },
+        },
+      };
+    }
+    await processResponsesStream(source(), output, { push: () => {} }, model);
+    expect(output.content).toContainEqual(
+      expect.objectContaining({
+        type: "text",
+        text: expect.stringContaining("[Weather](https://weather.example/)"),
+      }),
+    );
+    expect(output.usage.webSearchRequests).toBe(requests);
+    expect(output.usage.cost.status === "partial").toBe(partial);
+    if (billed === 0) {
+      expect(output.usage.cost).toMatchObject({ total: 0, totalOrigin: "provider-billed" });
+    }
+  },
+);
+
+it.each([
   { added: true, itemOnly: false },
   { added: false, itemOnly: true },
   { added: false, itemOnly: false },

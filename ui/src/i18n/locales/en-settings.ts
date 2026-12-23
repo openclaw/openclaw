@@ -833,6 +833,9 @@ const enSettings = {
     enabled: "Web search",
     advanced: "Advanced search settings",
     enabledHint: "Allow agents to find up-to-date information on the web.",
+    azureWebIQ: "Microsoft Web IQ for Azure GPT",
+    azureWebIQHint:
+      "Off by default. Eligible Azure GPT Responses deployments can search with Microsoft Web IQ. Queries may leave the Azure compliance boundary. Microsoft bills per search request. A subscription administrator can block it.",
     provider: "Search provider",
     automatic: "Automatic",
     automaticHint:

@@ -1,5 +1,5 @@
 import { isStringObject } from "node:util/types";
-import { isMessagesWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
+import { isHostedWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -25,6 +25,7 @@ const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id
 const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
   ["anthropic-messages", "object"],
   ["openai-responses", "string"],
+  ["azure-openai-responses", "string"],
   ["openai-chatgpt-responses", "string"],
   ["openai-completions", "string"],
 ]);
@@ -345,15 +346,16 @@ export function applySessionForkRequest(
       "Session model changed. Start a regular turn before reusing this session's cached prompt.",
     );
   }
+  const ownChoice = payload.tool_choice;
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
   const optional = new Set(fork.optionalTools);
   const required = allowedTools.filter((name) => !optional.has(name));
   const freshTools = Array.isArray(payload.tools) ? payload.tools : [];
-  const freshSearch = freshTools.filter(isMessagesWebSearchTool);
+  const freshSearch = freshTools.filter(isHostedWebSearchTool);
   const admittedSearch = run.nativeWebSearchAllowedByToolPolicy === true ? freshSearch : [];
   if (freshSearch.length && !admittedSearch.length) {
-    const allowed = freshTools.filter((tool) => !isMessagesWebSearchTool(tool));
+    const allowed = freshTools.filter((tool) => !isHostedWebSearchTool(tool));
     if (allowed.length) {
       payload.tools = allowed;
     } else {
@@ -367,11 +369,17 @@ export function applySessionForkRequest(
   if (
     prepared &&
     !changedTarget &&
-    sameToolParameters(requestTools(prepared).filter(isMessagesWebSearchTool), admittedSearch) &&
+    sameToolParameters(requestTools(prepared).filter(isHostedWebSearchTool), admittedSearch) &&
     (toolFree || required.every((name) => listed?.has(name)))
   ) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
+    if (
+      (ownChoice === "none" || (isRecord(ownChoice) && ownChoice.type === "none")) &&
+      requestTools(payload).length
+    ) {
+      payload.tool_choice = ownChoice;
+    }
     if (fork.ownOutputLimit) {
       for (const [key, value] of own) {
         if (value === undefined) {
@@ -379,6 +387,17 @@ export function applySessionForkRequest(
         } else {
           payload[key] = value;
         }
+      }
+    }
+  }
+  if (!admittedSearch.length) {
+    const choice = payload.tool_choice;
+    if (isHostedWebSearchTool(choice)) {
+      delete payload.tool_choice;
+    } else if (isRecord(choice) && choice.type === "allowed_tools" && Array.isArray(choice.tools)) {
+      const tools = choice.tools.filter((tool) => !isHostedWebSearchTool(tool));
+      if (tools.length !== choice.tools.length) {
+        payload.tool_choice = tools.length ? { ...choice, tools } : "none";
       }
     }
   }

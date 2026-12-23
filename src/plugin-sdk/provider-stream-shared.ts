@@ -9,6 +9,7 @@ import {
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
+  type TransportStream,
 } from "@openclaw/ai/transports";
 import {
   asOptionalObjectRecord,
@@ -316,6 +317,44 @@ export function createAnthropicHostedWebSearchWrapper(
   };
 }
 
+function projectOpenAIHostedSearchTool(payload: Record<string, unknown>): void {
+  const existingTools = Array.isArray(payload.tools) ? payload.tools : [];
+  const filteredTools = existingTools.filter((tool) => {
+    const record = asOptionalObjectRecord(tool);
+    return record?.type !== "function" || record.name !== "web_search";
+  });
+  if (filteredTools.some((tool) => asOptionalObjectRecord(tool)?.type === "web_search")) {
+    if (filteredTools.length !== existingTools.length) {
+      payload.tools = filteredTools;
+    }
+  } else {
+    payload.tools = [...filteredTools, { type: "web_search" }];
+  }
+}
+
+export function createOpenAIHostedWebSearchAdmission(admit: (model: Model) => boolean) {
+  const allows = (model: Model) => supportsModelTools(model) && admit(model);
+  const resolveRequestOutputTokens: NonNullable<TransportStream["resolveOutputTokens"]> = (
+    model,
+    _options,
+    limit,
+  ) => {
+    if (!allows(model)) {
+      return limit;
+    }
+    const budget = limit && typeof limit === "object" ? limit : { maxTokens: limit };
+    const priorInput = budget.additionalInput;
+    const fields = asOptionalRecord(priorInput);
+    const input = { ...fields };
+    projectOpenAIHostedSearchTool(input);
+    return {
+      ...budget,
+      additionalInput: priorInput !== undefined && !fields ? [priorInput, input] : input,
+    };
+  };
+  return { allows, resolveRequestOutputTokens };
+}
+
 export function createOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
   shouldPatch: HostedSearchPredicate,
@@ -332,18 +371,7 @@ export function createOpenAIHostedWebSearchWrapper(
     }
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       options?.openclawCodeModeAllowedHostedToolTypes?.add("web_search");
-      const existingTools = Array.isArray(payload.tools) ? payload.tools : [];
-      const filteredTools = existingTools.filter((tool) => {
-        const record = asOptionalObjectRecord(tool);
-        return record?.type !== "function" || record.name !== "web_search";
-      });
-      if (filteredTools.some((tool) => asOptionalObjectRecord(tool)?.type === "web_search")) {
-        if (filteredTools.length !== existingTools.length) {
-          payload.tools = filteredTools;
-        }
-      } else {
-        payload.tools = [...filteredTools, { type: "web_search" }];
-      }
+      projectOpenAIHostedSearchTool(payload);
       const reasoning = asOptionalObjectRecord(payload.reasoning);
       if (reasoning?.effort === "minimal") {
         reasoning.effort = "low";

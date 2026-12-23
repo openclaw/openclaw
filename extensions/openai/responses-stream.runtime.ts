@@ -2,6 +2,7 @@ import { streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
+  createOpenAIHostedWebSearchAdmission,
   createOpenAIHostedWebSearchWrapper,
   inlineOpenAIResponsesAudio,
   mergeTransportHeaders,
@@ -14,17 +15,21 @@ import { resolveOpenAIServiceTierPolicy } from "./service-tier-policy.js";
 import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
+const AZURE_WEB_IQ_TARGET = Symbol.for("openclaw.azureWebIQTarget");
 const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
 
-export function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
+function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
   return (
-    ctx.nativeWebSearchAllowedByToolPolicy !== false &&
+    (model.api === "azure-openai-responses"
+      ? ctx.nativeWebSearchAllowedByToolPolicy === true
+      : ctx.nativeWebSearchAllowedByToolPolicy !== false) &&
     resolveNativeWebSearch({
       config: ctx.config,
       provider: model.provider,
       modelId: model.id,
       api: model.api,
       baseUrl: model.baseUrl,
+      modelParams: model.params,
     })
   );
 }
@@ -242,7 +247,21 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         );
       }
     : undefined;
-  return createOpenAIHostedWebSearchWrapper(audioStreamFn, ({ model }) =>
+  const { allows, resolveRequestOutputTokens } = createOpenAIHostedWebSearchAdmission((model) =>
     addsHostedSearch(ctx, model),
   );
+  const underlying = audioStreamFn ?? streamSimple;
+  const hosted = createOpenAIHostedWebSearchWrapper(
+    (model, context, options) => {
+      const bound =
+        model.api === "azure-openai-responses"
+          ? { ...options, [AZURE_WEB_IQ_TARGET]: model.baseUrl }
+          : options;
+      return underlying(model, context, bound);
+    },
+    () => true,
+  );
+  const stream: NonNullable<typeof audioStreamFn> = (model, context, options) =>
+    (allows(model) ? hosted : underlying)(model, context, options);
+  return Object.assign(stream, { resolveRequestOutputTokens });
 }

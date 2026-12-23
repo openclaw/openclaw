@@ -1,6 +1,7 @@
 export { readAssistantThinkingAppend } from "@openclaw/llm-core/event-stream";
 export * from "../providers/simple-options.js";
 export { iterateSseFrames } from "../transports/transport-stream-shared.js";
+export { isHostedWebSearchTool } from "../providers/openai-web-search-tools.js";
 export { isMessagesWebSearchTool } from "../transports/anthropic-messages-api.js";
 export { sanitizeAnthropicSearchReplay } from "../transports/anthropic-search-replay.js";
 export { promptCachePrewarmRefusal } from "../transports/anthropic-prewarm.js";

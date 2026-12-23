@@ -132,6 +132,7 @@ it.each([
   ["ollama", { type: "function", name: "exec" }, undefined],
   ["ollama", { type: "google_search" }, "cannot disable provider-hosted tools"],
   ["anthropic-messages", { type: "web_search_20250305", name: "web_search" }, undefined],
+  ["azure-openai-responses", { type: "web_search" }, undefined],
 ] as const)("disables %s tools %j in a tool-free fork", (api, tool, failure) => {
   const payload = { tools: [tool], tool_choice: "auto" };
   const apply = () =>
@@ -145,7 +146,13 @@ it.each([
     return;
   }
   apply();
-  expect(payload.tool_choice).toEqual(api === "anthropic-messages" ? { type: "none" } : "auto");
+  expect(payload.tool_choice).toEqual(
+    api === "anthropic-messages"
+      ? { type: "none" }
+      : api === "azure-openai-responses"
+        ? "none"
+        : "auto",
+  );
 });
 
 it("replays for a fork that runs tools only when the parent lists them", () => {
@@ -168,7 +175,7 @@ it("replays for a fork that runs tools only when the parent lists them", () => {
   expect(fork([note])).toEqual({ ...parent([note]), input: own.input });
   expect(fork([note], true)).toMatchObject({ tools: [note], max_output_tokens: 512 });
   const search = { type: "web_search" };
-  expect(fork([note, search])).toEqual({ ...parent([note, search]), input: own.input });
+  expect(fork([note, search])).toEqual(own);
   expect(fork([{ type: "function", name: "other" }])).toEqual(own);
 });
 
@@ -203,6 +210,74 @@ it.each([
     expect(payload.system).toBe(expected ? "Parent" : "Current");
   },
 );
+
+it.each(["openai-responses", "azure-openai-responses"] as const)(
+  "reuses %s search only with the current fork's admitted tool surface",
+  (api) => {
+    const read = { type: "function", name: "read" };
+    const hosted = { type: "web_search" };
+    const parent = { input: [user("Q")], instructions: "Parent", tools: [read, hosted] };
+    for (const granted of [false, true]) {
+      const payload: Record<string, unknown> = {
+        input: [user("Q"), user("Continue")],
+        instructions: "Fresh",
+        tools: [read, hosted],
+        tool_choice: hosted,
+      };
+      applySessionForkRequest(
+        payload,
+        { preparedRequest: parent, ownOutputLimit: false },
+        { api, allowedTools: ["read"], nativeWebSearchAllowedByToolPolicy: granted },
+      );
+      expect(payload.tools).toEqual(granted ? [read, hosted] : [read]);
+      expect(payload.instructions).toBe(granted ? "Parent" : "Fresh");
+      expect(payload.tool_choice).toBeUndefined();
+    }
+  },
+);
+
+it("preserves a current text-only choice when replaying an admitted Azure prefix", () => {
+  const tools = [{ type: "function", name: "read" }, { type: "web_search" }];
+  const parent = { input: [user("Q")], instructions: "parent", tools, tool_choice: "auto" };
+  const payload = {
+    ...parent,
+    instructions: "fresh",
+    input: [...parent.input, user("Summarize")],
+    tool_choice: "none",
+  };
+  applySessionForkRequest(
+    payload,
+    { preparedRequest: parent, ownOutputLimit: false },
+    {
+      api: "azure-openai-responses",
+      allowedTools: ["read"],
+      nativeWebSearchAllowedByToolPolicy: true,
+    },
+  );
+  expect(payload).toMatchObject({ instructions: "parent", tools, tool_choice: "none" });
+});
+
+it("keeps the fork's remaining local tool-selection constraint", () => {
+  const read = { type: "function", name: "read" };
+  const search = { type: "web_search" };
+  const payload = {
+    tools: [read, search],
+    tool_choice: { type: "allowed_tools", mode: "required", tools: [read, search] },
+  };
+  applySessionForkRequest(
+    payload,
+    { ownOutputLimit: false },
+    {
+      api: "azure-openai-responses",
+      allowedTools: ["read"],
+      nativeWebSearchAllowedByToolPolicy: false,
+    },
+  );
+  expect(payload).toEqual({
+    tools: [read],
+    tool_choice: { type: "allowed_tools", mode: "required", tools: [read] },
+  });
+});
 
 it("keeps the fork's own search limits instead of a differently configured prefix", () => {
   const search = { type: "web_search_20250305", name: "web_search", max_uses: 1 };

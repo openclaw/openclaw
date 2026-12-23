@@ -1,3 +1,7 @@
+import {
+  isAzureResponsesTransport,
+  isAzureWebIQDeployment,
+} from "../llm/providers/azure-hosted-web-search.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -8,8 +12,8 @@ import {
 } from "./web-search-tool-policy.js";
 
 export type NativeWebSearchRoute =
-  | { kind: "native"; provider: string; transport: string }
-  | { kind: "managed" }
+  | { kind: "native"; provider: string; transport: string; label?: string }
+  | { kind: "managed"; availableButOff?: string }
   | { kind: "unavailable"; reason: "model_tools_disabled" }
   | { kind: "disabled"; reason: "globally_disabled" | "tool_policy_denied" };
 
@@ -34,22 +38,37 @@ export function resolveNativeWebSearchRoute(
     return { kind: "unavailable", reason: "model_tools_disabled" };
   }
   const provider = params.modelProvider;
-  if (
-    provider &&
-    params.modelApi &&
-    resolveProviderPolicySurface(provider, {
+  const azureTransport = isAzureResponsesTransport(provider, params.modelApi);
+  if (provider && params.modelApi) {
+    const resolve = resolveProviderPolicySurface(azureTransport ? "openai" : provider, {
       config: params.config,
       manifestRegistry: params.pluginMetadataSnapshot?.manifestRegistry,
-    })?.resolveNativeWebSearch?.({
+    })?.resolveNativeWebSearch;
+    const route = {
       config: params.config,
       provider,
       modelId: params.modelId,
       api: params.modelApi,
       baseUrl: params.modelBaseUrl ?? params.config?.models?.providers?.[provider]?.baseUrl,
       modelParams: params.modelParams,
-    })
-  ) {
-    return { kind: "native", provider, transport: params.modelApi };
+    };
+    if (resolve?.(route)) {
+      return {
+        kind: "native",
+        provider,
+        transport: params.modelApi,
+        ...(azureTransport || provider === "microsoft-foundry"
+          ? { label: "Microsoft Web IQ" }
+          : {}),
+      };
+    }
+    if (
+      resolve &&
+      params.config?.tools?.web?.search?.azureWebIQ?.enabled !== true &&
+      isAzureWebIQDeployment(route)
+    ) {
+      return { kind: "managed", availableButOff: "Microsoft Web IQ" };
+    }
   }
   if (resolveCodexNativeSearchActivation(params).state === "native_active") {
     return { kind: "native", provider: "openai", transport: "openai-chatgpt-responses" };

@@ -24,6 +24,12 @@ export function applyProviderReportedUsageCost(usage: Usage, reportedCost: unkno
   usage.cost.totalOrigin = "provider-billed";
 }
 
+export function markUnpricedHostedSearch(usage: Usage): void {
+  if (usage.cost.totalOrigin !== "provider-billed" && usage.cost.status !== "unavailable") {
+    usage.cost.status = "partial";
+  }
+}
+
 function resolveThinkingLevelMap<TApi extends Api>(model: Model<TApi>) {
   return model.api === "anthropic-messages"
     ? (resolveClaudeNativeThinkingLevelMap(model) ?? model.thinkingLevelMap)

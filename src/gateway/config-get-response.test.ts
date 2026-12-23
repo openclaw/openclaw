@@ -82,7 +82,7 @@ afterEach(() => {
   invalidateGatewayRuntimeConfigSchema();
 });
 
-it("serves read-scope callers the public projection without source text", async () => {
+it.each([false, true])("projects public read config (Web IQ=%s)", async (enabled) => {
   const config: OpenClawConfig = {
     ui: { seamColor: "#ff8800", prefs: { locale: "de" } },
     gateway: {
@@ -92,7 +92,16 @@ it("serves read-scope callers the public projection without source text", async 
     agents: { defaults: { experimental: { decisionAssistance: true } } },
     desktop: { host: { enabled: true, passwordFile: "/run/synthetic-desktop-password-file" } },
     cloudWorkers: { desktop: true },
-    tools: { web: { search: { enabled: true, provider: "brave" } } },
+    tools: {
+      web: {
+        search: {
+          enabled: true,
+          provider: "brave",
+          azureWebIQ: { enabled },
+          openaiCodex: { allowedDomains: ["synthetic-private-search-scope.example"] },
+        },
+      },
+    },
     mcp: { servers: { crawler: { url: "https://mcp.example.test/synthetic-mcp-path-key/v2" } } },
     models: {
       providers: {
@@ -105,7 +114,10 @@ it("serves read-scope callers the public projection without source text", async 
     },
     plugins: {
       entries: {
-        courier: { enabled: true, config: { carriers: [{ credential: "synthetic-list-secret" }] } },
+        courier: {
+          enabled: true,
+          config: { carriers: [{ credential: "synthetic-list-secret" }] },
+        },
       },
     },
   };
@@ -133,14 +145,14 @@ it("serves read-scope callers the public projection without source text", async 
       agents: { defaults: { experimental: { decisionAssistance: true } } },
       desktop: { host: { enabled: true } },
       cloudWorkers: { desktop: true },
-      tools: { web: { search: { enabled: true, provider: "brave" } } },
+      tools: { web: { search: { enabled: true, provider: "brave", azureWebIQ: { enabled } } } },
       mcp: { servers: { crawler: { url: "https://mcp.example.test" } } },
       plugins: { entries: { courier: { enabled: true } } },
     },
   });
   expect(response.runtimeConfig).toEqual(response.config);
   expect(JSON.stringify(response)).not.toMatch(
-    /synthetic-(origin-path|mcp-path-key|base-url-key|provider-key|list-secret|commented-token|repeated-key|desktop-password-file)/,
+    /synthetic-(origin-path|mcp-path-key|base-url-key|provider-key|list-secret|commented-token|repeated-key|desktop-password-file|private-search-scope)/,
   );
 });
 
@@ -159,6 +171,7 @@ it("caches each disclosure tier separately when admin and read callers interleav
   expect(readAgain).toBe(read);
   expect(admin.raw).toContain(REDACTED_SENTINEL);
   expect(read.raw).toBeNull();
+  expect(read.config).not.toHaveProperty("tools.web.search.azureWebIQ");
   expect(JSON.stringify(read)).not.toContain("synthetic-tier-token-canary");
 });
 

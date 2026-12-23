@@ -570,6 +570,20 @@ export function SearchPage() {
                           );
                         }}
                       />
+                      <SettingsToggleRow
+                        setting="tools.web.search.azureWebIQ.enabled"
+                        title={t("searchPage.azureWebIQ")}
+                        description={t("searchPage.azureWebIQHint")}
+                        checked={asNullableRecord(search()?.azureWebIQ)?.enabled === true}
+                        disabled={disabled()}
+                        onChange={(value) => {
+                          void patch(
+                            renderScope,
+                            ["tools", "web", "search", "azureWebIQ", "enabled"],
+                            value,
+                          );
+                        }}
+                      />
                     </SettingsSection>
                     <SettingsSection
                       title={t("searchPage.route")}
