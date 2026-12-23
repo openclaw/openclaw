@@ -39,21 +39,10 @@ export function projectGitHubPublicationTasks() {
     read: (sources) =>
       sources.flatMap(({ binding, branch }) => {
         const view = binding.view();
-        // Published tasks need no action here; the chat's pull request list already shows them.
-        const unfinished = view?.result ? view.result.status !== "published" : view?.error;
-        return view && unfinished ? [{ ...view, branch }] : [];
+        return view?.result || view?.error ? [{ ...view, branch }] : [];
       }),
     subscribe: (sources, notify) => {
-      const releases = sources.map(({ binding }) =>
-        binding.subscribe(() => {
-          // Published tasks have no row to dismiss, so acknowledge a confirmed one to free its slot.
-          const { result } = binding;
-          if (result?.status === "published" && result.publisher?.source === "personal") {
-            void binding.view()?.onNewAction?.();
-          }
-          notify();
-        }),
-      );
+      const releases = sources.map(({ binding }) => binding.subscribe(notify));
       return () => releases.forEach((release) => release());
     },
     equality: "revision",

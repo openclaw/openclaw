@@ -389,23 +389,16 @@ it("presents each child publication in its originating chat and confirms the sel
     generation,
     requestDigest: confirmation.requestDigest,
   });
-  // The published task leaves the list and is acknowledged, which releases its retained slot.
   await vi.waitFor(() => {
     flush();
     expect(pane.chatProps?.githubPublicationTasks).toHaveLength(3);
-    expect(
-      request.mock.calls.filter(
-        ([method, params]) =>
-          method === "sessions.github.options" &&
-          (params as { sessionKey: string }).sessionKey === children[2]!.key,
-      ),
-    ).toHaveLength(2);
   });
   Reflect.set(pane.swarm, "hydrator", null);
 });
 
 it("drops published child tasks and names the unfinished ones by branch", async () => {
   const { pane, request } = createPublicationPane();
+  let newRequest: typeof interrupted | null = null;
   const children = ["published", "failed"].map((status) => ({
     key: `agent:main:dashboard:${status}`,
     sessionId: status,
@@ -423,6 +416,7 @@ it("drops published child tasks and names the unfinished ones by branch", async 
     const child = children.find((row) => row.key === sessionKey);
     return {
       ...publicationOptions,
+      pendingPersonal: child?.sessionId === "published" ? newRequest : null,
       latestShared: child
         ? {
             result: { requestId: child.sessionId, publisher: shared, status: child.sessionId },
@@ -449,6 +443,14 @@ it("drops published child tasks and names the unfinished ones by branch", async 
     expect(
       pane.chatProps?.githubPublicationTasks?.map((view) => [view.result?.status, view.branch]),
     ).toEqual([["failed", "feature/failed"]]);
+  });
+
+  // A task can publish again; its earlier receipt must not hide the new confirmation.
+  newRequest = interrupted;
+  pane.context.sessions.githubPublication.invalidate();
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks?.[0]?.onConfirm).toBeTypeOf("function");
   });
   Reflect.set(pane.swarm, "hydrator", null);
 });

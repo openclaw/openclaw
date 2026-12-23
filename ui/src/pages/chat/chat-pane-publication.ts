@@ -32,6 +32,9 @@ export function syncPublicationTasks(
         runActive: readRow()?.hasActiveRun === true,
         workspaceConflict: Boolean(workspaceResultConflictFromPlacement(readRow()?.placement)),
       });
+      // The chat's pull request list shows published tasks. Holding their receipts here would
+      // keep a retained slot and hide the next request from the same task.
+      holder.binding?.acknowledgePublished();
     },
   );
 }
