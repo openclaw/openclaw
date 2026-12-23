@@ -64,4 +64,10 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text) ==
             "[Guide](<https://example.org/a)b>) and [visible](<https://example.org/>)")
     }
+
+    @Test func `clipped labels read the image description rather than its source`() {
+        let prefix = "[![Map](https://example.org/map.png) Trail"
+        let text = prefix + " conditions](https://example.org/)"
+        #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text) == "[Map Trail](<https://example.org/>)")
+    }
 }

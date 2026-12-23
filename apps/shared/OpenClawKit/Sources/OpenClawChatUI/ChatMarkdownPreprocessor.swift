@@ -109,6 +109,15 @@ enum ChatMarkdownPreprocessor {
         let source = MarkdownSourceMap(candidate)
         var result = ""
         var cursor = candidate.startIndex
+        func visibleLabel(_ node: any Markup) -> String {
+            guard let range = node.range.flatMap({ source.range(for: $0) }),
+                  range.lowerBound < boundary else { return "" }
+            if range.upperBound <= boundary, let inline = node as? any InlineMarkup { return inline.plainText }
+            if let text = node as? Markdown.Text {
+                return String(text.string.prefix(candidate.distance(from: range.lowerBound, to: boundary)))
+            }
+            return node.children.map(visibleLabel).joined()
+        }
         func collect(_ node: any Markup) {
             if let link = node as? Markdown.Link, let range = link.range.flatMap({ source.range(for: $0) }),
                range.lowerBound >= cursor, range.lowerBound < boundary
@@ -116,10 +125,7 @@ enum ChatMarkdownPreprocessor {
                 result += candidate[cursor..<range.lowerBound]
                 let raw = candidate[range]
                 if let destination = link.destination, raw.hasSuffix("]") || range.upperBound > boundary {
-                    let visible = candidate[range.lowerBound..<min(range.upperBound, boundary)].dropFirst()
-                    let labelEnd = link.children.compactMap { $0.range.flatMap { source.range(for: $0) } }.last?
-                        .upperBound
-                    let label = (labelEnd ?? range.upperBound) <= boundary ? link.plainText : String(visible)
+                    let label = visibleLabel(link)
                     let target = destination.replacingOccurrences(of: "\\", with: "\\\\")
                         .replacingOccurrences(of: "&", with: "&amp;")
                         .replacingOccurrences(of: "<", with: "\\<")
