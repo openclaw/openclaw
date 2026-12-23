@@ -4686,6 +4686,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/RealtimeTalkRelaySession.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.83f84908b64f015c","source":"Realtime tool call did not return a run id"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingProviderSetupSteps.swift","kind":"ui-call","surface":"apple","id":"native.apple.6635f9ddc2af7928","source":"Back to options"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingProviderSetupSteps.swift","kind":"ui-call","surface":"apple","id":"native.apple.addaba7d7374d016","source":"Cancel"},
+    {"path":"apps/macos/Sources/OpenClaw/OnboardingProviderSetupSteps.swift","kind":"ui-call","surface":"apple","id":"native.apple.db8c341baf37f506","source":"Choose a model in Llama"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingProviderSetupSteps.swift","kind":"ui-call","surface":"apple","id":"native.apple.c81b1c4da43da35d","source":"Confirm"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingProviderSetupSteps.swift","kind":"ui-call","surface":"apple","id":"native.apple.380a9edbcbbf2f4f","source":"Copy"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingProviderSetupSteps.swift","kind":"ui-call","surface":"apple","id":"native.apple.052bd8413562b3df","source":"Finish in your browser"},

@@ -6,6 +6,13 @@ import SwiftUI
 struct OnboardingProviderSetupSteps: View {
     @Bindable var model: OnboardingAISetupModel
     @State private var openedProviderAuthURL: URL?
+    var llamaApplication: (URL) -> URL? = { url in
+        guard let app = NSWorkspace.shared.urlForApplication(toOpen: url),
+              Bundle(url: app)?.bundleIdentifier == "app.llama.Llama" else { return nil }
+        return app
+    }
+
+    var openLlama: (URL, URL) -> Void = { AppActivation.shared.open([$0], withApplicationAt: $1) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -78,6 +85,15 @@ struct OnboardingProviderSetupSteps: View {
                 } else if let message = step.message, !message.isEmpty {
                     Text(message)
                         .textSelection(.enabled)
+                }
+                if let actions = self.model.llamaSetupActions, self.model.canChooseLlamaModel(actions),
+                   let url = URL(string: "llama://discover"), let app = self.llamaApplication(url)
+                {
+                    Button("Choose a model in Llama") {
+                        guard self.model.canChooseLlamaModel(actions), self.llamaApplication(url) == app else { return }
+                        self.openLlama(url, app)
+                    }
+                    .onKeyPress(.return) { .handled }
                 }
                 if deviceCode == nil,
                    let url = OnboardingProviderAuthLink.safeURL(step.externalurl)
