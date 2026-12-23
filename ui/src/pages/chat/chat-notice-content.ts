@@ -157,9 +157,6 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       break;
     }
     case "openclaw.system-note":
-      if (text.startsWith("OpenClaw did not deliver a message this chat sent to ")) {
-        return { text: text.replace(/ \(runId [^)\r\n]+\)/u, "") };
-      }
       if (
         details?.source === "prompt-image-hydration" ||
         /^System note: \d+ image attachments? could not be loaded/u.test(text)

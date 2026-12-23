@@ -2,15 +2,15 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
-import { createMarkdownRef } from "../../../components/markdown-dom-ref.ts";
-import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import {
   formatRawProviderLabel,
   modelMakerIconHint,
   providerDisplayLabel,
 } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
+import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import {
@@ -124,18 +124,38 @@ export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }
 }
 
 function NoticeBody(props: { text: string }) {
-  const markdown = createMarkdownRef(() => ({
-    content: toSanitizedMarkdownHtml(props.text, {
-      codeBlockChrome: "none",
-      sessionLinks: true,
-    }),
-  }));
+  const undelivered = () =>
+    /^(OpenClaw did not deliver a message this chat sent to )(\S+) \(runId [^)\r\n]+\)(.*)$/u.exec(
+      props.text,
+    );
   return (
-    <div
-      ref={[markdown, elementRef(registerChatSearchTextBlock)]}
-      class="chat-text chat-notice__body"
-      dir={detectTextDirection(props.text)}
-    />
+    <Show
+      when={undelivered()}
+      keyed
+      fallback={
+        <MarkdownHtml
+          ref={elementRef(registerChatSearchTextBlock)}
+          class="chat-text chat-notice__body"
+          dir={detectTextDirection(props.text)}
+          markdown={props.text}
+          options={{ codeBlockChrome: "none" }}
+        />
+      }
+    >
+      {(notice) => (
+        <div
+          ref={elementRef(registerChatSearchTextBlock)}
+          class="chat-text chat-notice__body"
+          dir={detectTextDirection(props.text)}
+        >
+          <p>
+            {notice()[1]}
+            <SessionLink sessionKey={notice()[2]} label={t("tabs.chat")} />
+            {notice()[3]}
+          </p>
+        </div>
+      )}
+    </Show>
   );
 }
 
