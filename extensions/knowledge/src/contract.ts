@@ -435,7 +435,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct one active claim or relationship with authorization. Pass correctionRef alone as the target, a reason and the replacement. Knowledge generates requestId. For a claim with new text, cite evidence from knowledge_record. Defaults are a title from body, claim_kind and entities from the original, assertion_origin of source and attribution from the citations. Supply attribution if missing or different across citations. One write supersedes the original.",
+        "Correct one active claim or relationship with authorization. Pass correctionRef alone as the target, a reason and the replacement. Knowledge generates requestId. For a claim with new text, cite evidence from knowledge_record. The title defaults to body, claim_kind to the original, assertion_origin to source and attribution to the common citation attribution. Supply attribution if missing or different. Compact citations keep subject links by default. With full citations, include entities to retain links. One write supersedes the original.",
       input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },

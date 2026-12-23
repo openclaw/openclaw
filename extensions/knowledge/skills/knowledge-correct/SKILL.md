@@ -36,15 +36,16 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 ## Apply the right operation
 
 - **Claim or explicit relationship correction:** find the active record with
-  `knowledge_grep`. Pass the selected hit's `correctionRef` unchanged as the
-  only target, a reason and a replacement. Knowledge generates the request ID.
+  `knowledge_grep`. Call `knowledge_correct` with the selected hit's
+  `correctionRef` unchanged as the only target, a reason and a replacement.
+  Knowledge generates the request ID.
   To recover across calls after an interruption, supply a fresh UUID up front
   and reuse it with identical input. The operation supersedes the original and
   publishes the replacement together.
   - For a saved document, cite the supporting lines from `knowledge_record`
     with `includeEvidence: true`. Use
     `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
-    Knowledge keeps the claim kind and subject links by default. Include any
+    This keeps the claim kind and subject links by default. Include any
     other fields the new claim needs, such as `due_at` for a deadline.
   - For a plain statement from the current user, use
     `{kind: "claim", userExcerpt: "..."}` with up to 500 verbatim characters.
@@ -52,7 +53,9 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   - For an event date alone, use `{kind: "claim", occurred_at: "YYYY-MM-DD"}`.
     This keeps the text and citations.
   - For other changes, use the same kind's create fields without inner fences.
-    Read the authored body starting at `offset: 0` when reusing its text.
+    To reuse authored text, start at `offset: 0` and follow `nextOffset`.
+    For full citations, omit `excerpt`, `excerptTruncated` and `verified`.
+    Include `entities` to keep a claim's subject links with full citations.
     Set `assertion_origin` for a belief or inference. It defaults to `source`
     for a new claim body.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with

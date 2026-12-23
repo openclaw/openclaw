@@ -821,7 +821,9 @@ it("corrects a deadline from retained source lines and replays the generated rec
     reason: "Delivery moved",
     replacement: { kind: "claim", body, due_at: "2027-05-22", evidence: [citation] },
   };
-  const receipt = await s.tool("knowledge_correct", input);
+  const callId = randomUUID();
+  const { value: receipt } = await s.call("knowledge_correct", input, callId);
+  expect((await s.call("knowledge_correct", input, callId)).value).toEqual(receipt);
   expect(await s.detail(receipt.id)).toMatchObject({
     title: body,
     metadata: {
@@ -963,14 +965,16 @@ it("batch items and correction replacements still reject invalid nested fields b
       items: [item],
     }),
   ).rejects.toThrow("Invalid batch input: /items/0/input/evidence");
-  await expect(
+  const correct = (evidence: (typeof s.evidence)[]) =>
     s.write("knowledge_correct", {
       ...fence(s.claim),
       expectedOntologyFingerprint: s.status.ontologyFingerprint,
       reason: "User corrected the decision",
-      replacement: { kind: "claim", ...item.input },
-    }),
-  ).rejects.toThrow("Invalid correction input: /replacement/evidence");
+      replacement: { kind: "claim", ...item.input, evidence },
+    });
+  await expect(correct([])).rejects.toThrow("Invalid correction input: /replacement/evidence");
+  const full = await correct([s.evidence]);
+  expect((await s.detail(full.id)).metadata.entities).toBeUndefined();
 });
 
 it("hashMatches accepts the full hash or a 16+ character lowercase prefix", () => {

@@ -25,6 +25,7 @@ export function claimCorrectionWrite(
     };
   }
   if ("body" in change) {
+    const compact = change.evidence.some((citation) => !("path" in citation));
     const evidence = change.evidence.map((citation) =>
       "path" in citation
         ? citation
@@ -41,7 +42,7 @@ export function claimCorrectionWrite(
       ...change,
       title: change.title ?? claimTitle(change.body),
       claim_kind: change.claim_kind ?? m.claim_kind!,
-      entities: change.entities ?? m.entities,
+      entities: change.entities ?? (compact ? m.entities : undefined),
       assertion_origin: change.assertion_origin ?? "source",
       attribution,
       evidence,

@@ -38,6 +38,7 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
   the citations lack a common attribution. The title defaults to the claim
   text, `assertion_origin` to `source`, and `claim_kind` and `entities` to their
   previous values. Include other fields you need, such as `due_at` for a deadline.
+  With full file citations, include `entities` to retain subject links.
 
 - For a claim date change, send
   `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge keeps the other fields and
@@ -121,9 +122,10 @@ ones. A page hidden by an inactive dependency can still be edited by exact ID.
 
 ## Recovery and safeguards
 
-After a lost response, repeat the exact request, or use `knowledge_resume`. A different
-payload under the same ID is rejected. A conflict blocks reads of the record until it is
-reviewed, and keeps both versions.
+After a lost response, repeat the exact request with the original `requestId`
+or use `knowledge_resume`. If you don’t have the ID, check the record and its
+history first. A different payload under the same ID is rejected. A conflict
+blocks reads of the record until it is reviewed and keeps both versions.
 
 Restoring an old Markdown file cannot bring back a withdrawn or superseded record. That
 protection is stored in `state.sqlite`, so back it up together with the vault.
