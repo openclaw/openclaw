@@ -79,7 +79,14 @@ it("checks access to a chat found by session ID before saying it waits for a res
       recovery.registerInputRecovery("main", {
         sessions: new Map([[sessionKey, Promise.resolve()]]),
         completion: new Promise(() => {}),
-        deferred: new Map([[sessionKey, () => Promise.reject(unavailable)]]),
+        deferred: new Map([
+          [
+            sessionKey,
+            Object.assign(() => Promise.reject(unavailable), {
+              settled: new Promise<void>(() => {}),
+            }),
+          ],
+        ]),
       });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       context.agentDatabaseStartup = recovery;

@@ -75,14 +75,16 @@ export function createAgentDatabaseStartupObservation(
                 const replay = resume().then(
                   () => retireWhenComplete(key, recovery),
                   (error: unknown) => {
-                    markPendingChatRecovery(error);
+                    if (resume.settled) {
+                      markPendingChatRecovery(error);
+                    }
                     throw error;
                   },
                 );
                 try {
                   await racePromiseWithAbortSignal(replay, signal);
                 } catch (error) {
-                  if (!options.waitForAccess || !resume.settled || !isPendingChatRecovery(error)) {
+                  if (!resume.settled || !options.waitForAccess || !isPendingChatRecovery(error)) {
                     throw error;
                   }
                   await racePromiseWithAbortSignal(resume.settled, signal);

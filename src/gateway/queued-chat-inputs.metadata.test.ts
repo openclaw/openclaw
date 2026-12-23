@@ -417,9 +417,7 @@ it.each([
     expectStarted(await fixture.send(undefined, {}, fresh));
     await fixture.finishDispatch();
     expect(dispatched).toEqual(["older", "fresh"]);
-    expect(restore).toHaveBeenCalledTimes(
-      error instanceof GatewayOperatorAccessUnavailableError ? 4 : 3,
-    );
+    expect(restore).toHaveBeenCalledTimes(3);
     expect((await listSessionPendingInputs(fixture.scope)).items).toEqual([]);
     expect(fixture.context.agentDatabaseStartup.hasPendingAgents).toBe(false);
   } finally {

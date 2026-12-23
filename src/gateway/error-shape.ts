@@ -68,7 +68,7 @@ export function errorShapeFromError(
     ? isPendingChatRecovery(error)
       ? errorShape(
           ErrorCodes.UNAVAILABLE,
-          "This conversation is waiting to continue work from before the Gateway restarted. Send the same message again soon, or use Stop to end that work.",
+          "This conversation is waiting to continue work from before the Gateway restarted. Send the same message again soon.",
           {
             retryable: true,
             details: { code: "CHAT_RECOVERY_PENDING" },

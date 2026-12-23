@@ -146,7 +146,12 @@ describe("session sharing policy", () => {
         sessions: new Map([[sessionKey, Promise.resolve()]]),
         completion: new Promise(() => {}),
         deferred: new Map([
-          [sessionKey, () => Promise.reject(new GatewayOperatorAccessUnavailableError())],
+          [
+            sessionKey,
+            Object.assign(() => Promise.reject(new GatewayOperatorAccessUnavailableError()), {
+              settled: new Promise<void>(() => {}),
+            }),
+          ],
         ]),
       });
       context.agentDatabaseStartup = recovery;
