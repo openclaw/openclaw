@@ -94,7 +94,6 @@ export function deleteSessionEntryRows(
   // Any write retires the prepared owners above, so the advance waits until they are read.
   const nextResetEpoch = advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
   if (tableExists(database.db, "session_transition_journal")) {
-    // These rows belong to this key alone; an unscoped write would retire every session's receipts.
     withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
       const resetNow = Date.now();
       const resetIntentId = `reset:${crypto.randomUUID()}`;
