@@ -76,6 +76,11 @@ import { createChatSendReplyDispatch } from "./chat-send-reply-dispatch.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
 import { createAcceptedChatSendRetry, waitForAcceptedChatSendRetry } from "./chat-send-retry.js";
 import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.js";
+import {
+  beginSteeredConsultReply,
+  handOffSteeredConsultReply,
+  type SteeredConsultReplyHandle,
+} from "./chat-send-steered-consult-reply.js";
 import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
@@ -215,6 +220,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     cfg.messages?.queue,
   );
   let acceptedMessageInjection = false;
+  let steeredConsult: SteeredConsultReplyHandle | undefined;
   const dispatchDisposition = {
     isSteered: () => acceptedMessageInjection || queuedFollowup.isSteered(),
     isEnqueued: queuedFollowup.isEnqueued,
@@ -549,6 +555,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   abortSignal: activeRunAbort.controller.signal,
                   getProviderLoginConfig: context.getRuntimeConfig,
                   onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
+                  onActiveRunSteerAccepted: (steeredRunId) => {
+                    steeredConsult?.cancel();
+                    steeredConsult = beginSteeredConsultReply({
+                      ctx,
+                      requesterConnId: client?.connId,
+                      steeredRunId,
+                    });
+                  },
                   onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
                   turnAdoptionLifecycle: queuedFollowup.lifecycle,
                   images: replyOptionImages,
@@ -666,6 +680,26 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             completion: { kind: "progress" },
           });
         }
+      }
+      if (steeredConsult) {
+        const handle = steeredConsult;
+        steeredConsult = undefined;
+        if (
+          dispatchResult.deferredToActiveRun === "steer" &&
+          !context.chatRunState.hasAbortMarker(clientRunId)
+        ) {
+          await persistGatewayUserTurnTranscriptBestEffort();
+          handOffSteeredConsultReply(handle, {
+            context,
+            session,
+            jobSession: captureAgentJobSession({
+              ...getRpcSourceIdentity(admission.sourceRef),
+              lifecycleGeneration: admission.lifecycleGeneration,
+            }),
+          });
+          return;
+        }
+        handle.cancel();
       }
       if (acceptedMessageInjection || queuedFollowup.isEnqueued() || queuedFollowup.isTerminal()) {
         return;
@@ -843,6 +877,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       );
     })
     .catch((error: unknown) => {
+      steeredConsult?.cancel();
       diagnostics.finish(dispatchDisposition);
       return dispatchErrorLifecycle.handleError(error);
     });

@@ -14,6 +14,7 @@ import { capLiveAssistantText } from "../live-chat-projector.js";
 import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import type { GatewayBroadcastOpts } from "../server-broadcast-types.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
+import { takeSteeredConsultVoiceFinal } from "./chat-steered-consult-voice-final.js";
 import type { NotificationRunFacts } from "./shared-types.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -266,7 +267,11 @@ export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & Chat
   }
   params.context.chatRunState?.flushPendingText(params.runId);
   markChatAbortTerminalOutcome(params.terminalEntry);
-  broadcastChatFrame(params);
+  const voiceFinal =
+    params.state === "final" && !params.privateDisplay
+      ? takeSteeredConsultVoiceFinal(params.runId, params.message)
+      : undefined;
+  broadcastChatFrame(voiceFinal ? { ...params, privateDisplay: voiceFinal } : params);
   params.context.agentRunSeq.delete(params.runId);
 }
 

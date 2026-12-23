@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { TALK_CONSULT_ALREADY_DELIVERED_MESSAGE } from "../../../shared/talk-consult-voice-reply.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   buildRealtimeVoiceAgentConsultWorkingResponse,
@@ -48,7 +49,7 @@ function buildForcedConsultSpeechPrompt(text: string): string {
 export function buildAlreadyDeliveredToolResult(): Record<string, string> {
   return {
     status: "already_delivered",
-    message: "OpenClaw already delivered this consult result internally. Do not repeat it.",
+    message: TALK_CONSULT_ALREADY_DELIVERED_MESSAGE,
   };
 }
 

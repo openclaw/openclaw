@@ -125,6 +125,7 @@ type InternalReplySessionOptions = {
   /** Recovery facts for this input, captured by the immediate reply owner before finalization. */
   providerNotice?: ProviderNoticeOptions;
   onReplyOperationAdmitted?: (operation: ReplyOperation) => void;
+  onActiveRunSteerAccepted?: (targetRunId: string) => void;
   onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
   skillOverrides?: SessionToolOverrides["skills"];
   skillLibraryAuthoring?: import("../../skills/library/authoring.js").SkillLibraryAuthoringCapability;
