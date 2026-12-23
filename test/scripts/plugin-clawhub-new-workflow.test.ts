@@ -14,6 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { requirePublishedBootstrap } from "../../scripts/recover-clawhub-bootstrap-readback.mjs";
 
 type Step = {
   env?: Record<string, string>;
@@ -274,6 +275,138 @@ esac
     const publish = job("publish_bootstrap_plugins");
     expect(publish.if).toContain("inputs.pretag_validation != true");
     expect(publish.if).toContain("inputs.dry_run != true");
+  });
+
+  it("only recovers a proven publication followed by a failed readback", () => {
+    const recovery = job("recover_bootstrap_readback");
+    expect(recovery.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(recovery.environment).toBe("clawhub-plugin-bootstrap");
+    expect(job("publish_bootstrap_plugins").if).toContain("inputs.readback_run_id == ''");
+    for (const planningStep of [
+      "Setup Node environment",
+      "Checkout trusted planning tooling",
+      "Install trusted plugin tooling dependencies",
+      "Validate publishable plugin metadata",
+      "Resolve plugin bootstrap plan",
+    ]) {
+      expect(step(job("resolve_bootstrap_plan"), planningStep).if).toBe(
+        "inputs.readback_run_id == ''",
+      );
+    }
+    const env = { READBACK_RUN_ID: "32", RELEASE_TAG: "v2026.7.1-beta.3", RELEASE_PARENT: "31/1" };
+    const run = {
+      id: 32,
+      run_attempt: 1,
+      head_sha: "a".repeat(40),
+      status: "completed",
+      conclusion: "failure",
+      display_title: "plugin-clawhub-new.yml [v2026.7.1-beta.3] publish parent=31/1",
+      repository: { full_name: "openclaw/openclaw" },
+      head_branch: "main",
+      path: ".github/workflows/plugin-clawhub-new.yml",
+      event: "workflow_dispatch",
+    };
+    const publication = {
+      name: "Publish exact ClawHub bootstrap artifacts",
+      conclusion: "success",
+    };
+    const binding = { run_id: 32, run_attempt: 1, head_sha: run.head_sha, status: "completed" };
+    const sourceJobs = {
+      total_count: 3,
+      jobs: [
+        { ...binding, name: "Validate release publish approval", conclusion: "success" },
+        { ...binding, name: "Validate immutable bootstrap handoff", conclusion: "success" },
+        {
+          ...binding,
+          name: "publish_bootstrap_plugins",
+          conclusion: "failure",
+          steps: [
+            publication,
+            { name: "Verify exact ClawHub registry artifact bytes", conclusion: "failure" },
+            { name: "Upload ClawHub bootstrap readback evidence", conclusion: "skipped" },
+          ],
+        },
+      ],
+    };
+    expect(requirePublishedBootstrap(run, sourceJobs, env)).toBe("refs/heads/main");
+    const tagged = { ...run, head_branch: "release-publish/aaaaaaaaaaaa-123" };
+    const approved = { ...env, APPROVED_WORKFLOW_SHA: run.head_sha };
+    expect(requirePublishedBootstrap(tagged, sourceJobs, approved)).toBe(
+      `refs/tags/${tagged.head_branch}`,
+    );
+    expect(() => requirePublishedBootstrap(tagged, sourceJobs, env)).toThrow("approved SHA-pinned");
+    expect(() =>
+      requirePublishedBootstrap(
+        { ...tagged, head_branch: "release-publish/bbbbbbbbbbbb-123" },
+        sourceJobs,
+        approved,
+      ),
+    ).toThrow("approved SHA-pinned");
+    expect(() =>
+      requirePublishedBootstrap(run, sourceJobs, { ...env, RELEASE_PARENT: "31/2" }),
+    ).toThrow("original failed");
+    const wait = "Wait for ClawHub publication checks";
+    const waitJobs = {
+      ...sourceJobs,
+      jobs: sourceJobs.jobs.map((sourceJob) =>
+        "steps" in sourceJob
+          ? {
+              ...sourceJob,
+              id: 45,
+              steps: [
+                publication,
+                {
+                  name: wait,
+                  conclusion: "failure",
+                  started_at: "2026-12-23T12:49:09Z",
+                  completed_at: "2026-12-23T13:19:09Z",
+                },
+                { name: "Verify exact ClawHub registry artifact bytes", conclusion: "skipped" },
+                { name: "Upload ClawHub bootstrap readback evidence", conclusion: "skipped" },
+              ],
+            }
+          : sourceJob,
+      ),
+    };
+    const command = `##[group]Run ${step(job("publish_bootstrap_plugins"), wait).run?.trim()}`;
+    const readWait = (output: string, marker = command, time = "13:19:09") =>
+      requirePublishedBootstrap(run, waitJobs, { ...env, RELEASE_PLUGINS: "@openclaw/meta" }, () =>
+        [
+          "##[group]Run another step",
+          "##[endgroup]",
+          marker,
+          "##[endgroup]",
+          ...output.split("\n"),
+          "##[error]Process completed with exit code 1.",
+          "##[group]Post job cleanup.",
+        ]
+          .map((line) => `2026-12-23T${time}.3016240Z ${line}`)
+          .join("\n"),
+      );
+    const pending =
+      "ClawHub publication of @openclaw/meta@2026.7.1-beta.3 is still pending (last read: pending, attempt a123). Retry readback, not publication.";
+    expect(readWait(pending)).toBe("refs/heads/main");
+    expect(() => readWait(pending, command, "13:19:10")).toThrow("ambiguous");
+    expect(() => readWait(pending, "##[group]Run other")).toThrow("ambiguous");
+    expect(() => readWait(`${pending}\n${command}`)).toThrow("ambiguous");
+    expect(readWait(pending.replace("last read: pending", "last confirmed: pending"))).toBe(
+      "refs/heads/main",
+    );
+    expect(() => readWait(pending.replace("last read: pending", "last read: HTTP 503"))).toThrow(
+      "Unrecognized",
+    );
+    expect(() => readWait("ClawHub published @openclaw/meta@2026.7.1-beta.3.")).toThrow(
+      "Missing pending",
+    );
+    expect(() => readWait(`${pending}\nClawHub publication failed for @openclaw/other.`)).toThrow(
+      "Unrecognized",
+    );
+    expect(() => readWait(pending.replace("meta", "other"))).toThrow("Unrecognized");
+    expect(() => readWait("ClawHub publication failed for @openclaw/meta.")).toThrow(
+      "Unrecognized",
+    );
+    publication.conclusion = "failure";
+    expect(() => requirePublishedBootstrap(run, sourceJobs, env)).toThrow("Publish exact");
   });
 
   it("requires an exact attested parent tuple for approved dry-run validation", () => {
