@@ -263,12 +263,16 @@ export async function runAnthropicStreamLifecycle(params: {
       };
       let messageStartPromptUsage: AnthropicPromptUsageSnapshot | undefined;
       let inputTransformations: unknown[] | undefined;
-      let reportedSearches: number | undefined;
-      let sawSearchResult = false;
-      const observeSearchUsage = (usage: Record<string, unknown> | undefined) => {
+      let terminalSearchUsed: boolean | undefined;
+      let observedSearch = false;
+      const observeSearchUsage = (usage: Record<string, unknown> | undefined, terminal = false) => {
         const count = asOptionalObjectRecord(usage?.server_tool_use)?.web_search_requests;
         if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
-          reportedSearches = Math.max(reportedSearches ?? 0, count);
+          if (terminal) {
+            terminalSearchUsed = count > 0;
+          } else if (count > 0) {
+            observedSearch = true;
+          }
         }
       };
       try {
@@ -277,7 +281,7 @@ export async function runAnthropicStreamLifecycle(params: {
         const createHostedSearch = () =>
           hostedSearch
             ? createSearchCollector(() => {
-                sawSearchResult = true;
+                observedSearch = true;
                 observer?.({ toolName: "web_search", resultContentSource: "network" });
               })
             : undefined;
@@ -676,10 +680,12 @@ export async function runAnthropicStreamLifecycle(params: {
             logAnthropicContextEdits(event);
             const delta = asOptionalObjectRecord(event.delta);
             const usage = asOptionalObjectRecord(event.usage);
-            observeSearchUsage(usage);
-            if (typeof delta?.stop_reason === "string" && delta.stop_reason) {
+            const stopReason = delta?.stop_reason;
+            const terminal = typeof stopReason === "string" && stopReason.length > 0;
+            observeSearchUsage(usage, terminal);
+            if (terminal) {
               sawStopReason = true;
-              terminalStopReason = delta.stop_reason;
+              terminalStopReason = stopReason;
               const iteration = Array.isArray(usage?.iterations)
                 ? asOptionalObjectRecord(usage.iterations.at(-1))
                 : undefined;
@@ -689,13 +695,13 @@ export async function runAnthropicStreamLifecycle(params: {
                 iteration.model.trim()
                   ? iteration.model
                   : undefined;
-              if (delta.stop_reason === "refusal") {
-                applyAnthropicRefusal(output, delta.stop_details, model.provider);
+              if (stopReason === "refusal") {
+                applyAnthropicRefusal(output, delta?.stop_details, model.provider);
               } else {
                 output.stopReason =
-                  reducerOptions.cachePrewarm === true && delta.stop_reason === "max_tokens"
+                  reducerOptions.cachePrewarm === true && stopReason === "max_tokens"
                     ? "stop"
-                    : mapAnthropicStopReason(delta.stop_reason);
+                    : mapAnthropicStopReason(stopReason);
               }
             }
             applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage, model);
@@ -773,8 +779,7 @@ export async function runAnthropicStreamLifecycle(params: {
         }
         refusalBuffer?.flush();
       } finally {
-        const unpricedSearch =
-          reportedSearches === undefined ? sawSearchResult : reportedSearches > 0;
+        const unpricedSearch = terminalSearchUsed ?? observedSearch;
         if (
           unpricedSearch &&
           output.usage.cost.totalOrigin !== "provider-billed" &&

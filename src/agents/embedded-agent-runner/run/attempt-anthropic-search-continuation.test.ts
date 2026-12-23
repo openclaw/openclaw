@@ -1,5 +1,9 @@
 import { configureAiTransportHost, createLlmRuntime, getAiTransportHost } from "@openclaw/ai";
 import { Agent } from "openclaw/plugin-sdk/agent-core";
+import {
+  createAnthropicHostedWebSearchWrapper,
+  createAnthropicThinkingPrefillPayloadWrapper,
+} from "openclaw/plugin-sdk/provider-stream-shared";
 import { expect, it, vi } from "vitest";
 import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
 import {
@@ -10,7 +14,7 @@ import {
   createSseResponse,
   makeAnthropicTransportModel,
 } from "../../../../packages/ai/src/transports/anthropic-transport-stream.test-support.js";
-import { resolveEmbeddedAgentStream } from "../stream-resolution.js";
+import { selectEmbeddedAgentStream } from "../stream-resolution.js";
 import { wrapStreamFnSanitizeMalformedToolCalls } from "./attempt-tool-call-replay-sanitization.js";
 
 const fixture = createAnthropicTransportTestHostFixture();
@@ -49,7 +53,7 @@ it.each([
     const dispatch = vi.fn(createAnthropicMessagesTransportStreamFn());
     const forwardedProfile = "fixture-forwarded-profile";
     const testHost = getAiTransportHost();
-    const selected = resolveEmbeddedAgentStream({
+    const selected = selectEmbeddedAgentStream({
       model,
       llmRuntime: createLlmRuntime(),
       currentStreamFn: undefined,
@@ -59,7 +63,13 @@ it.each([
     });
     configureAiTransportHost(testHost);
     const streamFn = wrapStreamFnSanitizeMalformedToolCalls(
-      selected.streamFn,
+      selected.wrapApiKey(
+        createAnthropicHostedWebSearchWrapper(
+          createAnthropicThinkingPrefillPayloadWrapper(selected.streamFn),
+          true,
+          () => true,
+        ),
+      ),
       undefined,
       {
         validateAnthropicTurns: true,
@@ -75,10 +85,6 @@ it.each([
       sessionId: "search-session",
       getApiKey: () => "fixture",
       streamFn,
-      onPayload: (payload) =>
-        Object.assign({}, payload, {
-          tools: [{ type: "web_search_20250305", name: "web_search" }],
-        }),
     });
     await agent.prompt("Search for docs");
     expect(fixture.guardedFetchMock).toHaveBeenCalledTimes(3);

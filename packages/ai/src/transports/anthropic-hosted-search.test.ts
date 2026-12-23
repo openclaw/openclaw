@@ -400,6 +400,46 @@ it.each([0, 1])(
   },
 );
 
+it.each([undefined, 0, 1])(
+  "settles an observed result after a zero start count using the terminal count %s",
+  async (finalCount) => {
+    const { terminal } = await captureAnthropicExchange("transport", {
+      model: { cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } },
+      onPayloadPatch: (payload) => {
+        payload.tools = [{ type: "web_search_20250305", name: "web_search" }];
+      },
+      events: [
+        anthropicMessageStart({
+          id: "usage",
+          usage: {
+            input_tokens: 10,
+            output_tokens: 0,
+            server_tool_use: { web_search_requests: 0 },
+          },
+        }),
+        start(0, use),
+        stop(0),
+        start(1, result),
+        stop(1),
+        start(2, { type: "text", text: "Done." }),
+        stop(2),
+        anthropicMessageDelta(
+          { stop_reason: "end_turn" },
+          {
+            output_tokens: 5,
+            ...(finalCount === undefined
+              ? {}
+              : { server_tool_use: { web_search_requests: finalCount } }),
+          },
+        ),
+        { type: "message_stop" },
+      ],
+    });
+    expect(terminal.usage.cost.total).toBeCloseTo(20 / 1_000_000, 10);
+    expect(terminal.usage.cost.status === "partial").toBe(finalCount !== 0);
+  },
+);
+
 it("replays a server search error without reporting network-result activity", async () => {
   const error = {
     ...result,
