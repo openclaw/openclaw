@@ -92,6 +92,7 @@ describe("toSanitizedMarkdownHtml links", () => {
       ["https://github.com/openclaw", "了解更多"],
       [repoUrl, "了解更多."],
       [repoUrl, "３分で読む"],
+      [repoUrl, "ー詳細はこちら"],
       ["https://www.github.com/openclaw/openclaw", "了解更多"],
       ["http://github.com:80/openclaw/openclaw", "詳細はこちら"],
       ["https://github.com:443/openclaw/openclaw/pull/3434", "了解更多"],
