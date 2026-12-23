@@ -387,32 +387,60 @@ extension OpenClawChatViewModel {
     }
 
     /// Delete, or Edit with `toComposer`, for a waiting message the Gateway holds. The bubble leaves once the
-    /// Gateway confirms it dropped the input; Edit then puts its text and photos back in the composer.
+    /// Gateway confirms it dropped the input; Edit then moves its text, photos and reply target into the composer
+    /// in the same store write that removes the row.
     public func withdrawQueuedMessage(_ messageID: UUID, toComposer: Bool) {
         guard self.canWithdrawQueuedMessage(messageID), let outbox,
               let commandID = self.outboxCommandIDsByMessageID[messageID] else { return }
         let sessionKey = self.sessionKey
         let key = toComposer && self.replyTarget == nil ? self.composerDraftKey : nil
         guard !toComposer || key != nil else { return }
+        let failure = toComposer
+            ? String(localized: "Couldn’t edit the message. Try again.")
+            : String(localized: "Couldn’t delete the message. Try again.")
         self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
             guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }),
                   let self else { return .unavailable }
-            let withdrawn: Bool
-            do {
-                withdrawn = try await self.transport.withdrawPendingInput(sessionKey: sessionKey, runId: commandID)
-            } catch {
-                self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+            let withdrawn = try? await self.transport.withdrawPendingInput(sessionKey: sessionKey, runId: commandID)
+            guard withdrawn == true else {
+                self.errorText = failure
                 return .unavailable
             }
-            guard withdrawn else {
-                self.errorText = String(localized: "This message is already being answered.")
-                return .unavailable
+            guard let key else {
+                return await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
             }
-            let result = await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
-            if result == .updated, let key {
-                await self.appendWithdrawnMessageToComposer(command, key: key)
-            }
-            return result
+            return await self.moveWithdrawnCommandToDraft(command, key: key)
+        }
+    }
+
+    private func moveWithdrawnCommandToDraft(
+        _ command: OpenClawChatOutboxCommand,
+        key: String) async -> OpenClawChatOutboxUpdateResult
+    {
+        var result = await self.moveOutboxCommandToComposerDraft(
+            command,
+            key: key,
+            restoring: nil,
+            notice: nil,
+            withdrawnAttempt: command.attemptVersion,
+            isStillAllowed: { true })
+        if result == .unavailable, let store = self.composerDraftStore {
+            // The chat changed while the Gateway answered: the move lands in that chat's stored draft.
+            let revision = self.composerRevisionsBySession[key, default: 0] &+ 1
+            self.composerRevisionsBySession[key] = revision
+            result = await store.cancelCommand(
+                id: command.id,
+                moveToDraftKey: key,
+                revision: revision,
+                withdrawnAttempt: command.attemptVersion)
+        }
+        switch result {
+        case .moved: return .updated
+        case .confirmed: return .confirmed
+        case .missing: return .missing
+        case .draftFull, .unavailable:
+            self.errorText = String(localized: "Couldn’t edit the message. Try again.")
+            return .unavailable
         }
     }
 

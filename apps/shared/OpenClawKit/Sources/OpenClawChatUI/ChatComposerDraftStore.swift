@@ -264,12 +264,14 @@ extension OpenClawChatSQLiteTranscriptCache {
     /// pins the failure the caller found absent from history; an expired row
     /// qualifies only if it never left the device, and a restore never evicts
     /// other drafts' attachments. Row text never changes, so Edit needs no
-    /// attempt check.
+    /// attempt check. `withdrawnAttempt` is the attempt the Gateway confirmed it
+    /// dropped before its turn; that row moves whatever its delivery status.
     func cancelCommand(
         id: String,
         moveToDraftKey key: String,
         revision: UInt64,
-        restoring failure: OpenClawChatOutboxRetryExpectation? = nil) async -> OpenClawChatOutboxMoveResult
+        restoring failure: OpenClawChatOutboxRetryExpectation? = nil,
+        withdrawnAttempt: Int? = nil) async -> OpenClawChatOutboxMoveResult
     {
         guard !self.isRetired else { return .unavailable }
         let gatewayID = self.gatewayID
@@ -288,15 +290,18 @@ extension OpenClawChatSQLiteTranscriptCache {
                         WHERE gateway_id = c.gateway_id AND command_id = c.client_uuid
                     ) AS bytes
                     FROM outbox_commands c
-                    WHERE gateway_id = ? AND client_uuid = ? AND status IN ('queued', 'failed')
+                    WHERE gateway_id = ? AND client_uuid = ? AND ((? IS NOT NULL AND attempt_version = ?) OR (
+                      status IN ('queued', 'failed')
                       AND last_error NOT IN (?, ?) AND instr(last_error, char(10) || '# branch-park:') = 0
                       AND (? IS NULL OR (
                         status = 'failed' AND attempt_version = ? AND retry_count = ? AND last_error = ?
-                        AND (last_error <> ? OR (attempt_version = 1 AND had_unacknowledged_send = 0))))
+                        AND (last_error <> ? OR (attempt_version = 1 AND had_unacknowledged_send = 0))))))
                     """,
                     arguments: [
                         gatewayID,
                         id,
+                        withdrawnAttempt,
+                        withdrawnAttempt,
                         Self.outboxUnconfirmedError, Self.outboxExplicitUnconfirmedRetry,
                         failure?.attemptVersion,
                         failure?.attemptVersion,

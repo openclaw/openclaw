@@ -52,23 +52,32 @@ struct ChatMessageQueue: Equatable {
 }
 
 extension OpenClawChatViewModel {
-    /// The open chat's queue: sends held behind a running reply or a closed connection.
+    /// The open chat's queue: sends held behind a running reply or a closed connection. A message on its way behind
+    /// another one still on its way waits for that one's turn, whatever its own delivery state, since a reconnect
+    /// can deliver both before the first reply starts.
     var messageQueue: ChatMessageQueue {
         var waiting = Set<UUID>()
         var unsent = Set<UUID>()
         if let id = self.optimisticSendMessageID, self.optimisticSendWaitsForReply { waiting.insert(id) }
-        for (id, state) in self.outboxStatesByMessageID where !state.isFailed {
-            if state == .queued { unsent.insert(id) }
-            if self.outboxSendContextByMessageID[id]?.waitsForReply == true || state == .queued {
-                waiting.insert(id)
+        let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
+        for message in inFlight {
+            let state = self.outboxStatesByMessageID[message.id]
+            let context = self.outboxSendContextByMessageID[message.id]
+            if state == .queued { unsent.insert(message.id) }
+            if state == .queued || context?.waitsForReply == true || message.workRunID.map({
+                self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
+            }) == true {
+                waiting.insert(message.id)
             }
         }
+        let earlierOnItsWay = inFlight.count > 1 && !waiting.contains(inFlight[0].id)
+        waiting.formUnion(inFlight.dropFirst().map(\.id))
         guard !waiting.isEmpty else { return .empty }
         let rows = self.messages.filter { waiting.contains($0.id) }
         return ChatMessageQueue(
             waiting: rows,
             offline: !self.healthOK,
-            replyAhead: self.hasReplyAhead(of: rows),
+            replyAhead: earlierOnItsWay || self.hasReplyAhead(of: rows),
             unsent: unsent)
     }
 

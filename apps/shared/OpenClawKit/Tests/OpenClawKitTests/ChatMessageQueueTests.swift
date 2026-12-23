@@ -87,6 +87,32 @@ struct ChatMessageQueueViewModelTests {
         #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
     }
 
+    @Test func `a message delivered behind another one waits for that one's turn`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let first = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "What should I pack")],
+            timestamp: 1,
+            idempotencyKey: "a:user")
+        let second = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Is October still warm")],
+            timestamp: 2,
+            idempotencyKey: "b:user")
+        model.appendMessage(first)
+        model.appendMessage(second)
+        model.outboxStatesByMessageID = [first.id: .sending, second.id: .sending]
+        #expect(model.messageQueue.held.map(\.id) == [second.id])
+        model.outboxStatesByMessageID = [first.id: .confirming, second.id: .sending]
+        model.pendingRuns = ["a"]
+        #expect(model.messageQueue.held.map(\.id) == [second.id])
+        model.outboxStatesByMessageID = [second.id: .confirming]
+        #expect(model.messageQueue.held.map(\.id) == [second.id])
+        model.pendingRuns = []
+        #expect(model.messageQueue.held.isEmpty)
+    }
+
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
@@ -160,7 +186,7 @@ struct ChatMessageQueueViewModelTests {
 
         model.withdrawQueuedMessage(message.id, toComposer: true)
         await waitForObservedState { model.errorText != nil }
-        #expect(model.errorText == String(localized: "This message is already being answered."))
+        #expect(model.errorText == String(localized: "Couldn’t edit the message. Try again."))
         #expect(model.messageQueue.holds(message.id))
         #expect(model.input.isEmpty)
 
@@ -171,6 +197,8 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.input == "Then draft the announcement.")
         #expect(model.messageQueue == .empty)
         #expect(await transport.state.withdrawnRunIDs.count == 2)
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await store.loadComposerDraft(key: "agent:main:main")?.text == "Then draft the announcement.")
     }
 
     @Test func `a steer send never waits in the queue`() async throws {

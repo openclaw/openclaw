@@ -130,6 +130,19 @@ extension ChatTranscriptCacheStoreTests {
         #expect(await store.loadComposerDraft(key: key)?.attachments.map(\.attachment) == [file])
     }
 
+    @Test func `a held row moves to the draft only for the attempt the Gateway withdrew`() async throws {
+        let key = "agent:main:main"
+        #expect(await store.enqueueCommand(outboxCommand(id: "held", text: "held text", status: .awaitingConfirmation)))
+        let attempt = try #require(await store.loadCommands().first?.attemptVersion)
+        #expect(await store.cancelCommand(id: "held", moveToDraftKey: key, revision: 1) == .missing)
+        #expect(await store.cancelCommand(
+            id: "held", moveToDraftKey: key, revision: 1, withdrawnAttempt: attempt + 1) == .missing)
+        #expect(await store.cancelCommand(
+            id: "held", moveToDraftKey: key, revision: 1, withdrawnAttempt: attempt) == .moved(attachments: []))
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await store.loadComposerDraft(key: key)?.text == "held text")
+    }
+
     @Test func `edit moves a queued row below the draft in one write`() async throws {
         let key = "agent:main:main"
         await store.saveComposerDraftText(key: key, text: "typed", revision: 3)

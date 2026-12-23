@@ -350,6 +350,7 @@ extension OpenClawChatViewModel {
         key: String,
         restoring failure: OpenClawChatOutboxRetryExpectation?,
         notice: String?,
+        withdrawnAttempt: Int? = nil,
         isStillAllowed: @escaping @MainActor () -> Bool) async -> OpenClawChatOutboxMoveResult
     {
         guard let store = self.composerDraftStore else { return .unavailable }
@@ -381,7 +382,8 @@ extension OpenClawChatViewModel {
                     id: command.id,
                     moveToDraftKey: key,
                     revision: revision,
-                    restoring: failure)
+                    restoring: failure,
+                    withdrawnAttempt: withdrawnAttempt)
                 if case .moved = result {
                     // Edit retires an older restore notice; set before a switch can return early.
                     self.composerNoticesBySession[key] = notice.map(ComposerNotice.restored)
@@ -613,22 +615,6 @@ extension OpenClawChatViewModel {
         self.applyDeferredExternalStateIfReady()
         // A page may have proved a rejected row before this draft bound.
         self.restoreRejectedOutboxMessageIfProven()
-    }
-
-    /// A waiting message the Gateway gave back: its text and photos join the composer below what is there.
-    func appendWithdrawnMessageToComposer(_ command: OpenClawChatOutboxCommand, key: String) async {
-        let previews = await Self.composerPreviews(for: command.attachments)
-        guard self.composerDraftKey == key, !self.isTransportDetached else { return }
-        var history = self.inputHistoriesBySession[key] ?? ChatInputHistory()
-        let base = history.draftForSessionSwitch(currentDraft: self.input)
-        history.resetNavigation()
-        self.inputHistoriesBySession[key] = history
-        let moved = zip(command.attachments, previews).map { Self.pendingAttachment($0, preview: $1) }
-        self.applyComposerDraft(
-            text: OpenClawChatComposerDraft.appending(command.text, to: base),
-            attachments: self.attachments + moved)
-        self.composerRevisionsBySession[key, default: 0] &+= 1
-        self.flushComposerDraftText()
     }
 
     @concurrent
