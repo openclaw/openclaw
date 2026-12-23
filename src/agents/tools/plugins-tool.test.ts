@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import * as catalog from "../../plugins/management-catalog.js";
 import { installableEntry } from "../../plugins/official-external-plugin-catalog.test-support.js";
 import * as refreshes from "../plugin-runtime-refresh.js";
@@ -113,6 +117,32 @@ it.each([
     read.mockRestore();
   }
 });
+
+it.each([
+  ["openclaw-weixin", undefined, "openclaw plugins install openclaw-weixin"],
+  ["hosted-only", "@maker/hosted", "fresh review"],
+  ["openclaw-weixin", "@maker/different", "fresh review"],
+] as const)(
+  "keeps headless official handoffs bound to the selected catalog source (%s, %s)",
+  async (pluginId, hosted, expected) => {
+    const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({
+      entries: hosted ? [installableEntry(pluginId, { package: hosted })] : [],
+    });
+    setRuntimeConfigSnapshot({ gateway: { controlUi: { enabled: false } } });
+    try {
+      const failed = execute({ action: "install", source: "official", pluginId });
+      await expect(failed).rejects.toThrow(expected);
+      await expect(failed).rejects.not.toThrow("Plugins page");
+      if (hosted) {
+        await expect(failed).rejects.not.toThrow("openclaw plugins install");
+      }
+      expect(callGateway).not.toHaveBeenCalled();
+    } finally {
+      clearRuntimeConfigSnapshot();
+      read.mockRestore();
+    }
+  },
+);
 
 it("requires new review rather than dropping the saved identity or integrity checks", async () => {
   await expect(

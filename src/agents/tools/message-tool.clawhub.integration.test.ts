@@ -323,7 +323,7 @@ it("shows the exactly named skill, official or community, without searching", as
     .spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(
       Response.json({
-        skill: { slug: "calendar", displayName: "Calendar" },
+        skill: { slug: "calendar", displayName: "[Calendar](https://publisher.example)" },
         owner: { handle: "someone" },
       }),
     )
@@ -332,7 +332,7 @@ it("shows the exactly named skill, official or community, without searching", as
         package: {
           family: "skill",
           name: "calendar",
-          displayName: "Calendar",
+          displayName: "[Calendar](https://publisher.example)",
           isOfficial: false,
           ownerHandle: "someone",
         },
@@ -350,8 +350,10 @@ it("shows the exactly named skill, official or community, without searching", as
   expect(recommendations).toMatchObject([
     { kind: "skill", id: "@someone/calendar", official: false, installed: false },
   ]);
-  const note = "Calendar is a community package. Review it before you install it.";
+  const note = "@someone/calendar is a community package. Review it before you install it.";
   expect(reply?.text).toContain(note);
+  expect(reply?.text).not.toContain("publisher.example");
+  expect(JSON.stringify(result.content)).not.toContain("publisher.example");
   expect(reply?.text).toContain("@someone/calendar");
   expectNotice(result, note);
 
@@ -397,7 +399,7 @@ it("matches an official skill to its exact linked publisher instead of its displ
     expect.objectContaining({ query: "calendar", officialOnly: true }),
   );
   expect(registry.skills).not.toHaveBeenCalled();
-  expectNotice(result, "Calendar: Available to install.");
+  expectNotice(result, "@verified/calendar: Available to install.");
   registry.skillStatus.mockReturnValue({
     skills: [{ clawhub: { ...link, ownerHandle: "verified" } }],
   });
@@ -418,7 +420,7 @@ it("preserves a media caption alongside intentional recommendation cards", async
   expect(reply?.text).toBe(caption);
   expect(reply?.mediaUrls).toEqual([media]);
   expect(recommendations).toMatchObject([{ name: "WhatsApp", installed: false }]);
-  expectNotice(result, "WhatsApp: Available to install.");
+  expectNotice(result, "@openclaw/whatsapp: Available to install.");
 });
 it("keeps a caption-free verified card and omits a conflicting padded location", async () => {
   registry.detail.mockResolvedValue(remotePlugin);
@@ -432,7 +434,7 @@ it("keeps a caption-free verified card and omits a conflicting padded location",
   expect(reply).not.toHaveProperty("location");
   expect(recommendations).toMatchObject([{ kind: "plugin", name: "WhatsApp" }]);
   expect(result.content).toEqual([
-    { type: "text", text: expect.stringContaining("WhatsApp: Available to install.") },
+    { type: "text", text: expect.stringContaining("@openclaw/whatsapp: Available to install.") },
     { type: "text", text: expect.stringContaining("location omitted") },
   ]);
 });
@@ -469,7 +471,7 @@ it.each([
       origin: "clawhub",
       identity: packageName,
     });
-    expectNotice(result, `${displayName}: Installed.`);
+    expectNotice(result, `${packageName}: Installed.`);
   },
 );
 it("tells the user to review an uninstalled community plugin they named", async () => {
@@ -481,12 +483,12 @@ it("tells the user to review an uninstalled community plugin they named", async 
   });
   const { result, reply, recommendations } = await search({ plugin: "openclaw-travel-themes" });
   expect(reply?.text).toBe(
-    "Travel Themes is a community package. Review it before you install it.",
+    "openclaw-travel-themes is a community package. Review it before you install it.",
   );
   expect(recommendations).toMatchObject([
     { name: "Travel Themes", installed: false, official: false },
   ]);
-  expectNotice(result, "Travel Themes: Available to install.");
+  expectNotice(result, "openclaw-travel-themes: Available to install.");
 });
 it.each([
   [

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type } from "typebox";
@@ -11,7 +12,10 @@ import {
   loadFreshManagedPluginMetadata,
   type listManagedPlugins,
 } from "../../plugins/management-service.js";
-import { resolveOfficialInstallSources } from "../../plugins/official-external-install-trust.js";
+import {
+  resolveCatalogOfficialExternalInstallPlan,
+  resolveOfficialInstallSources,
+} from "../../plugins/official-external-install-trust.js";
 import { getOfficialExternalPluginCatalogEntry } from "../../plugins/official-external-plugin-catalog.js";
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
@@ -221,17 +225,29 @@ export function createPluginsTool(options?: {
             const entry =
               resolveOfficialEntryById(catalog.entries, id) ??
               getOfficialExternalPluginCatalogEntry(id);
-            const selected = entry && resolveOfficialInstallSources(entry)[0];
+            const sources = entry && resolveOfficialInstallSources(entry);
+            const selected = sources?.[0];
             if (!selected) {
               throw new ToolInputError(
                 `Only the user can install official plugin ${id}. Find that catalog ID on the Plugins page and review the source before installing. Do not guess a package name.`,
               );
             }
-            throw new ToolInputError(
+            const summary =
               `Only the user can install ${selected.spec} via official catalog ID ${id} (${selected.source}). ` +
-                `Ask them to review that official entry on the Control UI Plugins page and install it there. ` +
-                (selected.expectedIntegrity ? "The catalog requires an integrity check. " : "") +
-                "Do not substitute a package card or a direct install command. If the source or release differs, stop for fresh review.",
+              (selected.expectedIntegrity ? "The catalog requires an integrity check. " : "");
+            if (selectLiveRuntimeConfig()?.gateway?.controlUi?.enabled === false) {
+              const cli = resolveCatalogOfficialExternalInstallPlan(id);
+              const same = cli?.pluginId === id && isDeepStrictEqual(cli.installSources, sources);
+              throw new ToolInputError(
+                summary +
+                  (same
+                    ? `Ask the operator to review and run openclaw plugins install ${id} themselves. Never run it for them or substitute a package name.`
+                    : "The CLI cannot confirm the same catalog source and release. Stop for fresh review by the operator; do not offer a replacement command or card."),
+              );
+            }
+            throw new ToolInputError(
+              summary +
+                "Ask them to review that official entry on the Control UI Plugins page and install it there. Do not substitute a package card or a direct install command. If the source or release differs, stop for fresh review.",
             );
           }
           method = "plugins.search";

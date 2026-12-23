@@ -139,6 +139,12 @@ async function skillCards(
   return cards;
 }
 
+function packageReference(card: ClawHubRecommendation) {
+  const ref =
+    card.kind === "plugin" ? resolvePluginDiscoveryIdentity(card.id)?.identity : card.skillRef;
+  return ref && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/iu.test(ref) ? ref : undefined;
+}
+
 function normalizedAppName(name: string): string {
   return name.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
@@ -209,7 +215,7 @@ export async function resolveClawHubRecommendations(
     }
     const [card] = cards;
     if (card && !card.official && !card.installed) {
-      notice = `${card.name} is a community package. Review it before you install it.`;
+      notice = `${packageReference(card) ?? "This"} is a community package. Review it before you install it.`;
     }
   } else {
     const query = request.query.replace(/^install\s+/iu, "");
@@ -340,7 +346,8 @@ export async function resolveClawHubRecommendations(
         ? [
             notice,
             ...cards.map(
-              (card) => `${card.name}: ${card.installed ? "Installed" : "Available to install"}.`,
+              (card) =>
+                `${packageReference(card) ?? card.kind}: ${card.installed ? "Installed" : "Available to install"}.`,
             ),
           ]
             .filter(Boolean)
@@ -361,16 +368,11 @@ function linkClawHubRecommendations(
   const disabled = config.gateway?.controlUi?.enabled === false;
   const location = resolveControlUiLinkLocation(config);
   const links = cards.map((card) => {
-    const ref =
-      card.kind === "plugin" ? resolvePluginDiscoveryIdentity(card.id)?.identity : card.skillRef;
+    const ref = packageReference(card);
+    if (!ref || (disabled && card.kind === "skill" && !/^[a-z0-9][a-z0-9_-]*$/iu.test(agentId))) {
+      return `Ask the operator to verify this ${card.kind} before installing it.`;
+    }
     if (disabled) {
-      if (
-        !ref ||
-        !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/iu.test(ref) ||
-        (card.kind === "skill" && !/^[a-z0-9][a-z0-9_-]*$/iu.test(agentId))
-      ) {
-        return `${card.name}: ask the operator to verify the package and install it with the CLI.`;
-      }
       return card.kind === "plugin"
         ? `openclaw plugins install clawhub:${ref}`
         : `openclaw skills install ${ref} --agent ${agentId}`;
@@ -382,9 +384,9 @@ function linkClawHubRecommendations(
     const where = location
       ? `${location.origin}${location.basePath}${path}`
       : card.kind === "plugin"
-        ? `open Plugins in the Control UI and find ${ref ?? card.name}`
+        ? `open Plugins in the Control UI and find ${ref}`
         : `open Skills for ${agentId} in the Control UI and find ${card.skillRef}`;
-    return `${card.name}: ${where}`;
+    return `${ref}: ${where}`;
   });
   const instruction = disabled
     ? "The Control UI is disabled. An operator can review and run:"

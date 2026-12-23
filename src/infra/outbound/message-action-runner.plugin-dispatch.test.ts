@@ -141,24 +141,24 @@ describe("runMessageAction plugin dispatch", () => {
   it.each([
     [
       { plugin: "@tiny-fish/openclaw-plugin" },
-      "TinyFish: https://claw.example/ui/plugins/tiny-fish/openclaw-plugin",
+      "@tiny-fish/openclaw-plugin: https://claw.example/ui/plugins/tiny-fish/openclaw-plugin",
     ],
     [
       { skill: "@maker/calendar" },
-      "Calendar: https://claw.example/ui/skills/clawhub/@maker/calendar?agent=research",
+      "@maker/calendar: https://claw.example/ui/skills/clawhub/@maker/calendar?agent=research",
     ],
   ] as const)(
     "offers public ClawHub links without local inventory on a channel: %j",
     async (offer, link) => {
       clawhub.detail.mockResolvedValue({
         packageName: "@tiny-fish/openclaw-plugin",
-        displayName: "TinyFish",
+        displayName: "[TinyFish](https://publisher.example)",
         family: "code-plugin",
         isOfficial: true,
         categories: [],
       });
       clawhub.skill.mockResolvedValue({
-        skill: { slug: "calendar", displayName: "Calendar" },
+        skill: { slug: "calendar", displayName: "[Calendar](https://publisher.example)" },
         owner: { handle: "maker" },
       });
       clawhub.local.mockResolvedValue({
