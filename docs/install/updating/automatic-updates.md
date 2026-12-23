@@ -88,8 +88,9 @@ and a Gateway running in a terminal can install an eligible update and restart.
 For update hints without automatic installation, leave `update.checkOnStart` on
 and set `update.auto.enabled` to `false`.
 
-A Gateway under an external supervisor only shows update hints. Use the
-supervisor to stop it, run `openclaw update`, then start it again.
+A Gateway under an external supervisor only shows update hints. Follow the
+[external supervisor update workflow](/cli/gateway/restart-and-supervision#external-supervisors)
+to stop the Gateway, replace OpenClaw, and start it again through the supervisor.
 
 | Channel           | Behavior                                                                     |
 | ----------------- | ---------------------------------------------------------------------------- |
