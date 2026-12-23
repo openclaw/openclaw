@@ -29,6 +29,7 @@ const cfg: OpenClawConfig = {
         reader: role({ others: "view" }, ["operator.read"]),
         viewerSend: role({ others: "view", maxInvitedAccess: "send" }),
         viewerRead: role({ others: "view", maxInvitedAccess: "read" }),
+        sandboxedReader: { ...role({ others: "view" }, ["operator.read"]), sandbox: "required" },
       },
     },
   },
@@ -82,6 +83,10 @@ it("compares a running automation's own access instead of the person's old role"
   expect(losesStarted(["operator.write"], viewer, "reader")).toBe(true);
   expect(losesStarted(["operator.read"], role({ others: "write" }), "reader")).toBe(true);
   expect(losesStarted(["operator.read"], { ...viewer, agents: "*" }, "reader")).toBe(true);
+  expect(losesStarted(["operator.read"], viewer, "sandboxedReader")).toBe(true);
+  expect(
+    losesStarted(["operator.read"], { ...viewer, sandbox: "required" }, "sandboxedReader"),
+  ).toBe(false);
 });
 
 it("compares the effective role, including a GitHub-login assignment", () => {

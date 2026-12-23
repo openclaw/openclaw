@@ -3,6 +3,7 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { linkCanonicalOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.js";
+import type { UserProfileRoleChange } from "../../state/user-profile-writes.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   invalidateOperatorRolePolicy,
@@ -126,14 +127,16 @@ export function createCanonicalMemberProfiles(
         let changedProfile: string | undefined;
         const isMember = (members: AuthorityState["members"]) =>
           target.openclawIdAccountIds?.some((id) => Object.hasOwn(members, id)) ?? false;
+        const transition = {
+          before: isMember(membership.before),
+          after: isMember(membership.after),
+        };
+        const loses = (change: UserProfileRoleChange, started?: AdmittedRunOperatorAuthority) =>
+          roleChangeLosesAccess(config, change, target, transition, started);
         return {
           assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
           assertCurrent,
           onRoleCommitted: (change) => {
-            const transition = {
-              before: isMember(membership.before),
-              after: isMember(membership.after),
-            };
             const enforced = (openclawIdMember: boolean) =>
               isOperatorRoleEnforcedFor(config, { profileId: change.profileId, openclawIdMember });
             if (
@@ -142,17 +145,15 @@ export function createCanonicalMemberProfiles(
             ) {
               changedProfile = change.profileId;
             }
-            if (roleChangeLosesAccess(config, change, target, transition)) {
-              lostAccess = [
-                change.profileId,
-                (started) => roleChangeLosesAccess(config, change, target, transition, started),
-              ];
+            if (loses(change)) {
+              lostAccess = [change.profileId, (started) => loses(change, started)];
             }
           },
           async settle(recoveredCommit) {
             if (recoveredCommit) {
               changedProfile = profile.id;
-              lostAccess = [profile.id];
+              const change = { profileId: profile.id, previousRole: target.role, role };
+              lostAccess = [profile.id, (started) => loses(change, started)];
             }
             if (changedProfile) {
               invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });

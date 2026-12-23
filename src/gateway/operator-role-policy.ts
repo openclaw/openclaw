@@ -120,7 +120,8 @@ export function roleChangeLosesAccess(
     }) ||
     (after.agents !== "*" &&
       (before.agents === "*" || before.agents.some((agent) => !after.agents.includes(agent)))) ||
-    sessionsNarrowed(before.sessions, after.sessions)
+    sessionsNarrowed(before.sessions, after.sessions) ||
+    (started !== undefined && after.sandbox === "required" && before.sandbox !== "required")
   );
 }
 
