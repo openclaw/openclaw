@@ -15,6 +15,8 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
@@ -26,7 +28,15 @@ import {
 export function shouldWaitForAutomation(
   runId: string | undefined,
   channel: string | undefined,
+  owner?: ReplyOperation,
 ): boolean {
+  if (!runId && channel === INTERNAL_MESSAGE_CHANNEL && owner && !owner.result) {
+    for (const id of getOperationBackendRunIds(owner) ?? []) {
+      if (readAutomationDisplayState(id) !== "ordinary") {
+        return true;
+      }
+    }
+  }
   if (!runId || !channel) {
     return false;
   }

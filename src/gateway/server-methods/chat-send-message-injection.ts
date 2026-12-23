@@ -143,6 +143,7 @@ export function createChatSendMessageInjectionStarter(params: {
     shouldWaitForAutomation(
       target?.runId,
       ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL,
+      input.mailbox.owner.active,
     );
   input.steer = {
     timing: chatInput ? "after-tool" : undefined,
