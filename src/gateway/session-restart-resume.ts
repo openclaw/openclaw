@@ -964,6 +964,11 @@ async function resumeRestartStore(
               });
             }
             failed = true;
+            const shellNoticeSent =
+              pendingShell &&
+              pendingShellCalls &&
+              admissionStage === "session-event" &&
+              resolveInterruptedShellNoticeRoute(pendingShell, marker);
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
               entry,
@@ -975,6 +980,8 @@ async function resumeRestartStore(
               error,
               signal,
               log,
+              noteContext:
+                childResume || marker.memoryImport || shellNoticeSent ? undefined : context,
             });
             summary.record(agentId, sessionKey, "admission-failed", pendingShellCalls);
           }
