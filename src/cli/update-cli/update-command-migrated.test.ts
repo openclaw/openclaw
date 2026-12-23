@@ -127,6 +127,7 @@ it.each<MigratedPackageFinalizationCase>([
   { pending: false, status: "error", candidateStartAttempted: false, backup: true, windows: true },
   { pending: false, status: "ok", completion: "success" },
   { pending: false, status: "ok", completion: "failure" },
+  { pending: false, status: "ok", restartPending: true },
   { pending: false, status: "error", diagnostics: "interrupted" },
   { pending: false, status: "error", diagnostics: "truncated" },
   { pending: false, status: "error", diagnostics: "incomplete" },

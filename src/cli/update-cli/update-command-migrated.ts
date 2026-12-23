@@ -414,7 +414,12 @@ export async function continueMigratedUpdateInFreshProcess(
     if (cleanupFailure) {
       throw cleanupFailure;
     }
-    if (response.exitCode === 0 && response.result.status === "ok") {
+    if (
+      response.exitCode === 0 &&
+      response.result.status === "ok" &&
+      response.terminalRunId === run.runId &&
+      !isUpdateGatewayReadinessPending(response.result)
+    ) {
       assertCurrent();
       reconcileNodeRuntimeSelection(params.opts, params.ownedManagedUpdateEnv ?? run.env);
     }

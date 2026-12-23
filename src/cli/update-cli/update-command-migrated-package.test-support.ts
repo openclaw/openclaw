@@ -6,7 +6,11 @@ import { createConfigIO } from "../../config/io.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import { createRetainedPackageSwap } from "../../infra/package-update-swap.test-support.js";
 import { resolveSqliteDatabaseFilePath } from "../../infra/sqlite-database-admission.js";
-import { createUpdateRun, finishUpdateRun } from "../../infra/update-run-ledger.js";
+import {
+  createUpdateRun,
+  finishUpdateRun,
+  recordUpdateRunPhase,
+} from "../../infra/update-run-ledger.js";
 import * as childCommands from "../../process/exec-runner.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
@@ -37,6 +41,7 @@ export type MigratedPackageFinalizationCase = {
   windows?: boolean;
   handback?: boolean;
   completion?: "success" | "failure";
+  restartPending?: boolean;
   recovered?: boolean;
   diagnostics?: "truncated" | "interrupted" | "incomplete";
 };
@@ -80,6 +85,7 @@ export async function expectMigratedPackageFinalization(
     windows = false,
     handback = false,
     completion,
+    restartPending,
     recovered = false,
     diagnostics,
   }: MigratedPackageFinalizationCase,
@@ -96,7 +102,7 @@ export async function expectMigratedPackageFinalization(
   const runtime = path.join(env.OPENCLAW_STATE_DIR, "node-runtime");
   const selected = path.join(runtime, "current.previous");
   const retained = path.join(runtime, "releases", "2026.12.2-beta.1");
-  if (completion) {
+  if (completion || restartPending) {
     await fs.mkdir(retained, { recursive: true });
     await fs.symlink(retained, selected, process.platform === "win32" ? "junction" : "dir");
   }
@@ -104,6 +110,9 @@ export async function expectMigratedPackageFinalization(
     runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
     env,
     activationTimeoutMs: 90_000,
+    ...(restartPending
+      ? { completionOwner: "gateway-restart" as const, gatewayRestartRequired: true as const }
+      : {}),
   };
   const configSnapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
   const windowsRecovery = taskRecovery();
@@ -207,14 +216,18 @@ export async function expectMigratedPackageFinalization(
             ]
           : [],
       };
-      finishUpdateRun(
-        run.runId,
-        {
-          status: status === "ok" ? "succeeded" : status === "skipped" ? "skipped" : "failed",
-          reason,
-        },
-        { env },
-      );
+      if (restartPending) {
+        recordUpdateRunPhase(run.runId, "restarting", undefined, { env });
+      } else {
+        finishUpdateRun(
+          run.runId,
+          {
+            status: status === "ok" ? "succeeded" : status === "skipped" ? "skipped" : "failed",
+            reason,
+          },
+          { env },
+        );
+      }
       if (completion) {
         candidateRow = readCandidateRow();
         await closeStateDatabaseForTest();
@@ -225,7 +238,12 @@ export async function expectMigratedPackageFinalization(
       }
       await fs.writeFile(
         input.resultPath,
-        JSON.stringify({ result, exitCode, terminalRunId: run.runId, candidateStartAttempted }),
+        JSON.stringify({
+          result,
+          exitCode,
+          ...(restartPending ? { restartRunId: run.runId } : { terminalRunId: run.runId }),
+          candidateStartAttempted,
+        }),
       );
       return {
         ...processResult(),
@@ -244,7 +262,7 @@ export async function expectMigratedPackageFinalization(
         result: updateResult({ root: packageRoot }),
         root: packageRoot,
         configSnapshot,
-        opts: { json: true, run, ...(completion ? { tag: "2.0.0" } : {}) },
+        opts: { json: true, run, ...(completion || restartPending ? { tag: "2.0.0" } : {}) },
         preManagedServiceStop: {
           stopped: true,
           inspected: true,
@@ -273,6 +291,10 @@ export async function expectMigratedPackageFinalization(
     ? continueUpdate()
     : withMigratedTerminalResult(run, continueUpdate, onResult);
   const settled = await operation.catch((error: unknown) => error);
+  if (restartPending) {
+    expect(readCandidateRow()).toMatchObject({ status: "running", phase: "restarting" });
+    expect(await fs.realpath(selected)).toBe(await fs.realpath(retained));
+  }
   if (diagnostics) {
     expect(observedProgress).toEqual(expectedProgress);
     expect(Buffer.concat(stderrChunks)).toEqual(Buffer.concat([expectedProgress, cancellation]));
@@ -317,7 +339,7 @@ export async function expectMigratedPackageFinalization(
   } else {
     expectPublished(status);
   }
-  if (pending || handback) {
+  if (pending || handback || restartPending) {
     expect(complete).not.toHaveBeenCalled();
   } else {
     expect(complete).toHaveBeenCalledExactlyOnceWith(

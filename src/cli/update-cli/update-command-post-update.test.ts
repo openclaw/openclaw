@@ -216,9 +216,10 @@ describe("successful update finalization ordering", () => {
     { name: "update without an explicit target", current: true, keep: true },
     { name: "failed explicit update", channel: "stable", failed: true, keep: true },
     { name: "parent-owned finalization", channel: "stable", deferred: true, keep: true },
+    { name: "Gateway-owned restart", channel: "stable", restartPending: true, keep: true },
   ])(
     "reconciles node selection after $name",
-    async ({ channel, tag, current, failed, deferred, keep }) => {
+    async ({ channel, tag, current, failed, deferred, restartPending, keep }) => {
       const stateDir = tempDirs.make("node-update-selection-");
       const runtime = path.join(stateDir, "node-runtime");
       const retained = path.join(runtime, "releases", "2026.4.25-beta.1");
@@ -231,6 +232,14 @@ describe("successful update finalization ordering", () => {
         );
       }
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+      const run = restartPending
+        ? {
+            runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
+            env,
+            completionOwner: "gateway-restart" as const,
+            gatewayRestartRequired: true as const,
+          }
+        : undefined;
       const result = {
         status: failed ? ("error" as const) : current ? ("skipped" as const) : ("ok" as const),
         reason: failed ? "database-schema-preflight" : current ? "already-current" : undefined,
@@ -242,7 +251,7 @@ describe("successful update finalization ordering", () => {
       const finishing = finishSuccessfulPackageSwitch(
         { packageRoot: stateDir, restartEnvironment: env },
         {
-          opts: { channel, tag, json: true },
+          opts: { channel, tag, json: true, run },
           requestedChannel: channel ? "stable" : null,
           coreAlreadyCurrent: current,
           deferNodeRuntimeSelection: deferred ? true : undefined,

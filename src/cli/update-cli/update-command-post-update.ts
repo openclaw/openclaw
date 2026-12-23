@@ -401,6 +401,8 @@ async function finishSettledUpdate(
       !restoreFailure &&
       !params.deferredMaintenance &&
       !params.deferNodeRuntimeSelection &&
+      params.opts.run?.gatewayRestartRequired !== true &&
+      !isUpdateGatewayReadinessPending(pendingResult) &&
       (pendingResult.status === "ok" ||
         (pendingResult.status === "skipped" && pendingResult.reason === "already-current"))
     ) {
