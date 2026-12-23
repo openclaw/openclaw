@@ -4,13 +4,30 @@ import {
   buildJsonPluginConfigSchema,
   type OpenClawPluginToolFactory,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  getToolPluginMetadata,
+  ToolArgumentValidationError,
+  toolPluginMetadataSymbol,
+} from "openclaw/plugin-sdk/tool-plugin";
+import { jsonResult } from "openclaw/plugin-sdk/tool-results";
+import { Type } from "typebox";
+import { Check } from "typebox/value";
 import { contract } from "./contract.js";
+import { SavedMemoryImportInput } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
+import { id as recordId } from "./model.js";
+import { ClaimInput, requestId } from "./mutation-contract.js";
+import { toolRequestId } from "./publication-request-id.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
 
+const claimTool = contract.operations.create_claim.tool.name;
+const claimToolInput = Type.Object(
+  { ...ClaimInput.properties, requestId: Type.Optional(requestId) },
+  { additionalProperties: false },
+);
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
 
 const feature = defineFeaturePlugin({
@@ -70,10 +87,46 @@ const entry = definePluginEntry({
         }
         const create: OpenClawPluginToolFactory = (context) => {
           const registered = factory(context);
+          if (registered && !Array.isArray(registered) && registered.name === claimTool) {
+            registered.parameters = claimToolInput;
+            const execute = registered.execute;
+            registered.execute = async (toolCallId, input, ...args) => {
+              if (!isRecord(input) || input.requestId !== undefined) {
+                return execute(toolCallId, input, ...args);
+              }
+              const id = toolRequestId("create-claim", context, toolCallId);
+              const result = await execute(toolCallId, { ...input, requestId: id }, ...args);
+              return isRecord(result.details)
+                ? jsonResult({ ...result.details, requestId: id })
+                : result;
+            };
+          }
+          if (
+            registered &&
+            !Array.isArray(registered) &&
+            registered.name === contract.operations.correct.tool.name
+          ) {
+            // The agent rejects a malformed ID before execute, where the scoped recovery advice would be too late.
+            registered.prepareArguments = (args) => {
+              if (isRecord(args) && typeof args.id === "string" && !Check(recordId, args.id)) {
+                throw new ToolArgumentValidationError(
+                  "Nothing was corrected. Find one current claim or relationship for this subject and task. Copy its correctionRef alone, or supply id, expectedRevision and expectedHash from the hit plus expectedVaultId and expectedOntologyFingerprint from the same result’s writeFences. If you cannot verify one match, ask which record to change.",
+                );
+              }
+              return args;
+            };
+          }
           const scribe = context.toolBindings?.knowledge_scribe;
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";
+              if (
+                tool.name === "knowledge_memory_import_progress" &&
+                hasMemorySourceSelection(scribe) &&
+                scribe.sources.includes("lancedb")
+              ) {
+                tool.parameters = SavedMemoryImportInput;
+              }
             }
           }
           return registered;
@@ -88,8 +141,13 @@ const entry = definePluginEntry({
     });
   },
 });
+const metadata = getToolPluginMetadata(feature);
+const claimMetadata = metadata?.tools.find((tool) => tool.name === claimTool);
+if (claimMetadata) {
+  claimMetadata.parameters = { ...claimToolInput };
+}
 Object.defineProperty(entry, toolPluginMetadataSymbol, {
-  value: { ...getToolPluginMetadata(feature), configSchema },
+  value: { ...metadata, configSchema },
   enumerable: false,
 });
 export default entry;

@@ -73,10 +73,12 @@ async function runMusicGeneration(
       );
     },
     prepareCandidate(candidate, provider) {
+      const edit = provider.capabilities.edit;
+      const maxInputImages = edit?.maxInputImagesByModel?.[candidate.model];
       const referenceImageError = resolveReferenceImageCapabilityError({
         candidateRef: `${candidate.provider}/${candidate.model}`,
         inputImageCount: params.inputImages?.length ?? 0,
-        edit: provider.capabilities.edit,
+        edit: edit && maxInputImages !== undefined ? { ...edit, maxInputImages } : edit,
       });
       if (referenceImageError) {
         log.debug(`music-generation candidate skipped: ${referenceImageError}`);

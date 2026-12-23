@@ -1,6 +1,9 @@
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { harnessRegistry } from "../agents/model-catalog-fixtures.test-support.js";
+import { insertRegistryWorktree, updateRegistryWorktree } from "../agents/worktrees/registry.js";
+import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import {
@@ -169,6 +172,22 @@ function pullRequest(overrides: Partial<PullRequest> = {}): PullRequest {
   };
 }
 
+async function seedRemovedWorktree(fixture: Fixture, id: string, snapshotRef?: string) {
+  const binding = worktree(id);
+  await insertRegistryWorktree(
+    process.env,
+    makeWorktreeRecord(binding.repoRoot, id, {
+      branch: binding.branch,
+      ownerId: sessionKey,
+      removedAt: 2,
+      snapshotRef,
+    }),
+  );
+  await fixture.seed(sessionKey, fixture.profile.id, { worktree: binding });
+  fixture.load.mockResolvedValue({ pullRequests: [pullRequest()], rateLimited: false });
+  return () => updateRegistryWorktree(process.env, id, { removedAt: undefined });
+}
+
 function holdForeground() {
   return { [Symbol.dispose]: retainSessionListForegroundWork() };
 }
@@ -334,7 +353,7 @@ describe("trusted plugin selected session facts", () => {
   it("retires a transient run first observed after facts preparation yields", ({ signal }) =>
     withFixture(async (fixture, { selected, getProjection }) => {
       using _ = holdForeground();
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const release = createDeferredCore();
 
       let registration: ReturnType<typeof registerRpcSourceForTest> | undefined;
@@ -354,12 +373,9 @@ describe("trusted plugin selected session facts", () => {
         });
         sessionChanges.emit({ agentId: "main", sessionKey, scope: "runtime" });
         reading = selected();
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            reading,
-            "Selection completed before facts preparation yielded",
-          ),
+        await entered.waitBefore(
+          reading,
+          "Selection completed before facts preparation yielded",
           signal,
         );
         const publications = vi.fn();
@@ -624,6 +640,40 @@ describe("trusted plugin selected session facts", () => {
       expect(fixture.load).toHaveBeenCalledTimes(loads);
     }));
 
+  it("leaves an unavailable local checkout idle after recovery finds no source", () =>
+    withFixture(async (fixture, { read, selected, getProjection }) => {
+      const projection = getProjection();
+      await projection.ensureMaterialized();
+      const describeSession = () => projection.describe({ key: sessionKey, agentId: "main" })!;
+      await projection.recoverMissingWorktree(describeSession(), () => {});
+      await projection.ensureMaterialized();
+      expect(describeSession().materialized.row.worktreeState).toBe("unavailable");
+
+      const unavailable = await selected();
+      expect(fact(unavailable)?.pullRequestsUnavailable).toBe(true);
+      expect(unavailable.retryAt).toBeUndefined();
+      expect((await read()).sessions[0]?.pullRequestsUnavailable).toBe(true);
+      await fixture.subscriptions.pollNow();
+      expect(fixture.load).not.toHaveBeenCalled();
+    }));
+
+  it("starts a selected PR read after a removed worktree returns", () =>
+    withFixture(async (fixture, { selected }) => {
+      const restore = await seedRemovedWorktree(fixture, "fresh-pr-facts");
+
+      const unavailable = await selected();
+      expect(fact(unavailable)?.pullRequestsUnavailable).toBe(true);
+      expect(unavailable.retryAt).toBeUndefined();
+      await fixture.subscriptions.pollNow();
+      expect(fixture.load).not.toHaveBeenCalled();
+
+      await restore();
+      await selected();
+      await fixture.subscriptions.pollNow();
+      expect(fact(await selected())?.pullRequests).toEqual([{ number: 12, state: "open" }]);
+      expect(fixture.load).toHaveBeenCalledTimes(1);
+    }));
+
   it("retries budget-deferred cold PR loads promptly without failure backoff", () =>
     withFixture(async (fixture, { selected }) => {
       let now = Date.now();
@@ -842,6 +892,36 @@ describe("trusted plugin session facts", () => {
       sessionChanges.emit({ all: true, scope: "stores" });
       expect(listener).toHaveBeenCalledWith({ agentId: "main", sessionKey });
       expect(listener).toHaveBeenCalledWith({ agentId: "main", sessionKey: queuedKey });
+    }));
+
+  it("reserves the PR read budget for available worktrees and resumes after restore", () =>
+    withFixture(async (fixture, { read }) => {
+      const restore = await seedRemovedWorktree(
+        fixture,
+        "removed-pr-facts",
+        "refs/openclaw/snapshots/removed-pr-facts",
+      );
+      const keys = Array.from({ length: 8 }, (_, index) => `agent:main:available-${index}`);
+      for (const key of keys) {
+        await fixture.seed(key, fixture.profile.id, { worktree: worktree(key) });
+      }
+
+      await read([sessionKey, ...keys]);
+      await fixture.subscriptions.pollNow();
+      expect(fixture.load.mock.calls.map(([params]) => params.sessionKey).toSorted()).toEqual(keys);
+      const unavailable = await read();
+      expect(unavailable.sessions[0]).toMatchObject({
+        pullRequests: [],
+        pullRequestsUnavailable: true,
+      });
+      await fixture.subscriptions.pollNow();
+      expect(fixture.load).toHaveBeenCalledTimes(8);
+
+      await restore();
+      await read();
+      await fixture.subscriptions.pollNow();
+      expect((await read()).sessions[0]?.pullRequests).toEqual([{ number: 12, state: "open" }]);
+      expect(fixture.load).toHaveBeenCalledTimes(9);
     }));
 
   it("bounds batches and distinguishes unavailable PRs from known-empty state", () =>

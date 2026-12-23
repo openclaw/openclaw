@@ -7,7 +7,7 @@ const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 const enNewSessionSetup = {
   newSession: {
     incognitoPermissionDenied: "You need admin access to start an Incognito session.",
-    fullAccessPermissionDenied: "You don’t have permission to turn on Full access.",
+    fullAccessPermissionDenied: "Full access requires admin access.",
     openClawWorker: "Cloud device",
     deviceFolder: "Existing folder",
     deviceFolderOn: "Existing folder on {device}",
@@ -33,6 +33,8 @@ const enNewSessionSetup = {
     cloudRuntimeUnsupported: "The {runtime} harness doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
+    cloudProfileWorkerInferenceUnsupported:
+      "This cloud device runs models on the worker, which OpenClaw sessions no longer support. Ask an operator to switch it to Gateway inference, or choose another destination if one is available.",
     deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
     placementStartFailed: runtime.placementStartFailed,
     placementCreateFailed:
@@ -136,7 +138,8 @@ const enNewSessionSetup = {
     worktreeName: "Name",
     worktreeNamePlaceholder: "From session title",
     worktreeBranchNote: "Creates branch {branch} in a separate checkout.",
-    worktreeNameInvalid: "Use lowercase letters, digits, and dashes.",
+    worktreeNameInvalid:
+      "Use 1–64 characters: a–z, 0–9, or hyphens. Start with a letter or number, or leave the name blank.",
     draft: "Draft",
     draftDescription: "Keep this session to yourself until you publish it",
     draftUnavailable:

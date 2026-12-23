@@ -190,7 +190,7 @@ async function deliver(
             : undefined,
       }) as never,
   });
-  destination.deliver(intent);
+  void destination.deliver(intent);
   for (let turn = 0; turn < 20; turn += 1) {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
@@ -723,7 +723,7 @@ describe("channel notification destination", () => {
 
       expect(await destination.handleApprovalRequested(record(), "exec")).toBe(true);
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "Approval requested\nOpen OpenClaw to review this request.\nhttps://claw.example/approve/approval-1",
+        "Approval requested\nReview this request in OpenClaw.\nhttps://claw.example/approve/approval-1",
       );
     });
 
@@ -894,15 +894,45 @@ describe("channel notification destination", () => {
       expect(mocks.send).toHaveBeenCalledOnce();
     });
 
-    it("names the requester and browser at the identified detail level", async () => {
-      enable("alice", [[SLACK, { enabled: true, detailLevel: "identified" }]]);
+    it.each([
+      {
+        item: browserRequest,
+        title: "OpenClaw ID: Review browser sign-in requests",
+        body: "Josh (josh@example.test) is asking to sign in from Safari on iOS.",
+        url: "https://claw.example/?openclawId=approve-browser",
+      },
+      {
+        item: {
+          kind: "member-join",
+          id: "member:synthetic:1",
+          name: "Fixture Rowan",
+          email: "fixture.rowan@example.test",
+        },
+        title: "OpenClaw ID: Review join requests in Remote access",
+        body: "Fixture Rowan (fixture.rowan@example.test) is asking to join.",
+        url: "https://claw.example/access",
+      },
+      {
+        item: { kind: "node-join", id: "node:synthetic:1", name: "Fixture Ash Node" },
+        title: "OpenClaw ID: Review join requests in Remote access",
+        body: "Fixture Ash Node is asking to join as a node.",
+        url: "https://claw.example/access",
+      },
+    ] as const)(
+      "labels identified $item.kind copy with its review queue",
+      async ({ item, title, body, url }) => {
+        enable("alice", [[SLACK, { enabled: true, detailLevel: "identified" }]]);
 
-      await deliver(ownerIntent());
+        await deliver(ownerIntent(item));
 
-      expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw ID\nJosh (josh@example.test) is asking to sign in from Safari on iOS.\nhttps://claw.example/?openclawId=approve-browser",
-      );
-    });
+        expect(mocks.send).toHaveBeenCalledOnce();
+        expect(mocks.send.mock.calls[0]![0].payloads[0]).toEqual({
+          text: [title, body, url].join("\n"),
+          presentation: { title, titleUrl: url, blocks: [{ type: "text", text: body }] },
+          presentationTextMode: "fallback",
+        });
+      },
+    );
 
     it.each([
       ["keys_missing", "Remote access is off: a key file is missing."],

@@ -11,6 +11,7 @@ import { openTelegramIngressQueue } from "./telegram-ingress-spool.js";
 import { readTelegramWidgetQueryId, telegramWidgetApi } from "./widgets/widget-bot-api.js";
 
 type TelegramSpooledBot = {
+  nativeCommandNames?: ReadonlyMap<string, string>;
   handleUpdate: (update: never) => Promise<void>;
   api: {
     answerCallbackQuery: (callbackQueryId: string) => Promise<unknown>;
@@ -43,6 +44,7 @@ export function createTelegramTransportIngressMonitor(
     getConfig: getRuntimeConfig,
     accountId: params.accountId,
     botInfo: params.botInfo,
+    nativeCommandNames: params.bot.nativeCommandNames,
     adoptionStallTimeoutMs,
     ...(params.pollIntervalMs === undefined ? {} : { pollIntervalMs: params.pollIntervalMs }),
     ...(params.onLog ? { onLog: params.onLog } : {}),

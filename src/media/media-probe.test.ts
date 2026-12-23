@@ -297,6 +297,8 @@ describe("probeMediaFile", () => {
 
 describe("probeMediaFilesWithinBudget", () => {
   it("caps concurrent probes and leaves excess results empty", async () => {
+    const stdinFiles = await import("../process/command-stdin-file.js");
+    using opens = vi.spyOn(stdinFiles, "openCommandStdinFile");
     const inputs = Array.from({ length: 10 }, () => ({
       filePath: songPath,
       kind: "audio" as const,
@@ -323,7 +325,7 @@ describe("probeMediaFilesWithinBudget", () => {
     });
     try {
       await awaitGateBeforeSettlement(entered.promise, probing, "Two probes must run concurrently");
-      expect(runFfprobe).toHaveBeenCalledTimes(2);
+      expect(opens).toHaveBeenCalledTimes(2);
       release.resolve();
       const results = await probing;
 

@@ -67,7 +67,7 @@ from user-run Gateway processing when reviewing the public policy.
 ## Reconcile each disclosure
 
 1. Trace device, Gateway, relay, and provider flows using synthetic data for
-   [the release candidate](/platforms/mobile-store-release-readiness). Record
+   [the release candidate](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mobile-store-release-readiness.md). Record
    access, transfer, processing, consent, and retention separately.
 2. Have the privacy owner review the factual discrepancies and the product owner
    resolve any consent or recipient decisions.

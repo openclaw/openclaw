@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
   createConfigServerMock,
@@ -265,10 +265,7 @@ describe("config write coordinator", () => {
 
     await expect(
       runtimeConfig.runExternalMutation(async () => {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "invalid config",
-        });
+        throw gatewayRequestError("INVALID_REQUEST", "invalid config");
       }),
     ).resolves.toEqual({
       ok: false,

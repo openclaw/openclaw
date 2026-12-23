@@ -32,6 +32,7 @@ export function capturePluginSnapshotGeneration(
         undefined,
         undefined,
         undefined,
+        undefined,
         true,
         false,
         resolveInput,

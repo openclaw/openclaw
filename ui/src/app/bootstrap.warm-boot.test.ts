@@ -51,8 +51,16 @@ function seedBootRecord(overrides: Partial<BootRecord> = {}): BootRecord {
   localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
   return record;
 }
-function expectDefaults(runtime: ReturnType<typeof createApplication>, scope = "per-sender") {
-  expect(runtime.context.offlineSessionDefaults).toEqual({ mainKey: "workspace", scope });
+function expectDefaults(
+  runtime: ReturnType<typeof createApplication>,
+  scope = "per-sender",
+  homeRequiresConfirmation = false,
+) {
+  expect(runtime.context.offlineSessionDefaults).toEqual({
+    mainKey: "workspace",
+    scope,
+    homeRequiresConfirmation,
+  });
 }
 
 describe("warm boot profile validation", () => {
@@ -69,6 +77,25 @@ describe("warm boot profile validation", () => {
     clearBootRecords();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("asks Home for confirmation when the saved account had a restricted session cap", () => {
+    window.history.replaceState({}, "", "/chat/main");
+    persistSessionToken(loadSettings().gatewayUrl, "");
+    seedBootRecord({
+      authMethod: "trusted-proxy",
+      credential: "",
+      recoveryScope: "account-a",
+      sessionCap: "invited",
+      agents: makeBootRoster({ mainKey: "workspace" }),
+    });
+    const runtime = bootstrapApplication();
+    runtime.context.gateway.snapshot.client = new GatewayBrowserClient({
+      url: loadSettings().gatewayUrl,
+      offlineRecoveryScope: "account-a",
+    });
+
+    expectDefaults(runtime, "per-sender", true);
   });
 
   it("admits a previously signed-in trusted-proxy account before server connection", async () => {

@@ -295,22 +295,30 @@ describe("channel ingress drain", () => {
       const queue = createTestIngressQueue(stateDir);
       await queue.enqueue("evt-admit", { text: "x" }, { laneKey: "l1" });
 
-      let adoptCount = 0;
+      const events: string[] = [];
       const drain = createChannelIngressDrain<Payload>({
-        queue,
+        queue: {
+          ...queue,
+          complete: async (...args) => {
+            const result = await queue.complete(...args);
+            events.push("committed");
+            return result;
+          },
+        },
         dispatchClaimedEvent: async (_event, lifecycle) => {
           lifecycle.onDeferred();
+          const first = lifecycle.onAdopted();
           await lifecycle.onAdopted();
-          adoptCount += 1;
+          events.push("joined");
+          await first;
           await lifecycle.onAdopted();
-          adoptCount += 1;
           return { kind: "deferred" };
         },
       });
 
       await drain.drainOnce();
       await drain.waitForIdle();
-      expect(adoptCount).toBe(2);
+      expect(events).toEqual(["committed", "joined"]);
       expect(await queue.listClaims()).toEqual([]);
       expect(await queue.listPending()).toEqual([]);
       const status = await queue.enqueue("evt-admit", { text: "x" });

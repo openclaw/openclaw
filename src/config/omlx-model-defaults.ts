@@ -1,5 +1,4 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import type { ModelDefinitionConfig } from "./types.models.js";
 
@@ -27,32 +26,10 @@ export function recordSelectedOmlxDefaults(
   }
 }
 
-function modelProviders(value: unknown) {
-  return asOptionalRecord(asOptionalRecord(asOptionalRecord(value)?.models)?.providers);
-}
-
-export function copyOmlxModelDefaults(source: unknown, clone: unknown) {
-  const providers = modelProviders(source);
-  const copies = modelProviders(clone);
-  if (!providers || !copies) {
-    return;
-  }
-  for (const [id, provider] of Object.entries(providers)) {
-    if (normalizeProviderId(id) !== "omlx") {
-      continue;
-    }
-    const rows = asOptionalRecord(provider)?.models;
-    const clonedRows = asOptionalRecord(copies[id])?.models;
-    if (!Array.isArray(rows) || !Array.isArray(clonedRows)) {
-      continue;
-    }
-    rows.forEach((row: unknown, i) => {
-      const fields = isRecord(row) ? defaultFields.get(row) : undefined;
-      const copy: unknown = clonedRows[i];
-      if (fields && isRecord(copy)) {
-        defaultFields.set(copy, fields);
-      }
-    });
+export function copySelectedOmlxDefaults(row: object, copy: object) {
+  const fields = defaultFields.get(row);
+  if (fields) {
+    defaultFields.set(copy, fields);
   }
 }
 

@@ -2,8 +2,8 @@ import { execFile } from "node:child_process";
 import { renameSync } from "node:fs";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { retainSessionEntryWorkerPublication } from "../../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
@@ -235,7 +235,7 @@ it.each([
         ...(await prepared.readCurrent(cfg)).constraint!,
         runtimeLocator: { backend: meta.backend, runtimeSessionName: meta.runtimeSessionName },
       };
-      const reached = createDeferredCore();
+      const reached = createTestCheckpoint();
       const release = createDeferredCore();
       let paused = false;
       const intercepted = interceptAcpCommit(async (execute) => {
@@ -258,11 +258,7 @@ it.each([
         String,
       );
       try {
-        await awaitGateBeforeSettlement(
-          reached.promise,
-          outcome,
-          "Controlled update settled before its commit gate",
-        );
+        await reached.waitBefore(outcome, "Controlled update settled before its commit gate");
         const moduleUrl = resolveRuntimeWorkerUrl(storageProcessTestEntrypoints.acpMetadataWriter);
         const lifecycleRevision = change === "rebind" ? "replacement-lifecycle" : originalLifecycle;
         const runtimeSessionName =

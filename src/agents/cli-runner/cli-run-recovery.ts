@@ -19,7 +19,6 @@ import {
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
-  freshForkImageContext?: string;
   timeoutMs?: number;
   forkCliSessionOnResume?: boolean;
   resumeAt?: string;
@@ -246,11 +245,6 @@ export async function runCliRecovery<TAttempt>(params: {
             {
               timeoutMs: retryTimeoutMs,
               forkCliSessionOnResume: forkResume,
-              ...(!forkResume &&
-              runParams.forkCliSessionOnResume &&
-              recoveryError.reason === "session_expired"
-                ? { freshForkImageContext: context.freshForkImageContext }
-                : {}),
               ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),
             },
           ),

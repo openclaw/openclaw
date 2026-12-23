@@ -19,6 +19,7 @@ public enum OpenClawChatTransportEvent: Sendable {
     case tick
     case chatMetadataChanged(modelCatalogChanged: Bool = true, agentID: String? = nil)
     case personalPinsChanged
+    case modelFavoritesChanged
     case modelSelectionChanged
     case sessionsChanged(OpenClawChatSessionsChangedEvent)
     case sessionObserver(SessionObserverDigest)
@@ -971,6 +972,10 @@ public protocol OpenClawChatTransport: Sendable {
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool?
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease?
     func loadAgents(onUpdate: @escaping OpenClawChatAgentCatalogUpdate) async throws
+    func loadModelFavorites(agentID: String?) async throws -> [String]?
+    func updateModelFavorites(
+        agentID: String?,
+        change: @escaping ChatModelFavorites.Change) async throws -> [String]?
     func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease?
     func listSessionGroups() async throws -> OpenClawChatSessionGroupsResponse?
     func putSessionGroups(names: [String]) async throws -> OpenClawChatSessionGroupsMutationResponse
@@ -1041,6 +1046,9 @@ public protocol OpenClawChatTransport: Sendable {
     func loadSourceContext() async -> OpenClawChatSourceContext?
     func loadEmbedScriptsPermission() async -> Bool
     func loadSourceFavicon(host: String) async -> CGImage?
+    #if os(iOS)
+    func loadMCPPluginIcons(serverNames: [String]) async -> [String: Data]
+    #endif
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
@@ -1079,6 +1087,12 @@ extension OpenClawChatTransport {
     public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
+
+    #if os(iOS)
+    public func loadMCPPluginIcons(serverNames _: [String]) async -> [String: Data] {
+        [:]
+    }
+    #endif
 
     public func scoped(toAgentID _: String) -> (any OpenClawChatTransport)? {
         nil

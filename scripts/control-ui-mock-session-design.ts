@@ -2361,13 +2361,13 @@ function installSessionDesign(
 
 async function seedSessionDesignMobileQueue(sessionKey: string): Promise<void> {
   const storeModulePath = "/src/lib/chat/outbox-store.ts";
-  const payloadModulePath = "/src/lib/chat/outbox-payload-store.runtime.ts";
-  const [storeOwner, payloadOwner]: [
+  const scopeModulePath = "/src/lib/chat/outbox-store-scope.ts";
+  const [storeOwner, scopeOwner]: [
     typeof import("../ui/src/lib/chat/outbox-store.ts"),
-    typeof import("../ui/src/lib/chat/outbox-payload-store.runtime.ts"),
+    typeof import("../ui/src/lib/chat/outbox-store-scope.ts"),
   ] = await Promise.all([
     import(/* @vite-ignore */ storeModulePath),
-    import(/* @vite-ignore */ payloadModulePath),
+    import(/* @vite-ignore */ scopeModulePath),
   ]);
   const auth = (
     window as Window & {
@@ -2402,7 +2402,7 @@ async function seedSessionDesignMobileQueue(sessionKey: string): Promise<void> {
         createdAt: now - (2 - index) * 30_000,
         sessionKey,
         agentId: "main",
-        storageScope: payloadOwner.outboxStorageScope(host),
+        storageScope: scopeOwner.outboxStorageScope(host),
         sendState: "waiting-idle",
         sendAttempts: 0,
       })),

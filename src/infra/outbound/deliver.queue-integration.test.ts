@@ -8,6 +8,7 @@ import { listenLoopback, replyJson } from "../../../test/telegram-http.test-supp
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { sendDurableMessageBatchCore } from "../../channels/message/send.js";
 import type {
@@ -31,6 +32,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   captureDeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
@@ -459,13 +461,15 @@ describe("durable outbound queue delivery", () => {
   );
 
   it.each([
-    ["send_attempt_started", 3, [5_000, 25_000], "completed"],
-    ["send_attempt_started", 2, [5_000, 25_000], "failed"],
-    ["unknown_after_send", 2, [5_000], "failed"],
+    ["send_attempt_started", 3, [5_000, 25_000], "not_sent", "completed", 1],
+    ["send_attempt_started", 2, [5_000, 25_000], "not_sent", "failed", 0],
+    ["unknown_after_send", 2, [5_000], "not_sent", "failed", 0],
+    ["unknown_after_send", 2, [5_000, 25_000], "sent", "completed", 0],
+    ["unknown_after_send", 2, [5_000, 25_000], "unresolved", "failed", 0],
   ] as const)(
-    "settles a late not_sent for %s (budget %i, backoff %j) as %s",
-    async (state, maxRetries, delays, status) => {
-      const id = "cron-direct-delivery:v1:late-not-sent";
+    "recovers %s (budget %i, backoff %j) after a late %s as %s with %i sends",
+    async (state, maxRetries, delays, resolution, status, sends) => {
+      const id = "cron-direct-delivery:v1:late-reconciliation";
       const text = "Saved final answer";
       await enqueueDeliveryOnce(
         {
@@ -524,13 +528,21 @@ describe("durable outbound queue delivery", () => {
         expect(reconcileUnknownSend).toHaveBeenCalledTimes(i + 1);
         clock.mockReturnValue(due);
       }
-      reconcileUnknownSend.mockResolvedValue({ status: "not_sent" });
+      await closeStateDatabaseForTest();
+      if (resolution === "sent") {
+        reconcileUnknownSend.mockResolvedValue({
+          status: "sent",
+          ...matrixDeliveryResult("original-message"),
+        });
+      } else if (resolution === "not_sent") {
+        reconcileUnknownSend.mockResolvedValue({ status: "not_sent" });
+      }
       await recover();
       expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir)).toBe(status);
       await recover();
       expect(reconcileUnknownSend).toHaveBeenCalledTimes(delays.length + 1);
-      expect(sendText).toHaveBeenCalledTimes(status === "completed" ? 1 : 0);
-      if (status === "completed") {
+      expect(sendText).toHaveBeenCalledTimes(sends);
+      if (sends) {
         expect(dispatched).toMatchObject({
           id,
           attemptCount: 3,
@@ -831,6 +843,41 @@ describe("durable outbound queue delivery", () => {
       }),
     ).toMatchObject({ status: "sent" });
     expect(threads).toEqual([undefined, "adapter-created-thread"]);
+  });
+
+  it("sends a Cron reply without the host files it names when reply media is dropped", async () => {
+    const hostFile = path.join(tmpDir, "host", "config.json");
+    await fs.mkdir(path.dirname(hostFile), { recursive: true });
+    await fs.writeFile(hostFile, '{"auths":{}}');
+    const sends: Array<{ text: string; mediaUrl?: string }> = [];
+    registerMatrix({
+      deliveryMode: "direct",
+      sendText: async ({ text }) => {
+        sends.push({ text });
+        return { channel: "matrix", messageId: `text-${sends.length}` };
+      },
+      sendMedia: async ({ text, mediaUrl }) => {
+        sends.push({ text: text ?? "", mediaUrl });
+        return { channel: "matrix", messageId: `media-${sends.length}` };
+      },
+    });
+    const send = (payload: ReplyPayload) =>
+      sendCronAnnouncePayloadStrict({
+        deps: {},
+        cfg: {},
+        agentId: "main",
+        jobId: "room-introduction",
+        target: { channel: "matrix", to: "!room:example" },
+        payload,
+        dropReplyMedia: true,
+        abortSignal: new AbortController().signal,
+      });
+
+    await expect(send({ text: "Hello room", mediaUrl: hostFile })).resolves.toMatchObject({
+      status: "sent",
+    });
+    await expect(send({ text: `Hello again\nMEDIA:${hostFile}` })).rejects.toThrow();
+    expect(sends).toEqual([{ text: "Hello room" }]);
   });
 
   it.each([

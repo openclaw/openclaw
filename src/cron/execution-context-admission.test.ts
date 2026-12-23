@@ -242,6 +242,9 @@ describe("admitScheduledOccurrence", () => {
       const profile = ensureProfileForEmail("scheduled-requester@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const stored = job({ ...LINKED_JOB, ownerProfileId: profile.id });
+      // An admin role is the owner on every entry its agents allow; a role that does not allow the
+      // job's agent refuses the occurrence; a member role and an untiered install keep the answer
+      // they had before admission decided it.
       for (const [assigned, roles, expected] of [
         [
           "admin",
@@ -253,7 +256,7 @@ describe("admitScheduledOccurrence", () => {
         [
           "member",
           {},
-          { status: "fail", error: expect.stringContaining("original Gateway access") },
+          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
         ],
       ] as const) {
         setUserProfileRole(profile.id, assigned);
@@ -456,7 +459,7 @@ describe("admitScheduledOccurrence", () => {
         scheduledExecution: minted,
       }),
     ).toThrow(
-      "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+      "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
     );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });

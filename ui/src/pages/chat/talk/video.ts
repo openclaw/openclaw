@@ -12,6 +12,7 @@ export async function captureRealtimeTalkVideoFrame(
   video: HTMLVideoElement | null,
   maxMessageSize: number,
   buildMessage: (frame: RealtimeTalkVideoFrame) => unknown,
+  bounds = { width: 1280, height: 720 },
 ): Promise<RealtimeTalkVideoFrame> {
   if (!video?.srcObject) {
     throw new Error("Camera preview is unavailable");
@@ -26,7 +27,7 @@ export async function captureRealtimeTalkVideoFrame(
   ) {
     throw new Error("Camera frame has no image data");
   }
-  let scale = Math.min(1, 1280 / video.videoWidth, 720 / video.videoHeight);
+  let scale = Math.min(1, bounds.width / video.videoWidth, bounds.height / video.videoHeight);
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (!context) {

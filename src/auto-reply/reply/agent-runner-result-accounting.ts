@@ -2,13 +2,16 @@ import { createHash } from "node:crypto";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
+import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
@@ -17,14 +20,19 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
+import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
-import type { AgentTurnCompaction } from "./agent-runner-execution.types.js";
+import type {
+  AgentTurnCompaction,
+  AgentTurnExecutionResult,
+} from "./agent-runner-execution.types.js";
 import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
@@ -40,6 +48,7 @@ const modelFallbackLog = createSubsystemLogger("model-fallback");
 type AgentTurnAccountingContext = Pick<
   FinalizeReplyAgentRunInput,
   | "activeSessionEntry"
+  | "admittedGoalBudget"
   | "activeSessionStore"
   | "blockReplyPipeline"
   | "cfg"
@@ -89,6 +98,28 @@ export async function accountAgentTurnCompaction(params: {
     }
   }
   return count;
+}
+
+export function prepareRejectedGoalUsage(params: {
+  outcome: AgentTurnExecutionResult["outcome"];
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
+  followupRun: AgentTurnAccountingContext["followupRun"];
+}): SessionActorReducer | undefined {
+  if (
+    params.outcome.kind !== "rejected" ||
+    !hasRunEntryGoalUsage(params.outcome) ||
+    !params.admittedGoalBudget ||
+    params.followupRun.run.scheduledAutomation ||
+    shouldPreserveUserFacingSessionStateForInputProvenance(params.followupRun.run.inputProvenance)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "goal-usage",
+    admitted: params.admittedGoalBudget,
+    tokens: params.outcome.goalUsageUnavailable ? undefined : params.outcome.goalTokens,
+    updatedAt: Date.now(),
+  };
 }
 
 export async function accountAgentTurn(context: AgentTurnAccountingContext) {
@@ -249,6 +280,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   });
   const selectedProvider = configuredFallbackModel.provider;
   const selectedModel = configuredFallbackModel.model;
+  const chatType = normalizeChatType(sessionCtx.ChatType);
   const fallbackTransition = resolveFallbackTransition({
     selectedProvider,
     selectedModel,
@@ -257,6 +289,10 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     attempts: fallbackAttempts,
     state: fallbackStateEntry,
     cfg,
+    includeErrorDetails: isProviderErrorDetailsEnabled(
+      cfg,
+      chatType === "group" || chatType === "channel" ? "group" : "direct",
+    ),
   });
   if (fallbackTransition.fallbackCleared) {
     const agentMeta = runResult.meta?.agentMeta;
@@ -305,8 +341,10 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       const agentId = followupRun.run.agentId;
       const storePath = context.storePath;
       const toModel = fallbackTransition.selectedModelRef;
-      let recorded = false;
+      let recorded =
+        toModel !== undefined && runResult.meta.modelFallbackTranscriptToModel === toModel;
       if (
+        !recorded &&
         runId &&
         runId.length <= 4096 &&
         fromModel &&
@@ -441,6 +479,20 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     agentHarnessId: runResult.meta?.agentMeta?.agentHarnessId,
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
   if (completion) {
+    const { admittedGoalBudget } = context;
+    if (
+      admittedGoalBudget &&
+      hasRunEntryGoalUsage(execution) &&
+      !preserveUserFacingSessionState &&
+      !followupRun.run.scheduledAutomation
+    ) {
+      completion.patch({
+        kind: "goal-usage",
+        admitted: admittedGoalBudget,
+        tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
+        updatedAt: Date.now(),
+      });
+    }
     if (
       !usageParams.preserveRuntimeModel &&
       !preserveUserFacingSessionState &&
@@ -537,6 +589,7 @@ export async function accountFollowupTurn(params: {
   turn: AdmittedFollowupTurn;
   defaults: FollowupRunnerParams;
   execution: FollowupExecutionResult;
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
   completion?: AgentTurnCompletion;
 }) {
   const { turn, defaults, execution, completion } = params;
@@ -548,6 +601,14 @@ export async function accountFollowupTurn(params: {
       sessionStore: turn.sessionStore,
       replyOperation: turn.operation,
     });
+    const goalUsage = prepareRejectedGoalUsage({
+      outcome: settled,
+      admittedGoalBudget: params.admittedGoalBudget,
+      followupRun: turn.queued,
+    });
+    if (goalUsage) {
+      completion?.patch(goalUsage);
+    }
     return undefined;
   }
   if (turn.queued.goalContinuation) {
@@ -561,6 +622,7 @@ export async function accountFollowupTurn(params: {
     ) ?? "off";
   const accounting = await accountAgentTurn({
     activeSessionEntry: turn.session.current(),
+    admittedGoalBudget: params.admittedGoalBudget,
     activeSessionStore: turn.sessionStore,
     blockReplyPipeline: null,
     cfg: turn.config,
@@ -580,32 +642,32 @@ export async function accountFollowupTurn(params: {
     storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
   });
   const queueKey = turn.queued.run.sessionKey ?? defaults.sessionKey ?? sessionKey;
-  if (
-    queueKey &&
+  const entry = accounting.activeSessionEntry;
+  const refreshModel =
     accounting.fallbackTransition.stateChanged &&
     !accounting.fallbackExhausted &&
-    !accounting.preserveUserFacingSessionState
-  ) {
-    const entry = accounting.activeSessionEntry;
+    !accounting.preserveUserFacingSessionState;
+  if (queueKey?.trim() && (refreshModel || (accounting.autoCompactionCount > 0 && entry))) {
     refreshQueuedFollowupSession({
-      key: queueKey,
+      target: resolveFollowupSessionTarget(
+        queueKey,
+        turn.queued.run,
+        turn.session.kind === "session" ? turn.session.storePath : undefined,
+        turn.operation,
+      ),
       previousSessionId: turn.queued.run.sessionId,
       nextSessionId: entry?.sessionId ?? turn.queued.run.sessionId,
       nextSessionFile: queueKey,
-      nextProvider: accounting.sessionModel.provider,
-      nextModel: accounting.sessionModel.model,
-      nextModelOverrideSource:
-        entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-      nextAuthProfileId: entry?.authProfileOverride,
-      nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
-    });
-  }
-  if (accounting.autoCompactionCount > 0 && accounting.activeSessionEntry) {
-    refreshQueuedFollowupSession({
-      key: queueKey ?? "",
-      previousSessionId: turn.queued.run.sessionId,
-      nextSessionId: accounting.activeSessionEntry.sessionId,
-      nextSessionFile: queueKey ?? sessionKey,
+      ...(refreshModel
+        ? {
+            nextProvider: accounting.sessionModel.provider,
+            nextModel: accounting.sessionModel.model,
+            nextModelOverrideSource:
+              entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
+            nextAuthProfileId: entry?.authProfileOverride,
+            nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
+          }
+        : {}),
     });
   }
   const diagnosticsPayload = await buildReplyDiagnosticsPayload({

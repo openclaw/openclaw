@@ -191,6 +191,32 @@ describe("ClawRouter native model facts", () => {
     expect(body).not.toHaveProperty("store");
   });
 
+  it("adds persistent only for OpenAI Responses advertising a 24h deadline", async () => {
+    const model = {
+      supportedReasoningEfforts: ["none", "low", "max"],
+      requestParameters: { responses: { persistentReasoningDeadline: "24h" } },
+    };
+    const { models } = await buildCatalog([
+      catalogProvider("openai", "enabled", ...RESPONSES, [], model),
+      catalogProvider("openai", "chat", ["llm.chat"], [], model),
+      catalogProvider("deepseek", "other", ...RESPONSES, [], model),
+      catalogProvider("openai", "short", ...RESPONSES, [], {
+        ...model,
+        requestParameters: { responses: { persistentReasoningDeadline: "1h" } },
+      }),
+    ]);
+    expect(models).toHaveLength(4);
+    expect(models.filter((row) => row.compat?.thinkingLevels)).toMatchObject([
+      {
+        id: "openai/enabled",
+        compat: {
+          thinkingLevels: ["off", "low", "max", "persistent"],
+          supportedReasoningEfforts: ["none", "low", "max"],
+        },
+      },
+    ]);
+  });
+
   it("gives routed OpenAI and Claude rows the native facts for the same upstream model", async () => {
     const anthropic = catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES);
     anthropic.models.push(...catalogProvider("anthropic", "claude-haiku-4-5", ...MESSAGES).models);

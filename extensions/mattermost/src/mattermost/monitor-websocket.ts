@@ -64,6 +64,7 @@ type CreateMattermostConnectOnceOpts = {
   runtime: RuntimeEnv;
   nextSeq: () => number;
   onPosted: (rawEvent: string) => Promise<void>;
+  onEdited?: (post: MattermostPost) => void;
   onReaction: (payload: MattermostEventPayload) => Promise<void>;
   getBotUpdateAt: () => Promise<number>;
 };
@@ -255,6 +256,13 @@ export function createMattermostConnectOnce(
             return;
           }
 
+          if (payload.event === "post_edited") {
+            const post = parseMattermostPost(payload.data?.post);
+            if (post) {
+              opts.onEdited?.(post);
+            }
+            return;
+          }
           if (payload.event !== "posted") {
             return;
           }

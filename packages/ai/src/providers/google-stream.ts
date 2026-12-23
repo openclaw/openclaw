@@ -1,5 +1,6 @@
 import type { FinishReason } from "@google/genai";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { calculateCost } from "../model-utils.js";
 import {
   createEmptyTransportUsage,
@@ -86,6 +87,11 @@ const stopReasons = new Map<string, StopReason>(
     TOO_MANY_TOOL_CALLS: "error",
     UNEXPECTED_TOOL_CALL: "error",
     NO_IMAGE: "error",
+    ESCALATION: "error",
+    MALFORMED_RESPONSE: "error",
+    MISSING_THOUGHT_SIGNATURE: "error",
+    MODEL_ARMOR: "error",
+    PUP_LIMITED_DISABLED: "error",
   } satisfies Record<FinishReason, StopReason>),
 );
 
@@ -118,9 +124,9 @@ export async function consumeGoogleGenerateContentStream(params: {
   const blocks = params.output.content;
   let sawTerminalReason = false;
   let terminalGenerationError: (Error & { code: string; type: string }) | undefined;
+  let reportedCacheRead: number | undefined;
   const knownUsage = {
     promptTokenCount: 0,
-    cachedContentTokenCount: 0,
     toolUsePromptTokenCount: 0,
     candidatesTokenCount: 0,
     thoughtsTokenCount: 0,
@@ -156,7 +162,6 @@ export async function consumeGoogleGenerateContentStream(params: {
     if (chunk.usageMetadata) {
       for (const field of [
         "promptTokenCount",
-        "cachedContentTokenCount",
         "toolUsePromptTokenCount",
         "candidatesTokenCount",
         "thoughtsTokenCount",
@@ -167,7 +172,11 @@ export async function consumeGoogleGenerateContentStream(params: {
         }
       }
       const promptTokens = knownUsage.promptTokenCount;
-      const cacheRead = knownUsage.cachedContentTokenCount;
+      // A sparse terminal chunk may omit an earlier measurement. Only an
+      // explicit zero means the provider measured a miss.
+      reportedCacheRead =
+        asNonNegativeInteger(chunk.usageMetadata.cachedContentTokenCount) ?? reportedCacheRead;
+      const cacheRead = reportedCacheRead ?? 0;
       const toolUsePromptTokens = knownUsage.toolUsePromptTokenCount;
       const outputTokens = knownUsage.candidatesTokenCount + knownUsage.thoughtsTokenCount;
       const usageReported =
@@ -183,6 +192,7 @@ export async function consumeGoogleGenerateContentStream(params: {
         input: Math.max(0, promptTokens - cacheRead) + toolUsePromptTokens,
         output: outputTokens,
         cacheRead,
+        cacheTelemetry: { state: reportedCacheRead === undefined ? "unavailable" : "available" },
         contextUsage:
           usageReported && promptTokens > 0
             ? {

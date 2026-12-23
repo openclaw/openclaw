@@ -2,16 +2,22 @@ import { formatByteSize } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { AgentConfig } from "../../../../src/config/types.agents.js";
-import type { GitHubToolIdentityConfig, ToolsConfig } from "../../../../src/config/types.tools.js";
+import type {
+  AgentToolsConfig,
+  GitHubToolIdentityConfig,
+  ToolsConfig,
+} from "../../../../src/config/types.tools.js";
 import { formatAgentRuntimeLabel } from "../../../../src/shared/agent-runtime-display.js";
 import type {
   AgentIdentityResult,
   AgentsFilesListResult,
   AgentsListResult,
 } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveAgentAvatarUrl, resolveAssistantTextAvatar } from "../avatar.ts";
 import { resolveAgentConfigEntryTarget } from "../config/config-state-model.ts";
+import type { AgentIdentity } from "../identity-avatar-view.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
 
 type AgentRosterEntry = {
@@ -55,7 +61,7 @@ type AgentConfigEntry = Pick<
 > & {
   model?: unknown;
   models?: Record<string, { alias?: unknown }>;
-  tools?: AgentDisplayTools;
+  tools?: AgentDisplayTools & Pick<AgentToolsConfig, "exec">;
 };
 
 type ConfigSnapshot = {
@@ -74,6 +80,7 @@ type ConfigSnapshot = {
     entries?: Record<string, AgentConfigEntry>;
   };
   tools?: AgentDisplayTools;
+  gateway?: { nodes?: { ssh?: Record<string, unknown> } };
 };
 
 export function normalizeAgentLabel(
@@ -121,6 +128,23 @@ export function resolveAgentTextAvatar(
   return candidates.map(resolveAssistantTextAvatar).find(Boolean) ?? null;
 }
 
+export function resolveAgentIdentity(
+  context: Pick<ApplicationContext, "agents" | "agentIdentity">,
+  id: string,
+  fallback?: AgentIdentityResult,
+): AgentIdentity & { name: string } {
+  const roster = context.agents.state.agentsList;
+  const agent = roster?.agents.find((entry) => entry.id === id);
+  const identity = !roster || agent ? (context.agentIdentity.get(id) ?? fallback) : undefined;
+  return {
+    id,
+    name: normalizeAgentLabel(agent ?? { id }, identity),
+    avatar: resolveAgentAvatarUrl(agent ?? {}, identity),
+    textAvatar: resolveAgentTextAvatar(agent ?? {}, identity),
+    pending: !roster && !identity,
+  };
+}
+
 export function formatBytes(bytes?: number) {
   if (bytes == null || !Number.isFinite(bytes)) {
     return "-";
@@ -142,6 +166,7 @@ export function resolveAgentConfig(config: Record<string, unknown> | null, agent
     entry,
     defaults: cfg?.agents?.defaults,
     globalTools: cfg?.tools,
+    ssh: cfg?.gateway?.nodes?.ssh,
   };
 }
 

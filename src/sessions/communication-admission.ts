@@ -1,13 +1,17 @@
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveSessionCommunicationPolicy } from "./communication-policy.js";
+import {
+  resolveSessionCommunicationPolicy,
+  type EffectiveSessionCommunicationPolicy,
+} from "./communication-policy.js";
 
 export type CommunicationEndpoint = {
   agentId: string;
   sessionKey: string;
   storePath: string;
   entry: SessionEntry | undefined;
+  policyDefaults?: EffectiveSessionCommunicationPolicy;
 };
 
 export type CommunicationApproval = {
@@ -16,6 +20,25 @@ export type CommunicationApproval = {
   automatic?: true;
 };
 
+export function isSessionCommunicationExempt(params: {
+  source: CommunicationEndpoint | undefined;
+  target: CommunicationEndpoint | undefined;
+  ownedTask: boolean;
+}): boolean {
+  const { source, target } = params;
+  return (
+    params.ownedTask ||
+    Boolean(
+      source?.entry?.sessionId &&
+      target?.entry?.sessionId &&
+      source.agentId === target.agentId &&
+      source.sessionKey === target.sessionKey &&
+      source.storePath === target.storePath &&
+      source.entry.sessionId === target.entry.sessionId,
+    )
+  );
+}
+
 export function planSessionCommunication(params: {
   config: OpenClawConfig;
   source: readonly CommunicationEndpoint[];
@@ -23,17 +46,13 @@ export function planSessionCommunication(params: {
   ownedTask: boolean;
   sourceFullAccessConsent?: boolean;
 }): { allowed: true; approvals: CommunicationApproval[] } | { allowed: false; error: string } {
-  const source = params.source[0];
-  const target = params.target[0];
-  const sameSession = Boolean(
-    source?.entry?.sessionId &&
-    target?.entry?.sessionId &&
-    source.agentId === target.agentId &&
-    source.sessionKey === target.sessionKey &&
-    source.storePath === target.storePath &&
-    source.entry.sessionId === target.entry.sessionId,
-  );
-  if (params.ownedTask || sameSession) {
+  if (
+    isSessionCommunicationExempt({
+      source: params.source[0],
+      target: params.target[0],
+      ownedTask: params.ownedTask,
+    })
+  ) {
     return { allowed: true, approvals: [] };
   }
   const approvals: CommunicationApproval[] = [];
@@ -42,10 +61,11 @@ export function planSessionCommunication(params: {
     ["receive", params.target],
   ] as const) {
     for (const endpoint of endpoints) {
-      const mode = resolveSessionCommunicationPolicy({
-        config: params.config,
-        entry: endpoint.entry,
-      })[direction];
+      const entry = endpoint.entry;
+      const mode =
+        entry?.communication?.[direction] ??
+        (endpoint.policyDefaults ??
+          resolveSessionCommunicationPolicy({ config: params.config, entry }))[direction];
       if (mode === "never") {
         return {
           allowed: false,
@@ -89,6 +109,8 @@ export function communicationEntryBinding(entry: SessionEntry | undefined): stri
     entry?.parentSessionKey,
     entry?.parentSessionId,
     entry?.spawnedBy,
+    entry?.scheduledMemoryParent,
+    entry?.cronRunContinuation?.scheduledToolPolicy,
     entry?.owner,
     entry?.createdActor,
   ]);

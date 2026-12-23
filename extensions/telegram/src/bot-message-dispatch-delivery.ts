@@ -11,7 +11,10 @@ import {
   selectLongerFinalText,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import {
   copyReplyPayloadMetadata,
@@ -63,7 +66,7 @@ import {
   type LaneName,
   type TelegramSendPayloadOptions,
 } from "./lane-delivery-text-deliverer.js";
-import { isTelegramRateLimitError } from "./network-errors.js";
+import { isTelegramClientRejection, isTelegramRateLimitError } from "./network-errors.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import {
   createTelegramPromptContextProjectionSequence,
@@ -302,6 +305,10 @@ export async function sendPayload(
       transcriptMirror: options?.durable ? transcriptMirror : undefined,
       replies: [effectivePayload],
       onMediaAccepted: options?.onMediaAccepted,
+      onMediaFailed: (mediaUrls) => {
+        mediaUrls.forEach((url) => turn.failedMediaUrls.add(url));
+        options?.onMediaAccepted?.(mediaUrls);
+      },
       onVoiceRecording: turn.context.sendRecordVoice,
       silent,
       mediaLoader: loadWebMedia,
@@ -332,7 +339,19 @@ export async function sendPayload(
     turn.deliveryState.markDelivered();
     return { visibleReplySent: true, receipt: result.receipt };
   } catch (error) {
-    return await failPromptContextSequence(projectionSequence, error);
+    const rejected =
+      !options?.durable &&
+      !isChannelPartialDeliveryError(error) &&
+      isTelegramClientRejection(error);
+    return await failPromptContextSequence(
+      projectionSequence,
+      rejected
+        ? new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
+            cause: error,
+            retryable: false,
+          })
+        : error,
+    );
   }
 }
 

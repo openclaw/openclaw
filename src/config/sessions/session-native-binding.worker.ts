@@ -78,6 +78,12 @@ export function deleteSessionWithNativeBindings(
         : undefined;
       if (publication) {
         publication.changedKeys = publication.membershipInvalidatedKeys;
+        if (
+          result.kind === "lifecycle-projection-commit" &&
+          result.value.transcriptInventoryUnchanged
+        ) {
+          publication.transcriptInventoryUnchanged = true;
+        }
       }
       const candidate: SessionNativeBindingCandidate = {
         kind: "session-native-binding-deletion",

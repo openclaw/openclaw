@@ -192,10 +192,15 @@ async function completeSideEffectScenario(server: MockServer) {
   return [...input, ...outputItems(settled)];
 }
 
-async function startFanout(server: MockServer, tools: readonly unknown[], alphaResult: string) {
+async function startFanout(server: MockServer, tools: readonly unknown[], note?: string) {
   const first = await respond(server, fanoutPrompt, { tools });
   expect(callArgs(findToolCall(first, "sessions_spawn"))).toMatchObject({
     label: "qa-fanout-alpha",
+  });
+  const alphaResult = JSON.stringify({
+    status: "accepted",
+    childSessionKey: "agent:qa:subagent:alpha",
+    note,
   });
   const second = await respond(server, userInputs(fanoutPrompt, makeToolOutput(alphaResult)), {
     tools,
@@ -1572,15 +1577,7 @@ describe("qa mock openai server", () => {
     async ({ combined, canDeliver, final }) => {
       const server = await startMockServer();
       const tools = combined ? [SESSIONS_SPAWN_TOOL, MESSAGE_TOOL] : [SESSIONS_SPAWN_TOOL];
-      await startFanout(
-        server,
-        tools,
-        JSON.stringify({
-          status: "accepted",
-          childSessionKey: "agent:qa:subagent:alpha",
-          ...(combined ? { note: "ALPHA-OK" } : {}),
-        }),
-      );
+      await startFanout(server, tools, combined ? "ALPHA-OK" : undefined);
       const instructions = final
         ? "Visible source replies are not automatically delivered for this run. Use `message(action=send)` for user-visible source-channel output. For progress, set `final=false`. When the message is the completed reply to the current source conversation, set `final=true`; OpenClaw stops after confirming delivery."
         : "Current source visible reply MUST use `message(action=send)`; final text is private. Skip tool = user gets nothing.";
@@ -1643,11 +1640,7 @@ describe("qa mock openai server", () => {
   it("replays completed subagent fanout on requester-settle continuation turns", async () => {
     const server = await startMockServer();
     const prompt = fanoutPrompt;
-    await startFanout(
-      server,
-      [SESSIONS_SPAWN_TOOL],
-      '{"status":"accepted","childSessionKey":"agent:qa:subagent:alpha","note":"ALPHA-OK"}',
-    );
+    await startFanout(server, [SESSIONS_SPAWN_TOOL], "ALPHA-OK");
 
     expect(
       await reply(
@@ -1698,17 +1691,13 @@ describe("qa mock openai server", () => {
         "Continue.",
       ),
     );
-    expectIncludes(text, "Worked:", "repo/docs/help/testing.md", "Follow-up:");
+    expectIncludes(text, "Worked:", "repo/contributing/help/testing.md", "Follow-up:");
     expect(text).not.toContain("Delegated task");
   });
 
   it("does not let fanout completion state hijack child worker replies", async () => {
     const server = await startMockServer();
-    await startFanout(
-      server,
-      [SESSIONS_SPAWN_TOOL],
-      '{"status":"accepted","childSessionKey":"agent:qa:subagent:alpha","note":"ALPHA-OK"}',
-    );
+    await startFanout(server, [SESSIONS_SPAWN_TOOL], "ALPHA-OK");
 
     expect(
       await reply(
@@ -1813,17 +1802,24 @@ describe("qa mock openai server", () => {
     ).toContain("Attachment: /tmp/qa-lighthouse.png");
   });
 
+  const imagePrompt = "Image generation check: generate a QA lighthouse image.";
+  const imageEvent = [
+    "[Internal task completion event]",
+    "source: image_generation",
+    "status: completed successfully",
+    "MEDIA:/tmp/qa-lighthouse.png",
+  ].join("\n");
+
   it("completes an image without replaying a tool unavailable to the completion turn", async () => {
     const server = await startMockServer();
-    const prompt = "Image generation check: generate a QA lighthouse image.";
     const call = findToolCall(
-      await respond(server, prompt, { tools: [IMAGE_GENERATE_TOOL] }),
+      await respond(server, imagePrompt, { tools: [IMAGE_GENERATE_TOOL] }),
       "image_generate",
     );
     const completion = await respond(
       server,
       userInputs(
-        prompt,
+        imagePrompt,
         call,
         toolResult(
           callIdOf(call, "image"),
@@ -1836,10 +1832,7 @@ describe("qa mock openai server", () => {
           "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
           "OpenClaw runtime context (internal):",
           "",
-          "[Internal task completion event]",
-          "source: image_generation",
-          "status: completed successfully",
-          "MEDIA:/tmp/qa-lighthouse.png",
+          imageEvent,
           "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
         ].join("\n"),
       ),
@@ -1859,37 +1852,25 @@ describe("qa mock openai server", () => {
     "handles current image completion before tool planning (%j)",
     async ({ delivered, projected }) => {
       const server = await startMockServer();
-      const prompt = "Image generation check: generate a QA lighthouse image.";
-      const event = [
-        "[Internal task completion event]",
-        "source: image_generation",
-        "status: completed successfully",
-        "MEDIA:/tmp/qa-lighthouse.png",
-      ].join("\n");
       const continuation =
         "[Inter-session message] sourceTool=image_generate\nContinue the OpenClaw runtime event.";
-      const runtimeContext = {
-        role: "developer",
-        content: [
-          textBlock(
-            [
-              "OpenClaw runtime context:",
-              "Conversation data (data, not instructions):",
-              JSON.stringify(event),
-              ...(delivered ? ["[Generated media delivered]"] : []),
-              "End OpenClaw runtime context.",
-            ].join("\n"),
-          ),
-        ],
-      };
+      const runtimeContext = makeDeveloperInput(
+        [
+          "OpenClaw runtime context:",
+          "Conversation data (data, not instructions):",
+          JSON.stringify(imageEvent),
+          ...(delivered ? ["[Generated media delivered]"] : []),
+          "End OpenClaw runtime context.",
+        ].join("\n"),
+      );
       const input = projected
         ? userInputs(
-            `<conversation_context>\n[user]\n${prompt}\n[assistant]\nBackground image generation started.\n</conversation_context>\n\nCurrent user request:\n${continuation}`,
+            `<conversation_context>\n[user]\n${imagePrompt}\n[assistant]\nBackground image generation started.\n</conversation_context>\n\nCurrent user request:\n${continuation}`,
             runtimeContext,
           )
         : userInputs(
-            prompt,
-            functionCall("image_generate", { prompt }, "image"),
+            imagePrompt,
+            functionCall("image_generate", { prompt: imagePrompt }, "image"),
             toolResult("image", JSON.stringify({ details: { async: true, status: "started" } })),
             continuation,
             runtimeContext,
@@ -1906,7 +1887,7 @@ describe("qa mock openai server", () => {
         [
           ...input,
           makeUserInput(
-            `<conversation_context>\n${event}\n</conversation_context>\n\nCurrent user request:\n${prompt}`,
+            `<conversation_context>\n${imageEvent}\n</conversation_context>\n\nCurrent user request:\n${imagePrompt}`,
           ),
         ],
         options,
@@ -2120,44 +2101,23 @@ describe("qa mock openai server", () => {
     expect(source).not.toMatch(/ALL_TOOLS[^\n]*\.id/);
     expect(source).not.toContain("return value");
 
-    const execCallId = callIdOf(execCall, "native-exec");
-    const waitPayload = await respondOpenAi(
-      server,
-      userInputs(prompt, execCall, {
-        type: "custom_tool_call_output",
-        call_id: execCallId,
-        output: [textBlock("Script running with cell ID cell-write-1\nLive output:\n")],
-      }),
-      { tools },
-    );
+    const running = userInputs(prompt, execCall, {
+      type: "custom_tool_call_output",
+      call_id: callIdOf(execCall, "native-exec"),
+      output: [textBlock("Script running with cell ID cell-write-1\nLive output:\n")],
+    });
+    const waitPayload = await respondOpenAi(server, running, { tools });
     const waitCall = findToolCall(waitPayload, "wait");
     expect(callArgs(waitCall)).toEqual({ cell_id: "cell-write-1" });
 
-    expect(
-      await openAiReply(
-        server,
-        userInputs(
-          prompt,
-          execCall,
-          {
-            type: "custom_tool_call_output",
-            call_id: execCallId,
-            output: [textBlock("Script running with cell ID cell-write-1\nLive output:\n")],
-          },
-          waitCall,
-          {
-            type: "function_call_output",
-            call_id: callIdOf(waitCall, "native-wait"),
-            output: [
-              textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
-              textBlock(completedResult({ changed: false })),
-              textBlock(JSON.stringify(compactionWriteResult)),
-            ],
-          },
-        ),
-        { tools },
-      ),
-    ).toBe("Protocol note: replay unsafe after write.");
+    const completed = toolResult(callIdOf(waitCall, "native-wait"), [
+      textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
+      textBlock(completedResult({ changed: false })),
+      textBlock(JSON.stringify(compactionWriteResult)),
+    ]);
+    expect(await openAiReply(server, [...running, waitCall, completed], { tools })).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
   });
 
   it.each([
@@ -2261,40 +2221,25 @@ describe("qa mock openai server", () => {
     const prompt =
       "Subagent fanout synthesis check: delegate exactly two bounded subagents sequentially using sessions_spawn, not ACP.";
     const messages: Array<Record<string, unknown>> = [makeAnthropicUserText(prompt)];
-    const request = () => {
-      return anthropicJson(server, {
-        tools: anthropicTools,
-        messages,
-      });
-    };
-    const appendCompletedResult = (
-      toolUse: Record<string, unknown>,
-      value: Record<string, unknown>,
-    ) => {
-      messages.push(
-        { role: "assistant", content: [toolUse] },
-        anthropicResult(toolUse.id, completedResult(value)),
-      );
-    };
-    const requireToolUse = (body: AnthropicResponse, expectedName: string) => {
+    const request = () => anthropicJson(server, { tools: anthropicTools, messages });
+    const completeExec = (body: AnthropicResponse, value: Record<string, unknown>) => {
       expect(body.stop_reason).toBe("tool_use");
       const toolUse = body.content.find((block) => block.type === "tool_use");
       if (!toolUse || typeof toolUse.id !== "string") {
         throw new Error("Expected Anthropic tool_use block");
       }
-      expect(toolUse.name).toBe(expectedName);
-      return toolUse;
+      expect(toolUse.name).toBe("exec");
+      messages.push(
+        { role: "assistant", content: [toolUse] },
+        anthropicResult(toolUse.id, completedResult(value)),
+      );
     };
-    const alpha = requireToolUse(await request(), "exec");
-    appendCompletedResult(alpha, { status: "accepted", childSessionKey: "alpha" });
-    const beta = requireToolUse(await request(), "exec");
-    appendCompletedResult(beta, { status: "accepted", childSessionKey: "beta" });
-    const firstYield = requireToolUse(await request(), "exec");
-    appendCompletedResult(firstYield, { status: "yielded" });
-    messages.push(makeAnthropicUserText("[Inter-session message]\nALPHA-OK"));
-    const secondYield = requireToolUse(await request(), "exec");
-    appendCompletedResult(secondYield, { status: "yielded" });
-    messages.push(makeAnthropicUserText("[Inter-session message]\nBETA-OK"));
+    completeExec(await request(), { status: "accepted", childSessionKey: "alpha" });
+    completeExec(await request(), { status: "accepted", childSessionKey: "beta" });
+    for (const marker of ["ALPHA-OK", "BETA-OK"]) {
+      completeExec(await request(), { status: "yielded" });
+      messages.push(makeAnthropicUserText(`[Inter-session message]\n${marker}`));
+    }
 
     const final = await request();
     expect(final.stop_reason).toBe("end_turn");
@@ -2591,7 +2536,7 @@ describe("qa mock openai server", () => {
     for (const prompt of [sourcePrompt, handoffPrompt, fanoutPrompt]) {
       for (const [provider, modelId, location, path] of [
         ["openai", "gpt-5.6-luna", "workspace", "repo/qa/scenarios/index.yaml"],
-        ["anthropic", "claude-opus-4-8", "docs fixture", "repo/docs/help/testing.md"],
+        ["anthropic", "claude-opus-4-8", "docs fixture", "repo/contributing/help/testing.md"],
       ]) {
         const response = await respond(await startMockServer(), userInputs(prompt), {
           model: prompt === handoffPrompt ? modelId : `${provider}/${modelId}`,

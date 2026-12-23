@@ -219,6 +219,28 @@ describe("embedded attempt tool catalog", () => {
     },
   );
 
+  it.each([true, false])(
+    "counts a deferred tool as callable only through a callable dispatch_action (%s)",
+    async (dispatchCallable) => {
+      const dispatch = tool("dispatch_action");
+      const result = await plan({
+        visibleTools: [
+          dispatchCallable
+            ? dispatch
+            : markAgentToolExecutionUnavailable(
+                copyAgentToolMetadata(dispatch, gateAgentToolExecution(dispatch, "Refused")),
+              ),
+        ],
+        uncompactedTools: [tool("skills_read")],
+        catalogToolCount: 1,
+        allow: null,
+        clientTools: [],
+      });
+      expect(result.capabilityToolNames.has("skills_read")).toBe(dispatchCallable);
+      expect(result.catalogCallable).toBe(dispatchCallable);
+    },
+  );
+
   it.each([
     { allow: ["exec"] },
     { allow: ["bash"] },

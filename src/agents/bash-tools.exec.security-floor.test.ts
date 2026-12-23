@@ -184,6 +184,21 @@ it.each([false, true])("honors ask overrides only for trusted callers (%s)", asy
   }
 });
 
+it.skipIf(process.platform === "win32").each([
+  ["sh -c 'ls'", "failed", "ask-fallback-deny: execution-plan-miss"],
+  ["echo '<<x'", "completed", "<<x"],
+])("applies off/deny without prompting for %s", async (command, status, output) => {
+  saveExecApprovals({
+    version: 1,
+    defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+    agents: { main: { allowlist: [{ pattern: "ls" }, { pattern: "echo" }] } },
+  });
+  const calls = mockApprovalGateway("deny");
+  const result = await run({ host: "gateway", security: "allowlist", ask: "off" }, command);
+  expectOutput(result, output, { status });
+  expect(calls).toEqual([]);
+});
+
 it("ignores model-supplied full security when configured security is deny", async () => {
   await expect(
     run({ security: "deny", ask: "off" }, "echo hello", { security: "full", ask: "off" }),
@@ -221,6 +236,43 @@ it.each([undefined, "deny"] as const)(
         text: expect.stringContaining("sandbox-ok"),
       });
     }
+  },
+);
+
+it.each([
+  { policy: ["full", "off"] as const, mode: undefined, outcome: "runs" },
+  { policy: ["full", "always"] as const, mode: undefined, outcome: "command review" },
+  { policy: ["full", "off"] as const, mode: "ask" as const, outcome: "command review" },
+  { policy: ["deny", "off"] as const, mode: undefined, outcome: "security=deny" },
+])(
+  "applies Gateway command policy to a cloud-device placement before launch ($outcome)",
+  async ({ policy, mode, outcome }) => {
+    writePolicy(policy[0], policy[1]);
+    const calls = mockApprovalGateway("allow-once");
+    const buildExecSpec = vi.fn(async () => ({
+      argv: ["/bin/sh", "-lc", "printf placed-ok"],
+      env: process.env,
+      stdinMode: "pipe-closed" as const,
+    }));
+    const execution = createExecTool({
+      host: "gateway",
+      mode,
+      sandbox: {
+        containerName: "placement-policy-test",
+        workspaceDir: tempRoot,
+        containerWorkdir: "/workspace",
+        placement: true,
+        buildExecSpec,
+      },
+    }).execute("placement-policy", { command: "echo placed-ok" });
+    if (outcome === "runs") {
+      expectOutput(await execution, "placed-ok");
+      expect(buildExecSpec).toHaveBeenCalledOnce();
+    } else {
+      await expect(execution).rejects.toThrow(outcome);
+      expect(buildExecSpec).not.toHaveBeenCalled();
+    }
+    expect(calls).toEqual([]);
   },
 );
 

@@ -1,16 +1,22 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.js";
+import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "../../scripts/lib/package-lifecycle-marker.mjs";
+import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { UpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { resolveBundledNpmCommand } from "../infra/npm-command.js";
 import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import type { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
 import { snapshotPreflightSourceManifest } from "../state/openclaw-database-preflight.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -21,6 +27,8 @@ import {
   useNodeUpdateRuntime,
   writeNodeUpdateCandidate,
 } from "./auto-update.test-support.js";
+
+type CommandOptions = Parameters<typeof import("../process/exec.js").runCommandWithTimeout>[1];
 
 const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
@@ -93,22 +101,11 @@ beforeEach(() => {
   mocks.resolve.mockResolvedValue({ ok: true, metadata });
   mocks.pack.mockImplementation(async ({ cwd }: { cwd: string }) => {
     const archivePath = path.join(cwd, "openclaw.tgz");
-    await fs.writeFile(archivePath, "synthetic npm archive");
+    await writeCandidate(path.join(cwd, "package"));
+    await promisify(execFile)("tar", ["-czf", "openclaw.tgz", "package"], { cwd });
     return { ok: true, archivePath, metadata };
   });
-  mocks.command.mockImplementation(async (argv: string[]) => {
-    if (argv.at(-1) === "--version") {
-      return commandResult("12.0.0\n");
-    }
-    const prefixIndex = argv.indexOf("--prefix");
-    const prefix = argv[prefixIndex + 1];
-    if (argv.includes("i") && prefixIndex >= 0 && prefix) {
-      const layout = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
-      await writeCandidate(path.join(layout.globalRoot, "openclaw"));
-      return commandResult("installed");
-    }
-    throw new Error(`Unexpected external command: ${argv.join(" ")}`);
-  });
+  mocks.command.mockRejectedValue(new Error("Unexpected external command"));
 });
 describe("candidate node runtime and database compatibility", () => {
   useNodeUpdateRuntime();
@@ -117,9 +114,9 @@ describe("candidate node runtime and database compatibility", () => {
     fixture = await createCompatibilityFixture(tempDirs.make("openclaw-node-compat-"));
   });
   afterEach(() => vi.restoreAllMocks());
-  function preflightResult(kind: "state" | "agent", status = "exact", code = 0, reason?: string) {
+  function preflightResult(status = "exact", code = 0, reason?: string) {
     return commandResult(
-      JSON.stringify({ schema: `openclaw.${kind}-schema-preflight.v1`, status, reason }),
+      JSON.stringify({ schema: "openclaw.state-schema-preflight.v1", status, reason }),
       code,
     );
   }
@@ -186,6 +183,29 @@ describe("candidate node runtime and database compatibility", () => {
     });
   });
 
+  it("waits for shared agent sessions until this machine's databases are readable", async () => {
+    await fs.rm(fixture.statePath);
+    const agentPath = path.join(fixture.stateDir, "agents/main/agent/openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(agentPath), { recursive: true });
+    const { DatabaseSync } = requireNodeSqlite();
+    const setVersion = (version: number) => {
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(
+        `PRAGMA user_version = ${version}; CREATE TABLE IF NOT EXISTS probe (value TEXT);`,
+      );
+    };
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const sharing = { ...fixture, agentSessionConfig: {} };
+
+    await expect(assertNodeRuntimeUpdateCompatible(sharing)).rejects.toThrow(
+      `this node shares sessions from ${await fs.realpath(agentPath)}`,
+    );
+    await assertNodeRuntimeUpdateCompatible(fixture);
+
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION);
+    await assertNodeRuntimeUpdateCompatible(sharing);
+  });
+
   describe("candidate node database compatibility", () => {
     it("preserves the inspection reason while refusing an unchecked database", async () => {
       const reason = "Directory $HOME is writable by group or others and has no sticky bit.";
@@ -197,32 +217,27 @@ describe("candidate node runtime and database compatibility", () => {
       await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
     });
 
-    it("consolidates committed state and agent WAL rows without changing their live families", async () => {
+    it("checks a private copy of node state and ignores registered agent databases", async () => {
       const { DatabaseSync } = requireNodeSqlite();
       using state = new DatabaseSync(fixture.statePath);
       const agentPath = path.join(fixture.stateDir, "agent.sqlite");
       using agent = new DatabaseSync(agentPath);
-      for (const writer of [state, agent]) {
-        writer.exec(`
-            PRAGMA journal_mode = WAL;
-            PRAGMA wal_autocheckpoint = 0;
-            CREATE TABLE wal_probe (value TEXT);
-            INSERT INTO wal_probe VALUES ('discard'), ('committed-wal');
-            DELETE FROM wal_probe WHERE rowid = 1;
-          `);
-      }
+      agent.exec("PRAGMA user_version = 1; CREATE TABLE unrelated (value TEXT);");
+      state.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE wal_probe (value TEXT);
+        INSERT INTO wal_probe VALUES ('discard'), ('committed-wal');
+        DELETE FROM wal_probe WHERE rowid = 1;
+      `);
       state.prepare("INSERT INTO agent_databases VALUES (?, ?)").run("active", agentPath);
       const before = snapshotPreflightSourceManifest(fixture.stateDir);
-      const copiedPaths: string[] = [];
+      let copiedPath = "";
       mocks.command.mockImplementation(async (argv: string[]) => {
-        const kind = copiedPaths.length === 0 ? "state" : "agent";
         expect(argv).toContain(path.join(fixture.packageRoot, "openclaw.mjs"));
-        expect(argv[argv.indexOf("database") + 1]).toBe(
-          kind === "state" ? "preflight" : "preflight-agent",
-        );
-        const copiedPath = argv[argv.indexOf("database") + 2] ?? "";
-        expect([fixture.statePath, agentPath]).not.toContain(copiedPath);
-        copiedPaths.push(copiedPath);
+        expect(argv[argv.indexOf("database") + 1]).toBe("preflight");
+        copiedPath = argv[argv.indexOf("database") + 2] ?? "";
+        expect(copiedPath).not.toBe(fixture.statePath);
         for (const suffix of ["-wal", "-shm", "-journal"]) {
           await expectAbsent(`${copiedPath}${suffix}`);
         }
@@ -230,16 +245,17 @@ describe("candidate node runtime and database compatibility", () => {
         expect(snapshot.prepare("SELECT rowid, value FROM wal_probe").all()).toEqual([
           { rowid: 2, value: "committed-wal" },
         ]);
-        return preflightResult(kind);
+        return preflightResult();
       });
 
       await assertNodeRuntimeUpdateCompatible(fixture);
 
-      expect(mocks.command).toHaveBeenCalledTimes(2);
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: "state" }),
+      );
+      expect(mocks.command).toHaveBeenCalledOnce();
       expect(snapshotPreflightSourceManifest(fixture.stateDir)).toEqual(before);
-      for (const copiedPath of copiedPaths) {
-        await expectAbsent(copiedPath);
-      }
+      await expectAbsent(copiedPath);
     });
 
     it.each([
@@ -252,7 +268,7 @@ describe("candidate node runtime and database compatibility", () => {
         let copiedPath = "";
         mocks.command.mockImplementation(async (argv: string[]) => {
           copiedPath = argv[argv.indexOf("database") + 2] ?? "";
-          return preflightResult("state", status, code, reason);
+          return preflightResult(status, code, reason);
         });
         await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
         expect(await fs.readFile(fixture.statePath)).toEqual(before);
@@ -385,8 +401,20 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("private node runtime installation", () => {
   useNodeUpdateRuntime("node");
+  const node = requireNodeTool("node");
+  beforeEach(async () => {
+    const { runCommandWithTimeout } =
+      await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
+    mocks.command.mockImplementation((argv: string[], options: CommandOptions) =>
+      runCommandWithTimeout(
+        argv[0] === "npm" ? resolveBundledNpmCommand(argv.slice(1)) : argv,
+        options,
+      ),
+    );
+    Object.defineProperty(process, "execPath", { value: node });
+  });
 
-  it("installs a verified generation without changing the global runtime or live state", async () => {
+  it("unpacks a verified generation once without changing the global runtime or live state", async () => {
     const directory = tempDirs.make("openclaw-node-install-");
     const globalPrefix = path.join(directory, "global");
     const globalRoot = path.join(
@@ -395,8 +423,20 @@ describe("private node runtime installation", () => {
     );
     await writeCandidate(globalRoot, "2026.9.17");
     vi.stubEnv("npm_config_prefix", globalPrefix);
+    const archiveOpens = path.join(directory, "archive-opens");
+    const countOpens = path.join(directory, "count-opens.cjs");
+    await fs.writeFile(
+      countOpens,
+      `const fs = require("node:fs"); const open = fs.open;
+       fs.open = (file, ...rest) => {
+         if (String(file).endsWith(".tgz")) fs.appendFileSync(${JSON.stringify(archiveOpens)}, "x");
+         return open(file, ...rest);
+       };`,
+    );
+    vi.stubEnv("NODE_OPTIONS", `--no-deprecation --require=${JSON.stringify(countOpens)}`);
     const stateDir = path.join(directory, "state");
     const candidate = await prepare(stateDir);
+    expect(await fs.readFile(archiveOpens, "utf8")).toBe("x");
 
     expect(candidate.runtimeRoot.startsWith(path.join(stateDir, "node-runtime", "releases"))).toBe(
       true,
@@ -405,9 +445,9 @@ describe("private node runtime installation", () => {
     expect(await readPackage(candidate.packageRoot)).toMatchObject({ version: VERSION });
     expect(await readPackage(globalRoot)).toMatchObject({ version: "2026.9.17" });
     await expectAbsent(path.join(stateDir, "state", "openclaw.sqlite"));
-    const install = mocks.command.mock.calls.find(([argv]) => argv.includes("i"));
-    expect(install?.[1].env.OPENCLAW_STATE_DIR).not.toBe(stateDir);
-    expect(install?.[1].env.OPENCLAW_CONFIG_PATH).toContain("openclaw-node-update-");
+    const env = mocks.command.mock.calls.find(([argv]) => argv.includes("install"))?.[1].baseEnv;
+    expect(env.OPENCLAW_STATE_DIR).not.toBe(stateDir);
+    expect(env.OPENCLAW_CONFIG_PATH).toContain("openclaw-node-update-");
 
     mocks.pack.mockClear();
     mocks.command.mockClear();
@@ -426,7 +466,21 @@ describe("private node runtime installation", () => {
     await fs.access(path.join(recovered.packageRoot, "node-host-launcher.mjs"));
   });
 
-  it.each(["integrity", "state", "agent"] as const)(
+  it("installs a release that only changes the agent database schema", async () => {
+    mocks.resolve.mockResolvedValue({
+      ok: true,
+      metadata: {
+        ...metadata,
+        packageOpenClaw: {
+          schemaVersions: { ...nodeUpdateMetadata.packageOpenClaw.schemaVersions, agent: 999 },
+        },
+      },
+    });
+    const candidate = await prepare(tempDirs.make("openclaw-node-agent-schema-"));
+    expect(candidate.version).toBe(VERSION);
+  });
+
+  it.each(["integrity", "state"] as const)(
     "rejects changed %s before installing anything",
     async (changed) => {
       const stateDir = tempDirs.make("openclaw-node-rejected-");
@@ -464,6 +518,67 @@ describe("private node runtime installation", () => {
     },
   );
 
+  it.each([
+    { ignoreScripts: "true", ran: false },
+    { ignoreScripts: "false", ran: true },
+  ])("honors npm ignore-scripts=$ignoreScripts", async ({ ignoreScripts, ran }) => {
+    const directory = tempDirs.make("openclaw-node-scripts-");
+    const trace = path.join(directory, "hook-ran");
+    const ownScripts = path.join(directory, "own-scripts");
+    vi.stubEnv("npm_config_ignore_scripts", ignoreScripts);
+    mocks.pack.mockImplementation(async ({ cwd }: { cwd: string }) => {
+      const packageRoot = path.join(cwd, "package");
+      await writeCandidate(packageRoot);
+      const manifest = await readPackage(packageRoot);
+      await fs.writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ ...Object(manifest), scripts: { postinstall: "node hook.cjs" } }),
+      );
+      await fs.writeFile(
+        path.join(packageRoot, "hook.cjs"),
+        `require("node:fs").writeFileSync(${JSON.stringify(trace)}, "");`,
+      );
+      await fs.writeFile(path.join(packageRoot, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH), "");
+      await fs.mkdir(path.join(packageRoot, "scripts"));
+      for (const name of ["preinstall-package-manager-warning", "postinstall-bundled-plugins"]) {
+        await fs.writeFile(
+          path.join(packageRoot, "scripts", `${name}.mjs`),
+          `import { appendFileSync } from "node:fs";
+           appendFileSync(${JSON.stringify(ownScripts)}, process.env.OPENCLAW_STATE_DIR + "\\n");`,
+        );
+      }
+      await promisify(execFile)("tar", ["-czf", "openclaw.tgz", "package"], { cwd });
+      return { ok: true, archivePath: path.join(cwd, "openclaw.tgz"), metadata };
+    });
+    const stateDir = path.join(directory, "state");
+    const candidate = await prepare(stateDir);
+    expect(candidate.warnings).toBeUndefined();
+    expect((await fs.readdir(directory)).includes("hook-ran")).toBe(ran);
+    const scriptStateDirs = (await fs.readFile(ownScripts, "utf8")).trim().split("\n");
+    expect(scriptStateDirs).toHaveLength(2);
+    expect(scriptStateDirs).not.toContain(stateDir);
+    await expectAbsent(path.join(candidate.packageRoot, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH));
+  });
+
+  it("fails the update when package preparation refuses Windows npm", async () => {
+    const run = mocks.command.getMockImplementation();
+    const pack = mocks.pack.getMockImplementation();
+    const { platform } = process;
+    mocks.pack.mockImplementation(async (params: unknown) => {
+      const packed = await pack?.(params);
+      Object.defineProperty(process, "platform", { value: "win32" });
+      return packed;
+    });
+    mocks.command.mockImplementation(async (argv: string[], options: unknown) => {
+      Object.defineProperty(process, "platform", { value: platform });
+      return argv.at(-1) === "--version" ? commandResult("12.0.1") : await run?.(argv, options);
+    });
+    await expect(prepare(tempDirs.make("openclaw-node-refused-"))).rejects.toThrow(
+      "npm 12.0.1 on Windows",
+    );
+    expect(mocks.command.mock.calls.some(([argv]) => argv.includes("-g"))).toBe(false);
+  });
+
   it("leaves the current selection and old runtime intact when npm fails", async () => {
     const stateDir = tempDirs.make("openclaw-node-install-failure-");
     const runtimeDir = path.join(stateDir, "node-runtime");
@@ -477,7 +592,7 @@ describe("private node runtime installation", () => {
     );
     mocks.command.mockImplementation(async (argv: string[]) =>
       argv.at(-1) === "--version"
-        ? commandResult("12.0.0")
+        ? commandResult("12.1.0")
         : commandResult("", 1, "registry offline"),
     );
 
