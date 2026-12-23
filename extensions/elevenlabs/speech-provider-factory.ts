@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { parseStrictFiniteNumber, parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
@@ -247,6 +248,25 @@ function resolveElevenLabsApiKey(...candidates: Array<string | undefined>): stri
   );
 }
 
+async function resolveSavedElevenLabsApiKey(
+  cfg: OpenClawConfig | undefined,
+): Promise<string | undefined> {
+  if (!cfg) {
+    return undefined;
+  }
+  const { isProviderAuthError, resolveApiKeyForProvider } =
+    await import("openclaw/plugin-sdk/provider-auth-runtime");
+  try {
+    const auth = await resolveApiKeyForProvider({ provider: "elevenlabs", cfg });
+    return trimToUndefined(auth?.apiKey);
+  } catch (error) {
+    if (isProviderAuthError(error, "missing-provider-auth")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 type ElevenLabsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
   "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
@@ -439,7 +459,9 @@ export function buildElevenLabsSpeechProvider({
       const config = req.providerConfig
         ? readElevenLabsProviderConfig(req.providerConfig)
         : undefined;
-      const apiKey = resolveElevenLabsApiKey(req.apiKey, config?.apiKey);
+      const apiKey =
+        resolveElevenLabsApiKey(req.apiKey, config?.apiKey) ??
+        (await resolveSavedElevenLabsApiKey(req.cfg));
       if (!apiKey) {
         throw new Error("ElevenLabs API key missing");
       }

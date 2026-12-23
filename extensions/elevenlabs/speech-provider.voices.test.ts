@@ -1,6 +1,7 @@
+import os from "node:os";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { buildElevenLabsSpeechProvider } from "./speech-provider-factory.js";
 
 it.each([3, 501])("lists all %i workspace voices through the paginated API", async (count) => {
@@ -36,6 +37,78 @@ it.each([3, 501])("lists all %i workspace voices through the paginated API", asy
       await expect(
         provider.listVoices?.({ apiKey: "test-key", baseUrl, timeoutMs: 5_000 }),
       ).resolves.toEqual(voices.map(({ voice_id, name }) => ({ id: voice_id, name })));
+    },
+  );
+});
+
+it("uses a saved credential after explicit, configured, environment and shell-profile keys", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { withOpenClawTestState } = await import("openclaw/plugin-sdk/test-state");
+  await withOpenClawTestState(
+    {
+      layout: "home",
+      env: {
+        ELEVENLABS_API_KEY: undefined,
+        XI_API_KEY: undefined,
+      },
+    },
+    async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "elevenlabs:manual": {
+            type: "api_key",
+            provider: "elevenlabs",
+            key: "saved-profile-key",
+          },
+        },
+      });
+      const cfg = { tts: { providers: { elevenlabs: {} } } };
+      await state.writeConfig(cfg);
+      vi.spyOn(os, "homedir").mockReturnValue(state.home);
+      let expectedKey = "saved-profile-key";
+      await withServer(
+        (request, response) => {
+          const authorized = request.headers["xi-api-key"] === expectedKey;
+          response.writeHead(authorized ? 200 : 401, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              voices: authorized ? [{ voice_id: "saved-voice", name: "Saved voice" }] : [],
+              has_more: false,
+            }),
+          );
+        },
+        async (baseUrl) => {
+          const provider = buildElevenLabsSpeechProvider({ formatErrorMessage });
+          const list = (overrides: Record<string, unknown> = {}) =>
+            provider.listVoices?.({ cfg, baseUrl, timeoutMs: 5_000, ...overrides });
+
+          await expect(list()).resolves.toEqual([{ id: "saved-voice", name: "Saved voice" }]);
+
+          await expect(list({ apiKey: "explicit-request-key" })).rejects.toThrow();
+
+          expectedKey = "configured-key";
+          await expect(list({ providerConfig: { apiKey: "configured-key" } })).resolves.toEqual([
+            { id: "saved-voice", name: "Saved voice" },
+          ]);
+          expectedKey = "saved-profile-key";
+
+          vi.stubEnv("ELEVENLABS_API_KEY", "env-key");
+          expectedKey = "env-key";
+          await expect(list()).resolves.toEqual([{ id: "saved-voice", name: "Saved voice" }]);
+          vi.stubEnv("ELEVENLABS_API_KEY", "");
+
+          await writeFile(
+            path.join(state.home, ".profile"),
+            "export ELEVENLABS_API_KEY=profile-key\n",
+          );
+          expectedKey = "profile-key";
+          await expect(list()).resolves.toEqual([{ id: "saved-voice", name: "Saved voice" }]);
+          vi.unstubAllEnvs();
+          vi.restoreAllMocks();
+        },
+      );
     },
   );
 });
