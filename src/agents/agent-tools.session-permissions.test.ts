@@ -217,6 +217,81 @@ describe.runIf(process.platform !== "win32")("trusted workspace aliases", () => 
   );
 });
 
+it.each([
+  { editor: "apply_patch", presented: fileTools },
+  { editor: "edit", presented: fileTools },
+  { editor: "apply_patch", presented: ["read", "apply_patch"] },
+  { editor: "edit", presented: ["read", "edit", "write"] },
+] as const)(
+  "edits and creates the same files with $editor from $presented",
+  async ({ editor, presented }) => {
+    const options = {
+      config: {
+        tools: { allow: [...fileTools], exec: { applyPatch: { enabled: true } } },
+      },
+    };
+    const authorized = toolsFor("workspace", options);
+    const visible = new Set<string>(presented);
+    const tools = toToolDefinitions(authorized.filter(({ name }) => visible.has(name)));
+    expect(tools.map(({ name }) => name).toSorted()).toEqual(presented.toSorted());
+    const execute = (name: string, input: Parameters<(typeof tools)[number]["execute"]>[1]) => {
+      const definition = expectDefined(
+        tools.find((entry) => entry.name === name),
+        name,
+      );
+      const context = {} as Parameters<typeof definition.execute>[4];
+      return definition.execute(`permission-${++nextCall}`, input, undefined, undefined, context);
+    };
+    const target = await originalFile();
+    const neighbor = await originalFile("neighbor.txt");
+    expect(getTextContent(await execute("read", { path: "proof.txt" }))).toBe("original\n");
+    const update = args(editor, "proof.txt");
+    await execute(editor, update);
+    if (editor === "apply_patch") {
+      await execute(editor, addFile("new.txt"));
+    } else {
+      await execute("write", { path: "new.txt", content: "created\n" });
+    }
+    await expectFile(target, "changed\n");
+    await fs.appendFile(target, "concurrent change\n");
+    using _ = vi.spyOn(logger, "logError").mockImplementation(() => {});
+    expect((await execute(editor, update)).details).toMatchObject({
+      status: "error",
+      tool: editor,
+      error: expect.stringMatching(
+        editor === "apply_patch"
+          ? /Failed to find expected lines/
+          : /Could not find the exact text/,
+      ),
+    });
+    const stale = "changed\nconcurrent change\n";
+    await expectFile(target, stale);
+    expect(getTextContent(await execute("read", { path: "proof.txt" }))).toBe(stale);
+    await execute(
+      editor,
+      editor === "apply_patch"
+        ? {
+            input:
+              "*** Begin Patch\n*** Update File: proof.txt\n@@\n-changed\n+recovered\n*** End Patch",
+          }
+        : { path: "proof.txt", edits: [{ oldText: "changed", newText: "recovered" }] },
+    );
+    const recovered = "recovered\nconcurrent change\n";
+    expect(getTextContent(await execute("read", { path: "proof.txt" }))).toBe(recovered);
+    expect((await execute(editor, args(editor, outside))).details).toMatchObject({
+      status: "error",
+      tool: editor,
+      error: expect.stringMatching(/sandbox root/i),
+    });
+    const readOnly = toolsFor("read-only", options).filter(({ name }) => visible.has(name));
+    expect(toToolDefinitions(readOnly).map(({ name }) => name)).toEqual(["read"]);
+    await expectFile(target, recovered);
+    await expectFile(path.join(root, "new.txt"), "created\n");
+    await expectFile(neighbor);
+    await expectFile(outside);
+  },
+);
+
 it("separates a nested session cwd from its workspace permission boundary", async () => {
   const tools = toolsFor("workspace", { cwd: path.join(root, "packages/app") });
   const read = findTool(tools, "read");

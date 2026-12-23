@@ -8,15 +8,26 @@ export type CapturedCall = {
 export type RowObservation = {
   model: string;
   source?: string;
+  catalogProfileDefault?: string;
   runtimeModel?: unknown;
   error?: string;
-  profiles: Record<"openclaw" | "codex", { offered: string[]; default: string | null }>;
+  profiles: Record<
+    "openclaw" | "codex",
+    {
+      offered: string[];
+      default: string | null;
+      labels?: Record<string, string>;
+      selectedDefault?: string;
+      inherited?: Record<string, { level: string; supported: boolean }>;
+    }
+  >;
   requests: Record<string, { calls: CapturedCall[]; outcome: string }>;
 };
 
 export type ReleaseRun = {
   version: string;
   refresh: Record<string, unknown>;
+  unavailable?: string[];
   rows: RowObservation[];
 };
 
@@ -59,10 +70,18 @@ function flattenRun(run: ReleaseRun): Map<string, unknown> {
     put(row.model, NO_LEVEL, "row", "listed");
     put(row.model, NO_LEVEL, "error", row.error);
     put(row.model, NO_LEVEL, "model.source", row.source);
+    put(row.model, NO_LEVEL, "catalog.profileDefault", row.catalogProfileDefault);
     put(row.model, NO_LEVEL, "model", row.runtimeModel);
     for (const [runtime, profile] of Object.entries(row.profiles)) {
       put(row.model, NO_LEVEL, `${runtime}.offered`, profile.offered);
       put(row.model, NO_LEVEL, `${runtime}.default`, profile.default);
+      put(row.model, NO_LEVEL, `${runtime}.selectedDefault`, profile.selectedDefault);
+      for (const [level, label] of Object.entries(profile.labels ?? {})) {
+        put(row.model, level, `${runtime}.label`, label);
+      }
+      for (const [level, selection] of Object.entries(profile.inherited ?? {})) {
+        put(row.model, level, `${runtime}.inherited`, selection);
+      }
     }
     for (const [level, request] of Object.entries(row.requests)) {
       put(row.model, level, "request.outcome", request.outcome);
@@ -108,15 +127,19 @@ export function formatReport(
     label: string;
     changes: Change[];
     omittedProviders?: string[];
+    unavailable?: string[];
   }>,
 ): string {
   const lines: string[] = [];
-  for (const { release, label, changes, omittedProviders = [] } of releases) {
+  for (const { release, label, changes, omittedProviders = [], unavailable = [] } of releases) {
     lines.push(
-      `${release} (${label}): ${changes.length === 0 ? "no behavior change" : `${changes.length} changed fields`}`,
+      `${release} (${label}): ${changes.length === 0 ? "no changes observed" : `${changes.length} changed fields`}`,
     );
     if (omittedProviders.length > 0) {
       lines.push(`  not published at ${release}, not compared: ${omittedProviders.join(", ")}`);
+    }
+    if (unavailable.length > 0) {
+      lines.push(`  This release does not expose the ${unavailable.join(" or ")}.`);
     }
     const rowChanges = new Map(
       changes.filter((change) => change.field === "row").map((change) => [change.model, change]),

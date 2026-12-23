@@ -1250,6 +1250,7 @@ describe("prepareCliRunContext", () => {
     expect(context.preparedBackend.backend.sessionMode).toBe("none");
     expect(context.preparedBackend.backend.liveSession).toBeUndefined();
     expect(context.systemPromptReport.injectedWorkspaceFiles).toEqual([]);
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(context.systemPromptReport.tools.entries).toEqual([]);
   });
 
@@ -2917,7 +2918,7 @@ describe("prepareCliRunContext", () => {
       config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "jsonl"),
     });
 
-    await fixture.prepare({
+    const context = await fixture.prepare({
       provider: "google-gemini-cli",
       executionMode: "side-question",
       isolatedCompletion: true,
@@ -2925,6 +2926,7 @@ describe("prepareCliRunContext", () => {
       cliToolAvailability: { native: [], openClaw: [] },
     });
 
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
         isolatedCompletionCwd: dir,

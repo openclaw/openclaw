@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
 import {
   diffRuns,
   formatReport,
@@ -14,6 +14,7 @@ import {
   releasedReaderVerdict,
   releasedSchemaVersions,
 } from "../../scripts/lib/catalog-compare-released-gate.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 function kimiRow(highEffort: string): RowObservation {
   const request = (effort: string) => ({
@@ -55,6 +56,18 @@ describe("catalog compare released diff", () => {
     expect(diffRuns(run([kimiRow("high")]), run([kimiRow("high")]))).toEqual([]);
   });
 
+  it("separates an alias and a newly reported profile preference from unchanged requests", () => {
+    const before = kimiRow("high");
+    const after = kimiRow("high");
+    after.profiles.openclaw.labels = { low: "on" };
+    after.catalogProfileDefault = "low";
+    const changes = diffRuns(run([before]), run([after]));
+    expect(changes.map(({ level, field, after: value }) => [level, field, value])).toEqual([
+      ["-", "catalog.profileDefault", "low"],
+      ["low", "openclaw.label", "on"],
+    ]);
+  });
+
   it("names each changed field with its level, and listed or dropped rows", () => {
     const other: RowObservation = { ...kimiRow("high"), model: "moonshot/kimi-k2" };
     const changes = diffRuns(run([kimiRow("high"), other]), run([kimiRow("max")]));
@@ -90,6 +103,151 @@ describe("catalog compare released diff", () => {
       '  moonshot/kimi-k3  high  request.body.reasoning_effort: "high" → "max"',
     ]);
   });
+});
+
+describe("catalog compare released report", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it.each([
+    { hasSelector: true, hasOrigin: true, hasNormalizer: true, savedLevel: "persistent" },
+    { hasSelector: true, hasOrigin: false, hasNormalizer: true, savedLevel: "ultra" },
+    { hasSelector: true, hasOrigin: true, hasNormalizer: false, savedLevel: "high" },
+    { hasSelector: false, hasOrigin: false, hasNormalizer: false, savedLevel: "high" },
+  ])(
+    "keeps a removed $savedLevel preference distinct from a request (selector=$hasSelector, origin=$hasOrigin)",
+    ({ hasSelector, hasOrigin, hasNormalizer, savedLevel }) => {
+      const root = fs.realpathSync(tempDirs.make("catalog-report-"));
+      fs.writeFileSync(path.join(root, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const version = "2099.1.1";
+      const dir = path.join(root, "openclaw-catalog-compare-released", version);
+      const release = path.join(dir, "node_modules/openclaw");
+      fs.mkdirSync(path.join(release, "dist/plugin-sdk"), { recursive: true });
+      fs.writeFileSync(path.join(dir, ".installed"), '{"plugins":[],"omitted":[]}');
+      fs.writeFileSync(
+        path.join(release, "package.json"),
+        JSON.stringify({ version, type: "module" }),
+      );
+      fs.writeFileSync(path.join(release, "dist/plugin-sdk/llm.js"), "export {}");
+      fs.writeFileSync(
+        path.join(release, "dist/fixture.mjs"),
+        `
+      "official-external-provider-catalog.json";
+      let levels;
+      function captureRuntimeConfigAsyncReader() { return async () => ({}); }
+      async function refreshRemoteModelCatalog({ config }) {
+        levels = (await (await fetch(config.models.catalogRefresh.url)).json()).levels;
+        return { status: "updated", models: 1 };
+      }
+      function prepareRemoteModelCatalogStartupSnapshot() {}
+      function ensurePluginRegistryLoaded() {}
+      function loadManifestModelCatalog() { return [{provider:"fixture",id:"team/model",compat:{defaultThinkingLevel:"low"}}]; }
+      function hasProfileDefaultOrigin(compat) { return compat?.defaultThinkingLevel === "low" && levels.length === 1; }
+      function resolveModelThinkingProfile() {}
+      function resolveThinkingProfile() { return { levels: levels.map(id => ({ id })) }; }
+      function resolveThinkingDefaultForModel() { return "low"; }
+      function normalizeThinkLevel(level) {
+        return level === "persistent" && ${savedLevel !== "persistent"} ? undefined : level;
+      }
+      function resolveThinkingSelectionForModel({ level }) {
+        if (level && !normalizeThinkLevel(level)) throw new Error("unsupported preference probe");
+        const supported = levels.includes(level);
+        return { level: supported ? level : "low", supported };
+      }
+      function resolveModelAsync() { return {}; }
+      function mapThinkingLevelForProvider(level) { return level; }
+      function mapThinkingLevel(level) { return level; }
+      function applyExtraParamsToAgent() {}
+      function registerProviderStreamForModel() {
+        return (model, context, {reasoning}) => ({
+          result: () => Promise.resolve({stopReason: "tested-" + reasoning}),
+        });
+      }
+      export { captureRuntimeConfigAsyncReader, refreshRemoteModelCatalog,
+        prepareRemoteModelCatalogStartupSnapshot, ensurePluginRegistryLoaded,
+        loadManifestModelCatalog, resolveThinkingProfile, resolveThinkingDefaultForModel,
+        ${hasSelector ? "resolveThinkingSelectionForModel as select," : ""}
+        ${hasNormalizer ? "normalizeThinkLevel as normalize," : ""}
+        ${hasOrigin ? "hasProfileDefaultOrigin as origin," : ""}
+        resolveModelAsync, mapThinkingLevelForProvider, mapThinkingLevel,
+        applyExtraParamsToAgent, registerProviderStreamForModel };
+    `,
+      );
+      const baseline = path.join(root, "before.json");
+      const candidate = path.join(root, "after.json");
+      fs.writeFileSync(baseline, JSON.stringify({ levels: ["low", savedLevel] }));
+      fs.writeFileSync(candidate, '{"levels":["low"]}');
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/catalog-compare-released.mts",
+          "--baseline",
+          baseline,
+          "--candidate",
+          candidate,
+          "--releases",
+          version,
+          "--filter",
+          "fixture/team/model",
+          "--json",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+            HOME: root,
+            TMPDIR: root,
+            TEMP: root,
+            TMP: root,
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const { releases } = JSON.parse(result.stdout) as {
+        releases: Parameters<typeof formatReport>[0];
+      };
+      const [report] = releases;
+      assert(report);
+      expect(report).toMatchObject({
+        rows: 1,
+        unavailable: [
+          ...(hasSelector ? [] : ["inherited thinking selection"]),
+          ...(hasSelector && !hasNormalizer ? ["host-only thinking preferences"] : []),
+          ...(hasOrigin ? [] : ["catalog default origin"]),
+        ],
+      });
+      const model = "fixture/team/model";
+      const changed = (field: string) =>
+        report.changes.find((change) => change.level === savedLevel && change.field === field);
+      expect(changed("request.outcome")).toMatchObject({ model, before: `tested-${savedLevel}` });
+      expect(changed("request.outcome")).not.toHaveProperty("after");
+      const origin = report.changes.find((change) => change.field === "catalog.profileDefault");
+      if (hasOrigin) {
+        expect(origin).toMatchObject({ model, after: "low" });
+        expect(origin).not.toHaveProperty("before");
+      } else {
+        expect(origin).toBeUndefined();
+      }
+      if (hasSelector) {
+        expect(changed("openclaw.inherited.level")).toMatchObject({
+          model,
+          before: savedLevel,
+          after: "low",
+        });
+        expect(changed("openclaw.inherited.supported")).toMatchObject({
+          before: true,
+          after: false,
+        });
+        expect(formatReport(releases)).toContain(
+          `${savedLevel}  openclaw.inherited.level: "${savedLevel}" → "low"`,
+        );
+      } else {
+        expect(changed("openclaw.inherited.level")).toBeUndefined();
+        expect(formatReport(releases)).toContain(
+          "does not expose the inherited thinking selection",
+        );
+      }
+    },
+  );
 });
 
 const FAKE_NPM = `#!/bin/sh

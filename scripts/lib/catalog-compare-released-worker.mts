@@ -78,7 +78,7 @@ const chunks = fs
   .readdirSync(dist)
   .filter((file) => file.endsWith(".mjs"))
   .map((file) => path.join(dist, file));
-async function releasedExport(name: string, marker?: string): Promise<unknown> {
+async function releasedExport(name: string, marker?: string, optional = false): Promise<unknown> {
   const entry = args.readerEntries[name] && path.join(dist, `${args.readerEntries[name]}.js`);
   if (entry && fs.existsSync(entry)) {
     const value = (await import(pathToFileURL(entry).href))[name];
@@ -102,6 +102,9 @@ async function releasedExport(name: string, marker?: string): Promise<unknown> {
     if (typeof value === "function") {
       return value;
     }
+  }
+  if (optional) {
+    return undefined;
   }
   throw new Error(
     `released reader entry point not found in ${dist}: ${name}${marker ? ` (chunk marker ${marker})` : ""}`,
@@ -426,7 +429,12 @@ const config = {
   },
 };
 
-type Entry = { provider: string; id: string; cost?: unknown };
+type Entry = {
+  provider: string;
+  id: string;
+  cost?: unknown;
+  compat?: { defaultThinkingLevel?: string };
+};
 type ThinkingParams = {
   provider: string;
   model: string;
@@ -447,9 +455,15 @@ type Readers = {
   }): Promise<Record<string, unknown>>;
   prepareRemoteModelCatalogStartupSnapshot(): Promise<unknown>;
   loadManifestModelCatalog(params: { config: object }): Entry[];
+  hasProfileDefaultOrigin?(compat: Entry["compat"]): boolean;
   ensurePluginRegistryLoaded(params: { config: object; scope: "all" }): Promise<void>;
   captureRuntimeConfigAsyncReader(): () => Promise<unknown>;
-  resolveThinkingProfile(params: ThinkingParams): { levels: Array<{ id: string }> };
+  normalizeThinkLevel?(level: string): string | undefined;
+  resolveThinkingProfile(params: ThinkingParams): { levels: Array<{ id: string; label?: string }> };
+  resolveThinkingSelectionForModel?: (params: ThinkingParams & { level?: string }) => {
+    level: string;
+    supported: boolean;
+  };
   resolveThinkingDefaultForModel(params: ThinkingParams): string | undefined;
   resolveModelAsync(
     provider: string,
@@ -470,6 +484,9 @@ const READERS: Array<[keyof Readers, string?]> = [
   ["ensurePluginRegistryLoaded"],
   ["captureRuntimeConfigAsyncReader"],
   ["resolveThinkingProfile", "function resolveModelThinkingProfile("],
+  ["resolveThinkingSelectionForModel"],
+  ["normalizeThinkLevel"],
+  ["hasProfileDefaultOrigin"],
   ["resolveThinkingDefaultForModel"],
   ["resolveModelAsync"],
   ["registerProviderStreamForModel"],
@@ -483,7 +500,13 @@ for (const [name, marker] of args.refreshOnly
       ["refreshRemoteModelCatalog", "captureRuntimeConfigAsyncReader"].includes(reader),
     )
   : READERS) {
-  found[name] = await releasedExport(name, marker);
+  found[name] = await releasedExport(
+    name,
+    marker,
+    name === "resolveThinkingSelectionForModel" ||
+      name === "normalizeThinkLevel" ||
+      name === "hasProfileDefaultOrigin",
+  );
 }
 // SAFETY: each entry is the release's own function of that source name; released dist ships no types.
 const reader = found as Readers;
@@ -585,6 +608,17 @@ async function captureRequest(model: Entry, level: string) {
   return { calls: captured.slice(first), outcome };
 }
 
+const preferences = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "adaptive",
+  ...["ultra", "persistent"].filter((level) => reader.normalizeThinkLevel?.(level) === level),
+];
 const rows: RowObservation[] = [];
 for (const entry of catalog) {
   const ref = `${entry.provider}/${entry.id}`;
@@ -596,13 +630,31 @@ for (const entry of catalog) {
       agentRuntime: runtime,
       providerPolicySource: "active" as const,
     };
+    const { levels } = reader.resolveThinkingProfile(params);
+    const select = runtime === "openclaw" ? reader.resolveThinkingSelectionForModel : undefined;
+    const automatic = select?.(params);
     return {
-      offered: reader.resolveThinkingProfile(params).levels.map((level) => level.id),
+      offered: levels.map((level) => level.id),
+      labels: Object.fromEntries(
+        levels.flatMap(({ id, label }) => (label && label !== id ? [[id, label] as const] : [])),
+      ),
       default: reader.resolveThinkingDefaultForModel(params) ?? null,
+      selectedDefault: automatic?.level,
+      inherited:
+        select &&
+        Object.fromEntries(
+          preferences.map((level) => {
+            const selection = select({ ...params, level });
+            return [level, { level: selection.level, supported: selection.supported }];
+          }),
+        ),
     };
   };
   const row: RowObservation = {
     model: ref,
+    catalogProfileDefault: reader.hasProfileDefaultOrigin?.(entry.compat)
+      ? entry.compat?.defaultThinkingLevel
+      : undefined,
     profiles: { openclaw: profile("openclaw"), codex: profile("codex") },
     requests: {},
   };
@@ -619,7 +671,18 @@ for (const entry of catalog) {
   rows.push(row);
 }
 
-const run: ReleaseRun = { version, refresh, rows };
+const run: ReleaseRun = {
+  version,
+  refresh,
+  unavailable: [
+    ...(reader.resolveThinkingSelectionForModel ? [] : ["inherited thinking selection"]),
+    ...(reader.resolveThinkingSelectionForModel && !reader.normalizeThinkLevel
+      ? ["host-only thinking preferences"]
+      : []),
+    ...(reader.hasProfileDefaultOrigin ? [] : ["catalog default origin"]),
+  ],
+  rows,
+};
 fs.writeFileSync(args.out, JSON.stringify(run));
 plainServer.close();
 tlsServer.close();

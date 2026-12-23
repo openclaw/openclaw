@@ -66,11 +66,14 @@ export function resolveCliModelProfilePrompt(
         ? { canonicalModelId: previous?.catalogCanonicalModelId }
         : undefined,
   });
-  return resolveModelProfilePrompt(
-    prepareModelProfilePrompt(modelProfile.resolved),
-    params.config,
-    params.provider,
-  );
+  return {
+    modelProfile,
+    promptContribution: resolveModelProfilePrompt(
+      prepareModelProfilePrompt(modelProfile.resolved),
+      params.config,
+      params.provider,
+    ),
+  };
 }
 
 export function finalizeCliSystemPrompt(

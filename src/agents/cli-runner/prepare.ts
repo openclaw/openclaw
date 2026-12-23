@@ -606,7 +606,7 @@ async function prepareCliRunContextWithinReadFence(
   }
   const selectedModel = params.requesterModel ?? boundModel;
   const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
-  const promptContribution = includeTurnContext
+  const profile = includeTurnContext
     ? resolveCliModelProfilePrompt({
         config: runConfig,
         agentId: sessionAgentId,
@@ -617,6 +617,7 @@ async function prepareCliRunContextWithinReadFence(
         previous: params.preparedModelProfile,
       })
     : undefined;
+  const promptContribution = profile?.promptContribution;
   const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
@@ -1726,6 +1727,7 @@ async function prepareCliRunContextWithinReadFence(
     }
     const systemPromptReport = buildSystemPromptReport({
       source: "run",
+      modelProfile: profile?.modelProfile,
       generatedAt: Date.now(),
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,

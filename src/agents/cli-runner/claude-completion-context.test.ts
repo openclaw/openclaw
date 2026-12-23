@@ -222,7 +222,7 @@ it.each([false, true])(
           wireModelId: params.modelOverride,
           runtime: "claude-cli",
           previous: common.preparedModelProfile,
-        }),
+        }).promptContribution,
         preparedRepoRoot: null,
         tools: [],
         contextFiles: [],
@@ -282,7 +282,7 @@ it("restarts a warm Claude process on model change and retires a failed replacem
           modelId,
           wireModelId: modelId,
           runtime: "claude-cli",
-        }),
+        }).promptContribution,
         "Caller instructions stay.",
       );
     const turn = { systemPrompt: instructions(first), prompt: "Current user turn." };
