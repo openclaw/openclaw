@@ -9,7 +9,7 @@ const UNSET_PLUGIN_INSTALL_TIMESTAMPS = Object.fromEntries(
   PLUGIN_INSTALL_TIMESTAMP_KEYS.map((key) => [key, undefined]),
 );
 
-export function artifactKey(record: Readonly<Record<string, unknown>> | undefined) {
+export function pluginRuntimeArtifactKey(record: Readonly<Record<string, unknown>> | undefined) {
   if (!record) {
     return undefined;
   }
@@ -60,7 +60,7 @@ export function pluginRuntimeIdentity(
   const { installSpec: _installSpec, ...runtimeTrust } = manifest.trust ?? {};
   return [
     installOwner,
-    installOwner ? artifactKey(records[installOwner]) : undefined,
+    installOwner ? pluginRuntimeArtifactKey(records[installOwner]) : undefined,
     {
       ...runtimeManifest,
       controlUi: controlUi !== undefined,
