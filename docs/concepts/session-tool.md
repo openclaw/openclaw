@@ -76,7 +76,8 @@ Related tools:
 ### Let one agent start sessions as you
 
 <Warning>
-With this option the agent can speak as you and start workers with tools you denied it.
+With this option the agent can speak as you and start workers with tools you denied it,
+even when another agent's message prompted it.
 Enable it only for an agent you trust to both start workers and message them as you.
 </Warning>
 
@@ -103,8 +104,10 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - A worker's answer stays in its own chat, unless the coordinator waits with a positive timeout.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
-- For the named agent, `sessions_create` starts a top-level worker as you or refuses the request. The agent cannot choose a child session instead.
-- `sessions_send` from that agent must also be authorized as you and target an eligible worker. If it cannot, OpenClaw refuses the send instead of passing it along as an agent message. This includes `notify` and `resume`, which cannot send as you.
+- The option is the authorization. The agent can create and message workers as you no matter what woke it.
+- For the named agent, `sessions_create` always starts a top-level worker as you. The agent cannot choose a child session instead.
+- `sessions_send` from that agent reaches the independent workers it started. OpenClaw refuses other targets, `notify` and `resume`.
+- Sandboxed turns and turns started by anyone but the Gateway owner cannot act as you.
 
 To turn this off, restart without the option.
 
