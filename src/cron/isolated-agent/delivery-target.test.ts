@@ -173,6 +173,31 @@ function setLastSessionEntry(context: DeliveryContext) {
 }
 
 describe("resolveDeliveryTarget", () => {
+  it("keeps Telegram's distinct topic peer when the directory identifies a group", async () => {
+    const lookup = vi.fn(async () => ({
+      kind: "group" as const,
+      source: "directory" as const,
+      to: "support",
+    }));
+    setPlugins(
+      plugin("telegram", {
+        messaging: {
+          ...telegramMessaging,
+          targetResolver: { looksLikeId: () => true, resolveTarget: lookup },
+        },
+      }),
+    );
+    setLastSessionEntry({ channel: "telegram", to: "support", threadId: 41 });
+    const result = await resolveTarget({ channel: "telegram", to: "support" });
+    expect(result).toMatchObject({
+      ok: true,
+      to: "support",
+      threadId: undefined,
+      sessionRoute: { peer: { kind: "group", id: "support" } },
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [undefined, 0, true, 0, 2],
     ["room:default", undefined, true, undefined, 1],

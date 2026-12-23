@@ -20,6 +20,7 @@ import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { FailoverError } from "./failover/error.js";
+import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
   AgentHarnessIsolatedCompletionAuthorization,
@@ -629,6 +630,9 @@ async function runIsolatedCompletionOwned(
             break;
           } catch (error) {
             assertCurrent();
+            if (error instanceof AgentHarnessModelRequestPolicyError) {
+              throw error;
+            }
             firstError ??= error;
           }
         }
@@ -691,6 +695,7 @@ async function runIsolatedCompletionOwned(
         stopReason: assistant.stopReason,
         owner: { kind: "harness", id: harness.id },
         usage: assistant.usage,
+        ...(assistant.stopReason === "length" && { truncated: true as const }),
       };
     };
     return await lease.run(() =>

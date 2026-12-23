@@ -18,6 +18,24 @@ function firstModel(row: Record<string, unknown>) {
 }
 
 describe("live discovery vendor token-limit fields", () => {
+  it("keeps the last equally ranked chat metadata and reconciles audio across duplicates", () => {
+    const id = "duplicated";
+    const rows = [
+      { id, mode: "chat", display_name: "First", input_modalities: ["text"] },
+      { id, mode: "embedding", display_name: "Embedding" },
+      { id, mode: "chat", display_name: "Last", input_modalities: ["text", "audio"] },
+      { id, display_name: "Unspecified" },
+    ];
+    const models = buildOpenAICompatibleLiveModels(rows, {
+      ...fallback,
+      api: "openai-completions",
+    });
+    expect(models).toMatchObject([
+      { id, name: "Last", inference: { chat: true, audioInput: false } },
+    ]);
+    expect(models[0]?.input).not.toContain("audio");
+  });
+
   it.each([false, true])(
     "selects the same eligible deployment for reversed account duplicates %s",
     (reverse) => {

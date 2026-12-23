@@ -54,7 +54,11 @@ it.each([
   [
     { status: "unknown", detail: "System has not been booted with systemd as init system" },
     { WSL_DISTRO_NAME: "Ubuntu" },
-    ["[boot]\\nsystemd=true", "wsl --shutdown", "systemctl --user status"],
+    [
+      "WSL2 needs systemd enabled: edit /etc/wsl.conf and add systemd=true under [boot].",
+      "wsl --shutdown",
+      "systemctl --user status",
+    ],
     "systemd user services are unavailable",
   ],
   [

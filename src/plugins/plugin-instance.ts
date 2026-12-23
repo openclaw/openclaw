@@ -46,9 +46,10 @@ import type {
 import { createPluginReplacementReservation } from "./plugin-replacement-operation.js";
 import { PluginReferenceDiagnostics } from "./plugin-retention-diagnostics.js";
 import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-return-value.js";
-import { releasePluginInstanceRegistry } from "./registry-lifecycle.js";
+import { isPluginRegistryRetired, releasePluginInstanceRegistry } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 const { values: valueInstances } = pluginInstanceState;
@@ -203,6 +204,23 @@ export class PluginInstance {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run);
+  }
+
+  // A retained turn may finish a tool call while ordinary admission is closed.
+  // Use a real call lease so nested callbacks share its lifetime, not the turn's.
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T {
+    if (
+      !this.accepting &&
+      !this.owner?.revoked &&
+      !this.disposing &&
+      !this.controller.signal.aborted &&
+      pluginInvocationContext.getStore()?.retainedInstances?.includes(this)
+    ) {
+      return this.hasActiveCall
+        ? run(true)
+        : this.invoke(() => run(true), this.lease({ registry }));
+    }
+    return run(false);
   }
 
   runInRegistry<T>(
@@ -455,9 +473,9 @@ export class PluginInstance {
   }
 
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
-    pluginInvocationContext.getStore()?.lookup(this);
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
+    pluginInvocationContext.getStore()?.retainInvocation?.(this);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {
@@ -466,15 +484,29 @@ export class PluginInstance {
     }
     const { record } = this.owner;
     const generation = getPluginRuntimeGenerationRegistry();
+    const lease = this.calls.get(token);
+    const prepared =
+      lease?.registry ?? (generation?.plugins.includes(record) ? generation : undefined);
+    const descendant = lease !== undefined && this.activeCall(current) !== undefined;
+    const fresh =
+      call !== current && !descendant && !this.consumers.has(token) && lease?.cleanup !== true;
+    const redirected = fresh && prepared !== undefined && isPluginRegistryRetired(prepared);
     const registry =
       this.consumers.get(token)?.registry ??
-      this.calls.get(token)?.registry ??
-      (generation?.plugins.includes(record) ? generation : this.owner.registry);
+      (prepared && !redirected ? prepared : this.owner.registry);
     if (!registry) {
       throw new PluginInstanceUnavailableError(record.id);
     }
+    if (redirected && lease) {
+      lease.registry = registry;
+    }
     if (held) {
       held.registry = registry;
+    }
+    if (generation && fresh && isPluginRegistryRetired(generation)) {
+      return runOutsidePluginRuntimeGenerationScope(() =>
+        withPluginRuntimePluginScope(this.runtimeScope, run, registry, call),
+      );
     }
     return withPluginRuntimePluginScope(this.runtimeScope, run, registry, call);
   }

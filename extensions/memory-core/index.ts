@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { listAgentIds, resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -342,9 +343,22 @@ export default definePluginEntry({
       });
     });
     api.registerGatewayMethod(
-      "memory.knowledgeImport.check",
-      async ({ context, respond }) => {
-        const config = context.getRuntimeConfig();
+      "memory.knowledgeImport.start",
+      async ({ context, params, respond }) => {
+        const mutation = await import("openclaw/plugin-sdk/config-mutation");
+        const { snapshot } = await mutation.readConfigFileSnapshotForWrite();
+        if (
+          !snapshot.valid ||
+          !snapshot.hash ||
+          context.configRevisionProjector.projectRawHash(snapshot.hash) !== params.baseHash
+        ) {
+          throw new Error("Refresh memory settings before switching.");
+        }
+        const config = snapshot.runtimeConfig;
+        if (config.gateway?.reload?.mode === "off") {
+          respond(true, { blocked: "restart" });
+          return;
+        }
         const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
         for (const id of listAgentIds(config)) {
           const search = resolveMemorySearchSourceConfig(config, id);
@@ -361,6 +375,31 @@ export default definePluginEntry({
             return;
           }
         }
+        await api.runtime.config.mutateConfigFile({
+          baseHash: snapshot.hash,
+          afterWrite: { mode: "auto" },
+          mutate(draft) {
+            draft.plugins ??= {};
+            const plugins = draft.plugins;
+            plugins.entries ??= {};
+            plugins.entries.knowledge ??= {};
+            const knowledge = plugins.entries.knowledge;
+            knowledge.config ??= {};
+            const settings = knowledge.config;
+            if (
+              normalizePluginsConfig(plugins).slots.memory !== api.id ||
+              plugins.deny?.includes("knowledge") ||
+              knowledge.enabled === false ||
+              settings.writesEnabled === false ||
+              settings.operatorRead === false
+            ) {
+              throw new Error("Knowledge isn’t available.");
+            }
+            plugins.slots ??= {};
+            plugins.slots.memory = "knowledge";
+            settings.memoryImportId = randomUUID();
+          },
+        });
         respond(true, { blocked: null });
       },
       { scope: "operator.admin" },

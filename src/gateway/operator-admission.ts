@@ -42,7 +42,10 @@ import {
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
-import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
+import {
+  listCanonicalUserChannelIdentities,
+  prepareUserChannelIdentityAuthority,
+} from "../state/user-channel-identity-operations.js";
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import { profileCatalogPath } from "../state/user-profile-identity.read.js";
 import {
@@ -67,9 +70,12 @@ import {
   isOpenClawIdBrowserDevice,
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
+import { resolveOpenClawIdOwnerAccount } from "./openclaw-id/owner-account.js";
 import {
   admitRecordedOpenClawIdPrincipal,
   browserChannelGuard,
+  isOpenClawIdMembershipReady,
+  isOpenClawIdProfileMember,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
@@ -248,6 +254,38 @@ function admissionError(error: unknown, facts: Facts): never {
     throw new OperatorRefusalError("access-ended", { cause: error });
   }
   throw error;
+}
+
+/** A role alone must not outlive OpenClaw ID access that was the person's only way in. */
+export async function assertOpenClawIdAccessRemains(
+  identity: PreparedUserProfileIdentity,
+  config: OpenClawConfig,
+): Promise<void> {
+  const { profile } = identity.readCurrentFacts();
+  const accounts = profile.openclawIdAccountIds;
+  if (
+    !accounts?.length ||
+    profile.emails.length > 0 ||
+    profile.hasOtherIdentity ||
+    (await listCanonicalUserChannelIdentities(profile.profileId)).length > 0
+  ) {
+    return;
+  }
+  if (config.gateway?.openclawId?.enabled) {
+    await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
+      throw new GatewayOperatorAccessUnavailableError();
+    });
+    if (!isOpenClawIdMembershipReady()) {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
+  }
+  const ownerAccount = resolveOpenClawIdOwnerAccount();
+  if (
+    !isOpenClawIdProfileMember(accounts) &&
+    (ownerAccount === undefined || !accounts.includes(ownerAccount))
+  ) {
+    throw new OperatorRefusalError("sign-in-ended");
+  }
 }
 
 export async function prepareOperatorAdmission(

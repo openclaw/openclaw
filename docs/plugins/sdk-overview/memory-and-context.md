@@ -11,16 +11,15 @@ read_when:
   - You are combining several memory plugins behind one memory slot owner
 ---
 
-The registrars that allow only one active implementation at a time, and the
-memory adapter contracts that sit on top of them. Part of the
-[Plugin SDK overview](/plugins/sdk-overview).
+How to register a context engine or a memory plugin. Only one of each can be active
+at a time. Part of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Exclusive slots
 
-| Method                                     | What it registers                                                                                                                                                                                                                                          |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api.registerContextEngine(id, factory)`   | Context engine (one active at a time). Use `info.acceptedHostParams` to restrict accepted host-added lifecycle fields, including optional `maintain()` cancellation; undeclared engines receive current host fields except opt-in compaction `onProgress`. |
-| `api.registerMemoryCapability(capability)` | Unified memory capability                                                                                                                                                                                                                                  |
+| Method                                     | What it registers                                                                                                                                                                                        |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api.registerContextEngine(id, factory)`   | Context engine (one active at a time). Use `info.acceptedHostParams` to restrict which host lifecycle fields it receives; without it, the engine gets all of them except opt-in compaction `onProgress`. |
+| `api.registerMemoryCapability(capability)` | Unified memory capability                                                                                                                                                                                |
 
 For durable admitted turns, a context engine must:
 
@@ -40,9 +39,9 @@ retries.
 
 ## Memory embedding adapters
 
-`registerMemoryCapability` is the exclusive memory-plugin API. Embedding providers use
-`api.registerEmbeddingProvider(...)` and `contracts.embeddingProviders`; there is no
-separate memory-only registry.
+Embedding providers use `api.registerEmbeddingProvider(...)` and
+`contracts.embeddingProviders`. There is no separate registry for memory.
+`registerMemoryCapability` accepts:
 
 | Capability field                     | Use                                                                                                                                                                                    |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -59,8 +58,8 @@ caller without a session), return that agent's own session hits only. When it pa
 
 ## Pre-compaction memory flush
 
-Register a flush resolver on `MemoryPluginCapability` to supply the silent turn that
-saves durable context before compaction. Timing comes from
+A flush resolver on `MemoryPluginCapability` supplies the silent turn that saves
+durable context before compaction. Timing comes from
 `agents.defaults.compaction.memoryFlush` and the context window. When `enabled` is
 `false`, the resolver is not called. Return `null` to skip a flush.
 
@@ -108,10 +107,9 @@ or the final output is the silent token `NO_REPLY`. Otherwise it fails with the 
 
 ## Provider-neutral memory runtime
 
-`providerRuntime` lets a record-based provider own the memory slot without imitating
-workspace files. It supplies search, retrieval, and health through provider-scoped
-references and declared capabilities. Your own tools, skills, and UI keep mutation,
-organization, and maintenance. The file-shaped `MemoryPluginRuntime` contract still works.
+`providerRuntime` lets a provider that stores records, not files, own the memory slot.
+It supplies search, retrieval, and health. Your own tools, skills, and UI handle
+changes and maintenance. The file-shaped `MemoryPluginRuntime` contract still works.
 
 Derive provider types from the public `MemoryPluginCapability`:
 
@@ -133,8 +131,7 @@ const providerRuntime: MemoryProviderRuntime = {
 api.registerMemoryCapability({ providerRuntime });
 ```
 
-`service.openMemoryReader` is your own code. It returns a caller-bound
-`MemoryProviderHandle`:
+`service.openMemoryReader` is your own code. It returns a `MemoryProviderHandle`:
 
 | Member                | Contract                                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -191,8 +188,8 @@ when the full note is in scope.
 - `host`: a named host operation.
 
 A host authority, or a session authority without an audience, grants no private or
-conversation access. Apply visibility policy from the supplied authority and revalidate
-before releasing data.
+conversation access. Check access from the supplied authority, and again before you
+return data.
 
 ### Memory audience
 
@@ -215,43 +212,35 @@ type MemoryAudience =
 
 The Gateway logs each denial as `memory_audience_denied` with the session key and reason.
 
-Sessions need a durable chat type to get an audience. Operator-created root sessions record
-`direct`. Sessions first created by the Gateway `agent` method, such as
-`openclaw agent --session-id <id>` or a main session used only that way, have none and log
+Sessions need a stored chat type to get an audience. Sessions first created by
+`openclaw agent --session-id <id>` or the Gateway `agent` method have none and log
 `root session <key> has no durable chat type`. To fix that:
 
-- Create a standalone root with `sessions.create`, or send a message turn in the session,
-  which records the chat type.
+- Create the session with `sessions.create`, or send a message in it.
 - Run `openclaw doctor --fix` for older dashboard chats grouped under their agent's main
-  session. Dashboard roots created under another `dmScope` are left unchanged; create a new
-  session instead.
+  session. For dashboard chats created under another `dmScope`, create a new session.
 
 Rules for providers:
 
-- Never reconstruct an audience from session lookups, key patterns, record IDs, or cached
-  fingerprints, and reject an audience for another agent. The host rejects audiences it did
-  not create or that belong to another session.
-- A captured audience becomes invalid when a session in its lineage is reset or reassigned, or
-  when its run ends. A child spawned earlier still gets a new audience after a parent reset. Call `context.assertCurrent()` immediately before each effect; revocation
-  does not abort `context.signal`.
-- You may deny sandboxed callers even with a valid audience. Operator authority is not
-  owner-private session authority.
+- Never build an audience from session lookups, key patterns, or record IDs, and reject an
+  audience for another agent.
+- An audience becomes invalid when a session in its lineage is reset or reassigned, or when its
+  run ends. Call `context.assertCurrent()` immediately before each effect; revocation does not
+  abort `context.signal`.
+- You may deny sandboxed callers even with a valid audience. Operator authority does not give
+  access to the owner's private memory.
 
 ### Compatibility and host integration
 
-- Consumers prefer `providerRuntime`. Only its absence selects the legacy adapter; a failure
-  or denial never retries against legacy storage.
-- `MemoryPluginRuntime`, its manager types, and `getActiveMemorySearchManager` remain
-  available, so existing plugins need no change. The legacy adapter supports memory and
-  session search, with no pagination, project filtering, or candidates.
-- References include `providerId`; another provider's reference is rejected. Do not
-  substitute unrelated content for a stale reference.
-- Gateway clients with `operator.read` can call `memory.search` with `version: 2`,
-  `memory.get`, and `memory.status`. Omitting the version, or `version: 1`, returns the
-  file-shaped response for legacy providers; a native provider returns an error asking for
-  `version: 2`.
-- Older hosts ignore `providerRuntime`. Plugins that require it must declare a compatible host
-  version.
+- OpenClaw uses `providerRuntime` when present and never falls back to the older `runtime` after a
+  failure or denial.
+- `MemoryPluginRuntime`, its manager types, and `getActiveMemorySearchManager` still work. That form
+  supports memory and session search, with no pagination, project filtering, or candidates.
+- References include `providerId`; another provider's reference is rejected. Do not return unrelated
+  content for a stale reference.
+- Gateway clients with `operator.read` can call `memory.search` with `version: 2`, `memory.get`, and
+  `memory.status`. Without `version: 2`, a native provider returns an error that asks for it.
+- Older hosts ignore `providerRuntime`. If your plugin requires it, declare a compatible host version.
 
 ### Memory backends
 
@@ -310,9 +299,8 @@ const providerRuntime: MemoryProviderRuntime = {
 
 - `backends.open(id)` uses the caller authority, agent, and purpose of that `open()` call.
 - Translate backend references into references with your own `providerId`, and back.
-- Backend leases close with the owner's lease. A retired backend's open leases fail on their next
-  call.
-- A backend may register `providerRuntime` or a legacy `runtime` (`adapter: "legacy"` on the opened
+- Leases close with the owner's lease.
+- A backend may register `providerRuntime` or the older `runtime` (`adapter: "legacy"` on the opened
   result), so `memory-core` and `memory-lancedb` can be backends. Legacy backends are read-only.
 - If a backend declares `store`, write through `backend.provider.store(...)`.
 - When the caller has no [memory audience](#memory-audience), an audience-scoped backend returns no
@@ -321,29 +309,27 @@ const providerRuntime: MemoryProviderRuntime = {
   non-memory plugin; config validation warns. `openclaw plugins enable <id>` selects the memory slot
   and does not set `memoryBackend`.
 
+<a id="bundled-memory-core-workers" />
+
 ## Memory host event diagnostics
 
 `readMemoryHostEventRecords` from `openclaw/plugin-sdk/memory-host-events` accepts an optional `type`
 filter, applied before `limit`. For example, `type: "memory.recall.recorded"` with `limit: 1` returns
 the latest recall event.
 
-## Bundled Memory Core workers
+## Configured history import reader
 
-`memory-core-host-engine-knn` and `memory-core-host-engine-indexing` are private facades for bundled
-Memory Core workers, not third-party SDK entrypoints.
-
-### Configured history import reader
-
-`openMemoryHistoryReader` reads configured, agent-wide Memory Core history through
-existing operator-memory admission. Call it within an admitted operator request or
-run with its Gateway binding, and pass the destination agent and its host-issued,
-owner-private destination-session `MemoryCallerContext`. Use `listSources()` for
-source IDs, then `open(id)`.
+`openMemoryHistoryReader` from `openclaw/plugin-sdk/memory-host-search` reads
+configured, agent-wide Memory Core history through existing operator-memory
+admission. Call it within an admitted operator request or run with its Gateway
+binding, and pass the destination agent and its host-issued, owner-private
+destination-session `MemoryCallerContext`. Use `listSources()` for source IDs,
+then `open(id)`.
 
 Pages preserve provenance, timestamps, and source coordinates. Validate final
 eligibility before publication, including exclusions and Forget. A completed read
 returns its line count; an excluded source returns `null`, and unavailable or
-incomplete reads reject. Propagate the reader's signal and always `close()`.
+incomplete reads reject. Propagate the reader’s signal and always `close()`.
 Closed, revoked, or changed sources reject further reads.
 
 Owner callbacks can await model and publication work. Ordinary readers keep their

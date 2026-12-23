@@ -47,7 +47,7 @@ enum ComputerControlProvider: String, CaseIterable, Sendable {
             "observations": ["image", "accessibility"],
             "features": [
                 "recording": false,
-                "agentCursor": false,
+                "agentCursor": true,
                 "multiDisplay": true,
             ],
         ] as [String: Any])

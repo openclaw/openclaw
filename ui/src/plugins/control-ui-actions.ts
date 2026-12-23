@@ -26,6 +26,7 @@ export type BindComposerActionMenu = (read: () => readonly ComposerMenuAction[])
 export type ControlUiComposerDraft = {
   draft: string;
   getDraft?: () => string;
+  hasAttachments: () => boolean;
   onDraftChange: (next: string) => void;
   tasks: () => ComposerTasks | null;
   loadTasks: () => Promise<ComposerTasks>;
@@ -140,6 +141,10 @@ export async function runControlUiPluginAction(
           get draft() {
             checkComposer();
             return composer.getDraft?.() ?? composer.draft;
+          },
+          get hasAttachments() {
+            checkComposer();
+            return composer.hasAttachments();
           },
           setDraft: (text: string) => {
             checkComposer();

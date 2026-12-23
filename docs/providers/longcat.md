@@ -31,11 +31,8 @@ primary model is already configured.
 
 ## Reasoning
 
-LongCat has binary thinking control. Enabled thinking levels map to
-`thinking: { type: "enabled" }` and `/think off` maps to
-`thinking: { type: "disabled" }`. OpenClaw removes `reasoning_effort` from
-LongCat requests. LongCat returns reasoning in `reasoning_content`, and
-OpenClaw preserves that field when replaying assistant tool-call turns.
+LongCat thinking is either on or off. `/think off` turns it off; every other level
+turns it on.
 
 ## Pricing
 

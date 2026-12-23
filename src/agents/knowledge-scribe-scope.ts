@@ -1,4 +1,9 @@
 import type { CronStoredJob } from "../cron/types.js";
+import { AsyncContext } from "../shared/async-context.js";
+
+export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
+  Symbol.for("openclaw.memoryImportResult"),
+);
 
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
@@ -30,6 +35,20 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
         source === "sessions",
     ) &&
     new Set(sources).size === sources.length
+  );
+}
+
+export function isMemoryImportRequest(value: unknown): value is {
+  selection: MemoryScribeSelection;
+  onResult: (complete: boolean, refusal?: string) => void;
+} {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    "selection" in value &&
+    isMemoryScribeSelection(value.selection) &&
+    "onResult" in value &&
+    typeof value.onResult === "function",
   );
 }
 

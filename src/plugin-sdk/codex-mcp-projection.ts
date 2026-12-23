@@ -1,5 +1,5 @@
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
-import { pinExecToolTarget } from "../agents/exec-tool-target-pinning.js";
+import { pinExecToolTarget, retargetProcessFollowUp } from "../agents/exec-tool-target-pinning.js";
 import type { AgentHarnessHostCapabilities } from "../agents/harness/host-capability-types.js";
 import {
   resolveAgentHarnessScheduledToolProjectionCapability,
@@ -14,7 +14,7 @@ import type {
 } from "../agents/tools/cron-tool.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 
-export { pinExecToolTarget };
+export { pinExecToolTarget, retargetProcessFollowUp };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";
 export { loadCodexBundleMcpApprovalConfig } from "../agents/codex-mcp-config.js";
