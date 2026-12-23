@@ -315,6 +315,10 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
     })();
     params.params.userTurnTranscriptRecorder?.markRuntimePersistencePending(mirrorPromise);
     await mirrorPromise;
+    const recorder = params.params.userTurnTranscriptRecorder;
+    if (recorder?.getPersistedMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision) {
+      await recorder.waitForRuntimePersistence();
+    }
   } catch (error) {
     embeddedAgentLog.warn("failed to mirror codex app-server prompt at turn start", {
       error: formatErrorMessage(error),

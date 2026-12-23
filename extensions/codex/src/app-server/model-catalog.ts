@@ -1,5 +1,9 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
+import {
+  resolveOpenAICodexAuthIdentity,
+  type AuthProfileStore,
+} from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { CODEX_MODEL_CACHE_TTL_MS, rememberCodexAccessProgramCatalog } from "./access-program.js";
 import {
@@ -33,6 +37,31 @@ const INPUT_TYPES: ReadonlySet<string> = new Set(["text", "image", "audio", "vid
 
 function isModelInputType(value: string): value is ModelInputType {
   return INPUT_TYPES.has(value);
+}
+
+function resolveSharedCatalogProfileId(
+  store: AuthProfileStore | undefined,
+  accountId: string | undefined,
+): string | undefined {
+  if (!store || !accountId) {
+    return undefined;
+  }
+  let match: string | undefined;
+  for (const [profileId, credential] of Object.entries(store.profiles)) {
+    if (credential.provider !== "openai" || credential.type === "api_key") {
+      continue;
+    }
+    const identity = resolveOpenAICodexAuthIdentity(
+      credential.type === "oauth" ? credential : { access: credential.token ?? "" },
+    );
+    if (identity.accountId === accountId) {
+      if (match) {
+        return undefined;
+      }
+      match = profileId;
+    }
+  }
+  return match;
 }
 
 function codexAppServerModelsToCatalogEntries(
@@ -70,6 +99,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
   type Discovery = {
     models: CodexAppServerModel[];
     pinnedCatalog: boolean;
+    chatgptAccountId?: string;
     client: CodexAppServerClient;
     account: string;
     isCurrent: () => boolean;
@@ -202,7 +232,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             const listedAt = performance.now();
             const { config } = await request<CodexConfigReadResponse>({
               method: "config/read",
-              requestParams: { includeLayers: false },
+              requestParams: { includeLayers: false, cwd: "." },
             });
             const listed = await listAllCodexAppServerModels({
               request,
@@ -223,6 +253,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             return {
               models: listed.models,
               pinnedCatalog: typeof config.model_catalog_json === "string",
+              chatgptAccountId:
+                accountType === "chatgpt" ? settled.workspaceRouting?.chatgptAccountId : undefined,
               client,
               account,
               isCurrent: () => sameAccount && isCurrent(),
@@ -269,7 +301,9 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           models,
           runtime,
           result.pinnedCatalog,
-          authProfileId,
+          ownsLocalProcess
+            ? authProfileId
+            : resolveSharedCatalogProfileId(authProfileStore, result.chatgptAccountId),
         ),
         outcomes: [
           {

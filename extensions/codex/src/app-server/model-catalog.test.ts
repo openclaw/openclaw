@@ -6,6 +6,7 @@ import { listAllCodexAppServerModels } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
 import { withCodexAppServerJsonClient } from "./request.js";
 import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
 
 vi.mock("./models.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./models.js")>()),
@@ -253,7 +254,7 @@ describe("Codex app-server model catalog", () => {
   it.each([
     { transport: "websocket", url: "ws://127.0.0.1:12345" },
     { transport: "stdio", args: ["app-server", "proxy", "--sock", "/fixture/server.sock"] },
-  ])("scopes agent $transport discovery to the profile handed to the client", async (appServer) => {
+  ])("does not infer $transport API-key identity from the requested login", async (appServer) => {
     const order = ["openai:work", "openai:personal"];
     profiles.store = {
       version: 1,
@@ -267,7 +268,8 @@ describe("Codex app-server model catalog", () => {
     listModelsMock.mockResolvedValue(opaqueCatalog());
     for (const profile of ["openai:work", "openai:personal"]) {
       const [row] = await loadCodexAppServerModelCatalog(params, pluginConfig);
-      expect(Reflect.get(row!, catalogProfile)).toBe(profile);
+      expect(row?.input).toEqual(["text"]);
+      expect(Reflect.get(row!, catalogProfile)).toBeUndefined();
       expect(withCodexAppServerJsonClient).toHaveBeenLastCalledWith(
         expect.objectContaining({ authProfileId: profile, authProfileStore: profiles.store }),
         expect.any(Function),
@@ -276,6 +278,38 @@ describe("Codex app-server model catalog", () => {
     }
     expect(listModelsMock).toHaveBeenCalledTimes(2);
     expect(probeCodexNativeAuth).not.toHaveBeenCalled();
+  });
+
+  it("scopes a shared catalog to a unique observed workspace, not the requested login", async () => {
+    profiles.store = {
+      version: 1,
+      profiles: {
+        "openai:work": createCodexTestOAuthProfile("work"),
+        "openai:personal": createCodexTestOAuthProfile("personal"),
+        "openai:one": createCodexTestOAuthProfile("shared"),
+        "openai:two": createCodexTestOAuthProfile("shared"),
+      },
+    };
+    const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
+    const pluginConfig = { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } };
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    for (const [accountId, expected] of [
+      ["work", "openai:work"],
+      ["personal", "openai:personal"],
+      [undefined, undefined],
+      ["unknown", undefined],
+      ["shared", undefined],
+      ["work", "openai:work"],
+    ] as const) {
+      mockDiscovery(() => ({
+        requiresOpenaiAuth: true,
+        account: { type: "chatgpt", email: "shared@example.test", planType: "plus" },
+        workspaceRouting: accountId ? { chatgptAccountId: accountId } : null,
+      }));
+      const [row] = await loadCodexAppServerModelCatalog(params, pluginConfig);
+      expect(row?.input).toEqual(["text"]);
+      expect(Reflect.get(row!, catalogProfile)).toBe(expected);
+    }
   });
 
   it("keeps a pinned text-only catalog independent of the account used to read it", async () => {
@@ -290,14 +324,20 @@ describe("Codex app-server model catalog", () => {
     const live = await loadCodexAppServerModelCatalog(params, undefined);
     expect(Reflect.get(live[0]!, catalogProfile)).toBe("openai:work");
     rpc.epoch += 1;
-    mockDiscovery(undefined, { model_catalog_json: "/fixture/models.json" });
+    rpc.request.mockImplementation(async ({ method, requestParams }) =>
+      method === "config/read"
+        ? {
+            config: requestParams.cwd === "." ? { model_catalog_json: "/fixture/models.json" } : {},
+          }
+        : { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+    );
     const pinned = await loadCodexAppServerModelCatalog(params, undefined);
     expect(pinned[0]?.input).toEqual(["text"]);
     expect(Object.getOwnPropertySymbols(pinned[0] ?? {})).not.toContain(catalogProfile);
     expect(await loadCodexAppServerModelCatalog(params, undefined)).toEqual(pinned);
     expect(rpc.request.mock.calls.filter(([call]) => call.method === "config/read")).toEqual([
-      [{ method: "config/read", requestParams: { includeLayers: false } }],
-      [{ method: "config/read", requestParams: { includeLayers: false } }],
+      [{ method: "config/read", requestParams: { includeLayers: false, cwd: "." } }],
+      [{ method: "config/read", requestParams: { includeLayers: false, cwd: "." } }],
     ]);
   });
 

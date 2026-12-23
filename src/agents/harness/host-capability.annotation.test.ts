@@ -289,33 +289,66 @@ describe("host-owned current admission annotation", () => {
     );
   });
 
-  it("annotates a held recording without making it replayable before submission", async () => {
-    await withAdmission(
-      async (f) => {
-        expect(f.recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
-        await f.annotate();
-        const held = f.recorder.getPersistedMessage?.();
-        expect(held).toMatchObject({ excludeFromContext: true, __openclaw: nativeAnnotation() });
-        f.recorder.markSentToProvider?.();
-        await f.recorder.waitForRuntimePersistence();
-        const confirmed = f.recorder.getPersistedMessage?.();
-        expect(confirmed?.excludeFromContext).toBeUndefined();
-        expect(confirmed).toMatchObject({ __openclaw: nativeAnnotation() });
-      },
-      {
-        beforeMessageWrite: ({ message }) => ({
-          ...message,
-          __openclaw: {
-            ...message["__openclaw"],
-            chatSendRuntime: { recordingRevision: "recording" },
-            media: [
-              { url: "media://inbound/test.wav", contentType: "audio/wav", nativeAudio: true },
-            ],
-          },
-        }),
-      },
-    );
-  });
+  it.each(["annotated", "provenance", "writer", "lifecycle", "edited", "late-writer"] as const)(
+    "confirms only the still-admitted recording after native annotation (%s)",
+    async (scenario) => {
+      await withAdmission(
+        async (f) => {
+          expect(f.recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+          if (scenario === "writer") {
+            f.patchSession({ activeWriterRunId: "successor" });
+          } else if (scenario === "lifecycle") {
+            f.patchSession({ lifecycleRevision: "successor" });
+          } else if (scenario === "edited") {
+            await sessionMessageRewrite.rewritePreparedTranscriptMessageAtAnchor(
+              f.receipt(),
+              () => ({ ...f.recorder.getPersistedMessage?.(), content: "edited" }),
+            );
+          }
+          if (scenario === "annotated" || scenario === "late-writer") {
+            await f.annotate();
+            expect(f.recorder.getPersistedMessage?.()).toMatchObject({
+              excludeFromContext: true,
+              __openclaw: nativeAnnotation(),
+            });
+            if (scenario === "late-writer") {
+              f.patchSession({ activeWriterRunId: "successor" });
+            }
+          } else {
+            await f.expectRefused(
+              scenario === "provenance" ? nativeAnnotation("different") : nativeAnnotation(),
+            );
+          }
+          const held = await loadTranscriptEvents(f.target);
+          f.recorder.markSentToProvider?.();
+          await f.recorder.waitForRuntimePersistence();
+          const stored = await loadTranscriptEvents(f.target);
+          if (scenario !== "annotated" && scenario !== "provenance") {
+            expect(stored).toEqual(held);
+            return;
+          }
+          const confirmed = f.recorder.getPersistedMessage?.();
+          expect(confirmed?.excludeFromContext).toBeUndefined();
+          expect(stored.at(-1)).toMatchObject({ message: confirmed });
+          if (scenario === "annotated") {
+            expect(confirmed).toMatchObject({ __openclaw: nativeAnnotation() });
+          }
+        },
+        {
+          beforeMessageWrite: ({ message }) => ({
+            ...message,
+            __openclaw: {
+              ...message["__openclaw"],
+              chatSendRuntime: { recordingRevision: "recording" },
+              media: [
+                { url: "media://inbound/test.wav", contentType: "audio/wav", nativeAudio: true },
+              ],
+            },
+          }),
+        },
+      );
+    },
+  );
 
   it("refreshes only the admitted collected input while preserving source custody", async () => {
     const hook = vi.fn<NonNullable<CreateUserTurnTranscriptRecorderParams["beforeMessageWrite"]>>(

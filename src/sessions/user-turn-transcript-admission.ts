@@ -31,7 +31,13 @@ export type UserTurnPromptReactionSource = Readonly<{
   createReaction: (recorder: UserTurnTranscriptRecorder) => CurrentPromptReaction;
 }>;
 
+export type RewriteAdmittedUserTurn = (
+  prepare: (message: PersistedUserTurnMessage) => PersistedUserTurnMessage | undefined,
+  assertCurrent?: () => void,
+) => Promise<{ generation: string; message: PersistedUserTurnMessage } | null>;
+
 type AdmissionOwner = {
+  rewriteRecording?: RewriteAdmittedUserTurn;
   markInputAccepted: () => void;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (
