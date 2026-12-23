@@ -11,7 +11,7 @@ import { projectNodePairing } from "../infra/device-pairing-node.records.js";
 import type { DevicePairingNodeSnapshot } from "../infra/device-pairing-read.types.js";
 import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.js";
-import { filterPublicNodeCommands, NODE_UPDATE_COMMAND } from "../infra/node-commands.js";
+import { filterPublicNodeCommands } from "../infra/node-commands.js";
 import {
   sameNodeApprovalSurfaceSet,
   sameNodePermissionSurface,
@@ -22,6 +22,7 @@ import { sshNodeId } from "../shared/ssh-nodes.js";
 import { VERSION } from "../version.js";
 import { resolveSshNodeCommands } from "./node-command-policy.js";
 import {
+  canRequestNodeUpdate,
   collectNodeCatalogRuntimeState,
   readNodeCatalogRevision,
   readNodeUpdateStatus,
@@ -198,7 +199,8 @@ export async function readKnownNodeCatalog(
       const versionOrder =
         compareOpenClawVersions(live?.coreVersion ?? live?.version, VERSION) ?? 0;
       const updateOffered =
-        live?.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND) &&
+        live &&
+        canRequestNodeUpdate(registry, live) &&
         (versionOrder < 0 ||
           (versionOrder === 0 && issues?.some((issue) => issue.code === "update-required")));
       const lastSeen = resolveEffectiveLastSeen(live, devicePairing, nodePairing);

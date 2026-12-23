@@ -88,12 +88,14 @@ function DeviceUpdateAction(props: {
         return sending() ? t("newSession.updatePreparing") : undefined;
     }
   };
-  const result = () => {
+  const refusal = () => {
     const refused = requestError();
-    const reason =
-      refused && refused.after === status()?.requestId
-        ? refused.text
-        : status()?.phase === "failed" && status()?.reason;
+    return refused?.after === status()?.requestId ? refused?.text : undefined;
+  };
+  const needsCommands = () =>
+    props.item.remediation === "update-device" && !progress() && Boolean(refusal() || status());
+  const result = () => {
+    const reason = refusal() ?? (status()?.phase === "failed" && status()?.reason);
     if (reason) {
       return t("newSession.updateFailed", { reason });
     }
@@ -137,6 +139,20 @@ function DeviceUpdateAction(props: {
           {t("newSession.updateDevice")}
         </button>
       </Show>
+      <Show when={needsCommands()}>
+        <UpdateCommands />
+      </Show>
+    </>
+  );
+}
+
+function UpdateCommands() {
+  return (
+    <>
+      <div>{t("newSession.updateAction")}</div>
+      <code class="new-session-page__command">openclaw update</code>
+      <div>{t("newSession.reconnectAction")}</div>
+      <code class="new-session-page__command">openclaw node restart</code>
     </>
   );
 }
@@ -156,8 +172,6 @@ function UnavailableReason(props: {
   reason: string;
   item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
 }) {
-  const needsCommands = () =>
-    props.item.updateStatus ? props.item.updateStatus.phase === "failed" : !props.item.onUpdate;
   return (
     <>
       {props.item.remediation === "enable-session-hosting" ? (
@@ -169,17 +183,9 @@ function UnavailableReason(props: {
           <code class="new-session-page__command">openclaw node install --force</code>
         </>
       ) : props.item.remediation === "update-device" ? (
-        <>
-          <Show when={needsCommands()}>
-            <div>{t("newSession.updateAction")}</div>
-            <code class="new-session-page__command">openclaw update</code>
-            <div>{t("newSession.reconnectAction")}</div>
-            <code class="new-session-page__command">openclaw node restart</code>
-          </Show>
-          <Show when={props.item.updateStatus?.phase === "done"}>
-            <div>{t("newSession.updateNeeded")}</div>
-          </Show>
-        </>
+        <Show when={!props.item.updateStatus && !props.item.onUpdate}>
+          <UpdateCommands />
+        </Show>
       ) : (
         props.reason
       )}

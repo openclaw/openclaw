@@ -53,6 +53,7 @@ import {
   type NodeWorkerBundleStatusObservation,
   type NodeWorkerSupervisorNodeProof,
 } from "./node-runner-inventory-runtime.js";
+import type { NodeSession } from "./node-session.types.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 
 export type {
@@ -676,6 +677,20 @@ export function reconcileNodeRunnerAvailability(nodeRegistry: object, nodeId: st
 
 export function invokePublicNodeRegistry(nodeRegistry: object, params: NodeInvokeParams) {
   return invokeNodeRegistryCore(requireNodeRegistryPrivateState(nodeRegistry), params, false);
+}
+
+/** The node must offer updates itself, and `gateway.nodes.commands.deny` must not block them. */
+export function canRequestNodeUpdate(
+  nodeRegistry: object,
+  node: Pick<NodeSession, "nodeId" | "sessionCommandsCeiling">,
+): boolean {
+  return (
+    node.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND) === true &&
+    requireNodeRegistryPrivateState(nodeRegistry).context.isCommandAllowed(
+      node.nodeId,
+      NODE_UPDATE_COMMAND,
+    )
+  );
 }
 
 /** The caller owns authority and support checks; every other route refuses this command. */

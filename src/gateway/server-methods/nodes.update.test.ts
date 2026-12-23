@@ -53,6 +53,22 @@ it("refuses a node that is offline or does not advertise updates", async () => {
   expect(status(h)).toBeUndefined();
 });
 
+it("refuses an update that Gateway policy denies without asking the node", async () => {
+  const h = new NodeEventHarness();
+  const send = vi.spyOn(connect(h, "old", "2026.1.1").socket, "send");
+  h.nodeRegistry.refreshRuntimePolicy({
+    gateway: { nodes: { commands: { deny: [NODE_UPDATE_COMMAND] } } },
+  });
+  send.mockClear();
+  expectNodeFailure(await requestUpdate(h), {
+    message: expect.stringContaining("openclaw update"),
+  });
+  expect(send.mock.calls.filter(([data]) => String(data).includes(NODE_UPDATE_COMMAND))).toEqual(
+    [],
+  );
+  expect(status(h)).toBeUndefined();
+});
+
 it("reports success once the node reconnects on the requested version", async () => {
   const h = new NodeEventHarness();
   const update = await startUpdate(h);

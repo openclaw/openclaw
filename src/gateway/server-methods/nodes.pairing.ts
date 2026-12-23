@@ -22,10 +22,9 @@ import {
   listApprovedPairedDeviceRoles,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
-import { NODE_UPDATE_COMMAND } from "../../infra/node-commands.js";
 import { VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
-import { invokeNodeUpdate } from "../node-registry-private.js";
+import { canRequestNodeUpdate, invokeNodeUpdate } from "../node-registry-private.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import type { NodeSession } from "../node-session.types.js";
 import { invalidateNodeWakeState } from "../node-wake-state.js";
@@ -384,7 +383,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      if (!session.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND)) {
+      if (!canRequestNodeUpdate(context.nodeRegistry, session)) {
         respond(
           false,
           undefined,

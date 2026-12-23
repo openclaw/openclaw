@@ -110,6 +110,9 @@ describe("cloud target menu", () => {
     return { card, button: () => card.querySelector<HTMLButtonElement>("button") };
   }
 
+  const commands = (card: Element) =>
+    Array.from(card.querySelectorAll("code"), (command) => command.textContent);
+
   it("requests a device update and shows the refusal with a retry", async () => {
     const refused = createDeferred();
     const onUpdate = vi.fn(() => refused.promise);
@@ -123,6 +126,7 @@ describe("cloud target menu", () => {
     await waitForSolid(() => expect(card.textContent).toContain("Update failed"));
     expect(card.textContent).toContain("This device is offline.");
     expect(button()?.textContent).toBe("Update");
+    expect(commands(card)).toEqual(["openclaw update", "openclaw node restart"]);
   });
 
   it("drops a request error once a newer update reports its result", async () => {
@@ -152,7 +156,7 @@ describe("cloud target menu", () => {
     });
     expect(card.textContent).toContain(text);
     expect(button() !== null).toBe(retry);
-    expect(card.textContent?.includes("openclaw update")).toBe(phase === "failed");
+    expect(commands(card)).toEqual(retry ? ["openclaw update", "openclaw node restart"] : []);
   });
 
   it("offers an update on an older device that stays selectable", () => {
@@ -178,6 +182,7 @@ describe("cloud target menu", () => {
     });
     expect(card.textContent).toContain("Updated to 2026.12.17");
     expect(card.textContent).toContain(blocker);
+    expect(card.textContent?.includes("openclaw update")).toBe(remediation === "update-device");
   });
 
   it("keeps the update commands for a device that cannot update itself", () => {

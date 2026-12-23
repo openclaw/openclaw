@@ -13,6 +13,7 @@ import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import {
   isPrivateNodeInvokeCommand,
   NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_UPDATE_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
 } from "../infra/node-commands.js";
 import {
@@ -386,6 +387,10 @@ export class NodeRegistry {
   }
 
   private isCommandAllowed(nodeId: string, command: string, liveConfig?: OpenClawConfig): boolean {
+    if (command === NODE_UPDATE_COMMAND) {
+      const deny = (liveConfig ?? this.committedConfig)?.gateway?.nodes?.commands?.deny;
+      return !deny?.some((entry) => entry.trim() === command);
+    }
     if (!this.committedConfig || isPrivateNodeInvokeCommand(command)) {
       return true;
     }

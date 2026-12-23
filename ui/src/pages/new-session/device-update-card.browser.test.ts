@@ -35,7 +35,7 @@ const settle = () =>
     setTimeout(resolve, 300);
   });
 
-async function openPicker(scopes = ["operator.write", "operator.pairing"]) {
+async function openPicker(scopes: readonly string[] = ["operator.write", "operator.pairing"]) {
   const device = (id: string, label: string): DraftEnvironment => ({
     id: `node:${id}`,
     label,
@@ -114,9 +114,10 @@ it("keeps the card open from the click through the restart to the result", async
 });
 
 it.each([
-  { name: "the button with pairing access", scopes: ["operator.write", "operator.pairing"] },
-  { name: "the commands without pairing access", scopes: ["operator.write"] },
-])("offers $name when a device needs an update", async ({ scopes }) => {
+  ["the button with pairing access", ["operator.write", "operator.pairing"], true],
+  ["the button with admin access", ["operator.admin"], true],
+  ["the commands without pairing access", ["operator.write"], false],
+] as const)("offers %s when a device needs an update", async (_, scopes, canUpdate) => {
   const { card, setUpdating } = await openPicker(scopes);
   setUpdating((device) => ({
     ...device,
@@ -131,7 +132,6 @@ it.each([
     ],
   }));
   flush();
-  const canUpdate = scopes.includes("operator.pairing");
   await expect.poll(() => card.textContent).toContain("This device needs an update.");
   expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
     canUpdate ? ["Update"] : [],

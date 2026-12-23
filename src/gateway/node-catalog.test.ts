@@ -178,6 +178,20 @@ it.each([
   },
 );
 
+it("stops offering an update while Gateway policy denies it", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+    { version: "2026.1.1", sessionCommandsCeiling: [NODE_UPDATE_COMMAND] },
+  ]);
+  const offered = async () => (await fixture.read()).nodes[0]?.updateSupported;
+  expect(await offered()).toBe(true);
+  fixture.registry.refreshRuntimePolicy({
+    gateway: { nodes: { commands: { deny: [NODE_UPDATE_COMMAND] } } },
+  });
+  expect(await offered()).toBeUndefined();
+  fixture.registry.refreshRuntimePolicy({});
+  expect(await offered()).toBe(true);
+});
+
 it("falls back to the live node name when pairing has no name", async () => {
   const fixture = createCatalogFixture(
     { displayName: undefined, nodeSurface: nodeSurface({ displayName: undefined }) },
