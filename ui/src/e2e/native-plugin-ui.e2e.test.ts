@@ -181,7 +181,7 @@ suite.define(() => {
       page.on("request", (request) => {
         requests.push(new URL(request.url()).pathname);
       });
-      await page.goto(`${suite.server.baseUrl}/new`);
+      await page.goto(new URL("new", suite.server.baseUrl).href);
       await page.locator(".new-session-page__message").waitFor();
       const activated = await gateway.waitForRequest("plugins.controlUi.report");
       expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
