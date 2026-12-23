@@ -55,7 +55,7 @@ openclaw automations create "*/15 * * * *" \
   --to "-1001234567890"
 ```
 
-Set `--agent` for agent and script jobs. Without it, the job belongs to the agent in `--session-key`, then to the default agent. If there is neither, creation fails.
+Set `--agent` for agent and script jobs. Without it, the job belongs to the agent in `--session-key`, then to the default agent. If there is neither, creation fails. If you pass `--session-key`, its value must not be blank.
 
 ### What the job does
 

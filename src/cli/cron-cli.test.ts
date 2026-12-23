@@ -875,6 +875,7 @@ it.each([
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
   [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
   [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...AGENT_ADD, "--session-key", "   "], "--session-key must not be blank"],
   [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],
   [[...EDIT, "--agent", "客服"], "openclaw agents list"],
   [["automations", "list", "--agent", "客服"], "openclaw agents list"],

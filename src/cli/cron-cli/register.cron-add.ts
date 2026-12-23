@@ -345,7 +345,7 @@ export function registerCronAddCommand(cron: Command) {
             const pacingMin = parseCronStringOption(opts.pacingMin, "--pacing-min");
             const pacingMax = parseCronStringOption(opts.pacingMax, "--pacing-max");
 
-            const sessionKey = normalizeOptionalString(opts.sessionKey);
+            const sessionKey = parseCronStringOption(opts.sessionKey, "--session-key");
             const triggerScriptPath = readNonBlankString(opts.triggerScript);
             if ((opts.triggerOnce || opts.triggerScript !== undefined) && !triggerScriptPath) {
               throw new CronCliError(
