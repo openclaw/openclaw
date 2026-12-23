@@ -842,6 +842,14 @@ describe("EmbeddedTuiBackend", () => {
       cataloged: true,
     },
     { provider: "acme", source: "an embedded runtime pin", accepted: false, runtime: "openclaw" },
+    { provider: "acme", source: "a saved automatic runtime", accepted: true, runtime: "auto" },
+    {
+      provider: "acme",
+      source: "an unlocked prior harness",
+      accepted: true,
+      runtime: "acme-cli",
+      harness: "acme-cli",
+    },
     { provider: "configured", source: "the config", accepted: true },
     { provider: "cataloged", source: "the model catalog", accepted: true },
     { provider: "acme-cli", source: "a standalone CLI backend", accepted: true },
@@ -874,6 +882,7 @@ describe("EmbeddedTuiBackend", () => {
       providerOverride: provider,
       modelOverride: model,
       agentRuntimeOverride: testCase.runtime,
+      agentHarnessId: testCase.harness,
     };
     projectSessionsPatchEntryMock.mockImplementationOnce(
       async (params: { loadGatewayModelCatalogSnapshot: () => Promise<unknown> }) => {
@@ -949,7 +958,11 @@ describe("EmbeddedTuiBackend", () => {
       expect(commit).toHaveBeenCalledExactlyOnceWith(entry);
       expect(store[key]).toEqual(entry);
     } else {
-      await expect(patched).rejects.toThrow(`Unknown provider "${provider}"`);
+      await expect(patched).rejects.toThrow(
+        provider === "conflict"
+          ? `Provider alias "${provider}" is ambiguous. Check for conflicting plugin aliases or choose a different provider ID.`
+          : `Unknown provider "${provider}". Use /models to list providers.`,
+      );
       expect(commit).not.toHaveBeenCalled();
       expect(store[key]).toEqual(savedEntry);
 

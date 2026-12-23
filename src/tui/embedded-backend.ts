@@ -36,6 +36,7 @@ import {
   withPreparedModelCatalogOwner,
 } from "../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../agents/prepared-model-runtime-auth.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js";
 import { bindEmbeddedSessionRowProjection } from "../agents/tools/embedded-gateway-stub.js";
 import { resolveTextCommand } from "../auto-reply/commands-registry.js";
@@ -103,6 +104,7 @@ import {
   normalizeAgentId,
 } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -627,15 +629,21 @@ export class EmbeddedTuiBackend implements TuiBackend {
             provider: selected.provider,
             model: selected.model,
             authProfileId: projected.entry.authProfileOverride,
-            sessionRuntimeOverride: projected.entry.agentRuntimeOverride,
-            pinnedHarnessId: projected.entry.agentHarnessId,
+            sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+              cfg,
+              provider: selected.provider,
+              entry: projected.entry,
+            }),
+            pinnedHarnessId: resolveSessionPinnedHarnessId(projected.entry),
           }).useCliExecution
         ) {
           return {
             ok: false,
             error: errorShape(
               ErrorCodes.INVALID_REQUEST,
-              `Unknown provider "${selected.provider}". Use /models to list providers.`,
+              alias.ambiguous
+                ? `Provider alias "${selected.provider}" is ambiguous. Check for conflicting plugin aliases or choose a different provider ID.`
+                : `Unknown provider "${selected.provider}". Use /models to list providers.`,
             ),
           };
         }
