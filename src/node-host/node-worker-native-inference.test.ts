@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { calculateUsageCost } from "@openclaw/llm-core";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
@@ -78,6 +79,20 @@ it("can launch models without a declared context window alongside sized models",
     ["large", 300_000],
     ["small", 8192],
   ]);
+});
+
+it("passes unknown prices to the local runtime", async () => {
+  const cost = { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0 };
+  const captured = await snapshot({
+    models: [{ ...model("model-1"), cost: { ...cost, unpriced: ["cacheWrite"] } }, model("known")],
+  });
+  const [partial, known] = project(captured!, descriptor()).config.models;
+  const usage = { input: 1_000_000, cacheWrite: 50 };
+  expect(calculateUsageCost(usage, partial!.cost)).toMatchObject({
+    total: 0.8,
+    totalOrigin: "unpriced",
+  });
+  expect(calculateUsageCost(usage, known!.cost)).not.toHaveProperty("totalOrigin", "unpriced");
 });
 
 it("rejects a selected model that is absent from the node config", async () => {
