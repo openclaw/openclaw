@@ -3,8 +3,16 @@ import {
   type ChatEvent,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isTimeoutError, resolveFailoverReasonFromError } from "../agents/failover-error.js";
+import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
+import { formatForLog } from "./ws-log.js";
 
 export function projectLifecycleChatErrorDetail(
   data: NonNullable<Parameters<typeof resolvePublicLifecycleErrorNotice>[0]>,
@@ -18,6 +26,34 @@ export function projectLifecycleChatErrorDetail(
     delete detail.providerErrorMessagePreview;
   }
   return detail;
+}
+
+export function projectPublicLifecycleChatError(
+  data: NonNullable<Parameters<typeof resolvePublicLifecycleErrorNotice>[0]>,
+  terminalError: unknown,
+) {
+  const publicNotice = resolvePublicLifecycleErrorNotice(data);
+  const errorDetail = projectLifecycleChatErrorDetail(data, publicNotice);
+  const showProviderDetails = isProviderErrorDetailsEnabled(
+    getRuntimeConfigSnapshot() ?? undefined,
+    "direct",
+  );
+  if (!showProviderDetails && errorDetail) {
+    delete errorDetail.providerErrorMessagePreview;
+  }
+  const rawMessage =
+    publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
+  const errorMessage = rawMessage
+    ? (renderCodexAppServerFailureCopy(rawMessage) ??
+      (showProviderDetails
+        ? rawMessage
+        : publicNotice
+          ? stripProviderErrorDetails(rawMessage)
+          : typeof data.errorNotice === "string"
+            ? stripProviderErrorDetails(data.errorNotice)
+            : renderProviderErrorWithoutDetails(rawMessage, errorDetail)))
+    : undefined;
+  return { errorMessage, errorDetail, showProviderDetails };
 }
 
 export type ChatErrorKind = NonNullable<Extract<ChatEvent, { state: "error" }>["errorKind"]>;

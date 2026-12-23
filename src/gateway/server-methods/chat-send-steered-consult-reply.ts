@@ -7,6 +7,7 @@ import { TALK_CONSULT_VOICE_REPLY_FIELD } from "../../shared/talk-consult-voice-
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
+import { projectPublicLifecycleChatError } from "../server-chat-error-kind.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { broadcastChatError, broadcastChatFinal, broadcastChatTerminal } from "./chat-broadcast.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
@@ -142,7 +143,8 @@ function observe(runId: string, watch: ActiveRunWatch, evt: AgentEventPayload): 
     : data.phase === "error"
       ? {
           kind: "error",
-          errorMessage: typeof data.error === "string" ? data.error : "OpenClaw run failed",
+          errorMessage:
+            projectPublicLifecycleChatError(data, data.error).errorMessage ?? "OpenClaw run failed",
         }
       : { kind: "ended" };
   for (const waiter of watch.waiters) {
@@ -298,7 +300,19 @@ async function finishSteeredConsultWithReply(params: {
   });
   const broadcast = { context, runId, sessionKey, agentId, terminalEntry: undefined };
   if (reply.kind === "error") {
-    broadcastChatError({ ...broadcast, errorMessage: reply.errorMessage });
+    const requester = new Set([connId]);
+    broadcastChatError({
+      ...broadcast,
+      context: {
+        agentRunSeq: context.agentRunSeq,
+        chatRunState: context.chatRunState,
+        getRuntimeConfig: context.getRuntimeConfig,
+        broadcast: (event, payload, opts) =>
+          context.broadcastToConnIds(event, payload, requester, opts),
+        nodeSendToSession: () => {},
+      },
+      errorMessage: reply.errorMessage,
+    });
   } else if (reply.kind === "aborted") {
     broadcastChatTerminal({ ...broadcast, state: "aborted", stopReason: reply.stopReason });
   } else {

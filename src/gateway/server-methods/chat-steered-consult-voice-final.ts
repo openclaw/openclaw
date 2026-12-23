@@ -1,7 +1,5 @@
-import {
-  TALK_CONSULT_ALREADY_DELIVERED_MESSAGE,
-  TALK_CONSULT_VOICE_REPLY_FIELD,
-} from "../../shared/talk-consult-voice-reply.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
+import { TALK_CONSULT_ALREADY_DELIVERED_MESSAGE } from "../../shared/talk-consult-voice-reply.js";
 
 const RETENTION_MS = 10 * 60_000;
 const spokenByRun = new Map<
@@ -26,56 +24,52 @@ export function rememberSteeredConsultSpokenText(runId: string, connId: string, 
 export function takeSteeredConsultVoiceFinal(
   runId: string,
   message: Record<string, unknown> | undefined,
-): { connId: string; message: Record<string, unknown> } | undefined {
+): { connId: string; message: Record<string, unknown>; projected: true } | undefined {
   const entry = spokenByRun.get(runId);
   const finalText = readMessageText(message);
-  if (!entry || !finalText.trim()) {
+  if (!message || !entry || !finalText.trim()) {
     return undefined;
   }
   spokenByRun.delete(runId);
   clearTimeout(entry.timer);
-  const paragraphs = (value: string) =>
-    value
-      .split(/\n\s*\n/)
-      .map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
-      .filter(Boolean);
-  const remaining = paragraphs(finalText);
+  const normalize = (paragraph: string) => paragraph.replace(/\s+/g, " ").trim();
+  const split = (value: string) => value.split(/\n\s*\n/).filter((part) => normalize(part));
+  const remaining = split(finalText);
   const before = remaining.length;
-  for (const spoken of entry.texts.map(paragraphs)) {
+  for (const spoken of entry.texts.map((text) => split(text).map(normalize))) {
     const start = remaining.findIndex((_, index) =>
-      spoken.every((paragraph, offset) => remaining[index + offset] === paragraph),
+      spoken.every((paragraph, offset) => normalize(remaining[index + offset] ?? "") === paragraph),
     );
     if (spoken.length > 0 && start >= 0) {
       remaining.splice(start, spoken.length);
     }
   }
-  if (!message || remaining.length === before) {
+  if (remaining.length === before) {
     return undefined;
   }
-  const voiceText = remaining.join("\n\n");
-  const text = voiceText || TALK_CONSULT_ALREADY_DELIVERED_MESSAGE;
+  const text = remaining.join("\n\n") || TALK_CONSULT_ALREADY_DELIVERED_MESSAGE;
+  const { text: _fullText, [ASSISTANT_DISPLAY_CONTENT_FIELD]: display, ...rest } = message;
   return {
     connId: entry.connId,
+    projected: true,
     message: {
-      ...message,
+      ...rest,
       content: [{ type: "text", text }],
-      text,
-      ...(voiceText ? {} : { [TALK_CONSULT_VOICE_REPLY_FIELD]: true }),
+      [ASSISTANT_DISPLAY_CONTENT_FIELD]: Array.isArray(display) ? display : message.content,
     },
   };
 }
 
 function readMessageText(message: Record<string, unknown> | undefined): string {
-  if (typeof message?.text === "string") {
-    return message.text;
-  }
-  return Array.isArray(message?.content)
+  const text = Array.isArray(message?.content)
     ? message.content
         .map((block: unknown) =>
           block && typeof block === "object" && (block as { type?: unknown }).type === "text"
             ? String((block as { text?: unknown }).text ?? "")
             : "",
         )
+        .filter(Boolean)
         .join("\n\n")
     : "";
+  return text || (typeof message?.text === "string" ? message.text : "");
 }

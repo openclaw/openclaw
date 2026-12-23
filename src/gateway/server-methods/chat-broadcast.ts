@@ -101,7 +101,12 @@ type ChatBroadcastParams = {
   sessionKey: string;
   agentId?: string;
   notificationRun?: NotificationRunFacts;
-  privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
+  privateDisplay?: {
+    connId: string;
+    message: Record<string, unknown>;
+    deltaText?: string;
+    projected?: true;
+  };
 };
 
 function broadcastChatPayload(
@@ -213,7 +218,9 @@ function broadcastChatFrame(
       "chat",
       {
         ...payload,
-        message: projectChatDisplayMessage(privateDisplay.message),
+        message: privateDisplay.projected
+          ? privateDisplay.message
+          : projectChatDisplayMessage(privateDisplay.message),
         ...(params.state === "delta" ? { deltaText: privateDisplay.deltaText ?? "" } : {}),
       },
       privateRecipients,
@@ -269,7 +276,10 @@ export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & Chat
   markChatAbortTerminalOutcome(params.terminalEntry);
   const voiceFinal =
     params.state === "final" && !params.privateDisplay
-      ? takeSteeredConsultVoiceFinal(params.runId, params.message)
+      ? takeSteeredConsultVoiceFinal(
+          params.runId,
+          projectTerminalMessage(params.state, params.message),
+        )
       : undefined;
   broadcastChatFrame(voiceFinal ? { ...params, privateDisplay: voiceFinal } : params);
   params.context.agentRunSeq.delete(params.runId);
