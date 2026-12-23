@@ -171,6 +171,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   let main!: HTMLDivElement;
   let page: Element | null;
   const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
+  let peopleTrigger: HTMLButtonElement | undefined;
   let focusPeople = false;
   const profile = createMemo(() => Boolean(props.filters.personId));
   const listReturn = createMemo<{ search: string; offset: number }>((previous) => {
@@ -187,9 +188,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     const scroller = page && getComputedStyle(page).overflowY === "auto" ? page : main;
     scroller.scrollTop = showProfile ? 0 : listReturn().offset;
     if (!showProfile && focusPeople) {
-      main.parentElement
-        ?.querySelector<HTMLButtonElement>(".activity-feed__people-trigger")
-        ?.focus({ preventScroll: true });
+      peopleTrigger?.focus({ preventScroll: true });
       focusPeople = false;
     }
   });
@@ -458,6 +457,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
           <div class="activity-feed__feedback">{feedbackRegion()}</div>
           <PeopleControl
             view={props}
+            triggerRef={(element) => (peopleTrigger = element)}
             onPersonChange={(personId) =>
               changeFilters({ personId, time: defaultTimeFilter(personId) })
             }
