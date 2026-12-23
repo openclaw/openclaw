@@ -7,9 +7,11 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import { formatCliCommand } from "../command-format.js";
 import { inheritOptionFromParent, listExplicitOptionFlagsExcept } from "../command-options.js";
+import { isUnconfiguredConfigSource, shouldStartLocalOnboarding } from "../fresh-install-config.js";
 import { parseGatewayPortOption } from "../gateway-port-option.js";
 import { formatDocsHelp } from "../help-format.js";
 
+const ONBOARD_STATUS_OPTION_KEYS = new Set(["status", "json"]);
 const MODERN_ONBOARD_OPTION_KEYS = new Set([
   "modern",
   "workspace",
@@ -294,7 +296,9 @@ export function registerOnboardCommand(program: Command): void {
   );
   registerOnboardRemoteOptions(command);
   registerOnboardRuntimeOptions(command, "onboard");
-  command.option("--json", "Output JSON summary", false);
+  command
+    .option("--status", "Show whether local setup still needs to be finished, without changes")
+    .option("--json", "Output JSON summary", false);
 
   const recommendations = command
     .command("recommendations")
@@ -354,11 +358,39 @@ export function registerOnboardCommand(program: Command): void {
   }
 
   command.action(async (opts, commandRuntime: Command) => {
-    const { defaultRuntime } = await import("../../runtime.js");
+    const { defaultRuntime, writeRuntimeJson } = await import("../../runtime.js");
     await runCommandWithRuntime(defaultRuntime, async () => {
       const { rejectOnboardingOption } = await import("../../commands/onboard-options.js");
       const rejectOption = (message: string) =>
         rejectOnboardingOption({ json: Boolean(opts.json) }, defaultRuntime, message);
+      if (opts.status) {
+        const unsupportedOptions = listExplicitOptionFlagsExcept(
+          commandRuntime,
+          ONBOARD_STATUS_OPTION_KEYS,
+        );
+        if (unsupportedOptions.length > 0) {
+          rejectOption(`--status cannot be combined with: ${unsupportedOptions.join(", ")}.`);
+          return;
+        }
+        const { readConfigFileSnapshot } = await import("../../config/config.js");
+        const snapshot = await readConfigFileSnapshot({ observe: false });
+        const pending = await shouldStartLocalOnboarding(snapshot);
+        if (opts.json) {
+          const configured =
+            snapshot.exists &&
+            !isUnconfiguredConfigSource(
+              snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+            );
+          writeRuntimeJson(defaultRuntime, { pending, configured });
+        } else {
+          defaultRuntime.log(
+            pending
+              ? `Setup is not finished. Run: ${formatCliCommand("openclaw onboard")}`
+              : "No local setup is pending.",
+          );
+        }
+        return;
+      }
       if (opts.modern) {
         const unsupportedOptions = listExplicitOptionFlagsExcept(
           commandRuntime,

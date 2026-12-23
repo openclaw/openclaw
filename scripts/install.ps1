@@ -2330,6 +2330,37 @@ function Run-Doctor {
     }
 }
 
+# Returns "started" when unfinished setup already saved settings, "new" when it did not.
+function Get-UnfinishedSetup {
+    # Windows PowerShell turns redirected native stderr into an error under Stop.
+    $ErrorActionPreference = "Continue"
+    try {
+        # Older CLIs reject this query, so they keep the existing upgrade path.
+        $status = (Invoke-OpenClawCommand onboard --status --json 2>$null | Out-String) | ConvertFrom-Json
+        if ($status.pending -ne $true) {
+            return $null
+        }
+        if ($status.configured -eq $false) {
+            return "new"
+        }
+        return "started"
+    } catch {
+        return $null
+    }
+}
+
+function Confirm-ResumeSetup {
+    if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        return $false
+    }
+    try {
+        $answer = Read-Host "Setup is not finished. Resume setup? [Y/n]"
+    } catch {
+        return $false
+    }
+    return $answer -match '^\s*(y|yes)?\s*$'
+}
+
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
@@ -2622,8 +2653,14 @@ function Main {
 
     Refresh-GatewayServiceIfLoaded
 
+    $setupProgress = if ($isUpgrade) { Get-UnfinishedSetup } else { $null }
+    $setupPending = [bool]$setupProgress
+    # Doctor would add settings that make a config with only first answers look finished.
+    $skipDoctor = $setupProgress -eq "new" -and -not $NoOnboard
+    $resumeSetup = $setupPending -and -not $NoOnboard -and (Confirm-ResumeSetup)
+
     # Step 3: Run doctor for migrations if upgrading or git install
-    if ($isUpgrade -or $InstallMethod -eq "git") {
+    if (-not $skipDoctor -and ($isUpgrade -or $InstallMethod -eq "git")) {
         $doctorResults = @(Run-Doctor)
         if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
             Fail-Install
@@ -2705,11 +2742,16 @@ function Main {
 
     if ($isUpgrade) {
         Write-Host "Upgrade complete." -ForegroundColor Green
-    } else {
+    }
+    if (-not $isUpgrade -or $setupPending) {
         if ($NoOnboard) {
             Write-Host "Skipping onboard (requested). Run " -NoNewline
             Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
             Write-Host " later."
+        } elseif ($setupPending -and -not $resumeSetup) {
+            Write-Host "Setup is not finished. Run " -NoNewline
+            Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
+            Write-Host " to resume."
         } else {
             Write-Host "Starting setup..." -ForegroundColor Cyan
             Write-Host ""

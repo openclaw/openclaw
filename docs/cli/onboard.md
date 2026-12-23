@@ -94,6 +94,7 @@ In interactive setup, if the service install or restart you requested with `--in
 | `--node-manager <npm\|pnpm\|bun>` | Package manager for skills (default `npm`).                                                                                                                        |
 | `--suppress-gateway-token-output` | Do not open the Control UI automatically in guided onboarding.                                                                                                     |
 | `--json`                          | Print one JSON result. Does not imply `--non-interactive`: without a terminal, also pass `--non-interactive --accept-risk`. Failures return JSON and exit nonzero. |
+| `--status`                        | Show whether local setup still needs finishing, without changes. Combines only with `--json`, which prints `pending` and `configured`.                             |
 
 ## Guided flow
 

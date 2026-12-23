@@ -184,6 +184,7 @@ it.each([
     true,
   ],
   ["--json --modern --non-interactive", "explicit risk acknowledgement", true],
+  ["--status --reset --json", "--status cannot be combined with: --reset.", true],
   ["--modern --no-install-daemon", "--modern cannot be combined with: --no-install-daemon.", false],
   [["--modern", "--agent-name", ""], "Invalid --agent-name: Agent name is required.", false],
   [
@@ -217,6 +218,57 @@ it.each([
     fallback,
   );
   expect(wizard).not.toHaveBeenCalled();
+});
+
+it.each([
+  {
+    name: "no config",
+    exists: false,
+    sourceConfig: {},
+    status: undefined,
+    pending: true,
+    configured: false,
+  },
+  {
+    name: "first answers only",
+    exists: true,
+    sourceConfig: { wizard: { securityAcknowledgedAt: "2026-12-23T00:00:00.000Z" } },
+    status: undefined,
+    pending: true,
+    configured: false,
+  },
+  {
+    name: "interrupted after saving settings",
+    exists: true,
+    sourceConfig: { gateway: { mode: "local" } },
+    status: "pending",
+    pending: true,
+    configured: true,
+  },
+  {
+    name: "finished setup",
+    exists: true,
+    sourceConfig: { gateway: { mode: "local" } },
+    status: "completed",
+    pending: false,
+    configured: true,
+  },
+])("reports setup status without starting onboarding: $name", async (testCase) => {
+  config.mockResolvedValue({
+    exists: testCase.exists,
+    valid: true,
+    path: "/tmp/openclaw.json",
+    sourceConfig: testCase.sourceConfig,
+  });
+  onboardingState.mockResolvedValue(testCase.status && { status: testCase.status });
+  await runCli("--status --json");
+  expect(config).toHaveBeenCalledExactlyOnceWith({ observe: false });
+  const call = expectDefined(runtime.log.mock.calls[0], "status output");
+  expect(JSON.parse(call[0])).toEqual({
+    pending: testCase.pending,
+    configured: testCase.configured,
+  });
+  expectNoCalls(setup, wizard, systemAgent, runtime.error, runtime.exit);
 });
 
 describe("setup routing", () => {

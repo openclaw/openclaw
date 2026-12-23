@@ -3602,6 +3602,29 @@ has_openclaw_config() {
         ( -f "${state_dir%/*}/.clawdbot/openclaw.json" || -f "${state_dir%/*}/.clawdbot/clawdbot.json" ) ]]
 }
 
+# Prints "started" when unfinished setup already saved settings, "new" when it did not.
+unfinished_setup() {
+    local status
+    # Older CLIs reject this query, so they keep the existing upgrade path.
+    status="$("$OPENCLAW_BIN" onboard --status --json </dev/null 2>/dev/null)" || return 0
+    [[ "$status" =~ \"pending\"[[:space:]]*:[[:space:]]*true ]] || return 0
+    if [[ "$status" =~ \"configured\"[[:space:]]*:[[:space:]]*false ]]; then
+        echo new
+    else
+        echo started
+    fi
+}
+
+offer_resume_setup() {
+    local answer
+    is_promptable || return 1
+    answer="$(prompt_choice "Setup is not finished. Resume setup? [Y/n]")" || return 1
+    case "$answer" in
+        ""|[Yy]|[Yy][Ee][Ss]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 load_install_version_helpers() {
     local source_path="${BASH_SOURCE[0]-}"
     local script_dir=""
@@ -5042,12 +5065,29 @@ main() {
         refresh_gateway_service_if_loaded || return $?
     fi
 
+    local setup_progress="" setup_pending=false resume_setup=false skip_doctor=false
+    if [[ "$config_present" == "true" && "$verify_mode" != stopped && "$verify_mode" != verify ]]; then
+        setup_progress="$(unfinished_setup)"
+    fi
+    if [[ -n "$setup_progress" ]]; then
+        setup_pending=true
+        if [[ "$NO_ONBOARD" != "1" ]]; then
+            # Doctor would add settings that make a config with only first answers look finished.
+            [[ "$setup_progress" != new ]] || skip_doctor=true
+            if offer_resume_setup; then
+                resume_setup=true
+            fi
+        fi
+    fi
+
     if [[ "$is_upgrade" == "true" || "$config_present" == "true" || "$VERIFY_INSTALL" == "1" ]]; then
         defer_success=true
     fi
 
     if [[ "$verify_mode" == verify ]]; then
         should_open_dashboard=true
+    elif [[ "$skip_doctor" == "true" ]]; then
+        ui_info "Setup is not finished; skipping doctor"
     elif [[ "$verify_mode" != stopped && "$config_present" == "true" && "$is_upgrade" == "true" ]]; then
         if has_controlling_tty || [[ "$NO_ONBOARD" == "1" || "$NO_PROMPT" == "1" ]]; then
             local claw="${OPENCLAW_BIN:-}"
@@ -5091,7 +5131,7 @@ main() {
         ui_info "Config already present; running doctor"
         run_doctor || return $?
         should_open_dashboard=true
-        ui_info "Config already present; skipping onboarding"
+        [[ "$setup_pending" == "true" ]] || ui_info "Config already present; skipping onboarding"
     fi
 
     if [[ "$config_present" == "true" && "$verify_mode" != stopped && "$verify_mode" != verify ]]; then
@@ -5136,12 +5176,16 @@ main() {
         return 1
     fi
 
-
-    finish_install "$is_upgrade" "$config_present" "$final_git_dir" "$should_open_dashboard"
+    if [[ "$setup_pending" == "true" ]]; then
+        config_present=false
+        should_open_dashboard=false
+    fi
+    finish_install "$is_upgrade" "$config_present" "$final_git_dir" "$should_open_dashboard" "$setup_pending" "$resume_setup"
 }
 
 finish_install() {
     local is_upgrade="$1" config_present="$2" final_git_dir="$3" should_open_dashboard="$4"
+    local setup_pending="${5:-false}" resume_setup="${6:-false}"
     local shell_bin="" shell_bin_label=""
     if [[ "$INSTALL_METHOD" == "npm" ]]; then
         shell_bin="$(npm_global_bin_dir || true)"
@@ -5212,6 +5256,10 @@ finish_install() {
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
             ui_info "Skipping onboard (requested); run ${user_claw} onboard later"
+        elif [[ "$setup_pending" == "true" && "$resume_setup" != "true" ]]; then
+            local user_claw
+            user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
+            ui_info "Setup is not finished; run ${user_claw} onboard to resume"
         else
             ui_info "Starting setup"
             echo ""

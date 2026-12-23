@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -1951,6 +1952,138 @@ EOF
         expect(handoffProbeIndex).toBeGreaterThan(setupIndex);
       } else if (!configured) {
         expect(output.indexOf("event:info:Skipping onboard")).toBeGreaterThan(successIndex);
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "resumes first answers without Doctor",
+      answer: "",
+      calls: ["onboard --status --json", "onboard"],
+    },
+    {
+      name: "runs Doctor before resuming saved settings",
+      answer: "y",
+      status: "started",
+      calls: ["onboard --status --json", "doctor --fix", "plugins update --all", "onboard"],
+    },
+    {
+      name: "leaves first answers alone when declined",
+      answer: "n",
+      calls: ["onboard --status --json"],
+      message: "Setup is not finished; run openclaw onboard to resume",
+    },
+    {
+      name: "runs Doctor on saved settings when declined",
+      answer: "n",
+      status: "started",
+      calls: ["onboard --status --json", "doctor --fix", "plugins update --all"],
+      message: "Setup is not finished; run openclaw onboard to resume",
+    },
+    {
+      name: "prints the next step without a terminal",
+      promptable: false,
+      calls: ["onboard --status --json"],
+      message: "Setup is not finished; run openclaw onboard to resume",
+    },
+    {
+      name: "keeps --no-onboard",
+      answer: "",
+      noOnboard: true,
+      calls: ["onboard --status --json", "doctor --fix --non-interactive", "plugins update --all"],
+      message: "Skipping onboard (requested); run openclaw onboard later",
+    },
+    {
+      name: "keeps the upgrade path for finished setup",
+      answer: "",
+      status: "complete",
+      calls: ["onboard --status --json", "doctor --fix", "plugins update --all"],
+      dashboard: true,
+    },
+    {
+      name: "keeps the upgrade path for a CLI without the query",
+      answer: "",
+      status: "unsupported",
+      calls: ["onboard --status --json", "doctor --fix", "plugins update --all"],
+      dashboard: true,
+    },
+  ])(
+    "unfinished setup on an upgrade: $name",
+    ({
+      answer = "",
+      promptable = true,
+      noOnboard = false,
+      status = "new",
+      calls,
+      message,
+      dashboard = false,
+    }) => {
+      const root = mkdtempSync(join(tmpdir(), "openclaw-installer-resume-"));
+      const cli = join(root, "openclaw");
+      const log = join(root, "calls");
+      try {
+        writeFileSync(
+          cli,
+          `#!/bin/bash
+printf '%s\\n' "$*" >> "$SCENARIO_LOG"
+if [[ "$*" == "onboard --status --json" ]]; then
+  case "$SCENARIO_STATUS" in
+    new) printf '{\\n  "pending": true,\\n  "configured": false\\n}\\n' ;;
+    started) printf '{\\n  "pending": true,\\n  "configured": true\\n}\\n' ;;
+    complete) printf '{\\n  "pending": false,\\n  "configured": true\\n}\\n' ;;
+    *) echo "error: unknown option '--status'" >&2; exit 1 ;;
+  esac
+fi
+`,
+          { mode: 0o755 },
+        );
+        const result = runInstallShell(
+          `
+            source "${SCRIPT_PATH}"
+            for name in bootstrap_gum_temp print_installer_banner print_gum_status show_install_plan \\
+              load_nvm_for_node_detection promote_supported_node_binary ensure_default_node_active_shell \\
+              check_existing_openclaw check_node install_openclaw_from_git npm_global_bin_dir \\
+              warn_duplicate_openclaw_global_installs warn_shell_path_missing_dir has_openclaw_config \\
+              refresh_gateway_service_if_loaded verify_installation show_footer_links; do
+              eval "$name() { :; }"
+            done
+            detect_os_or_die() { OS=linux; }
+            detect_openclaw_checkout() { return 1; }
+            npm() { return 1; }
+            resolve_installed_openclaw_bin() { printf '%s\\n' "$SCENARIO_CLI"; }
+            openclaw_command_for_user() { echo openclaw; }
+            gateway_service_refresh_plan() { echo unloaded; }
+            has_controlling_tty() { [[ "$SCENARIO_PROMPTABLE" == 1 ]]; }
+            controlling_tty_path() { echo /dev/null; }
+            prompt_choice() { printf '%s\\n' "$SCENARIO_ANSWER"; }
+            resolve_openclaw_version() { echo 2026.12.20-test; }
+            maybe_open_dashboard() { echo event:dashboard; }
+            INSTALL_METHOD=git
+            main
+          `,
+          {
+            HOME: root,
+            OPENCLAW_NO_ONBOARD: noOnboard ? "1" : "0",
+            OPENCLAW_NO_PROMPT: "0",
+            SCENARIO_ANSWER: answer,
+            SCENARIO_CLI: cli,
+            SCENARIO_LOG: log,
+            SCENARIO_PROMPTABLE: promptable ? "1" : "0",
+            SCENARIO_STATUS: status,
+            TERM: "dumb",
+          },
+        );
+        expect(result.status, result.stderr || result.stdout).toBe(0);
+        expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(calls);
+        expect(result.stdout.includes("event:dashboard")).toBe(dashboard);
+        if (message) {
+          expect(result.stdout).toContain(message);
+        } else {
+          expect(result.stdout).not.toContain("Setup is not finished; run");
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
     },
   );
