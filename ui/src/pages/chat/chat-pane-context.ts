@@ -329,9 +329,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       !this.sidebarLayoutSource ||
       layoutClientChanged ||
       (snapshot.phase === "connected" && !this.sidebarLayoutSource.ready);
-    if (clientChanged) {
-      this.replaceStagedAttachmentGatewayOwner(snapshot.client);
-    }
     if (snapshot.phase !== "connected" || clientChanged) {
       const presence =
         snapshot.phase === "connected" ? this.context.gateway.readPresence?.() : undefined;
@@ -448,6 +445,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.selfUser = snapshot.selfUser ?? null;
       state.assistantAgentId = assistantAgentId;
     });
+    if (clientChanged) {
+      this.replaceStagedAttachmentGatewayOwner(snapshot.client);
+    }
     synchronizeInitialChatSnapshotConnection(state);
     const recoveryReady = readsAvailable && Boolean(state.client?.recoveryScopeReady);
     const resumeOutboxes = recoveryReady && (clientChanged || !this.outboxRecoveryReady);

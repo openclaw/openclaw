@@ -266,3 +266,48 @@ it("saves an edit typed after a verified connection drops", async () => {
     await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
   }
 });
+
+it("keeps a sent draft cleared after a replacement client reconnects", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const database = new IDBFactory();
+  vi.stubGlobal("indexedDB", database);
+  const client = createTestGatewayClient(async () => ({}));
+  const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(true);
+  const replacement = createTestGatewayClient(() => new Promise(() => {}));
+  const replacementReady = vi
+    .spyOn(replacement, "recoveryScopeReady", "get")
+    .mockReturnValue(false);
+  for (const candidate of [client, replacement]) {
+    vi.spyOn(candidate, "recoveryScope", "get").mockReturnValue("account-a");
+    vi.spyOn(candidate, "offlineRecoveryScope", "get").mockReturnValue("account-a");
+  }
+  const { pane, state } = createTestChatPane({ client });
+  const persistence = pane.chatState.composerPersistence;
+  const { snapshot } = pane.context.gateway;
+  try {
+    pane.applyGatewaySnapshot({ ...snapshot, client, phase: "connected" });
+    persistence.start();
+    await persistence.restoring;
+    const scope = persistence.durableScope!;
+    state.handleChatDraftChange("already sent");
+    persistence.persistNow();
+    await expect
+      .poll(() => drafts.readDurableComposerDraft(scope))
+      .toMatchObject({ status: "found", draft: { text: "already sent" } });
+    ready.mockReturnValue(false);
+    pane.applyGatewaySnapshot({ ...snapshot, client: replacement, phase: "reconnecting" });
+    state.handleChatDraftChange("");
+    persistence.persistNow();
+    replacementReady.mockReturnValue(true);
+    pane.applyGatewaySnapshot({ ...snapshot, client: replacement, phase: "connected" });
+    persistence.persistChangedState();
+    await persistence.restoring;
+    expect(state.chatMessage).toBe("");
+    await expect
+      .poll(() => drafts.readDurableComposerDraft(scope))
+      .toMatchObject({ status: "not-found" });
+  } finally {
+    persistence.stop();
+    await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
+  }
+});
