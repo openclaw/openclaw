@@ -133,6 +133,16 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
     ...actual,
     loadSessionEntry: ({ sessionKey, storePath }: { sessionKey: string; storePath: string }) =>
       loadRecoverySessionEntry(storePath, sessionKey),
+    loadSessionEntryWithOwnerAbsence: ({
+      sessionKey,
+      storePath,
+    }: {
+      sessionKey: string;
+      storePath: string;
+    }) => {
+      const entry = loadRecoverySessionEntry(storePath, sessionKey);
+      return { entry, ownerAbsent: entry !== undefined && !entry.owner };
+    },
     updateSessionEntry: writeEntry,
     patchSessionEntryCore: writeEntry,
   };

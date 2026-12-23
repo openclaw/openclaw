@@ -101,6 +101,11 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
   ...(await importOriginal<typeof import("../../config/sessions/session-accessor.js")>()),
   loadSessionEntry: ({ sessionKey }: { sessionKey: string }) =>
     chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey),
+  loadSessionEntryWithOwnerAbsence: ({ sessionKey }: { sessionKey: string }) => {
+    const entry: Record<string, unknown> | undefined =
+      chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey);
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
+  },
   updateSessionEntry: async (
     { sessionKey }: { sessionKey: string },
     update: (entry: Record<string, unknown>) => Promise<object | null> | object | null,

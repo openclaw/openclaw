@@ -16,6 +16,10 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
     sessionId: `session-${sessionKey}`,
     lifecycleRevision: "revision-1",
   }),
+  loadSessionEntryWithOwnerAbsence: ({ sessionKey }: { sessionKey: string }) => ({
+    entry: { sessionId: `session-${sessionKey}`, lifecycleRevision: "revision-1" },
+    ownerAbsent: true,
+  }),
   updateSessionEntry: vi.fn(async () => null),
 }));
 

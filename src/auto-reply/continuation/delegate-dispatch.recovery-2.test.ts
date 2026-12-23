@@ -84,14 +84,30 @@ vi.mock("../../infra/system-events.js", () => ({
   enqueueSystemEventRaw: (text: string, options: unknown) => enqueueSystemEventMock(text, options),
 }));
 
+function loadRecoverySessionEntry(
+  storePath: string,
+  sessionKey: string,
+): Record<string, unknown> | undefined {
+  const store = loadSessionStoreForRecoveryMock(storePath);
+  const entry = store[sessionKey] as Record<string, unknown> | undefined;
+  return entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
+    ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
+    : entry;
+}
+
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-accessor.js")>()),
-  loadSessionEntry: ({ sessionKey, storePath }: { sessionKey: string; storePath: string }) => {
-    const store = loadSessionStoreForRecoveryMock(storePath);
-    const entry = store[sessionKey] as Record<string, unknown> | undefined;
-    return entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
-      ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
-      : entry;
+  loadSessionEntry: ({ sessionKey, storePath }: { sessionKey: string; storePath: string }) =>
+    loadRecoverySessionEntry(storePath, sessionKey),
+  loadSessionEntryWithOwnerAbsence: ({
+    sessionKey,
+    storePath,
+  }: {
+    sessionKey: string;
+    storePath: string;
+  }) => {
+    const entry = loadRecoverySessionEntry(storePath, sessionKey);
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
   },
   updateSessionEntry: async (
     { sessionKey, storePath }: { sessionKey: string; storePath: string },
