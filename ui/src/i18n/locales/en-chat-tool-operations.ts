@@ -188,6 +188,10 @@ const enChatToolOperations = {
         pendingPublication: "Update pending",
         requests: "Requested changes",
         queuedCount: "{count} queued",
+        unconfirmedAction: "{action} unconfirmed",
+        unconfirmedActions: "{count} actions unconfirmed",
+        failedActions: "{count} actions failed",
+        filesFailed: "File operations failed",
       },
       operationLabels: {
         automations: {

@@ -235,6 +235,11 @@ describe("summarizeToolGroup", () => {
     expect(group(filtered, retry)).toBe("Ran tests");
     const glob = { ...failed, args: { command: "pnpm exec vitest run src/*.test.ts" } };
     expect(group(glob, retry)).toBe("Ran tests");
+    const quoted = { ...failed, args: { command: 'pnpm -C "my [test] project" run test' } };
+    expect(group(quoted, retry)).toBe("Ran tests");
+    for (const command of ["pnpm -C packages/* test", 'pnpm -C "my project test']) {
+      expect(group({ ...failed, args: { command } }, retry)).toBe("pnpm failed");
+    }
     const deploy = { ...failed, args: { command: 'pnpm -C "my test project" run deploy' } };
     expect(group(deploy, retry)).toBe("pnpm failed");
     expect(group({ ...failed, activity: { ...failed.activity, status: "blocked" } }, retry)).toBe(

@@ -5,7 +5,6 @@ import {
   resolveExecTitle,
   unwrapToolCallForDisplay,
 } from "../../../../src/agents/tool-display-call.js";
-import { splitShellArgs } from "../../../../src/utils/shell-argv.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "./chat-types.ts";
@@ -69,6 +68,8 @@ function simpleCommand(raw: unknown) {
   return typeof raw === "string" && !/[;&|<>$\n`]/u.test(raw) ? raw.trim() : undefined;
 }
 
+const QUOTED = /"[^"]*"|'[^']*'/gu;
+
 // A check can be retried. A compound command like "pnpm test && git push"
 // could fail on the push, so only summarize standalone checks this way.
 export function projectCheck(call: { name?: string; args?: unknown }): ProjectCheck | undefined {
@@ -85,31 +86,29 @@ export function projectCheck(call: { name?: string; args?: unknown }): ProjectCh
   if (!/^(?:npm|pnpm|yarn|bun)\s/u.test(command)) {
     return undefined;
   }
-  // A glob can expand into extra arguments before the task, but a test file
-  // pattern after the runner cannot change which task was requested.
-  let firstGlob = Infinity;
-  const words = splitShellArgs(command, {
-    rejectShellSyntax: true,
-    onUnquotedGlob: (index) => {
-      firstGlob = Math.min(firstGlob, index);
-    },
-  });
-  if (!words) {
+  if (/["'\\(){}]|(?:^|\s)[#~]/u.test(command.replace(QUOTED, ""))) {
     return undefined;
   }
+  const words = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/gu) ?? [];
+  const word = (at: number) => words[at]?.replace(QUOTED, (text) => text.slice(1, -1));
   let index = 1;
-  while (words[index]?.startsWith("-")) {
-    const option = words[index++]!;
+  for (let option = word(index); option?.startsWith("-"); option = word(index)) {
+    index++;
     if (/^(?:--filter|--dir|--prefix|--cwd|-F|-C)$/u.test(option)) {
       index++;
     } else if (!/^(?:--(?:filter|dir|prefix|cwd)=.+|--silent|--recursive|-r|-s)$/u.test(option)) {
       return undefined;
     }
   }
-  const sub = words[index];
+  const sub = word(index);
   const taskIndex = sub === "run" || sub === "exec" ? index + 1 : index;
-  const task = words[taskIndex];
-  if (!task || firstGlob <= taskIndex) {
+  const task = word(taskIndex);
+  // A glob can expand into extra arguments before the task, but a test file
+  // pattern after the runner cannot change which task was requested.
+  if (
+    !task ||
+    words.slice(0, taskIndex + 1).some((item) => /[*?[]/u.test(item.replace(QUOTED, "")))
+  ) {
     return undefined;
   }
   if (/^(?:vitest|jest|pytest)$/u.test(task)) {

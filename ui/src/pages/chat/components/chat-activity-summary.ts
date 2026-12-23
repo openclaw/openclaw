@@ -34,19 +34,14 @@ function issueTitles(items: ActivityIssue[] | undefined, unconfirmed: boolean): 
     if (group.some((item) => item.label !== first.label)) {
       const label =
         family === "file" && !unconfirmed
-          ? t("chat.toolCards.activity.filesFailed")
-          : t(
-              unconfirmed
-                ? "chat.toolCards.activity.unconfirmedCount"
-                : "chat.toolCards.activity.failedCount",
-              {
-                count: String(group.length),
-              },
-            );
+          ? groupLabel("filesFailed")
+          : groupLabel(unconfirmed ? "unconfirmedActions" : "failedActions", {
+              count: String(group.length),
+            });
       titles.push({ label });
     } else {
       const label = unconfirmed
-        ? t("chat.toolCards.activity.unconfirmedAction", { action: first.label })
+        ? groupLabel("unconfirmedAction", { action: first.label })
         : [first.label, first.issue].filter(Boolean).join(" ");
       titles.push({ label, compact: first.compact });
     }
