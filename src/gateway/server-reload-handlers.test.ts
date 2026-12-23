@@ -4009,6 +4009,36 @@ describe("gateway Gmail hot reload handlers", () => {
 });
 
 describe("gateway plugin hot reload handlers", () => {
+  it("returns bare status when plugin reload supplies no runtime receipt", async () => {
+    const { applyHotReload } = createReloadHandlersForTest({
+      reloadPlugins: async () => makePluginReloadResult({ runtime: undefined }),
+    });
+    await expect(applyHotReload(createPluginReloadPlan(), {})).resolves.toBe("applied");
+  });
+
+  it("rejects the retired model gate when fallback config publication fails", async () => {
+    const { applyHotReload } = createReloadHandlersForTest();
+    const failure = new Error("publication refused");
+    await expect(
+      applyHotReload(
+        createPluginReloadPlan(),
+        {},
+        {
+          ...createHotReloadPublication(),
+          publish: async () => {
+            throw failure;
+          },
+        },
+      ),
+    ).rejects.toBe(failure);
+    const gate = hoisted.markPreparedModelRuntimeSnapshotsStale.mock.results[0]?.value;
+    expect(gate).toBeDefined();
+    expect(hoisted.rejectPendingPreparedModelRuntimeReplacement).toHaveBeenCalledWith(
+      gate,
+      failure,
+    );
+  });
+
   it.each([false, true])(
     "omits install re-stamps from plugin replacement paths (explicit: %s)",
     async (explicit) => {
