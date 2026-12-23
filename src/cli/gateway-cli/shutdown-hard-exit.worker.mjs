@@ -1,9 +1,9 @@
 import { writeSync } from "node:fs";
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 
-const deadlineNs = workerData?.deadlineNs;
-if (!parentPort || typeof deadlineNs !== "bigint") {
-  throw new Error("Shutdown watchdog requires its monotonic deadline");
+const { armedAtMs, delayMs } = workerData ?? {};
+if (!parentPort || typeof armedAtMs !== "number" || typeof delayMs !== "number") {
+  throw new Error("Shutdown watchdog requires its start time and delay");
 }
 
 const port = parentPort;
@@ -18,20 +18,23 @@ const receive = (message) => {
     pending = message;
   }
 };
-const delayMs = Math.max(0, Number(deadlineNs - process.hrtime.bigint()) / 1_000_000);
-const timer = setTimeout(() => {
-  for (let next = receiveMessageOnPort(port); next; next = receiveMessageOnPort(port)) {
-    receive(next.message);
-  }
-  if (!cancelled) {
-    try {
-      writeSync(
-        2,
-        `hard-exit watchdog deadline reached; pending close steps: ${pending}; forcing SIGKILL\n`,
-      );
-    } finally {
-      process.kill(process.pid, "SIGKILL");
+const elapsedMs = Math.max(0, Date.now() - armedAtMs);
+const timer = setTimeout(
+  () => {
+    for (let next = receiveMessageOnPort(port); next; next = receiveMessageOnPort(port)) {
+      receive(next.message);
     }
-  }
-}, delayMs);
+    if (!cancelled) {
+      try {
+        writeSync(
+          2,
+          `hard-exit watchdog deadline reached; pending close steps: ${pending}; forcing SIGKILL\n`,
+        );
+      } finally {
+        process.kill(process.pid, "SIGKILL");
+      }
+    }
+  },
+  Math.max(0, delayMs - elapsedMs),
+);
 port.on("message", receive);
