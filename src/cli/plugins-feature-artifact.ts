@@ -120,6 +120,38 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       runtimeSetupEntry: _runtimeSetup,
       ...openclaw
     } = packageManifest.openclaw;
+    const entryPoints: Record<string, string> = { index: entry };
+    const operationRoot = (file: string) =>
+      isTypeScriptPackageEntry(file) ? rootDir : path.dirname(file);
+    const separateSetup =
+      setupEntry &&
+      (operationRoot(setupEntry) !== operationRoot(entry) ||
+        isTypeScriptPackageEntry(setupEntry) !== isTypeScriptPackageEntry(entry));
+    const setupKey = separateSetup ? "setup/setup" : "setup";
+    if (setupEntry) {
+      entryPoints[setupKey] = setupEntry;
+    }
+    for (const [key, file] of Object.entries(entryPoints)) {
+      if (key === "setup") {
+        continue;
+      }
+      const directory = operationRoot(file);
+      for (const name of await fs.readdir(directory)) {
+        const stem = pluginStateOperationStem(name);
+        if (!stem || isTypeScriptPackageEntry(name) !== isTypeScriptPackageEntry(file)) {
+          continue;
+        }
+        const output = path.posix.join(path.posix.dirname(key), stem);
+        const filename = path.join(directory, name);
+        if (entryPoints[output]) {
+          throwExpectedCliError(
+            `Conflicting plugin state operation modules: ${entryPoints[output]} and ${filename}.`,
+          );
+        }
+        await source.readBytes(path.relative(rootDir, filename));
+        entryPoints[output] = filename;
+      }
+    }
     const packedPackage = {
       name: packageManifest.name,
       version: packageManifest.version,
@@ -135,7 +167,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       openclaw: {
         ...openclaw,
         extensions: ["./dist/index.js"],
-        ...(setupEntry ? { setupEntry: "./dist/setup.js" } : {}),
+        ...(setupEntry ? { setupEntry: `./dist/${setupKey}.js` } : {}),
       },
     };
     await destination.create("package.json", `${JSON.stringify(packedPackage, null, 2)}\n`);
@@ -143,32 +175,9 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       "openclaw.plugin.json",
       await source.readBytes("openclaw.plugin.json"),
     );
-    const operations: Record<string, string> = {};
-    for (const sourceEntry of setupEntry ? [entry, setupEntry] : [entry]) {
-      const sourceFamily = isTypeScriptPackageEntry(sourceEntry);
-      const operationDirectory = sourceFamily ? rootDir : path.dirname(sourceEntry);
-      for (const file of await fs.readdir(operationDirectory, { withFileTypes: true })) {
-        const stem = pluginStateOperationStem(file.name);
-        if (!stem || isTypeScriptPackageEntry(file.name) !== sourceFamily) {
-          continue;
-        }
-        const filename = path.join(operationDirectory, file.name);
-        if (!file.isFile()) {
-          throwExpectedCliError(
-            `Plugin state operation module ${filename} must be a regular file.`,
-          );
-        }
-        if (operations[stem] && operations[stem] !== filename) {
-          throwExpectedCliError(
-            `Conflicting plugin state operation modules: ${operations[stem]} and ${filename}.`,
-          );
-        }
-        operations[stem] = filename;
-      }
-    }
     const files = await buildPluginBundle({
       absWorkingDir: rootDir,
-      entryPoints: { index: entry, ...operations, ...(setupEntry ? { setup: setupEntry } : {}) },
+      entryPoints,
       outdir: "dist",
       splitting: true,
       platform: "node",

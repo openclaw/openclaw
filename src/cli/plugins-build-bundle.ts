@@ -1,5 +1,5 @@
 import { createRequire, isBuiltin } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse } from "acorn";
 import type { BuildOptions, BuildResult, PluginBuild } from "esbuild";
@@ -125,6 +125,18 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     throw cause;
   }
   const outputs = result.metafile.outputs;
+  for (const { entryPoint } of Object.values(outputs)) {
+    if (
+      backend &&
+      entryPoint &&
+      pluginStateOperationStem(basename(entryPoint)) &&
+      result.metafile.inputs[entryPoint]?.format === "cjs"
+    ) {
+      throwExpectedCliError(
+        `Cannot preserve named handlers in CommonJS operation module ${entryPoint}. Use named ESM exports.`,
+      );
+    }
+  }
   const imports = Object.values(outputs).flatMap((output) => output.imports);
   if (imports.some((item) => item.path === runtimeFilesImport)) {
     const reason = backend
@@ -171,11 +183,8 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   return result.outputFiles.toSorted((left, right) => left.path.localeCompare(right.path));
 }
 
-function literalProperty(node: unknown, name: string): string | undefined {
-  if (!isRecord(node) || !Array.isArray(node.properties)) {
-    return undefined;
-  }
-  for (const property of node.properties.toReversed()) {
+function literalProperty(properties: unknown[], name: string): string | null | undefined {
+  for (const property of properties.toReversed()) {
     if (
       !isRecord(property) ||
       !isRecord(property.key) ||
@@ -184,12 +193,13 @@ function literalProperty(node: unknown, name: string): string | undefined {
       return undefined;
     }
     if ((property.key.value ?? property.key.name) === name) {
-      return isRecord(property.value) && typeof property.value.value === "string"
-        ? property.value.value
-        : undefined;
+      if (!isRecord(property.value) || property.value.type !== "Literal") {
+        return undefined;
+      }
+      return typeof property.value.value === "string" ? property.value.value : null;
     }
   }
-  return undefined;
+  return null;
 }
 
 function hasUnbundledDynamicImport(
@@ -208,22 +218,28 @@ function hasUnbundledDynamicImport(
       current.type === "CallExpression" &&
       isRecord(current.callee) &&
       isRecord(current.callee.property) &&
-      (current.callee.property.name ?? current.callee.property.value) === "createOperation" &&
+      current.callee.property.type === "Identifier" &&
+      !current.callee.computed &&
+      current.callee.property.name === "createOperation" &&
       Array.isArray(current.arguments) &&
       isRecord(current.arguments[0]) &&
-      current.arguments[0].type !== "Literal"
+      current.arguments[0].type === "ArrayExpression" &&
+      isRecord(current.arguments[1]) &&
+      Array.isArray(current.arguments[1].properties)
     ) {
-      const handler = current.arguments[1];
-      const name = literalProperty(handler, "moduleName");
-      const handlerName = literalProperty(handler, "exportName");
-      if (
-        name !== undefined &&
-        (handlerName !== undefined || current.arguments[0].type === "ArrayExpression")
-      ) {
+      const properties = current.arguments[1].properties;
+      const name = literalProperty(properties, "moduleName");
+      const handlerName = literalProperty(properties, "exportName");
+      if (name === null || handlerName === null || handlerName === "") {
+        throwExpectedCliError(
+          "Plugin state operations require moduleName and a nonempty exportName.",
+        );
+      }
+      if (name !== undefined) {
         const stem = pluginStateOperationStem(name);
-        if (!stem || handlerName === "") {
+        if (!stem) {
           throwExpectedCliError(
-            `Plugin state operations require a top-level *-operation-api filename and a nonempty export name. Received ${JSON.stringify(name)} and ${JSON.stringify(handlerName)}.`,
+            `Invalid plugin state operation module ${JSON.stringify(name)}. Use a top-level *-operation-api filename.`,
           );
         }
         const names = operationExports(stem);
