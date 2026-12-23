@@ -709,7 +709,6 @@ extension OpenClawChatViewModel {
                     self.turnToolCallsById = [:]
                 }
                 self.appendFinalChatMessageIfPresent(chat)
-                self.recoverMissedSideReplies()
                 let context = self.beginHistoryRequest()
                 return Task { _ = await self.refreshHistoryAfterRun(historyRequest: context) }
             }
@@ -940,14 +939,6 @@ extension OpenClawChatViewModel {
         Set(self.sideQuestionIDsByReplyID.keys).union(self.sideQuestionIDsByReplyID.values)
     }
 
-    /// Questions whose missed reply is still being fetched. History must not drop them first.
-    var recoveringSideQuestionIDs: [UUID] {
-        guard !self.sideReplyRecoveryRunIDs.isEmpty else { return [] }
-        return self.messages.lazy
-            .filter { Self.sideQuestionRunID($0).map(self.sideReplyRecoveryRunIDs.contains) == true }
-            .map(\.id)
-    }
-
     /// The main conversation's rows. A side exchange must not answer or complete its turns.
     var conversationMessages: [OpenClawChatMessage] {
         guard !self.sideQuestionIDsByReplyID.isEmpty else { return self.messages }
@@ -964,40 +955,6 @@ extension OpenClawChatViewModel {
                   options: [.regularExpression, .caseInsensitive]) != nil
         else { return nil }
         return key.hasSuffix(":user") ? String(key.dropLast(":user".count)) : key
-    }
-
-    /// The live reply can be missed while the app is suspended or its connection drops, and history never holds
-    /// it. The Gateway keeps it on the finished run, so ask there for each question no longer being watched.
-    func recoverMissedSideReplies() {
-        let answered = self.sideExchangeMessageIDs
-        for message in self.messages where !answered.contains(message.id) {
-            guard let runID = Self.sideQuestionRunID(message),
-                  !self.pendingRuns.contains(runID),
-                  // A question sent mid-run goes through the outbox, and has no run until it is accepted.
-                  [nil, .confirming].contains(self.outboxState(for: message.id)),
-                  self.sideReplyRecoveryRunIDs.insert(runID).inserted
-            else { continue }
-            Task { [weak self, transport = self.transport] in
-                defer { self?.sideReplyRecoveryRunIDs.remove(runID) }
-                for _ in 0..<20 {
-                    // Hold the model only between waits, so closing the chat ends this.
-                    guard let retryMs = self?.pendingRunUnavailableRetryMs,
-                          let waitMs = self?.pendingRunWaitTimeoutMs,
-                          self?.messages.contains(where: { Self.sideQuestionRunID($0) == runID }) == true
-                    else { return }
-                    switch await transport.waitForRunCompletion(runId: runID, timeoutMs: Int(waitMs)) {
-                    case let .sideReply(text):
-                        self?.showSideReply(text, runID: runID)
-                        return
-                    case .terminal:
-                        self?.confirmOutboxSideQuestion(runID: runID)
-                        return
-                    case .checkAgain, .unavailable:
-                        try? await Task.sleep(nanoseconds: retryMs * 1_000_000)
-                    }
-                }
-            }
-        }
     }
 
     private func appendTerminalReply(_ terminal: OpenClawChatMessage, runId: String?) {
@@ -1946,7 +1903,6 @@ extension OpenClawChatViewModel {
             if self.pendingRuns.isEmpty, let hapticEvent {
                 self.haptics.perform(hapticEvent)
             }
-            self.recoverMissedSideReplies()
         }
     }
 
@@ -1963,6 +1919,5 @@ extension OpenClawChatViewModel {
         if hadPendingRuns, let hapticEvent {
             self.haptics.perform(hapticEvent)
         }
-        self.recoverMissedSideReplies()
     }
 }

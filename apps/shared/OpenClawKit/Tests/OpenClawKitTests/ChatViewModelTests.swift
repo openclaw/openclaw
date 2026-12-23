@@ -5304,33 +5304,6 @@ struct ChatViewModelTests {
         ])
     }
 
-    @Test(arguments: [false, true])
-    @MainActor func `side reply missed before its run retires is recovered`(fromForeground: Bool) async throws {
-        // The live watch learns nothing. Only the wait started after the run retires (timeout 1) has the reply.
-        let (transport, vm) = try await bootstrapped(makeViewModel(
-            historyResponses: [historyPayload()],
-            sendMessageStatus: "pending",
-            waitForRunCompletionHook: { _, timeoutMs in
-                timeoutMs == 1 ? .sideReply("Side answer.") : .unavailable
-            }))
-        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
-        let runId = try await waitForLastSentRunId(transport)
-        await send.value
-        await transport.waitForState { $0.waitCompletionRunIds.contains(runId) }
-        vm.pendingRunWaitTimeoutMs = 1
-
-        if fromForeground {
-            await vm.resumeFromForeground().value
-        } else {
-            await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))?.value
-        }
-        for _ in 0..<500 where vm.messages.count < 2 {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        #expect(vm.messages.compactMap { $0.content.first?.text } == ["/btw what is left?", "Side answer."])
-        #expect(vm.pendingRunCount == 0)
-    }
-
     @Test @MainActor func `side reply does not answer or complete the main turn`() async throws {
         let question = userText("main question", at: 1000)
         let answer = assistantText("Main answer.", at: 2000)

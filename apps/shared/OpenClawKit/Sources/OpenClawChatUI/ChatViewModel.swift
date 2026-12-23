@@ -520,7 +520,6 @@ public final class OpenClawChatViewModel {
     /// `/btw` replies and the question each answers. The Gateway saves neither, so both live in the open chat only
     /// and never count as part of the main conversation's turns.
     var sideQuestionIDsByReplyID: [UUID: UUID] = [:]
-    var sideReplyRecoveryRunIDs: Set<String> = []
     var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var branchRecoverySource: SessionSnapshot?
     private var bootstrapGeneration: UInt64 = 0

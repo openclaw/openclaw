@@ -815,7 +815,6 @@ extension OpenClawChatViewModel {
         let context = self.beginHistoryRequest()
         let refresh = await refreshHistoryAfterRun(historyRequest: context)
         guard self.isCurrentSession(context.session) else { return }
-        defer { self.recoverMissedSideReplies() }
         if refresh.applied,
            refresh.runSnapshotApplied,
            context.runOwnershipGeneration == self.runOwnershipGeneration,
@@ -1108,7 +1107,7 @@ extension OpenClawChatViewModel {
         unmatchedProvisionalFinalIDs: Set<UUID>) -> [OpenClawChatMessage]
     {
         var retainedMessageIDs = unmatchedProvisionalFinalIDs
-        let sideExchangeIDs = self.sideExchangeMessageIDs.union(self.recoveringSideQuestionIDs)
+        let sideExchangeIDs = self.sideExchangeMessageIDs
         retainedMessageIDs.formUnion(sideExchangeIDs)
         if retainsAnsweredTurn {
             var start = max(
