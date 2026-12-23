@@ -54,6 +54,7 @@ import {
   projectRecordedModelPrompt,
   readModelPromptProjection,
 } from "./user-turn-transcript.message.js";
+import * as persistence from "./user-turn-transcript.persistence.js";
 import {
   createSqliteTranscriptTarget,
   persistUserTurnTranscript,
@@ -647,6 +648,45 @@ describe("user turn transcript persistence", () => {
           recorder.markBlocked();
         }
         expect(readPendingUserTurnTranscriptAdmission(recorder)).toBeUndefined();
+      },
+    );
+
+    it.each(["missing", "failed"] as const)(
+      "does not replay a committed runtime message after a %s anchor lookup",
+      async (kind) => {
+        const target = makeTarget();
+        const input = userInput("already saved", "saved:user");
+        const onPersistenceError = vi.fn();
+        const onOriginalInputCommitted = vi.fn();
+        const recorder = record(input, target, { onPersistenceError, onOriginalInputCommitted });
+        const saved = expectDefined(
+          await persistUserTurnTranscript({ ...target, input }),
+          "saved runtime input",
+        );
+        const failure = new Error("anchor read failed");
+        using lookup = vi.spyOn(persistence, "resolveCommittedUserTurnTranscript");
+        if (kind === "failed") {
+          lookup.mockRejectedValueOnce(failure);
+        } else {
+          lookup.mockResolvedValueOnce(undefined);
+        }
+        recorder.markRuntimePersisted(saved.message, undefined, {
+          appended: true,
+          committed: { entryId: saved.messageId, target },
+        });
+        if (kind === "failed") {
+          await expect(recorder.waitForRuntimePersistence()).rejects.toBe(failure);
+          await expect(recorder.persistFallback()).rejects.toBe(failure);
+          expect(onPersistenceError).toHaveBeenCalledWith(failure);
+        } else {
+          await recorder.waitForRuntimePersistence();
+          await recorder.persistFallback();
+          expect(onPersistenceError).not.toHaveBeenCalled();
+        }
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(recorder.getAdmissionReceipt()).toBeUndefined();
+        expect(onOriginalInputCommitted).not.toHaveBeenCalled();
+        await expectStored(target, { content: "already saved" });
       },
     );
 

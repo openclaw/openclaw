@@ -523,6 +523,33 @@ export function withOwnedSessionTranscriptWriterFence<T extends SessionTranscrip
   return fence ? { ...scope, ...fence } : scope;
 }
 
+export type SessionTranscriptWriterValidation = Pick<
+  SessionTranscriptWriteTarget,
+  "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+>;
+
+export function getEffectiveSessionTranscriptWriterValidation(
+  scope: SessionTranscriptWriteTarget,
+): SessionTranscriptWriterValidation | undefined {
+  const fenced = withOwnedSessionTranscriptWriterFence(scope);
+  if (
+    fenced.expectedWriterRunId === undefined &&
+    fenced.expectedLifecycleRevision === undefined &&
+    fenced.expectedOwner === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(fenced.expectedWriterRunId !== undefined
+      ? { expectedWriterRunId: fenced.expectedWriterRunId }
+      : {}),
+    ...(fenced.expectedLifecycleRevision !== undefined
+      ? { expectedLifecycleRevision: fenced.expectedLifecycleRevision }
+      : {}),
+    ...(fenced.expectedOwner !== undefined ? { expectedOwner: { ...fenced.expectedOwner } } : {}),
+  };
+}
+
 export async function runWithOwnedSessionTranscriptWrite<T>(
   params: SessionTranscriptWriteRequest,
   run: () => Promise<T> | T,
