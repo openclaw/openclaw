@@ -162,6 +162,20 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     );
   });
 
+  it("does not use local mawk identity to approve a remote program search", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const mawk = makeExecutable(cwd, "mawk");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      unknownInheritedEnv: true,
+      remoteAbsolutePaths: true,
+      allowlist: [{ pattern: "*" }],
+    };
+    expect((await evaluate(`${mawk} -f rules.awk`, options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate(`${mawk} -f ./rules.awk`, options)).allowlistSatisfied).toBe(true);
+  });
+
   it("keeps AWKPATH protection for a mawk alias of gawk", async () => {
     const cwd = makeExecApprovalsTempDir();
     fs.symlinkSync(makeExecutable(cwd, "gawk"), path.join(cwd, "mawk"));

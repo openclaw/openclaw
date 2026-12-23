@@ -230,6 +230,42 @@ describe("native hook relay approval wait handling", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "asks once for absolute mawk and rechecks its local program after approval",
+    async () => {
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-hook-mawk-"));
+      try {
+        const mawk = path.join(cwd, "mawk");
+        const script = path.join(cwd, "rules.awk");
+        await fs.writeFile(mawk, "fixture", { mode: 0o755 });
+        await fs.writeFile(script, "original");
+        const relay = registerRelay({ relayId: "native-mawk" });
+        const request = async () => {
+          const result = await invokeBindingRequest(relay.relayId, {
+            command: `"${mawk}" -f rules.awk`,
+            cwd,
+          });
+          return JSON.parse(result.stdout).hookSpecificOutput.decision;
+        };
+        mockCallGatewayTool.mockResolvedValueOnce({ id: "first", decision: "allow-once" });
+        expect(await request()).toEqual({ behavior: "allow" });
+        mockCallGatewayTool
+          .mockResolvedValueOnce({ id: "next", status: "accepted" })
+          .mockImplementationOnce(async () => {
+            await fs.writeFile(script, "changed");
+            return { id: "next", decision: "allow-once" };
+          });
+        expect(await request()).toEqual({
+          behavior: "deny",
+          message: "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+        });
+        expect(mockCallGatewayTool).toHaveBeenCalledTimes(3);
+      } finally {
+        await fs.rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   const scriptCommands =
     process.platform === "win32"
       ? ["sh script.sh"]

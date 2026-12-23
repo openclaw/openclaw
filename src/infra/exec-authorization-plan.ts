@@ -101,6 +101,7 @@ type PlanningContext = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   unknownInheritedEnv?: boolean;
+  localFileBinding?: boolean;
   shellArgv?: readonly string[];
   platform?: string | null;
 };
@@ -174,7 +175,8 @@ async function commandSegmentFromStep(
   const sourceAt = (index: number) => step.argvSource?.[index];
   const offset = step.argv.length - argv.length;
   const mawkSegment =
-    shell === "mawk" && !context.unknownInheritedEnv
+    shell === "mawk" &&
+    (!context.unknownInheritedEnv || (context.localFileBinding && path.isAbsolute(argv[0] ?? "")))
       ? await commandSegmentFromArgv(step.argv, context)
       : undefined;
   const selection = resolveProgramFile(argv, shell, {
@@ -824,14 +826,9 @@ async function planFromExplanation(params: {
   };
 }
 
-export async function planShellAuthorization(params: {
-  command: string;
-  shellArgv?: readonly string[];
-  unknownInheritedEnv?: boolean;
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  platform?: string | null;
-}): Promise<ExecAuthorizationPlan> {
+export async function planShellAuthorization(
+  params: PlanningContext & { command: string },
+): Promise<ExecAuthorizationPlan> {
   if (params.platform === "win32") {
     return unanalyzablePlan({
       dialect: "windows-cmd",

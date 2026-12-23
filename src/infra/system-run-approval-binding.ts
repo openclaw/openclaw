@@ -824,6 +824,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   const plan = await planShellAuthorization({
     command: commandText,
     unknownInheritedEnv: params.env === undefined,
+    localFileBinding: true,
     cwd: params.cwd,
     env: params.env,
     platform: params.platform,
