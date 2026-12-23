@@ -49,6 +49,7 @@ import {
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
@@ -62,15 +63,27 @@ async function noticeUndeliveredSend(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
 ) {
-  const source = readQueuedSessionsSendSource(parseSessionPendingInputMessage(row.message_json));
-  if (!source) {
+  const message = parseSessionPendingInputMessage(row.message_json);
+  const provenance = message.provenance;
+  const sourceSessionKey = provenance?.sourceSessionKey;
+  if (
+    provenance?.kind !== "inter_session" ||
+    provenance.sourceTool !== "sessions_send" ||
+    !sourceSessionKey
+  ) {
     return;
   }
-  const sourceSessionKey = source.sessionKey;
+  const cfg = context.getRuntimeConfig();
+  const sourceAgentId =
+    readQueuedSessionsSendSource(message)?.agentId ??
+    tryResolveSessionCompatibilityOwnerAgentId(cfg, sourceSessionKey);
+  if (!sourceAgentId) {
+    return;
+  }
   const sender = await resolveGatewaySessionStoreTargetInWorker({
-    cfg: context.getRuntimeConfig(),
+    cfg,
     key: sourceSessionKey,
-    agentId: source.agentId,
+    agentId: sourceAgentId,
     assertActive: assertCurrent,
     projection: "full",
   });

@@ -428,6 +428,7 @@ export async function prepareAgentRunUserTurn(params: {
                   buildPersistedUserTurnMessage(input),
                   params.request,
                   caller?.agentId,
+                  peerDelivery !== undefined,
                 ),
               }
             : {}),

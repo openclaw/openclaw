@@ -44,6 +44,10 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
+import {
+  readQueuedChatInputAdmission,
+  readQueuedSessionsSendSource,
+} from "../queued-chat-input-admission.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
 import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
@@ -321,12 +325,18 @@ export async function prepareAgentRunDispatch(
         sessionId: params.getAdmittedSessionId(),
         agentId: params.activeSessionAgentId,
       })?.delivery;
+      const queuedInput = readQueuedChatInputAdmission(params.runId);
+      const source =
+        delivery?.source ??
+        (queuedInput?.target.message["__openclaw"]?.sessionsSendPeerDelivery === true
+          ? readQueuedSessionsSendSource(queuedInput.target.message)
+          : undefined);
       const replyOwnedByPeerSession =
-        delivery !== undefined &&
-        (delivery.source.sessionKey !== delivery.target.sessionKey ||
-          delivery.source.agentId !== delivery.target.agentId);
+        source !== undefined &&
+        (source.sessionKey !== params.resolvedSessionKey ||
+          source.agentId !== params.activeSessionAgentId);
       if (replyOwnedByPeerSession) {
-        const { agentId, sessionKey } = delivery.source;
+        const { agentId, sessionKey } = source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
       }
       claimAgentRunContext(params.runId, {

@@ -16,6 +16,7 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
 import { sessionParams, telegramFollowupParams } from "./agent.session-fixtures.test-support.js";
@@ -160,35 +161,71 @@ describe("gateway agent handler", () => {
   });
 
   it.each([
-    { source: "agent:main:peer", owned: true },
-    { source: "agent:main:main", owned: false },
-  ])("records whether a sessions_send run answers $source", async ({ source, owned }) => {
-    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
-    mocks.registerAgentRunContext.mockClear();
-    const runId = `test-peer-delivery-${owned}`;
-    await withSessionSendDelivery(
-      {
-        delivery: {
-          version: 1,
-          runId,
-          source: { agentId: "main", sessionKey: source, sessionId: "peer-session-id" },
-          target: {
-            agentId: "main",
-            sessionKey: "agent:main:main",
-            sessionId: "existing-session-id",
+    { kind: "live", source: "agent:main:peer", owned: true },
+    { kind: "live", source: "agent:main:main", owned: false },
+    { kind: "queued peer", source: "agent:main:peer", owned: true },
+    { kind: "queued owned task", source: "agent:main:peer", owned: false },
+    { kind: "legacy queue", source: "agent:main:peer", owned: false },
+  ])(
+    "records whether a $kind sessions_send run answers $source",
+    async ({ kind, source, owned }) => {
+      primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+      mocks.registerAgentRunContext.mockClear();
+      const runId = `test-peer-delivery-${kind.replaceAll(" ", "-")}-${owned}`;
+      const invoke = () => invokeAgent(mainAgentParams("peer task", runId), { reqId: runId });
+      if (kind !== "live") {
+        await queuedChatInputAdmission.run(
+          {
+            target: {
+              runId,
+              inputId: runId,
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              sessionId: "existing-session-id",
+              storePath: getAgentTestStorePath(),
+              requestHash: "queued-peer-test",
+              message: {
+                role: "user",
+                content: "peer task",
+                timestamp: 1,
+                provenance: {
+                  kind: "inter_session",
+                  sourceTool: "sessions_send",
+                  sourceSessionKey: source,
+                },
+                __openclaw: kind === "legacy queue" ? {} : { sessionsSendPeerDelivery: owned },
+              },
+            },
+            reclaimCancelledSourceTurn: true,
           },
-          sandboxed: false,
-          message: "peer task",
-        },
-      },
-      () => invokeAgent(mainAgentParams("peer task", runId), { reqId: runId }),
-    );
-    await waitForAgentCommandCall();
-    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
-      runId,
-      expect.objectContaining({ replyOwnedByPeerSession: owned }),
-    );
-  });
+          invoke,
+        );
+      } else {
+        await withSessionSendDelivery(
+          {
+            delivery: {
+              version: 1,
+              runId,
+              source: { agentId: "main", sessionKey: source, sessionId: "peer-session-id" },
+              target: {
+                agentId: "main",
+                sessionKey: "agent:main:main",
+                sessionId: "existing-session-id",
+              },
+              sandboxed: false,
+              message: "peer task",
+            },
+          },
+          invoke,
+        );
+      }
+      await waitForAgentCommandCall();
+      expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
+        runId,
+        expect.objectContaining({ replyOwnedByPeerSession: owned }),
+      );
+    },
+  );
 
   it("allows backend internal runs without a persisted session row", async () => {
     const sessionKey = "agent:main:internal:ephemeral";

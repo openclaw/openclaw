@@ -52,6 +52,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
+import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
@@ -198,6 +199,7 @@ type SessionsSendDeliveryParams = {
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   requestedSessionKey?: string;
   workerMessageOwner?: string;
+  peerDelivery?: boolean;
   allowActiveRunQueueDelivery?: boolean;
   expectedSessionId?: string;
   preparedTargetSessionId?: string;
@@ -326,12 +328,28 @@ export async function trySessionsSendActiveRunDelivery(
       };
       const originalMessage = buildPersistedUserTurnMessage(input);
       const message = durablePeer
-        ? withQueuedSessionsSendDelivery(originalMessage, params.sendParams, caller?.agentId)
+        ? withQueuedSessionsSendDelivery(
+            originalMessage,
+            params.sendParams,
+            caller?.agentId,
+            params.peerDelivery === true,
+          )
         : originalMessage;
       const inputRecorder = createUserTurnTranscriptRecorder({
         assertOriginalInputCommit: assertInputCurrent,
         input,
-        ...(durablePeer ? { message } : {}),
+        ...(durablePeer
+          ? {
+              message,
+              beforeMessageWrite: (
+                context: Parameters<typeof runAgentHarnessBeforeMessageWriteHook>[0],
+              ) => {
+                const prepared = runAgentHarnessBeforeMessageWriteHook(context);
+                assertInputCurrent();
+                return prepared;
+              },
+            }
+          : {}),
         target: {
           sessionId: activeRunSessionId,
           expectedSessionId: activeRunSessionId,

@@ -18,7 +18,7 @@ it("retains a global sender through stored input without guessing a missing agen
     },
   } satisfies PersistedUserTurnMessage;
   const stored = parseSessionPendingInputMessage(
-    JSON.stringify(withQueuedSessionsSendDelivery(message, {}, "sender")),
+    JSON.stringify(withQueuedSessionsSendDelivery(message, {}, "sender", false)),
   );
   expect(readQueuedSessionsSendSource(stored)).toEqual({
     agentId: "sender",

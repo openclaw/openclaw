@@ -39,6 +39,7 @@ export function withQueuedSessionsSendDelivery(
   message: PersistedUserTurnMessage,
   delivery: SessionsSendDelivery,
   sourceAgentId: string | undefined,
+  peerDelivery: boolean,
 ): PersistedUserTurnMessage {
   return {
     ...message,
@@ -47,6 +48,7 @@ export function withQueuedSessionsSendDelivery(
       ...(sourceAgentId && !parseAgentSessionKey(message.provenance?.sourceSessionKey)
         ? { sessionsSendSourceAgentId: sourceAgentId }
         : {}),
+      sessionsSendPeerDelivery: peerDelivery,
       sourceReplyDeliveryMode: delivery.sourceReplyDeliveryMode,
       chatSendDelivery: {
         deliver: delivery.deliver,

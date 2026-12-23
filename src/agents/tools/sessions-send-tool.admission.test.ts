@@ -6,6 +6,8 @@ import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   appendTranscriptMessage,
+  listSessionPendingInputs,
+  readSessionPendingInput,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -51,6 +53,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import * as harnessHooks from "../harness/hook-helpers.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import {
   createDurableSessionsSendTestRun,
@@ -248,7 +251,13 @@ describe("sessions_send dispatch admission", () => {
     await state.cleanup();
   });
 
-  it.each(["active", "notify", "completed while staging"] as const)(
+  it.each([
+    "active",
+    "notify",
+    "completed while staging",
+    "redacted while staging",
+    "blocked while staging",
+  ] as const)(
     "uses the caller's bound Gateway for %s peer delivery outside a request",
     async (mode) => {
       const { context, owner, source } = operatorFixture("bound-send");
@@ -281,27 +290,62 @@ describe("sessions_send dispatch admission", () => {
               config,
             )
           : undefined;
-      const createRecorder = userTurnTranscript.createUserTurnTranscriptRecorder;
-      const staging =
-        mode === "completed while staging"
+      const redacted = mode === "redacted while staging";
+      const blocked = mode === "blocked while staging";
+      const hook =
+        redacted || blocked
           ? vi
-              .spyOn(userTurnTranscript, "createUserTurnTranscriptRecorder")
-              .mockImplementation((options) => {
-                const recorder = createRecorder(options);
-                const stage = recorder.stageApproved!;
-                recorder.stageApproved = async (input) => {
-                  const admitted = await stage(input);
-                  await close?.();
-                  return admitted;
-                };
-                return recorder;
-              })
+              .spyOn(harnessHooks, "runAgentHarnessBeforeMessageWriteHook")
+              .mockImplementation(({ message }) =>
+                message.role !== "user"
+                  ? message
+                  : blocked
+                    ? null
+                    : { ...message, content: "[redacted guidance]" },
+              )
           : undefined;
+      const stagedMessages: unknown[] = [];
+      const createRecorder = userTurnTranscript.createUserTurnTranscriptRecorder;
+      const staging = mode.endsWith("while staging")
+        ? vi
+            .spyOn(userTurnTranscript, "createUserTurnTranscriptRecorder")
+            .mockImplementation((options) => {
+              const recorder = createRecorder(options);
+              const stage = recorder.stageApproved!;
+              recorder.stageApproved = async (input) => {
+                const admitted = await stage(input);
+                const message = recorder.getPendingInputMessage?.();
+                if (message) {
+                  stagedMessages.push(message);
+                }
+                await close?.();
+                return admitted;
+              };
+              return recorder;
+            })
+        : undefined;
       const callGateway = mockAgentGateway(async () => {
-        expect(readQueuedChatInputAdmission(runId)).toMatchObject({
+        const admission = readQueuedChatInputAdmission(runId);
+        expect(admission).toMatchObject({
           target: { runId, sessionId: "target-session", sessionKey: targetSessionKey },
           reclaimCancelledSourceTurn: true,
         });
+        if (redacted) {
+          if (!admission) {
+            throw new Error("Missing fallback custody");
+          }
+          const stored = await readSessionPendingInput(
+            {
+              agentId: admission.target.agentId,
+              sessionId: admission.target.sessionId,
+              sessionKey: admission.target.sessionKey,
+              storePath: admission.target.storePath,
+            },
+            admission.target.inputId,
+          );
+          expect(stored?.message.content).toBe("[redacted guidance]");
+          expect(JSON.stringify(stored?.message)).not.toContain("Review the updated report");
+        }
         return { runId };
       });
       try {
@@ -326,7 +370,20 @@ describe("sessions_send dispatch admission", () => {
           expect(drainSystemEvents(targetSessionKey)).toEqual([
             expect.stringContaining("Review the updated report"),
           ]);
-        } else if (mode === "completed while staging") {
+        } else if (blocked) {
+          expect(result.details).toMatchObject({ status: "error" });
+          expect(queueMessage).not.toHaveBeenCalled();
+          expect(requestParams(callGateway, "agent")).toEqual([]);
+          expect(stagedMessages).toEqual([]);
+          expect(
+            await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey: targetSessionKey,
+              sessionId: "target-session",
+            }),
+          ).toEqual({ total: 0, items: [] });
+          expect(hook).toHaveBeenCalledOnce();
+        } else if (mode.endsWith("while staging")) {
           expect(result.details, JSON.stringify(result.details)).toMatchObject({
             status: "accepted",
             targetDisposition: "queued",
@@ -335,6 +392,11 @@ describe("sessions_send dispatch admission", () => {
           expect(requestParams(callGateway, "agent")).toMatchObject([
             { sessionKey: targetSessionKey, idempotencyKey: runId },
           ]);
+          if (redacted) {
+            expect(stagedMessages).toMatchObject([{ content: "[redacted guidance]" }]);
+            expect(JSON.stringify(stagedMessages)).not.toContain("Review the updated report");
+            expect(hook).toHaveBeenCalledOnce();
+          }
         } else {
           expect(result.details, JSON.stringify(result.details)).toMatchObject({
             status: "accepted",
@@ -344,6 +406,7 @@ describe("sessions_send dispatch admission", () => {
         }
       } finally {
         staging?.mockRestore();
+        hook?.mockRestore();
         await close?.();
         grant.release();
         source.release();

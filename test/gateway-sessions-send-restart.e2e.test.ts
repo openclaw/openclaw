@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { preparePendingInputRequest } from "../src/config/sessions/session-accessor.pending-input-request.js";
+import { parseSessionPendingInputMessage } from "../src/config/sessions/session-pending-input-value.js";
+import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
+import { tryResolveSessionCompatibilityOwnerAgentId } from "../src/gateway/session-request-agent.js";
 import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
-import { restartToolNames } from "./gateway-restart.test-support.js";
+import { connectRestartClient, restartToolNames } from "./gateway-restart.test-support.js";
 import { connectGatewayStatusClient } from "./helpers/gateway-e2e-harness.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
@@ -16,15 +22,43 @@ import {
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { createDeferred } from "./helpers/promise.js";
 
-const chat = (name: string) => `agent:main:${name}`;
 const WAITING = "MESSAGE-THAT-WAITED";
 const STARTED = "MESSAGE-WHOSE-TURN-STARTED";
+const HUMAN = "Please answer my new question in this chat.";
+const HUMAN_REPLY = "Here is the answer to your new question.";
 
-it.skipIf(process.platform === "win32").each([false, true])(
-  "recovers a queued message or reports its missing legacy source (legacy=%s)",
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    "recoverable",
+    "legacy",
+    "legacy-global",
+    "legacy-global-ambiguous",
+    "restricted",
+  ] as const)(
+  "recovers a queued message or reports its missing legacy source (%s)",
   { timeout: 600_000 },
-  async (legacy) => {
+  async (variant) => {
+    const legacy = variant.startsWith("legacy");
+    const globalSource = variant.includes("global");
+    const ambiguous = variant === "legacy-global-ambiguous";
+    const restricted = variant === "restricted";
+    const agentId = ambiguous ? "sender" : "main";
+    const chat = (name: string) => `agent:${agentId}:${name}`;
+    const senderKey = globalSource ? `agent:${agentId}:main` : chat("sender");
+    const expectedNotices = ambiguous ? 0 : 1;
+    let writeProbePath = "";
+    let writeAttempted = false;
+    let writeCompleted = false;
+    let writeResult: unknown;
+    let controlAttempted = false;
+    let controlCompleted = false;
+    let controlPath = "";
     const release = createDeferred();
+    const releaseRecoveredPeer = createDeferred();
+    const humanRunId = randomUUID();
+    const humanReplies: unknown[] = [];
+    let humanReplyStreamed = false;
     let holding = true;
     let step = 0;
     const sendRunIds: string[] = [];
@@ -35,6 +69,11 @@ it.skipIf(process.platform === "win32").each([false, true])(
       bindError: "Expected isolated model",
       onRequest: async (request, response) => {
         const body = await readRequestText(request);
+        const parsed: unknown = JSON.parse(body);
+        if (!isRecord(parsed)) {
+          throw new Error("Expected provider request");
+        }
+        const input = Array.isArray(parsed.input) ? parsed.input : [];
         const reply = (text: string) => {
           if (!response.destroyed) {
             writeOpenAiResponsesText(response, {
@@ -44,8 +83,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
             });
           }
         };
-        const offersTools =
-          !isCompletionCheckRequest(body) && restartToolNames(JSON.parse(body)).length > 0;
+        const offersTools = !isCompletionCheckRequest(body) && restartToolNames(parsed).length > 0;
         if (!offersTools) {
           reply("Title");
           return;
@@ -54,7 +92,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
           step++;
           if (step === 3) {
             // The runIds sessions_send returned to the sender, in call order (busy first).
-            const items: Array<{ type?: string; output?: unknown }> = JSON.parse(body).input ?? [];
+            const items = input.filter(isRecord);
             for (const item of items) {
               const output =
                 typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? "");
@@ -82,10 +120,44 @@ it.skipIf(process.platform === "win32").each([false, true])(
           waiting: count(body, WAITING),
           started: count(body, STARTED),
         });
+        if (restricted && body.includes("WRITE-CONTROL")) {
+          if (!controlAttempted) {
+            expect(restartToolNames(parsed)).toContain("write");
+            controlAttempted = true;
+            writeToolCall(response, "write", { path: controlPath, content: "control write" });
+            return;
+          }
+          controlCompleted = input.some(
+            (item) => isRecord(item) && item.type === "function_call_output",
+          );
+          reply("Done.");
+          return;
+        }
+        if (restricted && !holding && body.includes(WAITING)) {
+          if (!writeAttempted) {
+            expect(restartToolNames(parsed)).toContain("write");
+            writeAttempted = true;
+            writeToolCall(response, "write", { path: writeProbePath, content: "unexpected write" });
+            return;
+          }
+          const output = input.findLast(
+            (item) => isRecord(item) && item.type === "function_call_output",
+          );
+          writeCompleted = output !== undefined;
+          writeResult = isRecord(output) ? output.output : undefined;
+        }
         if (holding && !(body.includes("IDLE-TASK") && !body.includes(STARTED))) {
           await release.promise;
         }
-        reply("Done.");
+        if (
+          variant === "recoverable" &&
+          !holding &&
+          body.includes(WAITING) &&
+          !body.includes(HUMAN)
+        ) {
+          await releaseRecoveredPeer.promise;
+        }
+        reply(body.includes(HUMAN) ? HUMAN_REPLY : "Done.");
       },
     });
     const config = createSubagentModelConfig("", {
@@ -94,8 +166,25 @@ it.skipIf(process.platform === "win32").each([false, true])(
       runtime: true,
     });
     delete config.agents!.defaults!.workspace;
+    if (restricted) {
+      config.agents!.defaults!.workspace = "${OPENCLAW_WORKSPACE_DIR}";
+    }
+    if (globalSource) {
+      config.session = { ...config.session, scope: "global" };
+    }
+    if (ambiguous) {
+      config.agents = {
+        ...config.agents,
+        ownership: "explicit",
+        entries: { sender: {}, other: {} },
+      };
+    }
     config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
-    config.tools = { ...config.tools, sessions: { visibility: "all" } };
+    config.tools = {
+      ...config.tools,
+      sessions: { visibility: "all" },
+      ...(restricted ? { codeMode: false, fs: { workspaceOnly: false } } : {}),
+    };
     const instance = await createOpenClawTestInstance({
       name: "session-message-restart",
       config: config as Record<string, unknown>,
@@ -104,9 +193,14 @@ it.skipIf(process.platform === "win32").each([false, true])(
       stopTimeoutMs: 60_000,
       gracefulShutdownTimeoutMs: 60_000,
     });
+    writeProbePath = instance.state.path("permission-check.txt");
+    controlPath = instance.state.path("permission-control.txt");
+    if (restricted) {
+      instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.path("workspace");
+    }
     const inputs = () => {
       const database = openNodeSqliteDatabase(
-        path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+        path.join(instance.stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
       );
       try {
         return database
@@ -145,11 +239,48 @@ it.skipIf(process.platform === "win32").each([false, true])(
         database.close();
       }
     };
-    const connect = () => connectGatewayStatusClient(instance, 60_000);
+    const connect = async () => {
+      const connected = await (variant === "recoverable"
+        ? connectRestartClient(
+            instance,
+            {
+              onEvent: ({ event, payload }) => {
+                if (
+                  event === "chat" &&
+                  isRecord(payload) &&
+                  payload.runId === humanRunId &&
+                  payload.state === "delta" &&
+                  JSON.stringify(payload).includes(HUMAN_REPLY)
+                ) {
+                  humanReplyStreamed = true;
+                }
+                if (
+                  event === "chat" &&
+                  isRecord(payload) &&
+                  payload.state === "final" &&
+                  payload.runId === humanRunId
+                ) {
+                  humanReplies.push(payload);
+                }
+              },
+            },
+            undefined,
+            60_000,
+          )
+        : connectGatewayStatusClient(instance, 60_000));
+      if (ambiguous) {
+        const { config: effective } = await connected.request<{ config: OpenClawConfig }>(
+          "config.get",
+          {},
+        );
+        expect(tryResolveSessionCompatibilityOwnerAgentId(effective, "global")).toBeUndefined();
+      }
+      return connected;
+    };
     let client: Awaited<ReturnType<typeof connect>> | undefined;
-    const undeliveredNotices = async () => {
+    const undeliveredNotices = async (sessionKey = senderKey) => {
       const history = await client!.request<{ messages?: unknown[] }>("chat.history", {
-        sessionKey: chat("sender"),
+        sessionKey,
       });
       return (history.messages ?? [])
         .map((message) => JSON.stringify(message))
@@ -157,7 +288,8 @@ it.skipIf(process.platform === "win32").each([false, true])(
     };
     const send = (name: string, message: string) =>
       client!.request("chat.send", {
-        sessionKey: chat(name),
+        sessionKey: name === "sender" ? senderKey : chat(name),
+        agentId,
         message,
         idempotencyKey: randomUUID(),
         deliver: false,
@@ -165,6 +297,15 @@ it.skipIf(process.platform === "win32").each([false, true])(
     try {
       await instance.startGateway();
       client = await connect();
+      for (const key of [chat("idle"), chat("busy"), senderKey]) {
+        await client.request("sessions.create", { key, agentId });
+        if (restricted) {
+          await client.request("sessions.patch", { key, permissionMode: "guarded" });
+        }
+      }
+      if (ambiguous) {
+        await client.request("sessions.create", { key: "agent:other:main", agentId: "other" });
+      }
       await send("idle", "IDLE-TASK: a short first turn.");
       await vi.waitUntil(() => requests.length > 0, { timeout: 90_000 });
       await send("busy", "BUSY-TASK: a long turn.");
@@ -175,19 +316,53 @@ it.skipIf(process.platform === "win32").each([false, true])(
       await delay(2_000);
       const waited = inputs().filter((input) => input.kind === "waited");
       expect(waited).toMatchObject([{ state: "queued", consumed: 0, provenance: "sessions_send" }]);
+      if (globalSource) {
+        expect(waited[0]?.sourceSessionKey).toBe("global");
+      }
+      if (restricted) {
+        await client.request("sessions.patch", { key: chat("busy"), permissionMode: "full" });
+        const { session } = await client.request<{ session: { permissionMode: string } }>(
+          "sessions.describe",
+          { key: chat("busy") },
+        );
+        expect(session.permissionMode).toBe("full");
+      }
 
       await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.stopGateway();
       if (legacy) {
         const database = openNodeSqliteDatabase(
-          path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+          path.join(instance.stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
         );
         try {
-          database
+          const rows = database
             .prepare(
-              "UPDATE session_pending_inputs SET origin_source_json = NULL WHERE instr(message_json, ?) > 0",
+              "SELECT input_id, run_id, message_json FROM session_pending_inputs WHERE instr(message_json, ?) > 0",
             )
-            .run(WAITING);
+            .all(WAITING);
+          for (const row of rows) {
+            if (
+              typeof row.input_id !== "string" ||
+              typeof row.run_id !== "string" ||
+              typeof row.message_json !== "string"
+            ) {
+              throw new Error("Invalid legacy input fixture");
+            }
+            const message = structuredClone(parseSessionPendingInputMessage(row.message_json));
+            const metadata = message["__openclaw"];
+            if (metadata) {
+              delete metadata.sessionsSendSourceAgentId;
+              delete metadata.sessionsSendPeerDelivery;
+              delete metadata.sourceReplyDeliveryMode;
+              delete metadata.chatSendDelivery;
+            }
+            const { requestHash } = preparePendingInputRequest({ message, runId: row.run_id });
+            database
+              .prepare(
+                "UPDATE session_pending_inputs SET origin_source_json = NULL, message_json = ?, request_hash = ? WHERE input_id = ?",
+              )
+              .run(JSON.stringify(message), requestHash, row.input_id);
+          }
         } finally {
           database.close();
         }
@@ -204,6 +379,71 @@ it.skipIf(process.platform === "win32").each([false, true])(
             inputs().every((input) => input.kind !== "waited"),
           { timeout: 60_000 },
         );
+        if (variant === "recoverable") {
+          await client.request("sessions.subscribe", {});
+          await client.request("sessions.messages.subscribe", {
+            key: chat("busy"),
+            subscriptionId: "human-reply",
+          });
+          await client.request("chat.send", {
+            sessionKey: chat("busy"),
+            agentId,
+            message: HUMAN,
+            idempotencyKey: humanRunId,
+            queueMode: "steer",
+            deliver: false,
+          });
+          await vi.waitFor(
+            async () => {
+              const history = await client!.request<{ inputReceipts: unknown[] }>("chat.history", {
+                sessionKey: chat("busy"),
+                inputRunIds: [humanRunId],
+              });
+              expect(history.inputReceipts).toContainEqual(
+                expect.objectContaining({ runId: humanRunId, state: "pending", queued: true }),
+              );
+            },
+            { timeout: 30_000 },
+          );
+          releaseRecoveredPeer.resolve();
+          await vi.waitUntil(() => humanReplyStreamed && humanReplies.length > 0, {
+            timeout: 60_000,
+          });
+          expect(humanReplies).toHaveLength(1);
+          const history = await client.request<{ messages: unknown[] }>("chat.history", {
+            sessionKey: chat("busy"),
+            limit: 100,
+          });
+          expect(
+            history.messages
+              .filter(isRecord)
+              .filter(
+                (message) =>
+                  message.role === "assistant" &&
+                  isRecord(message["__openclaw"]) &&
+                  message["__openclaw"].runId === humanRunId &&
+                  JSON.stringify(message.content).includes(HUMAN_REPLY),
+              ),
+          ).toHaveLength(1);
+        }
+        if (restricted) {
+          await vi.waitUntil(() => writeCompleted, { timeout: 60_000 });
+          expect(writeAttempted).toBe(true);
+          await client.request("sessions.create", { key: chat("write-control"), agentId });
+          await client.request("sessions.patch", {
+            key: chat("write-control"),
+            permissionMode: "full",
+          });
+          await send("write-control", "WRITE-CONTROL");
+          await vi.waitUntil(() => controlCompleted, { timeout: 60_000 });
+          expect(await fs.readFile(controlPath, "utf8")).toBe("control write");
+          await expect(fs.readFile(writeProbePath, "utf8")).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+          expect(JSON.stringify(writeResult)).toMatch(
+            /sandbox|outside|permission|not allowed|denied/iu,
+          );
+        }
         expect(requests.slice(before).every((entry) => entry.waiting <= 1)).toBe(true);
         expect(inputs().filter((input) => input.kind === "waited")).toEqual([]);
         expect(await undeliveredNotices()).toEqual([]);
@@ -229,10 +469,17 @@ it.skipIf(process.platform === "win32").each([false, true])(
         { state: "cancelled", end_cause: "restart-unrecoverable" },
       ]);
       // The sender learns once that its message did not arrive, without its text or a new turn.
-      expect(await undeliveredNotices()).toEqual([expect.stringContaining(chat("busy"))]);
+      expect(await undeliveredNotices()).toEqual(
+        ambiguous ? [] : [expect.stringContaining(chat("busy"))],
+      );
+      if (ambiguous) {
+        expect(await undeliveredNotices("agent:other:main")).toEqual([]);
+      }
       // The notice names the runId the sender got back for the dropped message.
       expect(sendRunIds.length).toBeGreaterThan(0);
-      expect((await undeliveredNotices())[0]).toContain(`runId ${sendRunIds[0]}`);
+      if (!ambiguous) {
+        expect((await undeliveredNotices())[0]).toContain(`runId ${sendRunIds[0]}`);
+      }
       expect(step).toBe(3);
       expect((await undeliveredNotices()).join("")).not.toContain(WAITING);
 
@@ -240,7 +487,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
       await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.stopGateway();
       const database = openNodeSqliteDatabase(
-        path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+        path.join(instance.stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
       );
       try {
         database
@@ -260,11 +507,15 @@ it.skipIf(process.platform === "win32").each([false, true])(
         () => inputs().some((input) => input.kind === "waited" && input.state === "cancelled"),
         { timeout: 60_000 },
       );
-      expect(await undeliveredNotices()).toHaveLength(1);
+      expect(await undeliveredNotices()).toHaveLength(expectedNotices);
+      if (ambiguous) {
+        expect(await undeliveredNotices("agent:other:main")).toEqual([]);
+      }
       expect(step).toBe(3);
     } finally {
       holding = false;
       release.resolve();
+      releaseRecoveredPeer.resolve();
       await client?.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.cleanup();
       await model.close();

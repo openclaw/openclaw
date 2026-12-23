@@ -518,19 +518,21 @@ export async function executeSessionsSend(
       // A restricted sender's request runs as its own turn in a broader target, never folded
       // into a running turn. Own children are unchanged. Placed-worker sends carry no prepared
       // policy, so they use the sender session's stored mode, as worker spawns do.
-      const senderMode =
-        opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
       // A child's report to its completion owner keeps its own delivery and carries no ceiling.
       // Neither does another agent's request to the agent trusted at Gateway startup to act as
       // the owner. That agent's own sends still limit its workers, even ones on the same agent.
-      const senderCeiling =
+      const senderMode =
         (targetAgentId !== requesterAgentId &&
           getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId)) ||
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
         requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
         mode === "resume"
           ? undefined
-          : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
+          : (opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode);
+      const senderCeiling = resolveSenderPermissionCeiling(
+        senderMode,
+        targetSessionEntry?.permissionMode,
+      );
       const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];
       const source = {
         agentId: requesterSession.agentId,
@@ -700,9 +702,10 @@ export async function executeSessionsSend(
           callGateway: communication.callGateway,
           runId,
           mode: deliveryMode,
-          ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
+          ...(senderMode ? { senderPermissionMode: senderMode } : {}),
           sendParams,
           workerMessageOwner,
+          peerDelivery: !communication.ownedTask,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: deliveryKey,
