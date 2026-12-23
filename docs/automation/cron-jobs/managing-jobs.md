@@ -101,7 +101,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - Create command jobs through the CLI or Gateway API, not in chat.
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
-- Pausing, resuming, or rescheduling a job with a saved operator grant keeps the account that authorized it. To change what it runs, use the original signed-in account or complete an ownership transfer first. Channel-only jobs follow the channel requester rules: changing their schedule without a fresh channel request retires the saved requester, and the next run resolves the job's stored profile.
+- Pausing, resuming, or changing only the timing of a time-based job keeps its saved operator or channel requester and app authorization. To change what an operator-authorized job runs, use the original signed-in account, complete an ownership transfer, or choose **Save and run using my account** as an administrator. Changes to a channel-backed job's execution or requester authority need fresh channel authorization and, when applicable, fresh app authorization.
 - A `declarationKey` updates an existing automation only when you can manage that job. Using the same key from another personal scope creates a separate automation.
 
 ### CLI management
