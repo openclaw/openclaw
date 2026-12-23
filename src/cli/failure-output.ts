@@ -22,6 +22,7 @@ import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { getCliFailureContext, installProcessFailureListener } from "./failure-context.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
+import { resolveCliParentCommandPath } from "./parent-command-path.js";
 import { exitAfterSignalExitBarriers } from "./signal-exit-barrier.js";
 
 export { ExpectedCliError } from "./expected-cli-error.js";
@@ -237,6 +238,37 @@ export function shouldShowDebugDetails(
   return isTruthyEnvValue(env.OPENCLAW_DEBUG);
 }
 
+const MODELS_STATUS_SECRET_FAILURE_RE =
+  /failed to resolve (?:secrets|command secrets)|is unresolved in the active runtime snapshot/i;
+// The resolver composes "<commandName>: <field> is unresolved ...". The field is
+// a concrete config path built by appendConfigPathSegment: bare keys keep their
+// spelling, while keys with spaces or `]` become JSON-quoted brackets, e.g.
+// providers.openai.headers["X.Trace"] or providers["local lab"].apiKey. Match the
+// full path grammar instead of a whitespace-bounded token so quoted segments with
+// spaces survive; the trailing marker pins the capture to the field.
+const UNRESOLVED_SECRET_PATH_RE =
+  /([A-Za-z_$][A-Za-z0-9_$:-]*(?:(?:\.[A-Za-z_$][A-Za-z0-9_$:-]*)|\[(?:\d+|"(?:[^"\\]|\\.)*")\])*) is unresolved in the active runtime snapshot/i;
+
+// `models` (bare `models`, `models status`, and the root action such as
+// `models --agent main`) resolves provider secrets before building its report.
+// The resolver's failure embeds a Gateway-connection fix (`--token`/`--password`)
+// that this command never accepts, so lead with the unresolved field and a
+// recovery the command actually supports (#163381: concise, actionable first).
+// The formatter cannot see the config, so the recovery names every configured
+// secret source rather than guessing env vs file vs exec vs store.
+function formatModelsStatusSecretReason(error: unknown): string | undefined {
+  if (!(error instanceof Error)) {
+    return undefined;
+  }
+  const message = formatErrorMessage(error);
+  if (!MODELS_STATUS_SECRET_FAILURE_RE.test(message)) {
+    return undefined;
+  }
+  const field = message.match(UNRESOLVED_SECRET_PATH_RE)?.[1]?.trim();
+  const subject = field ? `the secret at ${field}` : "the secrets it needs";
+  return `models status could not resolve ${subject}. Make its configured secret source (environment variable, file, exec provider, or secret store) provide the value for the shell that runs this command, then retry.`;
+}
+
 export function formatCliOperatorError(
   error: unknown,
   options: CliFailureDebugOptions = {},
@@ -263,6 +295,13 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const isUpdateCommand = commandPath[0] === "update";
   const isPluginUpdateCommand = commandPath[0] === "plugins" && commandPath[1] === "update";
   const isNodeRunCommand = commandPath[0] === "node" && commandPath[1] === "run";
+  // Bare `models` (including the root `--agent <id>` form) runs the same status
+  // handler as `models status`. Resolve the parent-aware child so a separate
+  // `--agent main` value is not mistaken for the subcommand.
+  const modelsCommandPath = resolveCliParentCommandPath(argv, "models");
+  const isModelsStatusCommand =
+    modelsCommandPath !== null &&
+    (modelsCommandPath.length === 1 || modelsCommandPath[1] === "status");
   const showUpdateDiagnostics = ["0", "1"].includes(env.OPENCLAW_UPDATE_IN_PROGRESS ?? "");
   if (isGatewayTransportError(options.error) && !showUpdateDiagnostics && !isUpdateCommand) {
     const error = options.error;
@@ -348,9 +387,16 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     } else if (credentialBusy) {
       nextStep = credentialBusyHint;
     }
+    const modelsStatusReason = isModelsStatusCommand
+      ? formatModelsStatusSecretReason(options.error)
+      : undefined;
     return [
       `[openclaw] ${options.title}`,
-      ...(showReason ? [reason(options.error)] : []),
+      ...(modelsStatusReason
+        ? [`[openclaw] Reason: ${modelsStatusReason}`]
+        : showReason
+          ? [reason(options.error)]
+          : []),
       nextStep,
     ];
   }

@@ -239,6 +239,72 @@ it.each(["gateway", "gateway run", "gateway start", "daemon start", "node run"])
   },
 );
 
+it.each([["models", "status"], ["models"], ["models", "--agent", "main"]])(
+  "gives %s a supported recovery without Gateway-only flags",
+  (...args) => {
+    const error = new Error(
+      "models status: failed to resolve secrets from the active gateway snapshot (gateway secrets.resolve requires credentials before opening a websocket\n" +
+        "Fix: configure gateway.auth token/password, pair this device, or pass --token/--password.\n" +
+        "Config: /tmp/oc/openclaw.json). Local resolution also failed (models status: models.providers.openrouter.apiKey is unresolved in the active runtime snapshot.). Check the configured secret sources and gateway access, then retry.",
+    );
+    const output = failure(error, args).join("\n");
+    expect(output).toContain(
+      "[openclaw] Reason: models status could not resolve the secret at models.providers.openrouter.apiKey.",
+    );
+    expect(output).toContain("configured secret source");
+    expect(output).toContain("then retry.");
+    expect(output).not.toMatch(/--token|--password|gateway\.auth token\/password/u);
+  },
+);
+
+it("does not expose a protocol diagnostic for a non-secret models status failure", () => {
+  const error = new Error("gateway returned invalid secrets.resolve payload.");
+  const output = failure(error, ["models", "status"]).join("\n");
+  expect(output).not.toContain("Reason:");
+  expect(output).not.toContain("invalid secrets.resolve payload");
+  expect(output).toContain("[openclaw] For help, run `openclaw doctor`.");
+});
+
+it("keeps the file-reference recovery source-neutral", () => {
+  const error = new Error(
+    "models status: models.providers.xai.apiKey is unresolved in the active runtime snapshot.",
+  );
+  const output = failure(error, ["models"]).join("\n");
+  expect(output).toContain(
+    "[openclaw] Reason: models status could not resolve the secret at models.providers.xai.apiKey.",
+  );
+  expect(output).toContain("environment variable, file, exec provider, or secret store");
+});
+
+it("preserves a quoted config path in the reason", () => {
+  const error = new Error(
+    'models status: models.providers.openai.headers["X.Trace"] is unresolved in the active runtime snapshot.',
+  );
+  const output = failure(error, ["models", "status"]).join("\n");
+  expect(output).toContain(
+    '[openclaw] Reason: models status could not resolve the secret at models.providers.openai.headers["X.Trace"].',
+  );
+});
+
+it("preserves a quoted config path that contains a space", () => {
+  const error = new Error(
+    'models status: models.providers["local lab"].apiKey is unresolved in the active runtime snapshot.',
+  );
+  const output = failure(error, ["models", "status"]).join("\n");
+  expect(output).toContain(
+    '[openclaw] Reason: models status could not resolve the secret at models.providers["local lab"].apiKey.',
+  );
+});
+
+it("keeps the full models status reason when debug is on", () => {
+  const error = new Error(
+    "models status: failed to resolve secrets from the active gateway snapshot. Local resolution also failed (models.providers.openrouter.apiKey is unresolved in the active runtime snapshot.).",
+  );
+  expect(failure(error, ["models", "status"], true).join("\n")).toContain(
+    "failed to resolve secrets from the active gateway snapshot",
+  );
+});
+
 it.each(["Error", "GatewayClientRequestError"])("shows Gateway refusal reasons: %s", (name) => {
   const error = Object.assign(new Error("internal detail"), { name });
   expect(failure(error, ["gateway", "status"])).toEqual([
