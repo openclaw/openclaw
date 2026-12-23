@@ -5292,6 +5292,10 @@ function createCompactNodeTestShardBundles(
         (((compactMode === "push" || !options.mainValidation) &&
           /^agentic-gateway-methods(?:-hosted-\d+)?$/u.test(planned.group.shard_name) &&
           (planned.group.includePatterns?.length ?? 0) > 32) ||
+          (options.includeReleaseOnlyRuntimeTests === true &&
+            (group.shard_name === "agentic-control-plane-http-plugin-ws" ||
+              (group.shard_name === "agentic-gateway-server-isolated" &&
+                planned.group.pretestBuildMode === "runtime"))) ||
           (compactMode === "push" &&
             (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||
               planned.group.includePatterns?.includes(HOSTED_MAIN_UPDATE_TEST))));

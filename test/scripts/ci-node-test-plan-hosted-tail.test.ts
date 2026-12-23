@@ -57,6 +57,26 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   );
   expect(jobs.length).toBeLessThanOrEqual(full ? 96 : mainValidation ? 90 : 69);
 
+  if (full) {
+    for (const owner of [
+      "agentic-gateway-server-isolated",
+      "agentic-control-plane-http-plugin-ws",
+    ]) {
+      const dedicated = jobs.filter((job) =>
+        job.groups.some(
+          (group) =>
+            group.shard_name.replace(/-hosted-\d+$/u, "") === owner &&
+            (owner === "agentic-control-plane-http-plugin-ws" ||
+              group.pretestBuildMode === "runtime"),
+        ),
+      );
+      expect(dedicated.length).toBeGreaterThan(0);
+      for (const job of dedicated) {
+        expect(job.groups).toHaveLength(1);
+      }
+    }
+  }
+
   if (!mainValidation && !full) {
     const reducedOwners = owners.filter(
       (owner) =>
