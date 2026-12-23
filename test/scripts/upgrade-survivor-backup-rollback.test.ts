@@ -127,10 +127,13 @@ if (isCreate) {
     const file = path.join(snapshot, stateAsset, controls.agentRelative);
     fs.rmSync(file + ".trajectories", { recursive: true });
     using db = new DatabaseSync(file);
+    const utf8 = db.prepare("PRAGMA encoding").get().encoding === "UTF-8";
+    db.exec("DELETE FROM trajectory_runtime_events WHERE session_id = 'session-one'");
     for (let seq = 1; seq <= 7; seq++) {
+      const compressed = utf8 && seq === 7;
       const line = JSON.stringify({ seq });
       db.prepare("INSERT INTO trajectory_runtime_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .run("session-one", seq, "run", seq, seq === 7 ? "" : line, seq === 7 ? (await import("node:zlib")).brotliCompressSync(line) : null, seq === 7 ? "br" : null, line.length);
+        .run("session-one", seq, "run", seq, compressed ? "" : line, compressed ? (await import("node:zlib")).brotliCompressSync(line) : null, compressed ? "br" : null, utf8 ? line.length : null);
     }
   }
   if (controls.transcriptRelative && controls.mode !== "retained-transcript") {
@@ -181,7 +184,7 @@ if (isCreate) {
 process.stdout.write(JSON.stringify(result));
 `;
 
-function fixture(withTranscript = false) {
+function fixture(withTranscript = false, utf16 = false) {
   const root = tempDirs.make("survivor-backup-rollback-");
   const state = join(root, "source");
   const runtimeRoot = join(root, "runtime");
@@ -195,6 +198,9 @@ function fixture(withTranscript = false) {
   }
   writeJson(join(state, legacyRelative), { "agent:ops:main": { sessionId: "legacy-session" } });
   const agent = new DatabaseSync(join(state, agentRelative));
+  if (utf16) {
+    agent.exec("PRAGMA encoding = 'UTF-16le'");
+  }
   agent.exec(`
     PRAGMA user_version = 19;
     CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, role TEXT, schema_version INTEGER, agent_id TEXT);
@@ -301,51 +307,67 @@ function fixture(withTranscript = false) {
   };
 }
 
-it.each([false, true])("checks embedded trajectory events (damaged=%s)", (damaged) => {
-  const f = fixture();
-  const file = join(f.state, agentRelative);
-  const db = new DatabaseSync(file);
-  db.exec(`CREATE TABLE session_windows (session_id TEXT PRIMARY KEY);
+it.each(["intact", "damaged", "utf16", "overlap", "partial", "deleted"])(
+  "checks embedded trajectory events (%s)",
+  (scenario) => {
+    const f = fixture(false, scenario === "utf16");
+    const file = join(f.state, agentRelative);
+    const db = new DatabaseSync(file);
+    db.exec(`CREATE TABLE session_windows (session_id TEXT PRIMARY KEY);
     INSERT INTO session_windows VALUES ('session-one');
     CREATE TABLE trajectory_runtime_events (session_id TEXT, seq INTEGER, run_id TEXT, created_at INTEGER, event_json TEXT, event_payload BLOB, event_codec TEXT, event_utf8_bytes INTEGER);`);
-  db.close();
-  mkdirSync(file + ".trajectories");
-  const name = createHash("sha256").update("session-one").digest("hex") + ".log";
-  const lines = [JSON.stringify({ sessionId: "session-one" })];
-  for (let seq = 1; seq <= 7; seq++) {
-    const line = JSON.stringify({ seq });
-    const meta = {
-      seq,
-      runId: "run",
-      at: seq,
-      observed: seq,
-      bytes: line.length + 1,
-      compressed: seq === 7 ? "br" : undefined,
-    };
-    const payload =
-      seq === 7
-        ? brotliCompressSync(line)
-            .toString("latin1")
-            .replaceAll("~", "~~")
-            .replaceAll("\n", "~n")
-            .replaceAll("\x1e", "~r")
-        : line;
-    lines.push(JSON.stringify(meta) + "\t" + payload);
-  }
-  writeFileSync(join(file + ".trajectories", name), lines.join("\x1e") + "\n", "latin1");
-  f.mode("embed-trajectory");
-  f.captured();
-  if (damaged) {
-    f.mode("changed-trajectory");
-  }
-  const result = f.verify();
-  if (damaged) {
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("restored baseline inventory differs");
-  } else {
-    expectSuccess(result);
-  }
-});
+    if (scenario === "overlap") {
+      db.exec(`INSERT INTO trajectory_runtime_events VALUES ('session-one', 1, 'run', 1, '{"seq":1}', NULL, NULL, 9);
+      INSERT INTO trajectory_runtime_events VALUES ('other', 1, 'run', 1, '{}', NULL, NULL, 2);`);
+    }
+    db.close();
+    mkdirSync(file + ".trajectories");
+    const name = createHash("sha256").update("session-one").digest("hex") + ".log";
+    const lines = [JSON.stringify({ sessionId: "session-one" })];
+    for (let seq = 1; seq <= 7; seq++) {
+      const line = JSON.stringify({ seq });
+      const meta = {
+        seq,
+        runId: "run",
+        at: seq,
+        observed: seq,
+        bytes: line.length + 1,
+        compressed: seq === 7 ? "br" : undefined,
+      };
+      const payload =
+        seq === 7
+          ? brotliCompressSync(line)
+              .toString("latin1")
+              .replaceAll("~", "~~")
+              .replaceAll("\n", "~n")
+              .replaceAll("\x1e", "~r")
+          : line;
+      lines.push(JSON.stringify(meta) + "\t" + payload);
+    }
+    const tail = scenario === "partial" ? "unfinished append" : "";
+    writeFileSync(join(file + ".trajectories", name), lines.join("\x1e") + "\n" + tail, "latin1");
+    if (scenario === "deleted") {
+      const stale = createHash("sha256").update("deleted").digest("hex") + ".log";
+      writeFileSync(
+        join(file + ".trajectories", stale),
+        JSON.stringify({ sessionId: "deleted" }) + "\x1e" + lines[1] + "\n",
+      );
+    }
+    const damaged = scenario === "damaged";
+    f.mode("embed-trajectory");
+    f.captured();
+    if (damaged) {
+      f.mode("changed-trajectory");
+    }
+    const result = f.verify();
+    if (damaged) {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("restored baseline inventory differs");
+    } else {
+      expectSuccess(result);
+    }
+  },
+);
 
 it.each([false, true])("restores history/schema (raw omitted=%s)", (withTranscript) => {
   const f = fixture(withTranscript);

@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
 import { compareReleaseVersions } from "../../../lib/release-version.mjs";
 import {
@@ -43,12 +44,16 @@ function containedPath(root, relative) {
 
 // Published backups embed committed trajectory sidecars in the snapshot, not the
 // source database. Derive those rows from the fixture, never from the restore.
-function trajectoryRows(database, file) {
+// The standalone trusted harness runs without the product TS module graph.
+// Mirror runtime-log.ts's committed prefix and embedTrajectoryLogsInSnapshot.
+function trajectoryRows(database, file, stored) {
   const directory = `${file}.trajectories`;
   if (!fs.existsSync(directory)) {
-    return [];
+    return stored;
   }
   assert(fs.lstatSync(directory).isDirectory(), "invalid trajectory directory");
+  const utf8 = database.prepare("PRAGMA encoding").get().encoding === "UTF-8";
+  const replaced = new Set();
   const rows = [];
   for (const name of fs.readdirSync(directory)) {
     if (!/^[a-f0-9]{64}\.log$/.test(name)) {
@@ -57,14 +62,15 @@ function trajectoryRows(database, file) {
     const log = path.join(directory, name);
     assert(fs.lstatSync(log).isFile(), "invalid trajectory file");
     const bytes = fs.readFileSync(log, "latin1");
-    assert(bytes.endsWith("\n"), "incomplete trajectory fixture");
-    const [header, ...records] = bytes.slice(0, -1).replaceAll("\x1e", "\n").split("\n");
+    const end = bytes.lastIndexOf("\n");
+    assert(end > 0, "incomplete trajectory fixture");
+    const [header, ...records] = bytes.slice(0, end).replaceAll("\x1e", "\n").split("\n");
     const { sessionId } = JSON.parse(Buffer.from(header, "latin1").toString());
     assert.equal(name, `${createHash("sha256").update(sessionId).digest("hex")}.log`);
-    assert(
-      database.prepare("SELECT 1 FROM session_windows WHERE session_id = ?").get(sessionId),
-      "orphan trajectory fixture",
-    );
+    if (!database.prepare("SELECT 1 FROM session_windows WHERE session_id = ?").get(sessionId)) {
+      continue;
+    }
+    replaced.add(sessionId);
     for (const record of records) {
       const tab = record.indexOf("\t");
       assert(tab > 0, "missing trajectory metadata");
@@ -82,20 +88,32 @@ function trajectoryRows(database, file) {
                 "latin1",
               )
             : null;
-      const text = blob ? "" : Buffer.from(payload, "latin1").toString();
+      const rawBytes = meta.bytes - 1;
+      let text = "";
+      if (!blob) {
+        text = Buffer.from(payload, "latin1").toString();
+        if (meta.escaped) {
+          text = String(JSON.parse(text));
+        }
+      } else if (!utf8) {
+        assert(Number.isSafeInteger(rawBytes) && rawBytes > 0 && rawBytes <= 256 * 1024);
+        const decoded = brotliDecompressSync(blob, { maxOutputLength: rawBytes });
+        assert.equal(decoded.byteLength, rawBytes);
+        text = new TextDecoder("utf-8", { fatal: true }).decode(decoded);
+      }
       rows.push({
         session_id: sessionId,
         seq: BigInt(meta.seq),
         run_id: meta.runId,
         created_at: BigInt(meta.at),
-        event_json: meta.escaped ? JSON.parse(text) : text,
-        event_payload: blob ? new Uint8Array(blob) : null,
-        event_codec: blob ? "br" : null,
-        event_utf8_bytes: BigInt(meta.bytes - 1),
+        event_json: text,
+        event_payload: utf8 && blob ? new Uint8Array(blob) : null,
+        event_codec: utf8 && blob ? "br" : null,
+        event_utf8_bytes: utf8 ? BigInt(rawBytes) : null,
       });
     }
   }
-  return rows;
+  return stored.filter((row) => !replaced.has(row.session_id)).concat(rows);
 }
 
 function tableInventory(database, table, sourceFile, sourceHashes) {
@@ -105,7 +123,7 @@ function tableInventory(database, table, sourceFile, sourceHashes) {
   const stored = statement.all();
   if (sourceFile && table === "trajectory_runtime_events") {
     sourceHashes.push(hashRows(table, columns, stored));
-    stored.push(...trajectoryRows(database, sourceFile));
+    return hashRows(table, columns, trajectoryRows(database, sourceFile, stored));
   }
   return hashRows(table, columns, stored);
 }
