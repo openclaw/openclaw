@@ -46,8 +46,9 @@ starting directory and reconciled changes, not OS-level confinement. Trust the
 paired device, and use a separate least-privilege OS account when isolation is
 required.
 
-Choose the device in the Control UI **Place** picker or dispatch a
-managed-worktree session with an authorized operator connection:
+<Warning>
+Approving the launch does not override [Codex's native execution permissions](/plugins/codex-harness/placement#native-execution-permissions). The workspace is not an OS sandbox. Use a separate low-privilege node account to limit what the exec-server itself can access.
+</Warning>
 
 ```bash
 openclaw gateway call sessions.dispatch \
