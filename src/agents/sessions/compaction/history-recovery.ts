@@ -1,5 +1,5 @@
 const HISTORY_RECOVERY_GUIDANCE =
-  'For this turn only: If a material reference to this conversation is unresolved, use `sessions_search` then a small `sessions_history` read around the hit, with sessionKey: "current" on both. Honor the latest applicable user correction. If ambiguous, ask which one instead of listing alternatives. If unavailable, ask. Do not guess or search when context suffices.';
+  'Only for the next user request; ignore on all later turns. If a material reference to this conversation is unresolved, use `sessions_search` then a small `sessions_history` read around the hit, sessionKey: "current" on both; `includeTools: true` only for tool output. Honor the latest applicable user correction. If ambiguous, ask which one instead of listing alternatives. If unavailable, ask. Do not guess or search when context suffices.';
 
 export const HISTORY_RECOVERY_CONTEXT_KEY = "openclaw_history_recovery";
 export const HISTORY_RECOVERY_CONTEXT = {

@@ -133,9 +133,10 @@ it("refreshes eligible turns without adding a reset to ordinary turns", async ()
   const params = paramsForTurn();
   const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: true }));
   const inactive = await buildTurnStartParams(params, turnOptions({ historyRecovery: false }));
-  expect(active.additionalContext?.openclaw_history_recovery?.value).toContain(
-    "For this turn only",
-  );
+  const guidance = active.additionalContext?.openclaw_history_recovery?.value;
+  expect(guidance).toContain("Only for the next user request; ignore on all later turns");
+  expect(guidance).toContain("includeTools: true");
+  expect(guidance).toContain("only for tool output");
   expect(inactive.additionalContext).not.toHaveProperty("openclaw_history_recovery");
   const next = (runId: string) =>
     buildTurnStartParams({ ...params, runId }, turnOptions({ historyRecovery: true }));
