@@ -915,11 +915,17 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(recovery).toEqual({ action: "proceed", settledToolContinuation: "model_fallback" });
     });
 
-    it("does not hand off while a background command is running", async () => {
-      backgroundCommand(runId);
-      const fixture = await recoverAfterTransportDrop({ ...silent, providerRetryMaxRetries: 0 });
+    it("waits for an ordinary background command but not for a started service", async () => {
+      const scenario = { ...silent, providerRetryMaxRetries: 0 };
+      const command = backgroundCommand(runId);
+      const fixture = await recoverAfterTransportDrop(scenario);
       expectNoContinuation(fixture);
       expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      command.independentService = true;
+      expect((await recoverAfterTransportDrop(scenario)).recovery).toEqual({
+        action: "proceed",
+        settledToolContinuation: "model_fallback",
+      });
     });
 
     it.each<[string, Partial<TransportDropScenario>, number]>([
@@ -1028,6 +1034,12 @@ describe("recoverEmbeddedRunAttempt", () => {
       registerAgentRunContext(runId, {});
       expect(await recover()).toEqual({ action: "proceed" });
       expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      command.independentService = true;
+      expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
+      delete command.independentService;
+      clearAgentRunContext(runId);
+      registerAgentRunContext(runId, {});
+      expect(await recover()).toEqual({ action: "proceed" });
       markExited(command, 0, null, "completed");
       expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
     });
@@ -1036,6 +1048,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       ...unsettledBatches,
       ...settledEffectsCoveringReply,
       ["the category ends the turn", refusalOf("reasoning_extraction")],
+      ["Code Mode work is paused", { codeModeSuspended: true }],
       ["no finished tools", { noTools: true }],
       ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
       ["no model fallback is configured", { fallbackConfigured: false }],

@@ -718,6 +718,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   let keepPromptFailureOnModel = false;
   const refusalHandoff =
     failoverRefusal &&
+    !settledEvidence.parkedCodeModeRun &&
     !commandStillRunning &&
     (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
   const modelHandoff =
