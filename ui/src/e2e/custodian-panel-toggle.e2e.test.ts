@@ -275,6 +275,11 @@ suite.define(() => {
       await sheet.getByRole("button", { name: "Home", exact: true }).click();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
       expect(await sheet.isVisible()).toBe(false);
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      const home = page.locator("openclaw-chat-page .chat-pane-cache__pane--active");
+      await home.getByRole("textbox", { name: "Chat composer" }).waitFor();
+      await expect.poll(async () => (await home.boundingBox())?.width).toBe(820);
       await page.goBack();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
       await page.setViewportSize({ width: 1280, height: 850 });

@@ -143,9 +143,6 @@ export function createAssistantPanel(
       if (props.firstUse && firstUseHold === "none") {
         firstUseHold = "held";
       }
-      if (destination === "home" && !homeAsPage()) {
-        destination = builtInDestination;
-      }
       dockLayout.setSuppressed(restoreSuppressed());
       if (
         props.minimizeRequestId > 0 &&
@@ -357,6 +354,10 @@ export function createAssistantPanel(
     if (!context || !sessionPage) {
       return false;
     }
+    return showingTargetSession();
+  }
+
+  function showingTargetSession(): boolean {
     const page = resolveUiConversationIdentity(
       homeDefaults,
       props.pageSessionKey,
@@ -387,6 +388,7 @@ export function createAssistantPanel(
     return (
       suppressed() ||
       firstUseHold === "held" ||
+      (destination === "custodian" && homeAsPage() && showingTargetSession()) ||
       (destination === "custodian" &&
         isSettingsTakeover(
           props.pageRouteId,
@@ -401,6 +403,9 @@ export function createAssistantPanel(
     params: Parameters<AssistantDockOwner["openSession"]>[0],
     activation: object,
   ): void {
+    if (typeof destination === "string") {
+      builtInDestination = destination;
+    }
     const { context, label } = params;
     openDestination({
       params: structuredClone({ ...params, context: context && { title: label, ...context } }),
@@ -439,9 +444,6 @@ export function createAssistantPanel(
     if (nextDestination === "home" && homeAsPage()) {
       openHomePage();
       return;
-    }
-    if (typeof nextDestination === "string") {
-      builtInDestination = nextDestination;
     }
     destination = nextDestination;
     dockLayout.setSuppressed(restoreSuppressed());
@@ -530,8 +532,11 @@ export function createAssistantPanel(
           return false;
         }
         if (homeAsPage() && dockLayout.open) {
-          destination = "home";
-          refresh();
+          if (typeof destination !== "string") {
+            destination = builtInDestination;
+          }
+          dockLayout.hideWithoutPersisting();
+          claimInput("page");
         }
         prepareSessionNavigationHandoff(context.gateway, target.options.pathname, sessionKey);
         if (onNavigate) {
