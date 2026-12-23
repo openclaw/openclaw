@@ -26,7 +26,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     const recipientAgentId = global ? "reviewer" : "main";
     const mode = global ? "steer" : variant;
     const chat = (name: string) =>
-      global && name === "busy" ? "agent:reviewer:home" : `agent:main:${name}`;
+      global && name === "busy" ? "agent:reviewer:main" : `agent:main:${name}`;
     const release = createDeferred();
     let holding = true;
     let step = 0;
@@ -111,7 +111,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     });
     delete config.agents!.defaults!.workspace;
     if (global) {
-      config.session = { scope: "global", mainKey: "home" };
+      config.session = { scope: "global" };
       config.agents!.ownership = "explicit";
       config.agents!.entries = { main: {}, reviewer: {} };
     }

@@ -153,7 +153,7 @@ it.for(["named", "unavailable", "global", "unscoped"] as const)(
     await loadNoticeContent.preload();
     const sessionKey =
       outcome === "global"
-        ? "agent:reviewer:home"
+        ? "agent:reviewer:main"
         : outcome === "unscoped"
           ? "global"
           : "agent:main:launch checklist\nreview";
@@ -174,12 +174,6 @@ it.for(["named", "unavailable", "global", "unscoped"] as const)(
     const client = new GatewayBrowserClient({ url: "ws://example.test" });
     const context = createInitializationContext(client);
     context.gateway.snapshot.hello = gatewayHelloForMethods(["controlUi.sessionPreview"]);
-    context.agents.state.agentsList = {
-      defaultId: "main",
-      mainKey: "home",
-      scope: "global",
-      agents: [],
-    };
     const preview = Promise.withResolvers<unknown>();
     const request = vi.spyOn(client, "request").mockReturnValue(preview.promise);
     const provider = Object.assign(
