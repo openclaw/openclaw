@@ -176,6 +176,13 @@ jobs:
           echo "::error::The previous attempt's Boat runner has been removed or is awaiting cleanup. Re-run this watcher's Provision Boat decision watcher or Provision Boat drain watcher job; recovery reconciles earlier allocations before replacement."
           exit 1
 
+      # Keep the 12-hour job budget for Boat. Hosted runners stop at six hours;
+      # count setup against 330 minutes and reserve the rest for evidence upload.
+      - name: Set hosted collection deadline
+        id: budget
+        if: inputs.runner_label == 'ubuntu-24.04'
+        run: echo "deadline=$(( $(date +%s) + 330 * 60 ))" >> "$GITHUB_OUTPUT"
+
       - name: Checkout release state tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -250,12 +257,27 @@ jobs:
           NPM_QUALIFICATION_RESULT: ${{ inputs.npm_qualification_result }}
           PLUGIN_NPM_PREPARATION_RESULT: ${{ inputs.plugin_npm_preparation_result }}
           DOCKER_PREPARATION_RESULT: ${{ inputs.docker_preparation_result }}
+          HOSTED_DEADLINE: ${{ steps.budget.outputs.deadline }}
+          WATCH_RUNNER: ${{ inputs.runner_label }}
           FULL_RELEASE_STATE_MODE: ${{ inputs.mode }}
           FULL_RELEASE_EXECUTION_PLAN_PATH: ${{ runner.temp }}/full-release-execution-plan/full-release-execution-plan.json
           FULL_RELEASE_STATE_PATH: ${{ runner.temp }}/full-release-${{ inputs.mode == 'decision' && 'decision/full-release-decision.json' || 'diagnostics/full-release-diagnostic-manifest.json' }}
         run: |
           set -euo pipefail
-          node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE"
+          if [[ "$WATCH_RUNNER" == boat ]]; then
+            exec node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE"
+          fi
+          remaining=$(( HOSTED_DEADLINE - $(date +%s) ))
+          status=124
+          if (( remaining > 0 )); then
+            # SIGTERM lets the collector write its cancelled snapshot before upload.
+            timeout --kill-after=60s "${remaining}s" node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE" && exit 0
+            status=$?
+          fi
+          if (( status == 124 || status == 137 )); then
+            echo "::error::Hosted ${FULL_RELEASE_STATE_MODE} collection incomplete. Use the 12-hour Boat route for longer validations."
+          fi
+          exit "$status"
 
       - name: Summarize locale validation
         if: always() && inputs.mode == 'drain' && steps.state.outputs.state != ''

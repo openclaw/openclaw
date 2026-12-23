@@ -80,6 +80,32 @@ it.each(["decision", "drain"])("runs hosted %s without a Boat allocation", (mode
   }
 });
 
+it("reserves hosted upload time even after a long setup and reports incomplete collection", () => {
+  const budget = workflow.requiredWorkflowStep(watch.steps, "Set hosted collection deadline");
+  const collect = workflow.requiredWorkflowStep(watch.steps, "Evaluate release state");
+  const result = workflow.runWorkflowShellScript(
+    `date() { echo 1000; }
+     GITHUB_OUTPUT="$TMPDIR/budget"
+     ${budget.run}
+     source "$GITHUB_OUTPUT"
+     HOSTED_DEADLINE="$deadline"
+     date() { echo 1600; }
+     timeout() { echo "$*"; return 124; }
+     ${collect.run}`,
+    {
+      env: {
+        ...process.env,
+        WATCH_RUNNER: "ubuntu-24.04",
+        RELEASE_STATE_SCRIPT: "collector.mjs",
+        FULL_RELEASE_STATE_MODE: "drain",
+      },
+    },
+  );
+  expect(result.status).toBe(124);
+  expect(result.stdout).toContain("19200s node collector.mjs drain");
+  expect(result.stdout).toContain("12-hour Boat");
+});
+
 it("does not allocate a runner for rejected tooling", () => {
   expect(
     workflow.evaluateWorkflow(`\${{ ${provision.if} }}`, {
