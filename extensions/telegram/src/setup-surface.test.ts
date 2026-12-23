@@ -117,10 +117,49 @@ describe("Telegram setup", () => {
         await hook.run({ cfg, runtime: createRuntimeSpies() });
       }
       expect(vi.mocked(setTelegramReadsAllGroupMessages).mock.calls).toEqual(
-        applied.map((readAll) => [{ cfg, accountId: "default", token: "bot-secret", readAll }]),
+        applied.map((readAll) => [
+          {
+            token: "bot-secret",
+            readAll,
+            connection: expect.objectContaining({ accountId: "default" }),
+          },
+        ]),
       );
     },
   );
+  it.each([
+    { name: "removed", telegram: undefined },
+    { name: "disabled", telegram: { enabled: false, botToken: "bot-secret" } },
+    {
+      name: "replaced by another account",
+      telegram: { accounts: { other: { botToken: "other-secret" } } },
+    },
+  ])("leaves the bot alone when the saved account is $name", async ({ telegram }) => {
+    vi.mocked(probeTelegram).mockResolvedValueOnce({
+      ok: true,
+      elapsedMs: 1,
+      bot: { username: "my_bot", canReadAllGroupMessages: false },
+    });
+    const { prompter } = createQueuedWizardPrompter({ textValues: ["bot-secret"] });
+    let hook: PostWriteHook | undefined;
+    await runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+      cfg: { channels: { telegram: { accounts: { default: { botToken: "previous" } } } } },
+      prompter: {
+        ...prompter,
+        confirm: async ({ message }) => message.includes("every message"),
+      },
+      options: {
+        secretInputMode: "plaintext" as const,
+        onPostWriteHook: (next) => {
+          hook = next;
+        },
+      },
+    });
+    await hook?.run({ cfg: { channels: { telegram } }, runtime: createRuntimeSpies() });
+    expect(hook).toBeDefined();
+    expect(setTelegramReadsAllGroupMessages).not.toHaveBeenCalled();
+  });
   it("allows offline setup with a connection warning", async () => {
     vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status: null, elapsedMs: 1 });
     const { token, prompter } = await setupBot("bot-secret");

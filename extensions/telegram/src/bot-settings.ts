@@ -1,23 +1,45 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { withTelegramApiContext } from "./send-context.js";
+import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTelegramApiBase } from "./fetch.js";
+import {
+  probeTelegram,
+  readTelegramDiagnosticJson,
+  resolveProbeTransport,
+  type TelegramProbeOptions,
+} from "./probe.js";
+
+const SETTINGS_TIMEOUT_MS = 10_000;
 
 export async function setTelegramReadsAllGroupMessages(params: {
-  cfg: OpenClawConfig;
-  accountId: string;
-  token?: string;
+  token: string;
   readAll: boolean;
+  connection: TelegramProbeOptions;
 }): Promise<void> {
-  const { cfg, accountId, token, readAll } = params;
+  const { token, readAll, connection } = params;
   let detail = "Telegram still reports the old setting";
   try {
-    const confirmed = await withTelegramApiContext({ cfg, accountId, token }, async ({ api }) => {
-      await api.setMySettings({ can_read_all_group_messages: readAll });
-      return (await api.getMe()).can_read_all_group_messages === readAll;
-    });
-    if (confirmed) {
+    const response = await fetchWithTimeout(
+      `${resolveTelegramApiBase(connection.apiRoot)}/bot${token}/setMySettings`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ can_read_all_group_messages: readAll }),
+      },
+      SETTINGS_TIMEOUT_MS,
+      resolveProbeTransport(token, connection).fetch,
+    );
+    const reply = (await readTelegramDiagnosticJson(response, SETTINGS_TIMEOUT_MS)) as {
+      ok?: boolean;
+      description?: string;
+    };
+    if (!response.ok || !reply.ok) {
+      throw new Error(reply.description ?? `setMySettings failed (${response.status})`);
+    }
+    const probe = await probeTelegram(token, SETTINGS_TIMEOUT_MS, connection);
+    if (probe.bot?.canReadAllGroupMessages === readAll) {
       return;
     }
+    detail = probe.error ?? detail;
   } catch (error) {
     detail = formatErrorMessage(error);
   }

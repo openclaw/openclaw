@@ -53,13 +53,12 @@ async function startBotApi(mode: "applies" | "ignores" | "rejects") {
   });
   close = () => server.close();
   const apiRoot = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const cfg = { channels: { telegram: { botToken: "123:test", apiRoot } } };
-  return { cfg, changes };
+  return { connection: { apiRoot, includeWebhookInfo: false }, changes };
 }
 
 it("sends only the privacy setting and confirms it", async () => {
-  const { cfg, changes } = await startBotApi("applies");
-  await setTelegramReadsAllGroupMessages({ cfg, accountId: "default", readAll: true });
+  const { connection, changes } = await startBotApi("applies");
+  await setTelegramReadsAllGroupMessages({ token: "123:test", readAll: true, connection });
   expect(changes).toEqual([{ can_read_all_group_messages: true }]);
 });
 
@@ -67,8 +66,8 @@ it.each([
   ["ignores", /Telegram still reports the old setting.*\/setprivacy → Disable/],
   ["rejects", /settings refused.*\/setprivacy → Disable/],
 ] as const)("fails with BotFather steps when Telegram %s the change", async (mode, message) => {
-  const { cfg } = await startBotApi(mode);
+  const { connection } = await startBotApi(mode);
   await expect(
-    setTelegramReadsAllGroupMessages({ cfg, accountId: "default", readAll: true }),
+    setTelegramReadsAllGroupMessages({ token: "123:test", readAll: true, connection }),
   ).rejects.toThrow(message);
 });
