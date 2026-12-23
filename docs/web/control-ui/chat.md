@@ -137,10 +137,9 @@ The model and thinking pickers change this session only. A change during a reply
 
 ### Context breakdown
 
-The ring beside the model picker shows how full the context is, tokens used by the latest
-run, and your plan quota or estimated cost. Select **View context** for a breakdown by
-messages, workspace memory, tool schemas, skills, and system prompt. The sizes are
-estimates.
+The ring beside the model picker shows context usage, latest-run tokens, and plan quota
+or estimated cost. Viewers with breakdown access also see **View context**, with estimates
+for messages, workspace memory, tool schemas, skills, and the system prompt.
 
 **Compact** frees space by summarizing older messages. It keeps your draft. You need
 permission, and no run can be active.
