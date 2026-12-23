@@ -24,10 +24,14 @@ function setup() {
   return { components, container, onError };
 }
 
-it("browses a plugin item's files in order and returns focus to the plugin", async () => {
-  const { components, container } = setup();
+it("browses a plugin item's files in order and returns focus to its dialog", async () => {
+  const { components, container: root } = setup();
+  const container = document.createElement("div");
   const trigger = container.appendChild(document.createElement("button"));
-  trigger.focus();
+  trigger.autofocus = true;
+  const onCancel = vi.fn();
+  components.mountDialog(root, { label: "Item", content: container, onCancel });
+  await expect.poll(() => document.activeElement).toBe(trigger);
   const canvas = document.createElement("canvas");
   const image = await fetch(canvas.toDataURL()).then((response) => response.blob());
   const dispose = components.mountFilePreview!(container, {
@@ -49,6 +53,7 @@ it("browses a plugin item's files in order and returns focus to the plugin", asy
   await expect.poll(() => container.querySelector("pre")?.textContent).toBe("# Notes");
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => document.activeElement).toBe(trigger);
+  expect(onCancel).not.toHaveBeenCalled();
 });
 
 it("keeps plugin dialog content and cancellation policy across handle updates", async () => {

@@ -221,7 +221,7 @@ export function createControlUiComponents(options: {
               ? content
               : (content?.querySelector<HTMLElement>("[autofocus]") ?? null);
           return listenTo(element, "modal-cancel", (event) => {
-            if (getProps().onCancel() === false) {
+            if (event.target === element && getProps().onCancel() === false) {
               event.preventDefault();
             }
           });
