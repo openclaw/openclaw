@@ -60,23 +60,28 @@ export function createHttp1Agent(
     return child;
   };
   const agent = withUndiciErrorDiagnostics(new Agent({ ...agentOptions, factory }));
-  const nativeDestroy = agent.destroy;
   let teardown: Promise<void> | undefined;
   const runTeardown = (error: Error | null): Promise<void> =>
     (teardown ??= (async () => {
-      await nativeDestroy.call(agent, error);
+      await agent.destroy(error);
       const stranded = [...ownedOriginDispatchers].filter(
         (child) => Reflect.get(child, "destroyed") !== true,
       );
       ownedOriginDispatchers.clear();
       await Promise.all(stranded.map((child) => child.destroy(error)));
     })());
-  agent.destroy = (first?: Error | null | LifecycleCallback, second?: LifecycleCallback) =>
-    completeProxyLifecycle(
-      () => runTeardown(typeof first === "function" ? null : (first ?? null)),
-      typeof first === "function" ? first : second,
-    );
-  return agent;
+  return new Proxy(agent, {
+    get(target, property, receiver) {
+      if (property === "destroy") {
+        return (first?: Error | null | LifecycleCallback, second?: LifecycleCallback) =>
+          completeProxyLifecycle(
+            () => runTeardown(typeof first === "function" ? null : (first ?? null)),
+            typeof first === "function" ? first : second,
+          );
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
 }
 
 function isSocksProxy(uri: string | undefined): boolean {
