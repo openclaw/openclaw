@@ -314,3 +314,30 @@ it("reuses exact cache counts through capacity writes and bounded prune batches"
     sql.restore();
   }
 });
+
+it("does not publish a revision for an absent source but still removes orphaned chunks", () => {
+  using fixture = createPublication({ ftsEnabled: true });
+  const { db, expectResult } = fixture;
+  const remove = {
+    type: "source.delete",
+    input: { path: "memory/first.md", source: "memory", expectedHash: undefined, state },
+  } as const;
+  expectResult(remove, { ok: true, value: false, facts: { revision: 0 } });
+  expectResult(
+    { type: "source.replace.group", input: publicationReplacement("new") },
+    {
+      ok: true,
+      facts: { revision: 1 },
+    },
+  );
+  expectResult(remove, { ok: true, value: false, facts: { revision: 1 } });
+  const count = () =>
+    db
+      .prepare("SELECT COUNT(*) AS n FROM memory_index_chunks WHERE path = ?")
+      .get(remove.input.path);
+  expect(count()).toEqual({ n: 2 });
+  db.prepare("DELETE FROM memory_index_sources WHERE path = ?").run(remove.input.path);
+  expectResult(remove, { ok: true, value: true, facts: { revision: 2 } });
+  expect(count()).toEqual({ n: 0 });
+  expectResult(remove, { ok: true, value: false, facts: { revision: 2 } });
+});
