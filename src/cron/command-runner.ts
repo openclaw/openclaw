@@ -1,5 +1,6 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import { expandHomePrefix } from "../infra/home-dir.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
@@ -134,7 +135,7 @@ export async function runCronCommandJob(params: {
         produced.result = await runCommandWithTimeout(launch.argv, {
           ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
-          ...(payload.cwd ? { cwd: payload.cwd } : {}),
+          ...(payload.cwd ? { cwd: expandHomePrefix(payload.cwd) } : {}),
           ...(payload.input !== undefined ? { input: payload.input } : {}),
           ...(env ? { env } : {}),
           ...(noOutputTimeoutMs !== undefined ? { noOutputTimeoutMs } : {}),

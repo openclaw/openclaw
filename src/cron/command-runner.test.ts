@@ -31,6 +31,7 @@ import { captureChildProcessSpawnDiagnostics } from "../process/spawn-diagnostic
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../process/supervisor/cancellation-policy.js";
 import { bindInheritedNativeProcessOwner } from "../process/supervisor/inherited-process-lineage.js";
 import { isPidAlive, readLinuxProcessStat } from "../shared/pid-alive.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { buildCronCommandShellArgv } from "./command-shell.js";
@@ -426,6 +427,20 @@ it.each(["normal", "uncertain"] as const)(
     }
   },
 );
+
+it("runs a scheduled command in its home-relative working directory", async () => {
+  await withTempDir("cron-cwd-", async (dir) => {
+    const name = path.basename(dir);
+    const result = await withEnvAsync({ OPENCLAW_HOME: path.dirname(dir) }, () =>
+      runNode(
+        'console.log(require("node:path").basename(process.cwd()))',
+        { cwd: `~/${name}` },
+        123,
+      ),
+    );
+    expectOutcome(result, { status: "ok", summary: name });
+  });
+});
 
 it.each<
   [output: string, summary: string | undefined, outputMaxBytes?: number, truncated?: boolean]
