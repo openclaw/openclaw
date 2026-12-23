@@ -31,6 +31,7 @@ import {
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
 import type { normalizeUsage } from "../../usage.js";
+import { isFailoverProviderRefusal } from "../embedded-cyber-failover.js";
 import { log } from "../logger.js";
 import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
@@ -63,6 +64,7 @@ import {
   recoverEmbeddedRunOverflow,
 } from "./overflow-context-recovery.js";
 import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
+import { resolveProviderRefusal } from "./provider-refusal.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
@@ -120,6 +122,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   | {
       action: "proceed";
       settledToolContinuation?: SettledToolContinuation;
+      providerRefusalHandoff?: true;
     }
 > {
   const {
@@ -705,9 +708,16 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  const modelHandoff =
+  const refusalHandoff =
     canFallback &&
-    (failureReason === "rate_limit" || failureReason === "billing" || modelWentSilent);
+    !promptError &&
+    !(currentAttemptReplaySafe && attempt.replayMetadata.replaySafe) &&
+    isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant)) &&
+    (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
+  const modelHandoff =
+    refusalHandoff ||
+    (canFallback &&
+      (failureReason === "rate_limit" || failureReason === "billing" || modelWentSilent));
   if (
     !currentAttemptReplaySafe ||
     !attempt.replayMetadata.replaySafe ||
@@ -729,7 +739,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       !canContinueTranscript ||
       !canContinueToolResults ||
       attempt.itemLifecycle.activeCount !== 0 ||
-      terminalAssistantError
+      (terminalAssistantError && !refusalHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");
       return { action: "proceed" };
@@ -746,6 +756,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     };
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
+    }
+    if (refusalHandoff) {
+      recordRecoveryDecision("accepted", "settled_tools_fallback");
+      return { action: "proceed", providerRefusalHandoff: true };
     }
     if (
       (failureReason !== "rate_limit" || Boolean(promptError)) &&

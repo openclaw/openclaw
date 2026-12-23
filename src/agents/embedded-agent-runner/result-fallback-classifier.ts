@@ -125,6 +125,20 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
   }
 }
 
+function classifyProviderRefusal(
+  params: { provider: string; model: string },
+  result: EmbeddedAgentRunResult,
+): ModelFallbackResultClassification {
+  const category = result.meta.agentMeta?.providerRefusal?.category;
+  return {
+    message: `${params.provider}/${params.model} was refused by the provider safety filter${category ? ` (category: ${category})` : ""}`,
+    reason: "unknown",
+    code: PROVIDER_REFUSAL_FAILOVER_CODE,
+    preserveResultOnExhaustion: true,
+    preserveResultPriority: 100,
+  };
+}
+
 type ModelFallbackResultParams = {
   provider: string;
   model: string;
@@ -139,7 +153,7 @@ export function classifyEmbeddedAgentRunResultForModelFallback(
   return classifyResultUnderPolicy(params, false);
 }
 
-/** The embedded runner's policy: any replay-safe safety refusal also goes to the configured fallback. */
+/** The embedded runner's policy: a replay-safe or settled-tool safety refusal also goes to the configured fallback. */
 export function classifyEmbeddedRunnerResultForModelFallback(
   params: ModelFallbackResultParams,
 ): ModelFallbackResultClassification {
@@ -160,10 +174,14 @@ function classifyResultUnderPolicy(
     params.result.meta.yielded === true ||
     params.result.meta.intentionalTerminalCompletion === "tool-batch" ||
     params.result.meta.intentionalTerminalCompletion === "pending-yield" ||
-    params.result.meta.aborted ||
-    params.hasDirectlySentBlockReply === true ||
-    params.hasBlockReplyPipelineOutput === true
+    params.result.meta.aborted
   ) {
+    return null;
+  }
+  if (providerRefusals && params.result.meta.providerRefusalHandoff === true) {
+    return classifyProviderRefusal(params, params.result);
+  }
+  if (params.hasDirectlySentBlockReply === true || params.hasBlockReplyPipelineOutput === true) {
     return null;
   }
   const incompleteTurn = params.result.meta.error?.kind === "incomplete_turn";
@@ -205,14 +223,7 @@ function classifyResultUnderPolicy(
     };
   }
   if (providerRefusals && isReplaySafeEmbeddedProviderRefusal(params.result)) {
-    const category = params.result.meta.agentMeta?.providerRefusal?.category;
-    return {
-      message: `${params.provider}/${params.model} was refused by the provider safety filter${category ? ` (category: ${category})` : ""}`,
-      reason: "unknown",
-      code: PROVIDER_REFUSAL_FAILOVER_CODE,
-      preserveResultOnExhaustion: true,
-      preserveResultPriority: 100,
-    };
+    return classifyProviderRefusal(params, params.result);
   }
   if (incompleteTurn && !fallbackSafeIncompleteTurn) {
     return null;

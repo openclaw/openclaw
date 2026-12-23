@@ -923,6 +923,49 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
   });
 
+  describe("provider refusal after settled tool work", () => {
+    const runId = "run:transport-drop";
+    const refusalOf = (category: string) =>
+      ({
+        errorMessage: `Anthropic refusal (category: ${category}).`,
+        diagnostics: [
+          { type: "provider_refusal", timestamp: 1, details: { provider: "anthropic", category } },
+        ],
+        content: [],
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+      }) satisfies TransportDropScenario;
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it.each<[string, TransportDropScenario]>([
+      ["finished tools", {}],
+      ["streamed progress text", { preToolText: "Checking now." }],
+      ...settledEffectsOwingReply.map(([name, priorEffects]): [string, TransportDropScenario] => [
+        name,
+        { priorEffects },
+      ]),
+    ])("hands the transcript to the next model after %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...refusalOf("bio"), ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed", providerRefusalHandoff: true });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      ...settledEffectsCoveringReply,
+      ["the category ends the turn", refusalOf("reasoning_extraction")],
+      ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
+      ["no model fallback is configured", { fallbackConfigured: false }],
+      ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
+    ])("ends the turn with %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...refusalOf("bio"), ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+  });
+
   it("surfaces over-cap rate limits after tool work without replay or rotation", async () => {
     const fixture = await recoverAfterTransportDrop({
       errorMessage: "429 rate_limit_exceeded; Retry-After: 9897",
