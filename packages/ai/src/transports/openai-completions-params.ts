@@ -313,6 +313,12 @@ function resolveRequestFormat(
   return resolveOpenAICompletionsResponseFormat(format, supportsSchema);
 }
 
+function minimumCompletionsOutput(modelMaxTokens: number | undefined, hasTools: boolean) {
+  return hasTools
+    ? Math.max(MIN_USEFUL_OUTPUT_TOKENS, Math.min(2_048, Math.ceil((modelMaxTokens ?? 0) / 8)))
+    : MIN_USEFUL_OUTPUT_TOKENS;
+}
+
 export function resolveManagedCompletionsOutput(
   model: OpenAIModeModel,
   requested?: number,
@@ -320,10 +326,30 @@ export function resolveManagedCompletionsOutput(
   hasTools = false,
   responseFormat?: OpenAICompletionsOptions["responseFormat"],
 ) {
-  const { maxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
+  const { maxTokens, modelMaxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
   const override = budget ? undefined : extraBody?.[getCompat(model).maxTokensField];
   const limit = typeof override === "number" ? override : maxTokens;
+  // A proxy can lower its output cap after measuring the input. A later payload override
+  // can replace that cap, so only advertise the clamp for an unmodified limit.
+  const reservation = {
+    maxTokens: limit,
+    contextWindow: budget?.usable,
+    ...(budget &&
+    limit !== undefined &&
+    extraBody?.max_tokens === undefined &&
+    extraBody?.max_completion_tokens === undefined
+      ? {
+          outputClamp: {
+            contextWindow: budget.usable,
+            minimumTokens: minimumCompletionsOutput(
+              modelMaxTokens,
+              hasTools && supportsModelTools(model),
+            ),
+          },
+        }
+      : {}),
+  };
   if (
     responseFormat &&
     !resolveRequestFormat(
@@ -333,9 +359,9 @@ export function resolveManagedCompletionsOutput(
       () => hasTools,
     )
   ) {
-    return { maxTokens: limit, contextWindow: budget?.usable, omitsResponseFormat: true };
+    return { ...reservation, omitsResponseFormat: true };
   }
-  return budget && limit !== undefined ? { maxTokens: limit, contextWindow: budget.usable } : limit;
+  return budget && limit !== undefined ? reservation : limit;
 }
 
 function resolveCompletionsMaxTokens(
@@ -575,13 +601,10 @@ export function buildOpenAICompletionsRequest(
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
       const remainingBudget = Math.max(0, budget.usable - estimatedInputTokens);
       if (clampedMaxTokens > remainingBudget) {
-        const minimumOutputTokens =
-          params.tools?.length && params.tool_choice !== "none"
-            ? Math.max(
-                MIN_USEFUL_OUTPUT_TOKENS,
-                Math.min(2_048, Math.ceil((modelMaxTokens ?? 0) / 8)),
-              )
-            : MIN_USEFUL_OUTPUT_TOKENS;
+        const minimumOutputTokens = minimumCompletionsOutput(
+          modelMaxTokens,
+          Boolean(params.tools?.length && params.tool_choice !== "none"),
+        );
         if (remainingBudget < minimumOutputTokens) {
           throw Object.assign(
             new Error(

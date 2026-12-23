@@ -49,9 +49,15 @@ export function createCompactionRequestBudget(
   const additiveTokens = params.pendingAdditivePrompt
     ? estimateVariableRequestTokens([], params.pendingAdditivePrompt)
     : 0;
+  // A smaller serving window is invisible to the encoder's clamp. In that case
+  // the retry still needs room for the full reply, even on a managed proxy.
+  const replyTokens =
+    params.replyTokens !== undefined && params.outputClamp?.contextWindow === params.contextWindow
+      ? Math.min(params.replyTokens, params.outputClamp.minimumTokens)
+      : params.replyTokens;
   return {
     contextWindow: params.contextWindow,
-    ...(params.replyTokens === undefined ? {} : { replyTokens: params.replyTokens }),
+    ...(replyTokens === undefined ? {} : { replyTokens }),
     reserveTokens: params.reserveTokens,
     fixedTokens,
     pendingUserIdempotencyKey: params.pendingUserIdempotencyKey,

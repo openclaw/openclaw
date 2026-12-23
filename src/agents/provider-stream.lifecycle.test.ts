@@ -108,6 +108,10 @@ describe("provider stream lifecycle registration", () => {
     expect(await stream?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
       maxTokens: 1_200,
       contextWindow: 7_999,
+      outputClamp: { contextWindow: 7_999, minimumTokens: 16 },
+    });
+    expect(await stream?.resolveOutputTokens?.(model, { hasTools: true })).toMatchObject({
+      outputClamp: { contextWindow: 7_999, minimumTokens: 375 },
     });
     vi.mocked(resolveProviderStreamFn).mockReturnValueOnce(undefined);
     const wrapped = registerProviderStreamForModel({ model, wrapProviderStream: true });

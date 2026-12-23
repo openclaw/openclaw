@@ -74,6 +74,17 @@ it("fits every retained history and reserved reply at the same boundary", () => 
 });
 
 describe("createCompactionRequestBudget", () => {
+  it("trusts a smaller output only inside the window where the encoder can enforce it", () => {
+    const outputClamp = { contextWindow: 9_999, minimumTokens: 1_250 };
+    const reserve = (contextWindow: number, replyTokens?: number) =>
+      createCompactionRequestBudget({ contextWindow, replyTokens, reserveTokens: 512, outputClamp })
+        .replyTokens;
+    expect(reserve(9_999, 10_000)).toBe(1_250);
+    expect(reserve(9_999, 512)).toBe(512);
+    expect(reserve(9_999)).toBeUndefined();
+    expect(reserve(8_000, 6_000)).toBe(6_000);
+  });
+
   it.each([
     { pendingPrompt: undefined, pendingImageCount: 0, pendingTokens: 0 },
     { pendingPrompt: "𠀀", pendingImageCount: 0, pendingTokens: 5 },

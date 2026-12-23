@@ -447,7 +447,7 @@ export function createRequestBoundaryCompaction(params: {
       responseFormat: options?.responseFormat,
     });
     assertActive();
-    const { maxTokens, contextWindow, omitsResponseFormat, additionalInput } =
+    const { maxTokens, contextWindow, outputClamp, omitsResponseFormat, additionalInput } =
       limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
     const transportOutputTokens = asPositiveFiniteNumber(maxTokens);
     const window = Math.min(
@@ -587,9 +587,9 @@ export function createRequestBoundaryCompaction(params: {
           },
       {
         transport:
-          contextWindow === undefined
+          contextWindow === undefined && transportOutputTokens === undefined
             ? undefined
-            : { contextWindow, replyTokens: transportOutputTokens },
+            : { contextWindow: window, replyTokens: transportOutputTokens, outputClamp },
       },
     );
     failed = true;

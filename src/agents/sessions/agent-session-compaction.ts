@@ -885,6 +885,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const reserveTokens = this.settingsManager.getCompactionReserveTokens();
     return createCompactionRequestBudget({
       contextWindow,
+      outputClamp: transport?.outputClamp,
       replyTokens: transport?.replyTokens,
       reserveTokens:
         transport === undefined

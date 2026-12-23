@@ -10,6 +10,7 @@ import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
+import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
@@ -289,6 +290,14 @@ beforeEach(() => {
       });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
+    if (new URL(request.url).pathname.endsWith("/chat/completions")) {
+      const content =
+        next === "summary" ? checkpointText({ Goal: "Keep the codeword copper." }) : "done";
+      return new Response(
+        `data: ${JSON.stringify(makeCompletionsChunk({ content }, "stop"))}\n\ndata: [DONE]\n\n`,
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
     if (payload.input) {
       const body = responsesEvents(next === "summary" ? "summary" : "done")
         .map((event) => `data: ${JSON.stringify(event)}\n\n`)
@@ -415,7 +424,10 @@ async function fixture(
   session.agent.convertToLlm = async (messages) => {
     return convertToLlm(normalizeMessagesForLlmBoundary(messages));
   };
-  const openAIStream = createOpenAIResponsesTransportStreamFn();
+  const openAIStream =
+    activeModel.api === "openai-completions"
+      ? expectDefined(createBoundaryAwareStreamFnForModel(activeModel), "completions stream")
+      : createOpenAIResponsesTransportStreamFn();
   const providerStream: StreamFn = (requestModel, context, streamOptions) =>
     requestModel.api === "anthropic-messages"
       ? streamSimpleAnthropic(requestModel as Model<"anthropic-messages">, context, {
@@ -574,6 +586,43 @@ describe("history guard compaction at the request boundary", () => {
       contextTokenBudget: 128_000,
       settingsManager: settings(),
     });
+
+  it("resumes guarded history when the proxy can shrink the reply to fit", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 16; i++) {
+      await appendTurn(writer, i);
+    }
+    const history = await open(scope);
+    const f = await fixture({
+      history,
+      initialHistoryGuard: true,
+      model: {
+        ...model,
+        api: "openai-completions",
+        id: "local",
+        provider: "vllm",
+        baseUrl: "http://localhost:8000/v1",
+        contextWindow: 10_000,
+        maxTokens: 10_000,
+      },
+      outputProvider: "vllm",
+      contextTokenBudget: 10_000,
+      settingsManager: settings(),
+    });
+    replies = ["summary", "done"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+    await f.submit("continue");
+    expect(requests.map(isSummaryRequest)).toEqual([true, false]);
+    const sent = expectDefined(requests[1], "foreground");
+    const reply = sent.max_completion_tokens ?? sent.max_tokens;
+    expect(reply).toBeGreaterThanOrEqual(1_250);
+    expect(reply).toBeLessThan(10_000);
+    expect(JSON.stringify(sent.messages)).toContain("continue");
+    expect(f.session.getLastAssistantText()).toBe("done");
+  });
 
   it.each(["agent:main:main", "agent:main:telegram:group:-100123:topic:7"])(
     "compacts before the same event guard in %s",
@@ -1602,40 +1651,58 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
-  it("leaves room for a larger transport reply beside the retained tail", async () => {
-    const active = { ...model, maxTokens: 6_000 };
-    const history = SessionManager.inMemory();
-    for (let i = 0; i < 8; i++) {
-      await history.appendMessageAsync({
-        role: "user",
-        content: `turn ${i}`,
-        timestamp: i * 2 + 1,
+  it.each(["transport", "anthropic-messages", "azure-openai-responses"] as const)(
+    "leaves room for a larger transport reply beside the retained tail on %s",
+    async (route) => {
+      const window = route === "transport" ? 8_000 : 16_000;
+      const maxTokens = window - 2_000;
+      const active: Model = {
+        ...model,
+        ...(route === "azure-openai-responses"
+          ? {
+              api: route,
+              id: "gpt-4.1",
+              provider: "azure-openai",
+              baseUrl: "https://example.openai.azure.com",
+            }
+          : {}),
+        contextWindow: route === "transport" ? 32_000 : window,
+        maxTokens,
+      };
+      const history = SessionManager.inMemory();
+      for (let i = 0; i < 8; i++) {
+        await history.appendMessageAsync({
+          role: "user",
+          content: `turn ${i}`,
+          timestamp: i * 2 + 1,
+        });
+        await history.appendMessageAsync(
+          createAssistant(active, "old detail. ".repeat(200), "stop", (i + 1) * 1000),
+        );
+      }
+      await history.appendMessageAsync({ role: "user", content: "last request", timestamp: 17 });
+      const f = await fixture({
+        model: active,
+        history,
+        contextTokenBudget: 32_000,
+        settingsManager: SettingsManager.inMemory({
+          compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 12_000 },
+          retry: { enabled: false },
+        }),
+        resolveOutputTokens:
+          route === "transport" ? () => ({ contextWindow: window, maxTokens }) : undefined,
       });
-      await history.appendMessageAsync(
-        createAssistant(active, "old detail. ".repeat(200), "stop", (i + 1) * 1000),
-      );
-    }
-    await history.appendMessageAsync({ role: "user", content: "last request", timestamp: 17 });
-    const f = await fixture({
-      model: active,
-      history,
-      contextTokenBudget: 32_000,
-      settingsManager: SettingsManager.inMemory({
-        compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 12_000 },
-        retry: { enabled: false },
-      }),
-      resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 6_000 }),
-    });
-    replies = ["summary"];
-    await expect(f.prepareRequest(25_700, { maxTokens: 6_000 })).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    const { systemPrompt, tools, messages } = f.session.agent.state;
-    expect(JSON.stringify(messages)).toContain("last request");
-    const estimate = createFreshLlmBoundaryTokenEstimator({ systemPrompt, tools });
-    expect(estimate({ messages, prompt: "" }) + 6_000).toBeLessThanOrEqual(8_000);
-    expect(completedCompactions(f.events)).toHaveLength(1);
-  });
+      replies = ["summary"];
+      await expect(f.prepareRequest(25_700, { maxTokens })).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      const { systemPrompt, tools, messages } = f.session.agent.state;
+      expect(JSON.stringify(messages)).toContain("last request");
+      const estimate = createFreshLlmBoundaryTokenEstimator({ systemPrompt, tools });
+      expect(estimate({ messages, prompt: "" }) + maxTokens).toBeLessThanOrEqual(window);
+      expect(completedCompactions(f.events)).toHaveLength(1);
+    },
+  );
 
   it("keeps the branch intact without a request when the reply fills the transport window", async () => {
     const f = await fixture({
@@ -1799,6 +1866,28 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  it("does not checkpoint a single answer larger than the remaining retry space", async () => {
+    const f = await fixture({
+      model: { ...model, maxTokens: 20_000 },
+      contextTokenBudget: 32_000,
+      projectedHistory: true,
+    });
+    const before = structuredClone(f.sessionManager.getBranch());
+    await expect(f.prepareRequest(24_000)).resolves.toBeUndefined();
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        type: "compaction_end",
+        outcome: {
+          status: "failed",
+          reason: expect.stringContaining("No complete recent message fits"),
+        },
+      }),
+    );
+    expect(f.sessionManager.getBranch()).toEqual(before);
+    expect(requests).toHaveLength(0);
+    expect(f.onCompacted).not.toHaveBeenCalled();
+  });
+
   it.each([
     { contextWindow: 128_000, reserve: 20_000, threshold: 108_000, maxTokens: 16_000 },
     { contextWindow: 32_000, reserve: 8_000, threshold: 24_000, maxTokens: 6_400 },
@@ -1819,6 +1908,12 @@ describe("warm text compaction at the request boundary", () => {
         contextTokenBudget: contextWindow,
         settingsManager,
         projectedHistory: true,
+      });
+      // Keep a complete recent turn beside the foreground reply on the smaller model.
+      await f.sessionManager.appendMessageAsync({
+        role: "user",
+        content: "next request",
+        timestamp: 3,
       });
       const emptyBoundaryTokens = createFreshLlmBoundaryTokenEstimator({})({
         messages: [],
