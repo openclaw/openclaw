@@ -293,6 +293,19 @@ describe("SessionsCard", () => {
     expect(onSelectSession).toHaveBeenLastCalledWith("Alpha", true, ["Beta", "Alpha"]);
   });
 
+  it.each([
+    { cost: 0, missing: 1, expected: "Unpriced" },
+    { cost: 0.22, missing: 1, expected: "$0.22 (Partial results)" },
+    { cost: 0, missing: 0, expected: "$0.00" },
+  ])("labels a $cost session with $missing missing prices", ({ cost, missing, expected }) => {
+    const entry = session("Alpha");
+    entry.usage = { ...entry.usage!, totalCost: cost, missingCostEntries: missing };
+    const { base, usage, setDisplay } = usageState();
+    setDisplay({ ...base.display, chartMode: "cost" });
+    const { container } = mountSessions(() => [entry], usage);
+    expect(text(container, ".session-bar-value")).toBe(expected);
+  });
+
   it("keeps metadata and usage labels localized without replacing a row", async () => {
     const restoreI18n = captureI18nStateForTesting();
     const entry = session("Alpha");

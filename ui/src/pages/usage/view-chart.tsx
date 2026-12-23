@@ -10,6 +10,8 @@ import {
   formatUsageTokens,
   formatDayLabel,
   formatFullDate,
+  formatTotalCost,
+  unpricedCostLabel,
 } from "./metrics.ts";
 import { type ProviderSeries, UNASSIGNED_SERIES_COLOR } from "./provider-series.ts";
 import type { CostDailyEntry, UsageProps, UsageTotals } from "./types.ts";
@@ -177,7 +179,11 @@ export function DailyChartCompact(props: {
       return `${dateLabel}: ${t("usage.daily.pending")}`;
     }
     const tokens = `${formatUsageTokens(day?.totalTokens ?? 0)} ${t("usage.metrics.tokens").toLowerCase()}`;
-    return `${dateLabel}: ${tokens}, ${formatAnalysisCost(day?.totalCost ?? 0)}`;
+    return `${dateLabel}: ${tokens}, ${day ? formatTotalCost(day) : formatAnalysisCost(0)}`;
+  };
+  const tipTotal = (index: number) => {
+    const day = days()[index];
+    return day && !isTokens() ? formatTotalCost(day) : measure(dayTotal(day));
   };
   const tipPosition = (index: number) => {
     const share = (index + 0.5) / Math.max(1, dates().length);
@@ -281,7 +287,7 @@ export function DailyChartCompact(props: {
                     {formatFullDate(dates()[active().index] ?? "")} ·{" "}
                     {calendar().pending.has(dates()[active().index] ?? "")
                       ? t("usage.daily.pending")
-                      : measure(dayTotal(days()[active().index]))}
+                      : tipTotal(active().index)}
                   </strong>
                   <Show when={series().length > 1}>
                     <For each={series().filter((entry) => (entry.values[active().index] ?? 0) > 0)}>
@@ -327,11 +333,15 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
     const total = isTokenMode ? totals.totalTokens || 1 : totals.totalCost || 0;
     const categories = USAGE_TOKEN_CATEGORIES.map(({ key, className, labelKey }) => {
       const value = isTokenMode ? totals[key] : totals[`${key}Cost`] || 0;
+      const unpriced =
+        !isTokenMode && totals[key] > 0
+          ? unpricedCostLabel(totals.totalCost, totals.missingCostEntries)
+          : undefined;
       return {
         className,
         labelKey,
         percentage: total === 0 ? 0 : (value / total) * 100,
-        formatted: isTokenMode ? formatUsageTokens(value) : formatAnalysisCost(value),
+        formatted: isTokenMode ? formatUsageTokens(value) : (unpriced ?? formatAnalysisCost(value)),
       };
     });
 
@@ -367,7 +377,7 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
         {t("usage.breakdown.total")}:{" "}
         {state().isTokenMode
           ? formatUsageTokens(state().totals.totalTokens)
-          : formatAnalysisCost(state().totals.totalCost)}
+          : formatTotalCost(state().totals)}
       </div>
     </div>
   );

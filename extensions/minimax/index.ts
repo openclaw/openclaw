@@ -69,11 +69,16 @@ import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
+    const isM4 = model.id.trim().toLowerCase() === MINIMAX_M4_MODEL_ID.toLowerCase();
     if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
-      return underlying(model, context, options);
+      // The shared transport falls back to high, but M4 defaults to max.
+      const defaultEffort =
+        isM4 && model.reasoning && options?.reasoning === undefined
+          ? { reasoning: resolveMinimaxEffort(ctx.thinkingLevel) }
+          : undefined;
+      return underlying(model, context, defaultEffort ? { ...options, ...defaultEffort } : options);
     }
     const effortModel = isMinimaxEffortModel(model.id);
-    const isM4 = model.id.trim().toLowerCase() === MINIMAX_M4_MODEL_ID.toLowerCase();
     if (isM4 && !model.reasoning) {
       // An account can list M4 without reasoning controls. Let the server choose;
       // sending either an effort or an explicit disabled field would be wrong.

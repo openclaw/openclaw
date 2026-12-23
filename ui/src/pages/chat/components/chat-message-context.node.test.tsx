@@ -71,6 +71,16 @@ it.each([
 });
 
 it.each([
+  { totalOrigin: "unpriced", expected: "≥ $0.250" },
+  { totalOrigin: "provider-billed", expected: "$0.250" },
+])("renders a sanitized $totalOrigin cost", ({ totalOrigin, expected }) => {
+  const container = renderHistory([
+    historyMessage({ input: 10, output: 1, cost: { total: 0.25, totalOrigin } }),
+  ]);
+  expect(container.querySelector(".msg-meta__cost")?.textContent).toBe(expected);
+});
+
+it.each([
   { reversed: false, unavailable: false },
   { reversed: true, unavailable: false },
   { reversed: false, unavailable: true },

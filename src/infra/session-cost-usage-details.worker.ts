@@ -130,6 +130,7 @@ export async function readUsageDetailInWorker(params: {
           () => prices[index],
         );
         entry.costTotal = priced.costTotal;
+        entry.costBreakdown = priced.costBreakdown;
       });
     }
   };

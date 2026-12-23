@@ -212,6 +212,7 @@ it("sends every advertised M4 effort on the OpenAI-compatible route", async () =
   const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
   expect(profile.levels.map(({ id: levelId }) => levelId)).toEqual(efforts);
   expect(select().level).toBe("max");
+  expect(await captureM4Request(apiProvider, model)).toMatchObject({ reasoning_effort: "max" });
   for (const level of efforts) {
     expect(await captureM4Request(apiProvider, model, level)).toMatchObject({
       reasoning_effort: level,
@@ -226,7 +227,11 @@ it("sends no M4 effort on the OpenAI-compatible route when the account lacks rea
     openAIEndpoint,
   );
   expect(profile.levels.map(({ id: levelId }) => levelId)).toEqual(["off"]);
-  expect(await captureM4Request(apiProvider, model, "max")).not.toHaveProperty("reasoning_effort");
+  for (const level of [undefined, "max"] as const) {
+    expect(await captureM4Request(apiProvider, model, level)).not.toHaveProperty(
+      "reasoning_effort",
+    );
+  }
 });
 
 it.each([

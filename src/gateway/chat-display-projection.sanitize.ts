@@ -327,6 +327,10 @@ function sanitizeNumericMetadata(
       projected[key] = value;
     }
   }
+  if (fields === COST_FIELDS && record.totalOrigin === "unpriced") {
+    // Clients must not show a known subtotal as the whole price.
+    projected.totalOrigin = "unpriced";
+  }
   if (fields === USAGE_FIELDS) {
     const generationRate = asPositiveFiniteNumber(record.generationTokensPerSecond);
     if (generationRate !== undefined) {

@@ -54,6 +54,15 @@ export function formatPartialCost(cost: number, partial: boolean): string {
     : t("usage.overview.unpriced");
 }
 
+/** Formats a recorded total, marking usage whose price is missing. */
+export function formatTotalCost(
+  totals: Pick<UsageTotals, "totalCost" | "missingCostEntries">,
+): string {
+  return totals.missingCostEntries > 0
+    ? formatPartialCost(totals.totalCost, true)
+    : formatAnalysisCost(totals.totalCost);
+}
+
 export function formatAnalysisCost(value: number): string {
   const magnitude = Math.abs(value);
   const decimals = magnitude === 0 || magnitude >= 0.01 ? 2 : magnitude >= 0.0001 ? 4 : 6;

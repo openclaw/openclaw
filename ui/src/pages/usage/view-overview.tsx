@@ -21,7 +21,7 @@ import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
 import {
   formatAnalysisCost,
   formatDayLabel,
-  formatPartialCost,
+  formatTotalCost,
   formatUsageTokens,
   unpricedCostLabel,
 } from "./metrics.ts";
@@ -247,10 +247,7 @@ export function UsageInsights(props: {
     ) => ({
       label,
       ...(agent ? { agentId: label } : {}),
-      value:
-        entryTotals.missingCostEntries > 0
-          ? formatPartialCost(entryTotals.totalCost, true)
-          : formatAnalysisCost(entryTotals.totalCost),
+      value: formatTotalCost(entryTotals),
       weight: entryTotals.totalCost || entryTotals.totalTokens / 1e9,
       sub: [
         source ?? null,

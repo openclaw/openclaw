@@ -981,6 +981,29 @@ it("preserves measured tokens, known USD subtotals and missing prices in sampled
   ]);
 });
 
+it("keeps the known subtotal of a turn priced while reading", async () => {
+  const pricing = { ...breakdown(0.8), unpriced: ["cacheWrite" as const] };
+  const sessionFile = await writeMessages(
+    assistant(
+      "2026-02-12T10:00:00.000Z",
+      { input: 1_000_000, cacheWrite: 500 },
+      { provider: "reporting", model: "partial-model" },
+    ),
+  );
+  const params = {
+    agentId: "main",
+    sessionFile,
+    config: pricingConfig("reporting", "partial-model", pricing),
+  };
+  expect((await loadSessionUsageTimeSeries(params))?.points).toMatchObject([
+    { cost: 0.8, costPartial: true, cumulativeCost: 0.8, cumulativeCostPartial: true },
+  ]);
+  expect(await loadSessionCostSummary(params)).toMatchObject({
+    totalCost: 0.8,
+    missingCostEntries: 1,
+  });
+});
+
 it("returns empty points without reading for invalid maxPoints", async () => {
   const sessionFile = await writeMessages(
     assistant("2026-02-12T10:00:00Z", billed(1, 2, 3, 0.003)),

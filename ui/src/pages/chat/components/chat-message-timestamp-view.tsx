@@ -150,6 +150,7 @@ type GroupMeta = {
   cacheRead: number;
   cacheWrite: number;
   cost: number;
+  costPartial?: true;
   model: string | null;
   contextPercent: number | null;
 };
@@ -163,6 +164,7 @@ export function extractGroupMeta(
   let cacheRead = 0;
   let cacheWrite = 0;
   let cost = 0;
+  let costPartial = false;
   let model: string | null = null;
   let hasUsage = false;
   let promptTokens = 0;
@@ -210,12 +212,13 @@ export function extractGroupMeta(
     }
     const c =
       // SAFETY: Assistant usage stores a structured cost separately from its numeric token fields.
-      (usage as { cost?: { total?: number } } | undefined)?.cost ??
+      (usage as { cost?: { total?: number; totalOrigin?: string } } | undefined)?.cost ??
       // SAFETY: The fallback reads the same total-only cost shape as the usage metadata above.
-      (m.cost as Record<string, number> | undefined);
+      (m.cost as { total?: number; totalOrigin?: string } | undefined);
     if (c?.total) {
       cost += c.total;
     }
+    costPartial ||= c?.totalOrigin === "unpriced";
   }
 
   if (usageUnavailable) {
@@ -246,6 +249,7 @@ export function extractGroupMeta(
     cacheRead,
     cacheWrite,
     cost,
+    ...(costPartial ? { costPartial } : {}),
     model,
     contextPercent,
     generationTokensPerSecond,
@@ -287,7 +291,9 @@ function MessageMetadata(props: { meta: GroupMeta | null; duration: string | und
         )}
       </For>
       <Show when={props.meta && props.meta.cost > 0}>
-        <span class="msg-meta__cost">{formatCost(props.meta?.cost ?? 0)}</span>
+        <span class="msg-meta__cost">
+          {(props.meta?.costPartial ? "≥ " : "") + formatCost(props.meta?.cost ?? 0)}
+        </span>
       </Show>
       <Show when={props.meta && props.meta.contextPercent !== null}>
         <span

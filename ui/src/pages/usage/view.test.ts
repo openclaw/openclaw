@@ -350,6 +350,32 @@ describe("renderUsage", () => {
     expect(textAt(breakdown, ".cost-breakdown-legend")).toContain("$1.80");
   });
 
+  it("marks missing prices in the cost breakdown", () => {
+    const partial = usageTotals(100, 0.004, {
+      inputCost: 0.004,
+      cacheWrite: 50,
+      totalTokens: 150,
+      missingCostEntries: 1,
+    });
+    const base = usageFixture({ totals: partial });
+    base.display.chartMode = "cost";
+    const { container, setData } = mountReactiveUsage(base);
+    const total = () => textAt(container, ".cost-breakdown-total");
+    expect(total()).toContain("$0.0040 (Partial results)");
+    expect(textAt(container, ".cost-breakdown-legend")).toContain("$0.0040");
+    const show = (totals: typeof partial) => {
+      setData((current) => ({ ...current, totals }));
+      flush();
+    };
+    show({ ...partial, inputCost: 0, totalCost: 0 });
+    expect(total()).toContain("Unpriced");
+    expect(textAt(container, ".cost-breakdown-legend")).toContain("Input Unpriced");
+    expect(textAt(container, ".cost-breakdown-legend")).toContain("Output $0.00");
+    show({ ...partial, inputCost: 0, totalCost: 0, missingCostEntries: 0 });
+    expect(total()).toContain("$0.00");
+    expect(container.querySelector(".cost-breakdown")?.textContent).not.toContain("Unpriced");
+  });
+
   it("refreshes filter order and draft selections when chart mode, agent, or source changes", () => {
     const props = createUsageProps();
     props.data.sessions = [

@@ -182,6 +182,20 @@ describe("DailyChartCompact", () => {
     }
   });
 
+  it.each([
+    { cost: 0, missing: 1, expected: "Unpriced" },
+    { cost: 0.22, missing: 1, expected: "$0.22 (Partial results)" },
+    { cost: 0, missing: 0, expected: "$0.00" },
+  ])("labels a $cost day with $missing missing prices", ({ cost, missing, expected }) => {
+    const { container, bars } = renderDailyChart([
+      { ...dailyEntry("2026-05-01", 1_000, cost), missingCostEntries: missing },
+    ]);
+    expect(bars[0]!.getAttribute("aria-label")?.endsWith(`, ${expected}`)).toBe(true);
+    bars[0]!.focus();
+    flush();
+    expect(texts(container, ".daily-chart-tip strong")[0]?.endsWith(`· ${expected}`)).toBe(true);
+  });
+
   it("stacks each day by provider", () => {
     const daily = [dailyEntry("2026-05-01", 400), dailyEntry("2026-05-02", 100)];
     const series = buildProviderSeries([
