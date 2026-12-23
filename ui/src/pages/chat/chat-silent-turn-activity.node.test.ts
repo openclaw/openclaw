@@ -6,6 +6,7 @@ import { MemoryCliSessionHistoryIndex } from "../../../../src/gateway/cli-sessio
 import { mergeImportedChatHistoryMessages } from "../../../../src/gateway/cli-session-history.test-support.ts";
 import {
   joinedSessionMessageTurn,
+  sessionMessageDuringTool,
   sessionMessageTurns,
 } from "../../test-helpers/session-message-turns.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
@@ -186,6 +187,12 @@ it.each([
     shown: ["joined", "later", "later-result"],
     unanswered: [],
   },
+  {
+    name: "arrives while a tool runs in",
+    turns: sessionMessageDuringTool,
+    shown: ["joined"],
+    unanswered: ["joined"],
+  },
 ])("keeps what a chat wrote after another session's message $name a silent turn", (example) => {
   const { messages } = projectChatDisplayMessagesWithState(example.turns(1700000000000));
   const history = displayChatHistory({ messages });
@@ -199,6 +206,12 @@ it.each([
   { tools: false, reasoning: false, activity: ["toolCall"], unanswered: ["request", "notice"] },
   { tools: true, reasoning: false, activity: ["thinking"], unanswered: ["request", "notice"] },
   { tools: true, reasoning: true, activity: ["thinking"], unanswered: ["notice"] },
+  {
+    tools: false,
+    reasoning: true,
+    activity: ["thinking", "toolCall"],
+    unanswered: ["request", "notice"],
+  },
   {
     tools: false,
     reasoning: false,

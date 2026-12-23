@@ -101,3 +101,15 @@ export function joinedSessionMessageTurn(startedAt: number): Record<string, unkn
     silentEnd("busy-end", "busy-run"),
   ];
 }
+
+/** Raw transcript of a silent background turn whose tool is still running when a message joins. */
+export function sessionMessageDuringTool(startedAt: number): Record<string, unknown>[] {
+  const { input, work, silentEnd } = createTurnRows(startedAt);
+  const [call, result] = work("earlier", "busy-run", "The background check is still running.");
+  return [
+    call!,
+    input("joined", "joined-run", "Which job is stuck?", "busy-run"),
+    result!,
+    silentEnd("busy-end", "busy-run"),
+  ];
+}

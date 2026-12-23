@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveToolUseId } from "../chat/tool-content.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
@@ -161,6 +162,11 @@ export class ChatTurnVisibility {
     }
   }
 
+  /** Forgets what a run showed before a new input joined it. */
+  restart(key: string): void {
+    this.outcomes.delete(key);
+  }
+
   outcome(key: unknown): "silent" | "visible" | undefined {
     return typeof key === "string" ? this.outcomes.get(key) : undefined;
   }
@@ -184,47 +190,105 @@ type SilentTurnResponse = { text?: true; tools?: true; reasoning?: true };
 
 function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): void {
   const message = asOptionalRecord(value);
-  const isAssistant = message?.role === "assistant";
-  if (isAssistant && extractAssistantTranscriptSourceText(message)?.trim()) {
+  if (message?.role !== "assistant") {
+    response.tools = true;
+    return;
+  }
+  if (extractAssistantTranscriptSourceText(message)?.trim()) {
     response.text = true;
   }
-  const blocks = isAssistant && Array.isArray(message.content) ? message.content : [undefined];
-  for (const block of blocks) {
-    const type = asOptionalRecord(block)?.type;
-    if (isAssistantInternalReasoningContentType(type)) {
-      response.reasoning = true;
-    } else if (!isAssistantTextContentType(type)) {
-      response.tools = true;
-    }
+  const blocks = Array.isArray(message.content) ? message.content : [];
+  // Chats hide the reasoning in a tool row together with its tools.
+  if (blocks.some(isChatHistoryToolActivityBlock)) {
+    response.tools = true;
+  } else if (
+    blocks.some((block) => isAssistantInternalReasoningContentType(asOptionalRecord(block)?.type))
+  ) {
+    response.reasoning = true;
   }
 }
 
-/** Finds session messages in silent runs that no text follows, with the hideable work that does. */
+function readToolUseIds(value: unknown): string[] {
+  const message = asOptionalRecord(value);
+  const isResult = message?.role === "toolResult" || message?.role === "tool";
+  const content = Array.isArray(message?.content) ? message.content : [];
+  const blocks = isResult ? [message] : content.filter(isChatHistoryToolActivityBlock);
+  return blocks.flatMap((block) => {
+    const record = asOptionalRecord(block);
+    return (record && resolveToolUseId(record)) ?? [];
+  });
+}
+
+/** Finds results that follow a session message but belong to tools that were already running. */
+function findEarlierToolResults(
+  messages: unknown[],
+  sessionSendRuns?: ReadonlySet<string>,
+): ReadonlySet<unknown> {
+  const sentRuns = new Set(sessionSendRuns);
+  const earlierCalls = new Set<string>();
+  const results = new Set<unknown>();
+  for (const message of messages) {
+    const sentRunId = readSessionSendInputRunId(message);
+    if (sentRunId) {
+      sentRuns.add(sentRunId);
+      continue;
+    }
+    const runId = chatTurnRunId(message);
+    if (!runId || !isChatTurnActivity(message)) {
+      continue;
+    }
+    const ids = readToolUseIds(message);
+    if (!sentRuns.has(runId)) {
+      ids.forEach((id) => earlierCalls.add(id));
+    } else if (
+      asOptionalRecord(message)?.role !== "assistant" &&
+      ids.length > 0 &&
+      ids.every((id) => earlierCalls.has(id))
+    ) {
+      results.add(message);
+    }
+  }
+  return results;
+}
+
+/**
+ * Finds session messages whose run then ended silently without text or a delivery, with the
+ * hideable work that followed. What the run delivered before the message does not answer it.
+ */
 function findUnansweredSessionSends(
   messages: unknown[],
-  isSilent: (runId: string) => boolean,
+  earlierToolResults: ReadonlySet<unknown>,
 ): ReadonlyMap<unknown, SilentTurnResponse> {
   const responses = new Map<string, SilentTurnResponse>();
   const unanswered = new Map<unknown, SilentTurnResponse>();
   for (const message of messages.toReversed()) {
     const sentRunId = readSessionSendInputRunId(message);
-    const runId = sentRunId ?? chatTurnRunId(message);
-    if (!runId || !isSilent(runId)) {
+    if (sentRunId) {
+      const response = responses.get(sentRunId);
+      if (response && !response.text) {
+        unanswered.set(message, { ...response });
+      }
       continue;
     }
-    const response = responses.get(runId) ?? {};
-    if (!sentRunId && isChatTurnActivity(message)) {
+    const runId = chatTurnRunId(message);
+    const kind = turnRowKind(message);
+    if (!runId || !kind) {
+      continue;
+    }
+    const response = responses.get(runId);
+    if (kind === "visible") {
+      responses.set(runId, { text: true });
+    } else if (kind === "silent") {
+      responses.set(runId, response ?? {});
+    } else if (response && !earlierToolResults.has(message)) {
       addSilentTurnResponse(response, message);
-      responses.set(runId, response);
-    } else if (sentRunId && !response.text) {
-      unanswered.set(message, { ...response });
     }
   }
   return unanswered;
 }
 
 /**
- * Marks the activity of silent runs so chats can hide it. Activity that follows another session's
+ * Marks the activity of silent runs so chats can hide it. Work that starts after another session's
  * message in its run stays unmarked; `sessionSendRuns` names runs whose message is on an older page.
  */
 export function markSilentTurnActivity(
@@ -249,7 +313,8 @@ export function markSilentTurnActivity(
   }
   const isSilent = (runId: string) =>
     turns.outcome(runId) === "silent" && !keepActivityFor?.has(runId);
-  const unanswered = findUnansweredSessionSends(messages, isSilent);
+  const earlierToolResults = findEarlierToolResults(messages, sessionSendRuns);
+  const unanswered = findUnansweredSessionSends(messages, earlierToolResults);
   const sentRuns = new Set(sessionSendRuns);
   return mapChatDisplayMessages(messages, (message) => {
     const sentRunId = readSessionSendInputRunId(message);
@@ -275,6 +340,8 @@ export function markSilentTurnActivity(
       return message;
     }
     // Imported rows can arrive already marked, before their session message is known.
-    return attachOpenClawTranscriptMeta(message, { silentTurnActivity: !sentRuns.has(runId) });
+    return attachOpenClawTranscriptMeta(message, {
+      silentTurnActivity: !sentRuns.has(runId) || earlierToolResults.has(message),
+    });
   });
 }

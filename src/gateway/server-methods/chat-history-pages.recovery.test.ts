@@ -666,7 +666,7 @@ describe("historical page recovery context", () => {
     },
   );
 
-  it("does not mark a joined session message whose run delivered a reply on an older page", async () => {
+  it("does not mark a joined session message that later text answers", async () => {
     const run = { __openclaw: { runId: "busy-run" } };
     await withTranscript(
       [
@@ -699,11 +699,11 @@ describe("historical page recovery context", () => {
   });
 
   it.each([
-    ["delivered a reply", { provider: "openclaw", model: "delivery-mirror" }, false],
-    ["only worked", { stopReason: "toolUse", content: "Checking the jobs." }, true],
+    ["delivered a reply", { provider: "openclaw", model: "delivery-mirror" }],
+    ["only worked", { stopReason: "toolUse", content: "Checking the jobs." }],
   ])(
-    "checks whether the run %s before a joined session message on the newest page",
-    async (_name, earlier, unanswered) => {
+    "marks an unanswered joined session message whose run %s before it",
+    async (_name, earlier) => {
       const run = { __openclaw: { runId: "busy-run" } };
       await withTranscript(
         [
@@ -725,11 +725,10 @@ describe("historical page recovery context", () => {
         async ({ read }) => {
           const { messages } = await read();
           expect(messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
-          if (unanswered) {
-            expect(messages[0]).toHaveProperty("__openclaw.silentTurnInput");
-          } else {
-            expect(messages[0]).not.toHaveProperty("__openclaw.silentTurnInput");
-          }
+          expect(messages[0]).toHaveProperty("__openclaw.silentTurnInput");
+          // The page ends at the message, so the end of its run is on a newer page.
+          const older = await read({ offset: 1, max: 3 });
+          expect(older.messages.at(-1)).toHaveProperty("__openclaw.silentTurnInput");
         },
       );
     },

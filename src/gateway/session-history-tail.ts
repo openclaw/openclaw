@@ -315,6 +315,7 @@ export async function readChatHistoryRecoveryContext(params: {
         firstRuns.add(sentRunId);
       }
       lastRuns.add(sentRunId);
+      turns.restart(sentRunId);
     }
     if (newTurn) {
       continue;
