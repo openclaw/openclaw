@@ -25,6 +25,7 @@ import {
   ConfigMutationConflictError,
   resolveConfigIncludeWriteBoundary,
   mutateConfigFile,
+  withConfigMutationLock,
   replaceConfigFile,
   transformConfigFileWithRetry,
 } from "./mutate.js";
@@ -426,11 +427,52 @@ describe("config mutate helpers", () => {
       const snapshot = createSnapshot({ hash: "hash-1", path: configPath, sourceConfig: {} });
 
       await expect(replaceConfigFile({ snapshot, nextConfig: {} })).rejects.toMatchObject({
-        message: `OpenClaw cannot write to the config directory ${configuredDir}. Fix its ownership or permissions, then try again. Underlying error: ${failure.message}`,
+        message: `OpenClaw cannot write to the config directory ${configuredDir}. Check its ownership and write permissions, then run openclaw doctor --fix. Underlying error: ${failure.message}`,
         cause: failure,
       });
     },
   );
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "diagnoses a pathless permission denial only while acquiring the config lock",
+    async () => {
+      const dir = await suiteRootTracker.make("lock-no-path");
+      const lockPath = path.join(dir, "openclaw.json");
+      const failure = Object.assign(new Error("Permission denied"), { code: "EACCES" });
+      const mutate = vi.fn(async () => {
+        throw failure;
+      });
+      await fs.chmod(dir, 0o555);
+      try {
+        fileLockMocks.withFileLock.mockRejectedValueOnce(failure);
+        await withEnvAsync(
+          { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+          async () => {
+            await expect(withConfigMutationLock({ lockPath }, mutate)).rejects.toMatchObject({
+              message: expect.stringContaining(
+                `cannot write to the config directory ${dir}. Check its ownership and write permissions, then run openclaw --profile work doctor --fix`,
+              ),
+              cause: failure,
+            });
+          },
+        );
+        expect(mutate).not.toHaveBeenCalled();
+        await expect(withConfigMutationLock({ lockPath }, mutate)).rejects.toBe(failure);
+        expect(mutate).toHaveBeenCalledOnce();
+      } finally {
+        await fs.chmod(dir, 0o700);
+      }
+    },
+  );
+
+  it("preserves a pathless lock denial when the config directory is writable", async () => {
+    const dir = await suiteRootTracker.make("lock-writable");
+    const failure = Object.assign(new Error("Permission denied"), { code: "EPERM" });
+    fileLockMocks.withFileLock.mockRejectedValueOnce(failure);
+    await expect(
+      withConfigMutationLock({ lockPath: path.join(dir, "openclaw.json") }, async () => {}),
+    ).rejects.toBe(failure);
+  });
 
   it("preserves a permission failure raised outside the config directory", async () => {
     const configDir = await suiteRootTracker.make("lock-unrelated-permission");

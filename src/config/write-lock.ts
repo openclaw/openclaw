@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage, isErrno } from "../infra/errors.js";
@@ -186,11 +187,15 @@ export async function withConfigWriteLock<T>(
   }
   const configDir = path.dirname(configPath);
   await fs.mkdir(configDir, { recursive: true, mode: 0o700 });
+  let lockAcquired = false;
   return await enqueueConfigMutation(configPath, async () => {
     return await withFileLock(
       configPath,
       { ...CONFIG_MUTATION_LOCK_OPTIONS, assertResourceUnborrowed },
-      () => runConfigLockScope([configPath], fn, guard),
+      () => {
+        lockAcquired = true;
+        return runConfigLockScope([configPath], fn, guard);
+      },
     );
   }).catch(async (error: unknown) => {
     recordUpdateDoctorConfigWriteRefusal({
@@ -198,11 +203,11 @@ export async function withConfigWriteLock<T>(
       message: formatErrorMessage(error),
       keys: [],
     });
-    if (!(await isPermissionErrorInDirectory(error, configDir))) {
+    if (!(await isPermissionErrorInDirectory(error, configDir, lockAcquired))) {
       throw error;
     }
     throw new Error(
-      `OpenClaw cannot write to the config directory ${configDir}. Fix its ownership or permissions, then try again. Underlying error: ${formatErrorMessage(error)}`,
+      `OpenClaw cannot write to the config directory ${configDir}. Check its ownership and write permissions, then run ${formatRecoveryCommand("openclaw doctor --fix", env)}. Underlying error: ${formatErrorMessage(error)}`,
       { cause: error },
     );
   });
@@ -343,16 +348,31 @@ export function markActiveConfigMutationPath(configPath: string): void {
   }
 }
 
-async function isPermissionErrorInDirectory(error: unknown, directory: string): Promise<boolean> {
-  if (
-    !isErrno(error) ||
-    (error.code !== "EACCES" && error.code !== "EPERM" && error.code !== "EROFS")
-  ) {
+function isWritePermissionError(error: unknown): error is NodeJS.ErrnoException {
+  return (
+    isErrno(error) && (error.code === "EACCES" || error.code === "EPERM" || error.code === "EROFS")
+  );
+}
+
+async function isPermissionErrorInDirectory(
+  error: unknown,
+  directory: string,
+  lockAcquired: boolean,
+): Promise<boolean> {
+  if (!isWritePermissionError(error)) {
     return false;
   }
   const failedPath = error.path;
   if (typeof failedPath !== "string") {
-    return false;
+    if (lockAcquired) {
+      return false;
+    }
+    try {
+      await fs.access(directory, fs.constants.W_OK);
+      return false;
+    } catch (accessError) {
+      return isWritePermissionError(accessError);
+    }
   }
   const failedDir = path.dirname(path.resolve(failedPath));
   if (failedDir === directory) {
