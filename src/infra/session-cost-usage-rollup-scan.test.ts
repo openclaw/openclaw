@@ -79,6 +79,12 @@ it("keeps tokens for missing cache-write rates, explicit zeros and mixed pricing
     cacheWrite: 0,
     total: 0.8,
   });
+  const tier = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, range: [0] as [number] };
+  // SAFETY: config accepts tiers without base rates; the cost type requires both.
+  const tierOnly = { tieredPricing: [tier] } as Parameters<typeof mergeModelCost>[1];
+  const tiered = calculateUsageCost(writes, mergeModelCost(usd, tierOnly)!);
+  expect(tiered.total).toBeCloseTo(1.502, 6);
+  expect(tiered.totalOrigin).toBeUndefined();
   const missing = calculateUsageCost(writes, usd);
   expect(missing.totalOrigin).toBe("unpriced");
   expect(missing.total).toBeCloseTo(charged.total);
