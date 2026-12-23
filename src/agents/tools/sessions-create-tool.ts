@@ -110,7 +110,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
                   requesterSessionKey,
                   applyAgentPermissionDefault: true,
                 },
-                { requesterCommitGuard: assertActive, timeoutMs: null },
+                { requesterCommitGuard: assertActive },
               ),
             );
             return sessionCreated(created.key, created);

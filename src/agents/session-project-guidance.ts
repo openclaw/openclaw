@@ -65,7 +65,7 @@ export function sessionProjectGuidanceSource(params: {
   ) {
     return undefined;
   }
-  return async () => {
+  return async (canCreateSessions: boolean) => {
     const [{ listSessionProjects }, { resolveRunProjectRequester }] = await Promise.all([
       import("../gateway/session-project-move-policy.js"),
       import("../gateway/project-access.js"),
@@ -80,8 +80,8 @@ export function sessionProjectGuidanceSource(params: {
         return [
           "## Session project",
           "You are in the default workspace.",
-          getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId
-            ? "To start work on a listed project, call sessions_create with its projectId. Stay in this workspace yourself."
+          canCreateSessions && getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId
+            ? "To start work on a listed project, call sessions_create with its projectId. Stay in this workspace yourself unless asked to move."
             : isHomeProjectSession(config, agentId, sessionKey)
               ? "Keep Home in the agent workspace. Project work belongs in a separate project session with its own checkout. If the available tools cannot start one, explain that limitation instead of moving Home."
               : "When the user clearly wants to work on a listed project, call session_project with action move and its projectId as your first tool call. Use the listed ID without lookup, cloning, or confirmation.",
