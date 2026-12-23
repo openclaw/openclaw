@@ -17,6 +17,7 @@ import { getSteeringMessageIdentity } from "../agents/sessions/steering-message-
 import type {
   AssistantHistoryMessage,
   AssistantMessage,
+  HistoryUsage,
   ProviderReplayState,
 } from "../llm/types.js";
 import {
@@ -149,6 +150,13 @@ function projectWorkerProviderReplay<TMessage extends WorkerTranscriptAssistantM
   return { kind: "complete", message: candidate };
 }
 
+function projectWorkerAssistantUsage(usage: HistoryUsage) {
+  return {
+    ...projectWorkerTokenUsage(usage),
+    ...(usage.contextUsage ? { contextUsage: usage.contextUsage } : {}),
+  };
+}
+
 function toWorkerAssistantMessage(
   message: AssistantHistoryMessage,
 ): WorkerTranscriptAssistantMessage {
@@ -163,10 +171,7 @@ function toWorkerAssistantMessage(
     ...(message.diagnostics
       ? { diagnostics: message.diagnostics.map(projectWorkerDiagnostic) }
       : {}),
-    usage: {
-      ...projectWorkerTokenUsage(message.usage),
-      ...(message.usage.contextUsage ? { contextUsage: message.usage.contextUsage } : {}),
-    },
+    usage: projectWorkerAssistantUsage(message.usage),
     stopReason: message.stopReason,
     ...(message.errorMessage
       ? { errorMessage: redactWorkerDiagnosticText(message.errorMessage) }
@@ -248,6 +253,12 @@ export function toWorkerTranscriptMessage(
   return undefined;
 }
 
-export function isWorkerTranscriptMessageFrameSafe(message: WorkerTranscriptMessage): boolean {
-  return isWorkerTranscriptFrameWithinBudget(workerTranscriptMessageFrame(message));
+export function isWorkerTranscriptMessageFrameSafe(
+  message: WorkerTranscriptMessage | AssistantMessage,
+): boolean {
+  const candidate =
+    message.role === "assistant"
+      ? { ...message, usage: projectWorkerAssistantUsage(message.usage) }
+      : message;
+  return isWorkerTranscriptFrameWithinBudget(workerTranscriptMessageFrame(candidate));
 }

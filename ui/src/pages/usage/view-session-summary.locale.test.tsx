@@ -47,10 +47,17 @@ it("uses native localized ranges and USD for session summary activity and costs"
 });
 
 it.each([
-  { name: "unpriced", missingCostEntries: 1, shown: "Unpriced", hidden: "$0.00" },
-  { name: "known-free", missingCostEntries: 0, shown: "$0.00", hidden: "Unpriced" },
-])("labels a session's $name model usage", ({ missingCostEntries, shown, hidden }) => {
-  const modelTotals = { ...totals, totalCost: 0, missingCostEntries };
+  { name: "unpriced", cost: 0, missingCostEntries: 1, shown: "Unpriced", hidden: "$0.00" },
+  {
+    name: "partly priced",
+    cost: 0.111,
+    missingCostEntries: 1,
+    shown: "$0.11 (Partial results)",
+    hidden: "Unpriced",
+  },
+  { name: "known-free", cost: 0, missingCostEntries: 0, shown: "$0.00", hidden: "Unpriced" },
+])("labels a session's $name model usage", ({ cost, missingCostEntries, shown, hidden }) => {
+  const modelTotals = { ...totals, totalCost: cost, missingCostEntries };
   const { container } = mountSolid(() =>
     renderSessionSummary({
       key: "example",

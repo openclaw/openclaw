@@ -13,6 +13,8 @@ import { isMinimaxLegacyThinkingModel, MINIMAX_M4_MODEL_ID } from "./thinking.js
 
 // Pagination may repeat an id. A sparse or more permissive duplicate is not an
 // account upgrade: intersect only accepted rows, using the SDK's admission rules.
+// The SDK already chose between chat and non-chat rows, so an embedding that
+// shares the id does not limit the chat model.
 function restrictM4AccountModel(
   model: ModelDefinitionConfig,
   rows: readonly unknown[],
@@ -31,7 +33,7 @@ function restrictM4AccountModel(
       matches.length === 1
         ? model
         : buildOpenAICompatibleLiveModels([row], fallback, undefined, undefined, "account")[0];
-    if (!accepted) {
+    if (!accepted || (accepted.inference?.chat === false && model.inference?.chat !== false)) {
       continue;
     }
     contextWindow = Math.min(contextWindow, accepted.contextWindow ?? contextWindow);
@@ -46,9 +48,6 @@ function restrictM4AccountModel(
     model.reasoning &&= accepted.reasoning;
     if (!accepted.input.includes("image")) {
       model.input = ["text"];
-    }
-    if (accepted.inference?.chat === false) {
-      model.inference = { ...model.inference, chat: false };
     }
   }
   model.contextWindow = contextWindow;

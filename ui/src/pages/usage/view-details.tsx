@@ -11,12 +11,12 @@ import {
   usageSessionKeyLabel,
   usageSessionName,
 } from "./helpers.ts";
-import { charsToTokens, formatUsageTokens } from "./metrics.ts";
+import { charsToTokens, formatPartialCost, formatUsageTokens } from "./metrics.ts";
 import { renderUsageRefreshStatus } from "./page-shell.tsx";
 import { createUsageRead, UsagePending, UsageReadStatus } from "./read-status.tsx";
 import type { UsageContextDetail, UsageProps, UsageSessionEntry } from "./types.ts";
 import { renderSessionSummary } from "./view-session-summary.tsx";
-import { deriveTimeSeries, formatTimeSeriesCost, TimeSeriesCompact } from "./view-timeseries.tsx";
+import { deriveTimeSeries, TimeSeriesCompact } from "./view-timeseries.tsx";
 
 function pct(part: number, total: number): number {
   return total > 0 ? (part / total) * 100 : 0;
@@ -119,7 +119,7 @@ export function SessionDetailPanel(props: {
       fullName: displayLabel === label ? undefined : name,
       cursorIndicator,
       totalTokens: headerStats?.totalTokens ?? 0,
-      costLabel: formatTimeSeriesCost(headerStats?.totalCost ?? 0, costPartial),
+      costLabel: formatPartialCost(headerStats?.totalCost ?? 0, costPartial),
       filteredUsage,
     };
   });

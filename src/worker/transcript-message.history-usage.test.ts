@@ -76,3 +76,21 @@ it.each([false, true])(
     );
   },
 );
+
+it("sends unpriced usage in a form released Gateways accept", () => {
+  const original = assistantWithReplay();
+  const { cost, ...tokens } = original.usage;
+  const message = {
+    ...original,
+    usage: { ...tokens, cost: { ...cost, total: 0.111, totalOrigin: "unpriced" as const } },
+  };
+  // The released schema allows only "provider-billed", and reads a missing cost as unknown.
+  for (const purpose of ["launch", "transcript"] as const) {
+    const projected = toWorkerTranscriptMessage(message, purpose);
+    if (projected?.kind !== "complete") {
+      throw new Error("Expected a complete message");
+    }
+    expect(Value.Check(WorkerTranscriptMessageSchema, projected.message)).toBe(true);
+    expect(projected.message).toHaveProperty("usage", tokens);
+  }
+});

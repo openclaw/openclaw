@@ -135,13 +135,21 @@ describe("UsageInsights", () => {
     );
     expect(text(messagesCard ?? null, ".usage-summary-value")).toBe("8");
   });
-  it("labels usage without a known price as unpriced, never free", () => {
+  it("labels unpriced and partly priced usage instead of showing a complete cost", () => {
     const unpriced = { ...totals, totalCost: 0, missingCostEntries: 3 };
     const { container } = mountInsights(
       () => unpriced,
-      () => ({ ...aggregates, byProvider: [{ provider: "ollama", count: 1, totals: unpriced }] }),
+      () => ({
+        ...aggregates,
+        byProvider: [{ provider: "ollama", count: 1, totals: unpriced }],
+        byModel: [{ model: "part-priced", count: 1, totals: { ...unpriced, totalCost: 0.111 } }],
+      }),
       0,
     );
+    const model = [...container.querySelectorAll(".usage-list-item")].find((item) =>
+      item.textContent?.includes("part-priced"),
+    );
+    expect(text(model, ".usage-list-value")).toBe("$0.11 (Partial results)");
     const provider = [...container.querySelectorAll(".usage-list-item")].find((item) =>
       item.textContent?.toLowerCase().includes("ollama"),
     );

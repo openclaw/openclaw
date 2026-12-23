@@ -1,6 +1,6 @@
 import type { Usage } from "openclaw/plugin-sdk/llm";
 
-export function createZeroUsageFixture(): Usage {
+export function createZeroUsageFixture() {
   return {
     input: 0,
     output: 0,
@@ -14,10 +14,10 @@ export function createZeroUsageFixture(): Usage {
       cacheWrite: 0,
       total: 0,
     },
-  };
+  } satisfies Usage;
 }
 
-export function createUsageFixture(input: number, output: number, totalTokens: number): Usage {
+export function createUsageFixture(input: number, output: number, totalTokens: number) {
   return { ...createZeroUsageFixture(), input, output, totalTokens };
 }
 

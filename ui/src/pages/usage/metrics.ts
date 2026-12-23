@@ -44,6 +44,16 @@ function formatHeadlineCost(totals: UsageTotals): string {
   );
 }
 
+/** Labels a cost whose total can leave out usage that has no price. */
+export function formatPartialCost(cost: number, partial: boolean): string {
+  if (!partial) {
+    return formatUsageCost(cost);
+  }
+  return cost > 0
+    ? `${formatAnalysisCost(cost)} (${t("usage.partialShort")})`
+    : t("usage.overview.unpriced");
+}
+
 export function formatAnalysisCost(value: number): string {
   const magnitude = Math.abs(value);
   const decimals = magnitude === 0 || magnitude >= 0.01 ? 2 : magnitude >= 0.0001 ? 4 : 6;

@@ -201,9 +201,9 @@ const TERMINAL_OUTCOME: WorkerInferenceTerminalOutcome = {
       content: [{ type: "text", text: "done" }],
       provider: "provider-1",
       model: "model-1",
-      usage: createUsageFixture(1, 1, 2),
       timestamp: 2,
     }),
+    usage: createUsageFixture(1, 1, 2),
     stopReason: "stop",
   },
 };

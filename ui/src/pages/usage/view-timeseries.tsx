@@ -6,7 +6,7 @@ import { createMsFormatter, formatTimeMs } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { prepareUsageDateRange } from "./helpers.ts";
-import { formatAnalysisCost, formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import { formatPartialCost, formatUsageTokens } from "./metrics.ts";
 import { renderUsageRefreshStatus } from "./page-shell.tsx";
 import { createUsageRead, UsagePending, UsageReadStatus, type UsageRead } from "./read-status.tsx";
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
@@ -24,15 +24,6 @@ type TimeSeriesProps = {
   callbacks: UsageProps["callbacks"]["details"];
   view: ReturnType<typeof deriveTimeSeries>;
 };
-
-export function formatTimeSeriesCost(cost: number, partial: boolean): string {
-  if (!partial) {
-    return formatUsageCost(cost);
-  }
-  return cost > 0
-    ? `${formatAnalysisCost(cost)} (${t("usage.partialShort")})`
-    : t("usage.overview.unpriced");
-}
 
 export function deriveTimeSeries(
   detail: Pick<
@@ -180,7 +171,7 @@ export function deriveTimeSeries(
     runningCost += point.cost;
     runningCostPartial ||= point.costPartial === true;
     if (isCumulative ? runningCostPartial : point.costPartial) {
-      tooltipLines.push(formatTimeSeriesCost(isCumulative ? runningCost : point.cost, true));
+      tooltipLines.push(formatPartialCost(isCumulative ? runningCost : point.cost, true));
     }
     if (breakdownByType) {
       tooltipLines.push(
@@ -607,7 +598,7 @@ function TimeSeriesChart(props: {
         {" · "}
         {formatUsageTokens(model().filteredTokens.totalTokens)}
         {" · "}
-        {formatTimeSeriesCost(model().filteredTokens.totalCost, model().filteredTokens.costPartial)}
+        {formatPartialCost(model().filteredTokens.totalCost, model().filteredTokens.costPartial)}
       </div>
       {model().breakdownByType ? (
         <div class="timeseries-breakdown">

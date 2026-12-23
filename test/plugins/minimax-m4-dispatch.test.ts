@@ -262,3 +262,37 @@ it.each([
     max_tokens: 2_048,
   });
 });
+
+it.each([
+  ["minimax", false],
+  ["minimax", true],
+  ["minimax-portal", false],
+  ["minimax-portal", true],
+] as const)(
+  "ignores an M4 embedding that shares the chat model's id on %s (reversed: %s)",
+  async (providerId, reverse) => {
+    const provider = providerId === "minimax" ? apiProvider : portalProvider;
+    const rows = [
+      { id: "MiniMax-M4", mode: "chat", context_length: 65_536, max_tokens: 2_048 },
+      {
+        id: "MiniMax-M4",
+        mode: "embedding",
+        context_length: 8_192,
+        max_input_tokens: 4_096,
+        max_tokens: 1,
+        input_modalities: ["text"],
+        reasoning: false,
+      },
+    ];
+    const { model, profile } = await discoverM4(provider, reverse ? rows.toReversed() : rows);
+    expect(model.inference?.chat).not.toBe(false);
+    expect(model).toMatchObject({
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 65_536,
+      maxTokens: 2_048,
+    });
+    expect(model.contextTokens).toBeUndefined();
+    expect(profile.defaultLevel).toBe("max");
+  },
+);
