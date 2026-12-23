@@ -232,16 +232,32 @@ export { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";`;
       }
     });
 
-    it("persists logs through the file worker in a relocated archive", async () => {
-      const root = tempDirs.make("openclaw-worker-file-log-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
-      const result = await runNodeScript(
-        [
-          "--input-type=module",
-          "--eval",
-          `
+    const useRelocatedArchive = (layout: string) => {
+      const lifetime = createFixtureLifetime();
+      let relocated: string;
+      beforeAll(() =>
+        lifetime.run(async () => {
+          const root = lifetime.createTempDir("openclaw-worker-relocated-");
+          relocated = path.join(root, layout);
+          fs.mkdirSync(relocated, { recursive: true });
+          await tar.extract({ file: preparedArchive, cwd: relocated });
+        }),
+      );
+      afterAll(() => lifetime.cleanup());
+      return { directory: () => relocated, track: lifetime.track };
+    };
+
+    describe("bundle layout", () => {
+      const archive = useRelocatedArchive("bundle");
+      it("persists logs through the file worker in a relocated archive", async () => {
+        const root = tempDirs.make("openclaw-worker-file-log-");
+        const relocated = archive.directory();
+        const result = await archive.track(
+          runNodeScript(
+            [
+              "--input-type=module",
+              "--eval",
+              `
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -260,28 +276,28 @@ try {
 }
 console.log("relocated file log persisted");
 `,
-          path.join(relocated, "worker.mjs"),
-        ],
-        workerEnv(root),
-        30_000,
-        { cwd: root },
-      );
-      expect(result.error, result.stderr).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim()).toBe("relocated file log persisted");
-    });
+              path.join(relocated, "worker.mjs"),
+            ],
+            workerEnv(root),
+            30_000,
+            { cwd: root },
+          ),
+        );
+        expect(result.error, result.stderr).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe("relocated file log persisted");
+      });
 
-    it("denies workspace exec without a Gateway transcript worker in the archive", async () => {
-      const root = tempDirs.make("openclaw-worker-exec-permission-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
-      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(false);
-      const result = await runNodeScript(
-        [
-          "--input-type=module",
-          "--eval",
-          `
+      it("denies workspace exec without a Gateway transcript worker in the archive", async () => {
+        const root = tempDirs.make("openclaw-worker-exec-permission-");
+        const relocated = archive.directory();
+        expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(false);
+        const result = await archive.track(
+          runNodeScript(
+            [
+              "--input-type=module",
+              "--eval",
+              `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
@@ -309,363 +325,38 @@ try {
   await closeOpenClawStateDatabaseAsync();
 }
 `,
-          path.join(relocated, "worker.mjs"),
-        ],
-        {
-          ...workerEnv(root),
-          OPENCLAW_STATE_DIR: path.join(root, "state"),
-        },
-        30_000,
-        { cwd: root },
-      );
-      expect(result.error, result.stderr).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim()).toBe(
-        "relocated worker exec permission denied without Gateway storage",
-      );
-    });
+              path.join(relocated, "worker.mjs"),
+            ],
+            {
+              ...workerEnv(root),
+              OPENCLAW_STATE_DIR: path.join(root, "state"),
+            },
+            30_000,
+            { cwd: root },
+          ),
+        );
+        expect(result.error, result.stderr).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe(
+          "relocated worker exec permission denied without Gateway storage",
+        );
+      });
 
-    it(
-      "reads local credentials and commits authorization through SQLite workers in a relocated archive",
-      ({ signal }) =>
-        fixtureLifetime.run(async () => {
-          const root = fixtureLifetime.createTempDir("openclaw-worker-exec-authorization-");
-          const relocated = path.join(root, "dist", "worker");
-          fs.mkdirSync(relocated, { recursive: true });
-          await tar.extract({ file: preparedArchive, cwd: relocated });
-          expect(
-            fs.readFileSync(path.join(relocated, WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH)),
-          ).toEqual(
-            fs.readFileSync(
-              path.resolve(
-                "node_modules/@openclaw/fs-safe/dist",
-                WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH,
-              ),
-            ),
-          );
-          const result = await fixtureLifetime.track(
-            runNodeScript(
-              [
-                "--input-type=module",
-                "--eval",
-                `
-import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
-const entry = process.argv[1];
-process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
-const {
-  commitExecAuthorizationLocked,
-  loadOrCreateDeviceIdentity,
-  updateExecApprovals,
-  readExecApprovalsSnapshot,
-  readSecretStoreExecEnvironment,
-  closeOpenClawStateDatabaseAsync,
-  resolveOpenClawStateSqlitePath,
-  readStableSqliteFileGeneration,
-  seedOpenClawDatabaseQuarantine,
-  readOpenClawDatabaseQuarantineFailure,
-} = await import(pathToFileURL(entry).href);
-const match = { id: "portable-exec", pattern: process.execPath };
-const command = "portable exec authorization";
-try {
-  const identity = loadOrCreateDeviceIdentity();
-  assert.equal(identity.deviceId.length, 64);
-  assert.deepEqual(loadOrCreateDeviceIdentity(), identity);
-  await updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "full", ask: "off" }, agents: { main: { allowlist: [match] } } } } });
-  assert.deepEqual(await readSecretStoreExecEnvironment({ includeSecretSentinels: false }), {});
-  const assertCurrent = await commitExecAuthorizationLocked({
-    agentId: "main", matches: [match], command, resolvedPath: process.execPath,
-    authorization: { source: "current-policy", security: "full", ask: "off", allowlistSatisfied: true },
-  });
-  assertCurrent();
-  console.log("relocated exec authorization committed");
-  await closeOpenClawStateDatabaseAsync();
-  const stored = readExecApprovalsSnapshot().file.agents.main.allowlist[0];
-  assert.equal(stored.lastUsedCommand, command);
-  assert.equal(stored.lastResolvedPath, process.execPath);
-  assert.ok(stored.lastUsedAt > 0);
-  await closeOpenClawStateDatabaseAsync();
-  const statePath = resolveOpenClawStateSqlitePath();
-  seedOpenClawDatabaseQuarantine({
-    kind: "state", path: statePath, reason: "portable integrity failure",
-    generation: readStableSqliteFileGeneration(statePath),
-  });
-  assert.equal(readOpenClawDatabaseQuarantineFailure("state", statePath)?.name, "SqliteIntegrityError");
-  await assert.rejects(
-    updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "deny", ask: "off" } } } }),
-    /quarantined after integrity verification failed/,
-  );
-} finally {
-  await closeOpenClawStateDatabaseAsync();
-}
-console.log("relocated exec authorization persisted");
-`,
-                path.join(relocated, "worker.mjs"),
-              ],
-              {
-                ...workerEnv(root),
-                OPENCLAW_STATE_DIR: path.join(root, "state"),
-              },
-              30_000,
-              { cwd: root, signal },
-            ),
-          );
-          const diagnostics = `${result.stderr}\n${result.stdout}`;
-          expect(result.error, diagnostics).toBeUndefined();
-          expect(result.status, diagnostics).toBe(0);
-          expect(result.stdout).toContain("relocated exec authorization committed");
-          expect(result.stdout).toContain("relocated exec authorization persisted");
-        }),
-      180_000,
-    );
-
-    it.skipIf(process.platform !== "darwin").for(["missing", "tampered"] as const)(
-      "refuses %s archive-owned native credentials without a host fallback",
-      { timeout: 180_000 },
-      async (fault, { signal }) =>
-        fixtureLifetime.run(async () => {
-          const root = fixtureLifetime.createTempDir("openclaw-worker-native-refusal-");
-          const relocated = path.join(root, "bundle");
-          fs.mkdirSync(relocated);
-          await tar.extract({ file: preparedArchive, cwd: relocated });
-          const asset =
-            process.arch === "arm64"
-              ? WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS["darwin-arm64"]
-              : WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS["darwin-x64"];
-          const assetPath = path.join(relocated, asset);
-          if (fault === "missing") {
-            fs.unlinkSync(assetPath);
-          } else {
-            fs.writeFileSync(assetPath, "tampered native addon");
-          }
-          const result = await fixtureLifetime.track(
-            runNodeScript(
-              [
-                "--input-type=module",
-                "--eval",
-                `
-import assert from "node:assert/strict";
-import fs from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-const [entry, fault] = process.argv.slice(1);
-const require = createRequire(pathToFileURL(entry));
-assert.throws(() => require.resolve("@openclaw/fs-safe-darwin-" + process.arch), { code: "MODULE_NOT_FOUND" });
-process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
-const { loadOrCreateDeviceIdentity, getNativeFallbackDiagnostic } = await import(pathToFileURL(entry).href);
-assert.throws(() => loadOrCreateDeviceIdentity(), error => {
-  assert.equal(error.code, "helper-unavailable");
-  if (fault === "missing") assert.equal(error.cause?.code, "ENOENT");
-  else assert.match(error.cause?.message ?? "", /native asset integrity mismatch/);
-  return true;
-});
-assert.equal(getNativeFallbackDiagnostic().reason, "load-failed");
-assert.equal(fs.existsSync(path.join(process.env.OPENCLAW_STATE_DIR, "client", "credentials.sqlite")), false);
-assert.deepEqual(Object.keys(require.cache).filter(file => file.endsWith(".node")), []);
-console.log("archive-owned native credentials refused " + fault);
-`,
-                path.join(relocated, "worker.mjs"),
-                fault,
-              ],
-              {
-                PATH: process.env.PATH,
-                HOME: root,
-                OPENCLAW_STATE_DIR: path.join(root, "state"),
-                TMPDIR: root,
-                NODE_DISABLE_COMPILE_CACHE: "1",
-              },
-              30_000,
-              { cwd: root, signal },
-            ),
-          );
-          const diagnostics = `${result.stderr}\n${result.stdout}`;
-          expect(result.error, diagnostics).toBeUndefined();
-          expect(result.status, diagnostics).toBe(0);
-          expect(result.stdout.trim()).toBe(`archive-owned native credentials refused ${fault}`);
-        }),
-    );
-
-    it(
-      "keeps activated plugin facades lazy and config-aware in a relocated archive",
-      ({ signal }) =>
-        fixtureLifetime.run(async () => {
-          const root = fixtureLifetime.createTempDir("openclaw-worker-facade-");
-          const packageRoot = path.join(root, "pkg");
-          const relocated = path.join(packageRoot, "dist/worker");
-          const bundledRoot = path.join(packageRoot, "dist/extensions");
-          const pluginRoot = path.join(bundledRoot, "fixture");
-          fs.mkdirSync(relocated, { recursive: true });
-          fs.mkdirSync(pluginRoot, { recursive: true });
-          fs.writeFileSync(
-            path.join(packageRoot, "package.json"),
-            JSON.stringify({ name: "openclaw", version: "0.0.0", type: "module" }),
-          );
-          await tar.extract({ file: preparedArchive, cwd: relocated });
-          fs.writeFileSync(
-            path.join(pluginRoot, "package.json"),
-            JSON.stringify({
-              name: "@openclaw/worker-facade-fixture",
-              version: "0.0.0",
-              type: "module",
-              openclaw: { extensions: ["./index.js"] },
-            }),
-          );
-          fs.writeFileSync(
-            path.join(pluginRoot, "openclaw.plugin.json"),
-            JSON.stringify({
-              id: "worker-facade-owner",
-              enabledByDefault: true,
-              channels: [],
-              configSchema: { type: "object", additionalProperties: false, properties: {} },
-            }),
-          );
-          fs.writeFileSync(
-            path.join(pluginRoot, "index.js"),
-            'export default { id: "worker-facade-owner", register() {} };\n',
-          );
-          fs.writeFileSync(
-            path.join(pluginRoot, "api.js"),
-            `globalThis[Symbol.for("worker-facade-evaluations")] = (globalThis[Symbol.for("worker-facade-evaluations")] ?? 0) + 1;
-export const marker = "relocated";`,
-          );
-          const result = await fixtureLifetime.track(
-            runNodeScript(
-              [
-                "--input-type=module",
-                "--eval",
-                `
-import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
-const entry = process.argv[1];
-process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
-const {
-  loadActivatedBundledPluginPublicSurfaceModuleSync: load,
-  listImportedBundledPluginFacadeIds,
-  setRuntimeConfigSnapshot,
-  getFsSafeNativeConfig,
-  getNativeFallbackDiagnostic,
-  inspectDarwinAcl,
-  readOwnerAndDaclBatch,
-} = await import(pathToFileURL(entry).href);
-const { Worker } = await import("node:worker_threads");
-const { once } = await import("node:events");
-const watcher = new Worker(new URL("./worker-chunk-fs-safe-watch-io.mjs", pathToFileURL(entry)), {
-  execArgv: [],
-  workerData: { native: getFsSafeNativeConfig(), diagnostics: false },
-});
-try {
-  const reply = once(watcher, "message");
-  watcher.postMessage({ id: 1, method: "metrics", args: [] });
-  assert.deepEqual((await reply)[0], { id: 1, value: {}, cleanupErrors: [] });
-} finally {
-  await watcher.terminate();
-}
-assert.equal(getFsSafeNativeConfig().mode, process.platform === "darwin" ? "require" : "off");
-if (process.platform === "darwin") {
-  assert.deepEqual(inspectDarwinAcl(entry), { kind: "none" });
-}
-const diagnostic = getNativeFallbackDiagnostic("inspectDarwinAcl");
-assert.equal(diagnostic.reason, process.platform === "darwin" ? "loaded" : "disabled");
-if (diagnostic.packageName) {
-  const versions = ${JSON.stringify(JSON.parse(fs.readFileSync(path.resolve("node_modules/@openclaw/fs-safe/package.json"), "utf8")).optionalDependencies)};
-  assert.equal(diagnostic.packageVersion, versions[diagnostic.packageName]);
-}
-assert.deepEqual(await readOwnerAndDaclBatch([]), []);
-if (process.platform !== "win32") {
-  assert.deepEqual(await readOwnerAndDaclBatch([entry]), [{
-    status: "unsupported-platform", platform: process.platform,
-  }]);
-}
-const initializations = () => globalThis[Symbol.for("worker-activation-initializations")] ?? 0;
-const evaluations = () => globalThis[Symbol.for("worker-facade-evaluations")] ?? 0;
-assert.equal(initializations(), 0, "worker bootstrap must not initialize facade activation");
-const params = { dirName: "fixture", artifactBasename: "api.js" };
-const disabled = { plugins: { entries: { "worker-facade-owner": { enabled: false } } } };
-setRuntimeConfigSnapshot(disabled);
-assert.throws(() => load(params), /disabled in config/);
-assert.equal(initializations(), 1, "first access must initialize bundled facade activation once");
-assert.equal(evaluations(), 0, "disabled facade must not evaluate its public artifact");
-assert.deepEqual(listImportedBundledPluginFacadeIds(), []);
-setRuntimeConfigSnapshot({});
-const loaded = load(params);
-assert.equal(loaded.marker, "relocated");
-assert.strictEqual(load(params), loaded);
-assert.equal(evaluations(), 1);
-assert.deepEqual(listImportedBundledPluginFacadeIds(), ["worker-facade-owner"]);
-setRuntimeConfigSnapshot(disabled);
-assert.throws(() => load(params), /disabled in config/);
-assert.equal(initializations(), 1);
-assert.equal(evaluations(), 1);
-console.log("relocated worker facade activation follows the shared config snapshot");
-`,
-                path.join(relocated, "worker.mjs"),
-              ],
-              {
-                ...workerEnv(root),
-                OPENCLAW_HOME: root,
-                OPENCLAW_STATE_DIR: path.join(root, "state"),
-                OPENCLAW_CONFIG_PATH: path.join(root, "missing-config.json"),
-                OPENCLAW_FS_SAFE_NATIVE_MODE: "require",
-                OPENCLAW_BUNDLED_PLUGINS_DIR: bundledRoot,
-                XDG_CONFIG_HOME: path.join(root, "config"),
-                XDG_CACHE_HOME: path.join(root, "cache"),
-                XDG_DATA_HOME: path.join(root, "data"),
-                JITI_FS_CACHE: "0",
-                NODE_DISABLE_COMPILE_CACHE: "1",
-              },
-              30_000,
-              {
-                cwd: packageRoot,
-                signal,
-                requireProcessTreeExit: process.platform !== "win32",
-                maxBuffer: 64 * 1024,
-              },
-            ),
-          );
-          expect(result.error, `${root}\n${result.stderr}`).toBeUndefined();
-          expect(result.status, result.stderr).toBe(0);
-          expect(result.stdout.trim()).toBe(
-            "relocated worker facade activation follows the shared config snapshot",
-          );
-
-          // Check the deployed archive, not only the build directory: an emitted
-          // auxiliary can exist locally but still be excluded by sealed staging.
-          const closure = await fixtureLifetime.track(
-            runNodeScript(
-              [path.resolve("scripts/check-package-dist-imports.mjs"), packageRoot],
-              {
-                PATH: process.env.PATH,
-                SystemRoot: process.env.SystemRoot,
-                WINDIR: process.env.WINDIR,
-              },
-              30_000,
-              { cwd: packageRoot, signal, requireProcessTreeExit: process.platform !== "win32" },
-            ),
-          );
-          expect(closure.error, closure.stderr).toBeUndefined();
-          expect(closure.status, closure.stderr).toBe(0);
-          expect(closure.stdout.trim()).toBe("OpenClaw package dist import closure passed.");
-        }),
-      180_000,
-    );
-
-    it("delivers image operations and file reads and edits from a relocated archive", async () => {
-      const root = tempDirs.make("openclaw-worker-images-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
-      fs.writeFileSync(
-        path.join(root, "window.png"),
-        encodePngRgba(new Uint8Array(1500 * 934 * 4).fill(255), 1500, 934, 1),
-      );
-      const result = await promisify(execFile)(
-        process.execPath,
-        [
-          ...(process.versions.bun ? ["--no-install"] : []),
-          "--input-type=module",
-          "--eval",
-          `
+      it("delivers image operations and file reads and edits from a relocated archive", async () => {
+        const root = tempDirs.make("openclaw-worker-images-");
+        const relocated = archive.directory();
+        fs.writeFileSync(
+          path.join(root, "window.png"),
+          encodePngRgba(new Uint8Array(1500 * 934 * 4).fill(255), 1500, 934, 1),
+        );
+        const result = await archive.track(
+          promisify(execFile)(
+            process.execPath,
+            [
+              ...(process.versions.bun ? ["--no-install"] : []),
+              "--input-type=module",
+              "--eval",
+              `
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -749,19 +440,354 @@ console.log("relocated computer observations, image operations, and file reads a
   process.exitCode = 1;
 }
 `,
-          path.join(relocated, "worker.mjs"),
-          path.join(root, "window.png"),
-        ],
-        {
-          cwd: relocated,
-          timeout: 30_000,
-          env: workerEnv(root),
-        },
+              path.join(relocated, "worker.mjs"),
+              path.join(root, "window.png"),
+            ],
+            {
+              cwd: relocated,
+              timeout: 30_000,
+              env: workerEnv(root),
+            },
+          ),
+        );
+        expect(result.stdout).toContain(
+          "relocated computer observations, image operations, and file reads and edits passed",
+        );
+      }, 180_000);
+    });
+    describe("dist/worker layout", () => {
+      const archive = useRelocatedArchive("dist/worker");
+      it(
+        "reads local credentials and commits authorization through SQLite workers in a relocated archive",
+        ({ signal }) =>
+          fixtureLifetime.run(async () => {
+            const root = fixtureLifetime.createTempDir("openclaw-worker-exec-authorization-");
+            const relocated = archive.directory();
+            expect(
+              fs.readFileSync(path.join(relocated, WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH)),
+            ).toEqual(
+              fs.readFileSync(
+                path.resolve(
+                  "node_modules/@openclaw/fs-safe/dist",
+                  WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH,
+                ),
+              ),
+            );
+            const result = await fixtureLifetime.track(
+              archive.track(
+                runNodeScript(
+                  [
+                    "--input-type=module",
+                    "--eval",
+                    `
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const entry = process.argv[1];
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+const {
+  commitExecAuthorizationLocked,
+  loadOrCreateDeviceIdentity,
+  updateExecApprovals,
+  readExecApprovalsSnapshot,
+  readSecretStoreExecEnvironment,
+  closeOpenClawStateDatabaseAsync,
+  resolveOpenClawStateSqlitePath,
+  readStableSqliteFileGeneration,
+  seedOpenClawDatabaseQuarantine,
+  readOpenClawDatabaseQuarantineFailure,
+} = await import(pathToFileURL(entry).href);
+const match = { id: "portable-exec", pattern: process.execPath };
+const command = "portable exec authorization";
+try {
+  const identity = loadOrCreateDeviceIdentity();
+  assert.equal(identity.deviceId.length, 64);
+  assert.deepEqual(loadOrCreateDeviceIdentity(), identity);
+  await updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "full", ask: "off" }, agents: { main: { allowlist: [match] } } } } });
+  assert.deepEqual(await readSecretStoreExecEnvironment({ includeSecretSentinels: false }), {});
+  const assertCurrent = await commitExecAuthorizationLocked({
+    agentId: "main", matches: [match], command, resolvedPath: process.execPath,
+    authorization: { source: "current-policy", security: "full", ask: "off", allowlistSatisfied: true },
+  });
+  assertCurrent();
+  console.log("relocated exec authorization committed");
+  await closeOpenClawStateDatabaseAsync();
+  const stored = readExecApprovalsSnapshot().file.agents.main.allowlist[0];
+  assert.equal(stored.lastUsedCommand, command);
+  assert.equal(stored.lastResolvedPath, process.execPath);
+  assert.ok(stored.lastUsedAt > 0);
+  await closeOpenClawStateDatabaseAsync();
+  const statePath = resolveOpenClawStateSqlitePath();
+  seedOpenClawDatabaseQuarantine({
+    kind: "state", path: statePath, reason: "portable integrity failure",
+    generation: readStableSqliteFileGeneration(statePath),
+  });
+  assert.equal(readOpenClawDatabaseQuarantineFailure("state", statePath)?.name, "SqliteIntegrityError");
+  await assert.rejects(
+    updateExecApprovals({ update: { kind: "replace", file: { version: 1, defaults: { security: "deny", ask: "off" } } } }),
+    /quarantined after integrity verification failed/,
+  );
+} finally {
+  await closeOpenClawStateDatabaseAsync();
+}
+console.log("relocated exec authorization persisted");
+`,
+                    path.join(relocated, "worker.mjs"),
+                  ],
+                  {
+                    ...workerEnv(root),
+                    OPENCLAW_STATE_DIR: path.join(root, "state"),
+                  },
+                  30_000,
+                  { cwd: root, signal },
+                ),
+              ),
+            );
+            const diagnostics = `${result.stderr}\n${result.stdout}`;
+            expect(result.error, diagnostics).toBeUndefined();
+            expect(result.status, diagnostics).toBe(0);
+            expect(result.stdout).toContain("relocated exec authorization committed");
+            expect(result.stdout).toContain("relocated exec authorization persisted");
+          }),
+        180_000,
       );
-      expect(result.stdout).toContain(
-        "relocated computer observations, image operations, and file reads and edits passed",
+
+      it(
+        "keeps activated plugin facades lazy and config-aware in a relocated archive",
+        ({ signal }) =>
+          fixtureLifetime.run(async () => {
+            const root = fixtureLifetime.createTempDir("openclaw-worker-facade-");
+            const relocated = archive.directory();
+            const packageRoot = path.resolve(relocated, "../..");
+            const bundledRoot = path.join(packageRoot, "dist/extensions");
+            const pluginRoot = path.join(bundledRoot, "fixture");
+            fs.mkdirSync(pluginRoot, { recursive: true });
+            fs.writeFileSync(
+              path.join(packageRoot, "package.json"),
+              JSON.stringify({ name: "openclaw", version: "0.0.0", type: "module" }),
+            );
+            fs.writeFileSync(
+              path.join(pluginRoot, "package.json"),
+              JSON.stringify({
+                name: "@openclaw/worker-facade-fixture",
+                version: "0.0.0",
+                type: "module",
+                openclaw: { extensions: ["./index.js"] },
+              }),
+            );
+            fs.writeFileSync(
+              path.join(pluginRoot, "openclaw.plugin.json"),
+              JSON.stringify({
+                id: "worker-facade-owner",
+                enabledByDefault: true,
+                channels: [],
+                configSchema: { type: "object", additionalProperties: false, properties: {} },
+              }),
+            );
+            fs.writeFileSync(
+              path.join(pluginRoot, "index.js"),
+              'export default { id: "worker-facade-owner", register() {} };\n',
+            );
+            fs.writeFileSync(
+              path.join(pluginRoot, "api.js"),
+              `globalThis[Symbol.for("worker-facade-evaluations")] = (globalThis[Symbol.for("worker-facade-evaluations")] ?? 0) + 1;
+export const marker = "relocated";`,
+            );
+            const result = await fixtureLifetime.track(
+              archive.track(
+                runNodeScript(
+                  [
+                    "--input-type=module",
+                    "--eval",
+                    `
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const entry = process.argv[1];
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+const {
+  loadActivatedBundledPluginPublicSurfaceModuleSync: load,
+  listImportedBundledPluginFacadeIds,
+  setRuntimeConfigSnapshot,
+  getFsSafeNativeConfig,
+  getNativeFallbackDiagnostic,
+  inspectDarwinAcl,
+  readOwnerAndDaclBatch,
+} = await import(pathToFileURL(entry).href);
+const { Worker } = await import("node:worker_threads");
+const { once } = await import("node:events");
+const watcher = new Worker(new URL("./worker-chunk-fs-safe-watch-io.mjs", pathToFileURL(entry)), {
+  execArgv: [],
+  workerData: { native: getFsSafeNativeConfig(), diagnostics: false },
+});
+try {
+  const reply = once(watcher, "message");
+  watcher.postMessage({ id: 1, method: "metrics", args: [] });
+  assert.deepEqual((await reply)[0], { id: 1, value: {}, cleanupErrors: [] });
+} finally {
+  await watcher.terminate();
+}
+assert.equal(getFsSafeNativeConfig().mode, process.platform === "darwin" ? "require" : "off");
+if (process.platform === "darwin") {
+  assert.deepEqual(inspectDarwinAcl(entry), { kind: "none" });
+}
+const diagnostic = getNativeFallbackDiagnostic("inspectDarwinAcl");
+assert.equal(diagnostic.reason, process.platform === "darwin" ? "loaded" : "disabled");
+if (diagnostic.packageName) {
+  const versions = ${JSON.stringify(JSON.parse(fs.readFileSync(path.resolve("node_modules/@openclaw/fs-safe/package.json"), "utf8")).optionalDependencies)};
+  assert.equal(diagnostic.packageVersion, versions[diagnostic.packageName]);
+}
+assert.deepEqual(await readOwnerAndDaclBatch([]), []);
+if (process.platform !== "win32") {
+  assert.deepEqual(await readOwnerAndDaclBatch([entry]), [{
+    status: "unsupported-platform", platform: process.platform,
+  }]);
+}
+const initializations = () => globalThis[Symbol.for("worker-activation-initializations")] ?? 0;
+const evaluations = () => globalThis[Symbol.for("worker-facade-evaluations")] ?? 0;
+assert.equal(initializations(), 0, "worker bootstrap must not initialize facade activation");
+const params = { dirName: "fixture", artifactBasename: "api.js" };
+const disabled = { plugins: { entries: { "worker-facade-owner": { enabled: false } } } };
+setRuntimeConfigSnapshot(disabled);
+assert.throws(() => load(params), /disabled in config/);
+assert.equal(initializations(), 1, "first access must initialize bundled facade activation once");
+assert.equal(evaluations(), 0, "disabled facade must not evaluate its public artifact");
+assert.deepEqual(listImportedBundledPluginFacadeIds(), []);
+setRuntimeConfigSnapshot({});
+const loaded = load(params);
+assert.equal(loaded.marker, "relocated");
+assert.strictEqual(load(params), loaded);
+assert.equal(evaluations(), 1);
+assert.deepEqual(listImportedBundledPluginFacadeIds(), ["worker-facade-owner"]);
+setRuntimeConfigSnapshot(disabled);
+assert.throws(() => load(params), /disabled in config/);
+assert.equal(initializations(), 1);
+assert.equal(evaluations(), 1);
+console.log("relocated worker facade activation follows the shared config snapshot");
+`,
+                    path.join(relocated, "worker.mjs"),
+                  ],
+                  {
+                    ...workerEnv(root),
+                    OPENCLAW_HOME: root,
+                    OPENCLAW_STATE_DIR: path.join(root, "state"),
+                    OPENCLAW_CONFIG_PATH: path.join(root, "missing-config.json"),
+                    OPENCLAW_FS_SAFE_NATIVE_MODE: "require",
+                    OPENCLAW_BUNDLED_PLUGINS_DIR: bundledRoot,
+                    XDG_CONFIG_HOME: path.join(root, "config"),
+                    XDG_CACHE_HOME: path.join(root, "cache"),
+                    XDG_DATA_HOME: path.join(root, "data"),
+                    JITI_FS_CACHE: "0",
+                    NODE_DISABLE_COMPILE_CACHE: "1",
+                  },
+                  30_000,
+                  {
+                    cwd: packageRoot,
+                    signal,
+                    requireProcessTreeExit: process.platform !== "win32",
+                    maxBuffer: 64 * 1024,
+                  },
+                ),
+              ),
+            );
+            expect(result.error, `${root}\n${result.stderr}`).toBeUndefined();
+            expect(result.status, result.stderr).toBe(0);
+            expect(result.stdout.trim()).toBe(
+              "relocated worker facade activation follows the shared config snapshot",
+            );
+
+            // Check the deployed archive, not only the build directory: an emitted
+            // auxiliary can exist locally but still be excluded by sealed staging.
+            const closure = await fixtureLifetime.track(
+              archive.track(
+                runNodeScript(
+                  [path.resolve("scripts/check-package-dist-imports.mjs"), packageRoot],
+                  {
+                    PATH: process.env.PATH,
+                    SystemRoot: process.env.SystemRoot,
+                    WINDIR: process.env.WINDIR,
+                  },
+                  30_000,
+                  {
+                    cwd: packageRoot,
+                    signal,
+                    requireProcessTreeExit: process.platform !== "win32",
+                  },
+                ),
+              ),
+            );
+            expect(closure.error, closure.stderr).toBeUndefined();
+            expect(closure.status, closure.stderr).toBe(0);
+            expect(closure.stdout.trim()).toBe("OpenClaw package dist import closure passed.");
+          }),
+        180_000,
       );
-    }, 180_000);
+    });
+
+    it.skipIf(process.platform !== "darwin").for(["missing", "tampered"] as const)(
+      "refuses %s archive-owned native credentials without a host fallback",
+      { timeout: 180_000 },
+      async (fault, { signal }) =>
+        fixtureLifetime.run(async () => {
+          const root = fixtureLifetime.createTempDir("openclaw-worker-native-refusal-");
+          const relocated = path.join(root, "bundle");
+          fs.mkdirSync(relocated);
+          await tar.extract({ file: preparedArchive, cwd: relocated });
+          const asset =
+            process.arch === "arm64"
+              ? WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS["darwin-arm64"]
+              : WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS["darwin-x64"];
+          const assetPath = path.join(relocated, asset);
+          if (fault === "missing") {
+            fs.unlinkSync(assetPath);
+          } else {
+            fs.writeFileSync(assetPath, "tampered native addon");
+          }
+          const result = await fixtureLifetime.track(
+            runNodeScript(
+              [
+                "--input-type=module",
+                "--eval",
+                `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const [entry, fault] = process.argv.slice(1);
+const require = createRequire(pathToFileURL(entry));
+assert.throws(() => require.resolve("@openclaw/fs-safe-darwin-" + process.arch), { code: "MODULE_NOT_FOUND" });
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+const { loadOrCreateDeviceIdentity, getNativeFallbackDiagnostic } = await import(pathToFileURL(entry).href);
+assert.throws(() => loadOrCreateDeviceIdentity(), error => {
+  assert.equal(error.code, "helper-unavailable");
+  if (fault === "missing") assert.equal(error.cause?.code, "ENOENT");
+  else assert.match(error.cause?.message ?? "", /native asset integrity mismatch/);
+  return true;
+});
+assert.equal(getNativeFallbackDiagnostic().reason, "load-failed");
+assert.equal(fs.existsSync(path.join(process.env.OPENCLAW_STATE_DIR, "client", "credentials.sqlite")), false);
+assert.deepEqual(Object.keys(require.cache).filter(file => file.endsWith(".node")), []);
+console.log("archive-owned native credentials refused " + fault);
+`,
+                path.join(relocated, "worker.mjs"),
+                fault,
+              ],
+              {
+                PATH: process.env.PATH,
+                HOME: root,
+                OPENCLAW_STATE_DIR: path.join(root, "state"),
+                TMPDIR: root,
+                NODE_DISABLE_COMPILE_CACHE: "1",
+              },
+              30_000,
+              { cwd: root, signal },
+            ),
+          );
+          const diagnostics = `${result.stderr}\n${result.stdout}`;
+          expect(result.error, diagnostics).toBeUndefined();
+          expect(result.status, diagnostics).toBe(0);
+          expect(result.stdout.trim()).toBe(`archive-owned native credentials refused ${fault}`);
+        }),
+    );
 
     it("keeps worker bootstrap, shell analysis, and Windows child spawning portable", async () => {
       const root = tempDirs.make("openclaw-worker-portable-");
