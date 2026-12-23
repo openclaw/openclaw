@@ -33,10 +33,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
+import { normalizeApiKeyInput } from "../../plugins/provider-auth-input.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
   validateOpenAICodexApiKeyInput,
@@ -59,7 +59,7 @@ export async function saveModelProviderApiKey(params: {
   modelAccess?: string;
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
-  const key = normalizeSecretInput(params.apiKey);
+  const key = normalizeApiKeyInput(params.apiKey);
   registerSecretValueForRedaction(key);
   const validationError = !key
     ? "API key is required"

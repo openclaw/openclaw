@@ -784,6 +784,12 @@ it("does not retry a pending credential write when its cleanup also failed", asy
   }
 });
 
+it("saves only the key when a shell export line is pasted", async () => {
+  await save('export SAMPLE_API_KEY="synthetic-pasted"');
+
+  expect(savedProfile()).toEqual(keyCredential("synthetic-pasted"));
+});
+
 it("reports saved key material separately from failed config application and redacts it", async () => {
   vi.spyOn(configWriter, "updateConfig").mockRejectedValueOnce(new Error("config write failed"));
   await expect(save("ordinary-fixture\r\n-key-8304")).rejects.toThrow(
