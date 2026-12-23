@@ -90,7 +90,7 @@ export function captureMemoryExactSessionReader(
       const parents = new Set(
         parentSessionKeys.map((key) => resolveSqliteSessionKey(key, agentId)),
       );
-      return entries(projection)
+      return (owner?.listChildEntries(parents, authority, projection) ?? [])
         .filter(
           ({ sessionKey, entry }) =>
             !isInternalSessionEffectsKey(sessionKey) &&

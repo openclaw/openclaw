@@ -319,7 +319,7 @@ export function readLiveSessionSubagentYieldWait(
   return hasLiveRequesterChildWait(target, "batch") ? "children" : undefined;
 }
 
-export function hasPendingArchiveDelivery({
+export function hasArchiveBlockingSubagentWork({
   sessionKey,
   agentId,
   storePath,
@@ -342,7 +342,7 @@ export function hasPendingArchiveDelivery({
   }
   return getSubagentRunsForRequesterSession(sessionKey).some(
     (run) =>
-      pending(run) &&
+      (isRetainedUnendedSubagentRun(run) || pending(run)) &&
       resolveRecordedRequester(run) === agentId &&
       run.completionRequesterSessionId !== undefined &&
       matchesSessionGeneration(

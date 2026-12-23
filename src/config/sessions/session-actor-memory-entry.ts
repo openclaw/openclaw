@@ -80,32 +80,36 @@ export function readSessionActorMemoryEntryQuery(
       return undefined;
     case "session.entries.read": {
       const selected = query.input.sessionKeys && new Set(query.input.sessionKeys);
-      return [...context.entries()].flatMap(([sessionKey, state]) => {
-        if (
-          !state.hot.entry ||
-          (query.input.keySelection &&
-            !matchesSessionEntryKey(sessionKey, query.input.keySelection))
-        ) {
-          return [];
-        }
-        if (
-          selected &&
-          !selected.has(sessionKey) &&
-          !(
-            query.input.includeSessionWindowOwner &&
-            (state.hot.entry.sessionId === query.input.includeSessionWindowOwner ||
-              state.historicalWindows.has(query.input.includeSessionWindowOwner))
-          ) &&
-          !(
-            query.input.includeLabelOwners &&
-            state.hot.entry.label === query.input.includeLabelOwners
-          )
-        ) {
-          return [];
-        }
-        context.get(sessionKey);
-        return [{ sessionKey, entry: projectEntry(state.hot.entry, query.input.projection) }];
-      });
+      const exact =
+        selected && !query.input.includeSessionWindowOwner && !query.input.includeLabelOwners;
+      return [...context.entries(exact ? { keys: selected } : undefined)].flatMap(
+        ([sessionKey, state]) => {
+          if (
+            !state.hot.entry ||
+            (query.input.keySelection &&
+              !matchesSessionEntryKey(sessionKey, query.input.keySelection))
+          ) {
+            return [];
+          }
+          if (
+            selected &&
+            !selected.has(sessionKey) &&
+            !(
+              query.input.includeSessionWindowOwner &&
+              (state.hot.entry.sessionId === query.input.includeSessionWindowOwner ||
+                state.historicalWindows.has(query.input.includeSessionWindowOwner))
+            ) &&
+            !(
+              query.input.includeLabelOwners &&
+              state.hot.entry.label === query.input.includeLabelOwners
+            )
+          ) {
+            return [];
+          }
+          context.get(sessionKey);
+          return [{ sessionKey, entry: projectEntry(state.hot.entry, query.input.projection) }];
+        },
+      );
     }
   }
   throw new Error("Unknown memory entry query");
@@ -204,8 +208,8 @@ export function executeSessionActorMemoryEntryCommand(
               row.state === "queued" &&
               row.consumed_event_id === null,
           ),
-        () =>
-          [...context.entries()].flatMap(([key, slot]) =>
+        (parents) =>
+          [...context.entries({ parents })].flatMap(([key, slot]) =>
             slot.hot.entry ? [{ sessionKey: key, entry: slot.hot.entry }] : [],
           ),
       );

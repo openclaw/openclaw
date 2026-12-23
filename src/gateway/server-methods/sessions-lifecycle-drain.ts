@@ -228,7 +228,8 @@ export async function prepareIdleSessionArchive(
           continue;
         }
         const linked = owner
-          .listSessionEntries(
+          .listChildEntries(
+            family,
             { assertCurrent: owner.assertCurrent, authorize: owner.assertCurrent },
             "list",
           )
@@ -323,7 +324,7 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
   const {
     buildSubagentSessionListReadIndex,
     hasLiveRequesterChildWait,
-    hasPendingArchiveDelivery,
+    hasArchiveBlockingSubagentWork,
     getSubagentChildControllerSessionKey,
   } = await import("../../agents/subagents/registry/subagent-registry-read.js");
   const { prepareSubagentSessionListReadCache } =
@@ -372,7 +373,7 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
         entry: params.session?.ok ? params.session.value.entry : undefined,
       };
       return (
-        hasPendingArchiveDelivery(target) ||
+        hasArchiveBlockingSubagentWork(target) ||
         hasLiveRequesterChildWait(target, { now: Date.now() }) ||
         Boolean(
           getSubagentChildControllerSessionKey(key, {

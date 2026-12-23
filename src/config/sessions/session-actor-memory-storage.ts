@@ -93,6 +93,12 @@ export function createSessionActorMemoryStorage(options: {
   guards: SessionActorExecutorGuards;
   acquire(this: void, sessionKey: string, lifetime?: SessionActorLifetime): Promise<SessionActor>;
   prepareInstall(state: SessionActorMemoryState): void;
+  childKeys(parents: Iterable<string>): Set<string>;
+  updateChildKeys(
+    key: string,
+    before: SessionActorMemoryState["hot"]["entry"],
+    after: SessionActorMemoryState["hot"]["entry"],
+  ): void;
   conversations(): SessionActorMemoryConversationOwner;
   installConversations(value: SessionActorMemoryConversationOwner): void;
 }): SessionActorStorage {
@@ -154,8 +160,15 @@ export function createSessionActorMemoryStorage(options: {
         return (conversations ??= cloneSessionActorMemoryConversations(options.conversations()));
       },
       get,
-      *entries() {
-        const keys = new Set([...sessions.keys(), ...changed.keys()]);
+      *entries(selection) {
+        const keys = selection?.parents
+          ? options.childKeys(selection.parents)
+          : new Set(selection?.keys ?? sessions.keys());
+        if (!selection?.keys) {
+          for (const key of changed.keys()) {
+            keys.add(key);
+          }
+        }
         for (const key of keys) {
           const value = changed.has(key) ? changed.get(key) : sessions.get(key)?.state;
           if (value) {
@@ -275,6 +288,7 @@ export function createSessionActorMemoryStorage(options: {
           authority.assertCurrent();
           for (const [sessionKey, state] of changed) {
             const previous = sessions.get(sessionKey);
+            options.updateChildKeys(sessionKey, previous?.state.hot.entry, state?.hot.entry);
             if (!state) {
               if (previous) {
                 previous.closed = true;

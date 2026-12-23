@@ -270,14 +270,10 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
       );
     }
     const owner = captured.owner;
-    const sessionKey = owner?.listSessionEntries(captured.authority, "list")[0]?.sessionKey;
-    const actor =
-      owner && sessionKey
-        ? await owner.acquireExisting(sessionKey, {
-            assertCurrent: () => captured.authority.assertCurrent(),
-            assertReadable: () => captured.authority.assertCurrent(),
-          })
-        : undefined;
+    const actor = await owner?.acquireProjectionActor(target.sessionKey, {
+      assertCurrent: () => captured.authority.assertCurrent(),
+      assertReadable: () => captured.authority.assertCurrent(),
+    });
     try {
       return await applyMemorySessionEntryReplacementProjection(
         actor ? { ...captured, actor } : undefined,
