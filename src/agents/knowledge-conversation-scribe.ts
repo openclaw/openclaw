@@ -28,7 +28,7 @@ export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
   private readonly windows = new Map<string, ConversationWindow>();
-  private readonly readActivity = new WeakMap<object, number>();
+  private readonly readActivity = new WeakMap<object, number | null>();
   private published = 0;
   private learned = 0;
   private planned = false;
@@ -299,6 +299,11 @@ export class ConversationScribeWork {
         return;
       }
       const activity = this.readActivity.get(data);
+      if (activity === null) {
+        window.state = "incomplete";
+        window.exhausted = true;
+        return;
+      }
       if (data.offset === 0 && activity !== undefined && typeof data.sessionKey === "string") {
         window.updatedAt = activity;
         if (activity === this.listed.get(data.sessionKey)) {
@@ -353,8 +358,8 @@ export class ConversationScribeWork {
 
   historyAfter(key: string, result?: object) {
     const activity = this.listed.get(key);
-    if (result && validActivity(activity)) {
-      this.readActivity.set(result, activity);
+    if (result && this.batch) {
+      this.readActivity.set(result, validActivity(activity) ? activity : null);
     }
     return this.windows.get(key)?.cursor?.through;
   }

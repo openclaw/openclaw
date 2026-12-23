@@ -506,7 +506,7 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
-it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefill) => {
+it.each([false, true, "unstamped"])("reserves slots: %s", (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
@@ -644,6 +644,13 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
     return batch;
   };
   refill([replacement]);
+  const unstamped = {
+    sessionKey: readable,
+    offset: 0,
+    messages: [{ timestamp: 4900 }],
+    hasMore: false,
+  };
+  work.historyAfter(readable, unstamped);
   expect(refill([readable, replacement])).toMatchObject({
     outstanding: [replacement],
     batchLimit: 0,
@@ -657,12 +664,12 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
   });
   if (emptyRefill) {
     expect(work.check()).toContain(`"${readable}" with offset 0`);
-    const page = {
-      sessionKey: readable,
-      offset: 0,
-      messages: [{ timestamp: 4900 }],
-      hasMore: false,
-    };
+    if (emptyRefill === "unstamped") {
+      observe("sessions_history", unstamped);
+      expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
+      return;
+    }
+    const page = { ...unstamped };
     refresh(5500);
     work.inventory();
     work.historyAfter(readable, page);
