@@ -248,6 +248,42 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
   );
 
   it.each([
+    { name: "speech only", text: "" },
+    { name: "speech beside a caption", text: "Checking the first file." },
+  ])("keeps authored speech from a steered tool call ($name)", ({ text }) => {
+    const tts = { tagged: true as const, text: "Spoken answer." };
+    const beforeTool: AssistantMessage = {
+      ...makeAgentAssistantMessage({
+        stopReason: "toolUse",
+        content: [
+          { type: "text", text },
+          { type: "toolCall", id: "read-1", name: "read", arguments: {} },
+        ],
+      }),
+      openclawDelivery: { tts },
+    };
+    const final = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Both files are fine." }],
+    });
+    const payloads = buildPayloads({
+      assistantTexts: [text, "Both files are fine."],
+      answerSegments: [
+        { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: beforeTool },
+      ],
+      toolMetas: [{ toolName: "read", toolCallId: "read-1" }],
+      lastAssistant: final,
+      currentAssistant: final,
+      assistantMessageIndex: 2,
+    });
+    expect(
+      payloads.map((payload) => [payload.text || undefined, getReplyPayloadMetadata(payload)?.tts]),
+    ).toEqual([
+      [undefined, tts],
+      ["Both files are fine.", undefined],
+    ]);
+  });
+
+  it.each([
     ...["text", "input_text", "output_text"].map(
       (type) =>
         [type, ["First part.", "Second part.\nNO_REPLY"], "First part.\nSecond part."] as const,

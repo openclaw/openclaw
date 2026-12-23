@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import type { AssistantMessage } from "../llm/types.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
 import {
@@ -377,6 +378,37 @@ it.each([
   const expected = [...earlier.map(() => expect.stringMatching(/^(?!.*A1).*not attached/i)), "A3"];
   expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
   expect(h.replies().map((payload) => payload.text)).toEqual(expected);
+});
+
+it.each([
+  { name: "speech only", caption: "" },
+  { name: "speech beside a caption", caption: "A1 " },
+])("keeps steered pre-tool $name", async ({ caption }) => {
+  const h = setup({ deferred: true });
+  const speech = "[[tts:voice=nova]][[tts:text]]Spoken A1[[/tts:text]]";
+  const progress = answer(caption + speech, "toolUse");
+  progress.content.push(readCall());
+  const final = answer("A3");
+  const result = readResult("Read complete.");
+  h.message(progress);
+  applyAssistantDeliveryDirectives(progress);
+  h.tool("read", result);
+  h.rawMessage(result);
+  h.turn(progress, [result]);
+  h.rawMessage(user("Next question"));
+  h.message(final);
+  h.turn(final);
+  await h.finish([progress, final]);
+  expect(h.replies().map((payload) => payload.text)).toEqual([speech, "A3"]);
+  expect(
+    payloads(h.subscription).map((payload) => [
+      payload.text || undefined,
+      getReplyPayloadMetadata(payload)?.tts?.text,
+    ]),
+  ).toEqual([
+    [undefined, "Spoken A1"],
+    ["A3", undefined],
+  ]);
 });
 
 it("preserves the undelivered prefix when a deferred answer extends it", async () => {

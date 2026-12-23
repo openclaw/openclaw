@@ -111,6 +111,21 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   return parts;
 }
 
+/** Writes authored speech back as directives, without the visible text around it. */
+export function formatTtsSpeechDirectives(
+  facts: AssistantDeliveryTtsFacts | undefined,
+): string | undefined {
+  const text = facts?.text?.trim();
+  if (!text) {
+    return undefined;
+  }
+  const settings = (facts?.directives ?? []).map(({ provider, values }) => {
+    const pairs = Object.entries({ ...(provider ? { provider } : {}), ...values });
+    return `[[tts:${pairs.map(([key, value]) => `${key}=${value}`).join(" ")}]]`;
+  });
+  return `${settings.join("")}[[tts:text]]${text}[[/tts:text]]`;
+}
+
 type TtsDirectiveTextStreamCleaner = {
   push: (text: string) => string;
   flush: () => string;

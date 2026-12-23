@@ -15,6 +15,7 @@ import {
 } from "../infra/agent-events.js";
 import { plainToolCallPreviewTextFilter } from "../shared/text/assistant-visible-text.js";
 import { createTextProjection, trimTextFilter } from "../shared/text/text-projection.js";
+import { extractTtsDirectiveParts, formatTtsSpeechDirectives } from "../tts/directive-facts.js";
 import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { withAssistantReplySource } from "./embedded-agent-reply-source.js";
@@ -544,12 +545,23 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       }
     }
     const replies = state.deferredBlockReplies.splice(0);
-    for (const payload of replies) {
+    // Parsed together, because one speech block can span several replies.
+    const speechParts = extractTtsDirectiveParts(
+      replies.map((payload) =>
+        !payload.isReasoning && isNarration(getReplyPayloadMetadata(payload)?.assistantMessageIndex)
+          ? (payload.text ?? "")
+          : "",
+      ),
+    );
+    for (const [replyIndex, payload] of replies.entries()) {
       const metadata = getReplyPayloadMetadata(payload);
       const index = metadata?.assistantMessageIndex;
       if (!payload.isReasoning && isSuperseded(index)) {
         payload.text = isNarration(index)
-          ? appendReplyMediaFailures(undefined, metadata?.assistantMediaFailures ?? [])
+          ? appendReplyMediaFailures(
+              formatTtsSpeechDirectives(speechParts[replyIndex]?.facts),
+              metadata?.assistantMediaFailures ?? [],
+            )
           : undefined;
         setReplyPayloadMetadata(payload, { blockSourceText: undefined });
       }

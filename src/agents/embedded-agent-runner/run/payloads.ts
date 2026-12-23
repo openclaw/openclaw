@@ -420,8 +420,11 @@ export function buildEmbeddedRunPayloads(params: {
               : sanitizeUserFacingText(sanitizeAssistantVisibleText(prepared.text), {
                   errorContext: false,
                 }));
+        // Speech authored in [[tts:text]] is a reply of its own, so it outlives an omitted caption.
         const ttsFacts =
-          shouldUseCanonicalFinalAnswer && !omitAssistantText ? storedDelivery?.tts : undefined;
+          shouldUseCanonicalFinalAnswer && (!omitAssistantText || storedDelivery?.tts?.text?.trim())
+            ? storedDelivery?.tts
+            : undefined;
         const cleanedText = omitAssistantText
           ? (appendReplyMediaFailures(undefined, mediaFailures ?? []) ?? "")
           : parseReplyDirectives(
