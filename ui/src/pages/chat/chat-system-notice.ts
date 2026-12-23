@@ -117,6 +117,14 @@ export function projectChatSystemNotice(
 ): ChatItem[] {
   const raw = asRecord(item.message);
   const readMessage = () => normalized ?? safeNormalizeMessage(item.message);
+  const buildNotice = (
+    fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
+  ): ChatItem => ({
+    kind: "notice",
+    key: item.key,
+    timestamp: readMessage()?.timestamp ?? 0,
+    ...fields,
+  });
   if (
     raw?.role === "assistant" &&
     raw.provider === "openclaw" &&
@@ -134,15 +142,7 @@ export function projectChatSystemNotice(
     ) {
       return [];
     }
-    return [
-      {
-        kind: "notice",
-        key: item.key,
-        icon: "gitPullRequest",
-        text,
-        timestamp: readMessage()?.timestamp ?? 0,
-      },
-    ];
+    return [buildNotice({ icon: "gitPullRequest", text })];
   }
   if (raw?.role === "custom" && raw.customType === "subagent-delivery-failed") {
     const title = t("chat.toolCards.subagentResultDeliveryFailed");
@@ -183,16 +183,14 @@ export function projectChatSystemNotice(
   if (raw?.role === "custom" && raw.customType === "session-model-change") {
     const details = asRecord(raw.details);
     if (typeof details?.from === "string" && typeof details.to === "string") {
+      const modelChange = { from: details.from, to: details.to };
       return [
-        {
-          kind: "notice",
-          key: item.key,
-          timestamp: readMessage()?.timestamp ?? 0,
+        buildNotice({
           icon: "brain",
-          label: t("chat.systemNotice.modelChanged", { from: details.from, to: details.to }),
-          modelChange: { from: details.from, to: details.to },
+          label: t("chat.systemNotice.modelChanged", modelChange),
+          modelChange,
           text: "",
-        },
+        }),
       ];
     }
   }
@@ -200,15 +198,12 @@ export function projectChatSystemNotice(
     const project = asRecord(raw.details)?.projectName;
     if (typeof project === "string") {
       return [
-        {
-          kind: "notice",
-          key: item.key,
-          timestamp: readMessage()?.timestamp ?? 0,
+        buildNotice({
           icon: "folder",
           label: t("chat.systemNotice.movedToProject", { project }),
           sentenceCase: true,
           text: "",
-        },
+        }),
       ];
     }
   }
@@ -239,20 +234,20 @@ export function projectChatSystemNotice(
           },
         ]
       : [];
-  const notice = (
-    timestamp: number,
-    fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
-  ): ChatItem[] => [{ kind: "notice", key: item.key, timestamp, ...fields }, ...pendingItems];
+  const notice = (fields: Parameters<typeof buildNotice>[0]) => [
+    buildNotice(fields),
+    ...pendingItems,
+  ];
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {
-    return notice(readMessage()?.timestamp ?? 0, { text: runError.summary, runError });
+    return notice({ text: runError.summary, runError });
   }
   const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
   const mirror = isOpenClawDeliveryMirrorAssistantMessage(item.message);
   if (mirror && typeof noticeKey === "string" && noticeKey.startsWith("restart-sentinel-notice:")) {
     const outcome = readNoticeContent().restartNotice(extractTextCached(item.message) ?? "");
-    return outcome ? notice(readMessage()?.timestamp ?? 0, outcome) : [];
+    return outcome ? notice(outcome) : [];
   }
   const automationKey =
     typeof noticeKey === "string" && isOpenClawAutomationResultMessage(item.message)
@@ -265,7 +260,7 @@ export function projectChatSystemNotice(
       /^Automation ".+" did not start: /u.test(text) &&
       text.endsWith("Check automation history, resolve the cause, then run it again.");
     if (mirror || missedRun || automationKey?.startsWith("cron-failure-alert:")) {
-      return notice(readMessage()?.timestamp ?? 0, {
+      return notice({
         ...readNoticeContent().automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
         startsTurn: true,
       });
@@ -278,7 +273,7 @@ export function projectChatSystemNotice(
     noticeKey.length > "skill-workshop-notice:".length;
   const skillNoticeMessage = (skillChanges || legacySkillNotice) && readMessage();
   if (skillNoticeMessage) {
-    return notice(skillNoticeMessage.timestamp, {
+    return notice({
       text: skillChanges ? "" : (extractTextCached(item.message) ?? ""),
       ...(skillChanges ? { skillChanges } : {}),
     });
@@ -288,7 +283,7 @@ export function projectChatSystemNotice(
     const identity = readChatThreadMessageIdentity(item.message);
     const text = extractTextCached(item.message);
     if (identity?.id && !identity.isImported && text?.trim()) {
-      return notice(readMessage()?.timestamp ?? 0, {
+      return notice({
         text,
         pluginNotice: { ...pluginNotice, messageId: identity.id },
       });
@@ -304,7 +299,7 @@ export function projectChatSystemNotice(
     const custom = readMessage();
     const text = extractTextCached(item.message)?.trim();
     if (text && custom?.role === "custom") {
-      return notice(custom.timestamp, readNoticeContent().customNotice(raw, text, noticeKey));
+      return notice(readNoticeContent().customNotice(raw, text, noticeKey));
     }
   }
   if (provenance?.kind !== "internal_system") {
@@ -324,7 +319,7 @@ export function projectChatSystemNotice(
       .trim() ?? "";
   const fields = readNoticeContent().eventNotice(sourceTool, text, item.key);
   if (sourceTool === "plugin" && !fields) {
-    return notice(message.timestamp, {
+    return notice({
       text: "",
       startsTurn: true,
       handoffBoundary: true,
@@ -332,7 +327,7 @@ export function projectChatSystemNotice(
     });
   }
   if (sourceTool === "cli_harness_context" || !fields || "activity" in fields) {
-    const items = notice(message.timestamp, {
+    const items = notice({
       text: "",
       activityBoundary: true,
       ...(sourceTool === "cli_harness_context" || sourceTool === "claude_cli_task_notification"
@@ -363,7 +358,7 @@ export function projectChatSystemNotice(
       : typeof steering?.pluginId === "string" && steering.pluginId.trim()
         ? steering.pluginId
         : plugin;
-  return notice(message.timestamp, {
+  return notice({
     ...fields,
     ...(sourceTool === "cron"
       ? { label: t("chat.messages.forwardedAutomation"), icon: "cpu", collapsedBody: true }
