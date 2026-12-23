@@ -8,11 +8,9 @@ import {
   requestedFailureRecoveries,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
-import { handleCopyButton } from "../../../components/copy-button-state.ts";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
-import { resolveFailedInputText } from "../chat-failed-input.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
@@ -62,20 +60,6 @@ function RunFailure(props: ChatNoticeProps) {
       ? recovery
       : undefined;
   };
-  const submittedText = () => {
-    const recovery = activeRecovery();
-    const history = recovery?.historyState;
-    return props.allowTextRecovery &&
-      recovery?.connected &&
-      recovery.userId &&
-      recovery.messages &&
-      history?.currentSessionId &&
-      history.sessionKey === recovery.sessionKey &&
-      history.currentSessionId === recovery.selectedSession?.sessionId
-      ? resolveFailedInputText(recovery.messages, failure().runId, recovery.userId)
-      : undefined;
-  };
-  const matchedText = createMemo(submittedText);
   const resetAt = () => failure().cause?.rateLimitResetAt;
   const resetPending = createMemo(() => {
     const deadline = resetAt();
@@ -225,22 +209,6 @@ function RunFailure(props: ChatNoticeProps) {
         data-run-failure={failure().runId}
       >
         <ChatRunFailureNotice
-          copySubmittedText={
-            matchedText()
-              ? (event) => {
-                  const text = submittedText();
-                  if (
-                    text &&
-                    event.currentTarget instanceof HTMLButtonElement &&
-                    event.currentTarget.isConnected
-                  ) {
-                    void handleCopyButton(event, text, t("chat.messages.copyMessageText"), {
-                      label: event.currentTarget,
-                    });
-                  }
-                }
-              : undefined
-          }
           feedback={feedback()}
           title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}
