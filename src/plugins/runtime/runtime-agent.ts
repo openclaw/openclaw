@@ -401,6 +401,11 @@ export function createRuntimeAgent(
                           sessionId: memoryImport.requestId ?? randomUUID(),
                           runId: randomUUID(),
                           operatorDirectRoot: true,
+                          inputProvenance: {
+                            kind: "internal_system",
+                            sourceTool: "plugin",
+                            internalPluginId: "knowledge",
+                          },
                           toolBindings: { knowledge_scribe: memoryImport.selection },
                         }
                       : { toolBindings: opts.toolBindings }),

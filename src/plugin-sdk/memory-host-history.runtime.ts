@@ -108,7 +108,7 @@ export async function openMemoryHistoryReader(
       sandboxed: false,
       trustedAgentScope:
         context.authority.kind === "operator" &&
-        (settings.searchSources.includes("sessions") ? true : "private"),
+        (settings.searchSources.includes("sessions") ? "history" : "private"),
       hits: sources.map((entry) => ({
         path: pathOf(entry),
         source: "sessions" as const,

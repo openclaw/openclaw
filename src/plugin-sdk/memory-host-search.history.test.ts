@@ -110,6 +110,25 @@ it("reads selected raw history without embedding secrets while honoring source s
         },
       );
     }
+    await expect(
+      memoryCore.filterMemorySearchHitsBySessionVisibility({
+        cfg,
+        agentId: "main",
+        requesterSessionKey: undefined,
+        sandboxed: false,
+        trustedAgentScope: true,
+        hits: [
+          {
+            path: earlierPath,
+            source: "sessions",
+            startLine: 1,
+            endLine: 1,
+            score: 1,
+            snippet: "Keep the blue notebook.",
+          },
+        ],
+      }),
+    ).resolves.toEqual([]);
     await withGatewayToolCallerIdentity(
       {
         agentId: "main",
@@ -675,6 +694,10 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
               content: "Internal maintenance only.",
               provenance: { kind: "internal_system", sourceTool: "maintenance" },
             },
+          },
+          {
+            type: "message",
+            message: { role: "assistant", content: "Internal maintenance completed." },
           },
         ],
       ],

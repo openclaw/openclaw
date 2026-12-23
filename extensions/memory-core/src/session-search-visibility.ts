@@ -139,7 +139,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   sandboxed: boolean;
   hits: MemorySearchResult[];
   conversationRecall?: ConversationRecallContext;
-  trustedAgentScope?: boolean | "private";
+  trustedAgentScope?: boolean | "history" | "private";
 }): Promise<MemorySearchResult[]> {
   if (!params.hits.some((hit) => hit.source === "sessions")) {
     return params.conversationRecall?.corpus === "sessions" ? [] : params.hits;
@@ -201,8 +201,10 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     : null;
 
   const conversationRecall = params.conversationRecall;
+  const historyImport =
+    params.trustedAgentScope === "history" || params.trustedAgentScope === "private";
   const trustedAgentScope = Boolean(
-    (params.trustedAgentScope === true || params.trustedAgentScope === "private") &&
+    (params.trustedAgentScope === true || historyImport) &&
     scopedAgentId &&
     !params.requesterSessionKey &&
     !conversationRecall,
@@ -243,7 +245,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     }
   }
   const windowsById =
-    trustedAgentScope && scopedAgentId
+    historyImport && trustedAgentScope && scopedAgentId
       ? Map.groupBy(
           await loadMemorySessionMetadataBatchAsync({
             agentId: scopedAgentId,

@@ -4,7 +4,7 @@ import type {
   OpenClawPluginServiceContextV2,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createNonExitingRuntime } from "openclaw/plugin-sdk/runtime-env";
-import { defaultOptions, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import { defaultOptions, scribeSetup, setupPrompt, type MemorySource } from "./scribes-catalog.js";
 import type { Stores } from "./stores.js";
 
 export type ImportAgent = {
@@ -12,7 +12,7 @@ export type ImportAgent = {
   status: "pending" | "importing" | "imported" | "failed";
   refusal?: string;
 };
-type Batch = { id: string; agents: ImportAgent[] };
+type Batch = { id: string; agents: (ImportAgent & { sources?: MemorySource[] })[] };
 const unfinished = (agent: ImportAgent) =>
   agent.status === "pending" || agent.status === "importing";
 
@@ -27,7 +27,12 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
   let batch: Batch | undefined;
   let service: OpenClawPluginServiceContextV2 | undefined;
   const status = () => ({
-    agents: batch?.agents ?? [],
+    agents:
+      batch?.agents.map((agent) => ({
+        id: agent.id,
+        status: agent.status,
+        refusal: agent.refusal,
+      })) ?? [],
     unavailable: Boolean(service && !batch),
   });
   api.registerGatewayMethod?.(
@@ -70,8 +75,6 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
     if (!current || !signal) {
       return;
     }
-    const { resolveMemorySearchSourceConfig } =
-      await import("openclaw/plugin-sdk/memory-core-host-runtime-core");
     for (const agent of current.agents) {
       if (signal.aborted || current !== batch) {
         return;
@@ -79,14 +82,7 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
       if (!unfinished(agent)) {
         continue;
       }
-      const options = defaultOptions("memory");
-      const search = resolveMemorySearchSourceConfig(
-        api.runtime.config.current({ clone: true }),
-        agent.id,
-      );
-      if (search.enabled && search.sources.includes("sessions")) {
-        options.sources.push("sessions");
-      }
+      const options = { sources: [...(agent.sources ?? defaultOptions("memory").sources)] };
       const message = setupPrompt(scribeSetup("memory", "once", options));
       agent.status = "importing";
       if (!(await save(current))) {
@@ -153,20 +149,25 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
     }
     const roster = new Set(stores.agents());
     const previous = saved?.id === id ? saved.agents : undefined;
-    const agents: ImportAgent[] = previous
-      ? previous.filter((agent) => roster.has(agent.id))
-      : Array.from(roster, (agentId) => ({ id: agentId, status: "pending" }));
-    if (retry) {
+    let agents: Batch["agents"];
+    if (previous) {
+      agents = previous.filter((agent) => roster.has(agent.id));
+    } else {
       const { resolveMemorySearchSourceConfig } =
         await import("openclaw/plugin-sdk/memory-core-host-runtime-core");
+      const config = api.runtime.config.current({ clone: true });
+      agents = Array.from(roster, (agentId) => {
+        const options = defaultOptions("memory");
+        const search = resolveMemorySearchSourceConfig(config, agentId);
+        if (search.enabled && search.sources.includes("sessions")) {
+          options.sources.push("sessions");
+        }
+        return { id: agentId, status: "pending", sources: options.sources };
+      });
+    }
+    if (retry) {
       const agentIds = agents
-        .filter((agent) => {
-          const search = resolveMemorySearchSourceConfig(
-            api.runtime.config.current({ clone: true }),
-            agent.id,
-          );
-          return agent.status === "failed" && search.enabled && search.sources.includes("sessions");
-        })
+        .filter((agent) => agent.status === "failed" && agent.sources?.includes("sessions"))
         .map((agent) => agent.id);
       if (agentIds.length) {
         const { admitMemoryHistoryImport } = await import("openclaw/plugin-sdk/memory-host-search");

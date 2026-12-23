@@ -377,6 +377,11 @@ it("retains paid history lessons for their shared-store owner and preserves norm
     }),
   ).rejects.toThrow("publication pending or conflicted");
   expect(copiedReader.mutation(f.access, pending).receipt).toEqual(accepted);
+  vi.spyOn(memoryHistory, "openMemoryHistoryReader").mockRejectedValueOnce(
+    new Error("Current history grant refused"),
+  );
+  await expect(f.run()).rejects.toThrow("Current history grant refused");
+  expect(copiedReader.mutation(f.access, pending).receipt).toEqual(accepted);
   {
     using _ = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
     using open = vi

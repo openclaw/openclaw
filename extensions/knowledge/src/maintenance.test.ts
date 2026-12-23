@@ -104,9 +104,13 @@ const remember = (service: any, context: any, text: any) =>
 const page = (service: any, context: any, title: any, type = "company") =>
   service.save_page({ requestId: randomUUID(), title, type, body: "Page.\n" }, context);
 
-it.each([false, true])(
-  "resumes only unfinished imports after activation (initial read fails: %s)",
-  async (readFails) => {
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "preserves accepted import sources after activation (initial read fails: %s, history selected: %s)",
+  async (readFails, historySelected) => {
     const { host, boot } = await fixture({ enabled: false });
     const id = randomUUID();
     host.host.config.agents.list.push({ id: "added-later" });
@@ -116,7 +120,7 @@ it.each([false, true])(
       agents: {
         entries: {
           main: {},
-          ops: { memory: { search: { rememberAcrossConversations: true } } },
+          ops: { memory: { search: { rememberAcrossConversations: !historySelected } } },
           idle: {},
           "added-later": {},
         },
@@ -141,7 +145,11 @@ it.each([false, true])(
       id,
       agents: [
         { id: "main", status: "imported" },
-        { id: "ops", status: readFails ? "failed" : "importing" },
+        {
+          id: "ops",
+          status: readFails ? "failed" : "importing",
+          ...(historySelected ? { sources: ["memory-md", "daily-notes", "sessions"] } : {}),
+        },
         { id: "removed", status: "pending" },
         { id: "idle", status: "pending" },
       ],
@@ -179,7 +187,9 @@ it.each([false, true])(
     for (const [request] of run.mock.calls) {
       const importRequest = request.toolBindings.knowledge_memory_import_progress;
       expect(importRequest.requestId).toBe(id);
-      expect(importRequest.selection.sources.includes("sessions")).toBe(request.agentId === "ops");
+      expect(importRequest.selection.sources.includes("sessions")).toBe(
+        request.agentId === "ops" && historySelected,
+      );
     }
   },
 );

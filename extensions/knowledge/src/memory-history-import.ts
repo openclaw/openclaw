@@ -127,8 +127,31 @@ export async function importMemoryHistorySource(params: {
     tool.assertInvocationCurrent();
     tool.assertMemoryAudienceCurrent?.();
   };
+  assertCurrent();
+  const reader = await openMemoryHistoryReader({
+    agentId: access.agentId,
+    context: {
+      authority: {
+        kind: "session",
+        sessionKey: tool.sessionKey!,
+        sandboxed: tool.sandboxed === true,
+        audience: tool.memoryAudience,
+        conversationRecall: tool.conversationRecall,
+      },
+      assertCurrent,
+      signal: access.signal,
+    },
+  });
+  using _ = { [Symbol.dispose]: () => reader.close() };
   const call = <T>(work: () => Promise<T>) =>
-    runtime.enqueue(assertCurrent, work, { signal: access.signal });
+    runtime.enqueue(
+      () => {
+        assertCurrent();
+        reader.assertCurrent();
+      },
+      work,
+      { signal: reader.signal ?? access.signal },
+    );
   const progress = async () => {
     let saved = await call(() => runtime.client.call("historyImportProgress", access));
     if (saved.pendingRequestId) {
@@ -146,37 +169,12 @@ export async function importMemoryHistorySource(params: {
     }
     return saved;
   };
-  assertCurrent();
   const imported = await progress();
-  const reader = await openMemoryHistoryReader({
-    agentId: access.agentId,
-    context: {
-      authority: {
-        kind: "session",
-        sessionKey: tool.sessionKey!,
-        sandboxed: tool.sandboxed === true,
-        audience: tool.memoryAudience,
-        conversationRecall: tool.conversationRecall,
-      },
-      assertCurrent,
-      signal: access.signal,
-    },
-  });
-  using _ = { [Symbol.dispose]: () => reader.close() };
   const importSource = async (selectedPath: string) => {
     const source = await reader.open(selectedPath);
     if (!source) {
       return { complete: true };
     }
-    const sourceCall = <T>(work: () => Promise<T>) =>
-      runtime.enqueue(
-        () => {
-          assertCurrent();
-          reader.assertCurrent();
-        },
-        work,
-        { signal: access.signal },
-      );
     const revision = source.reference.revision;
     if (!revision) {
       throw new Error("The history source has no revision.");
@@ -310,7 +308,7 @@ export async function importMemoryHistorySource(params: {
       }
       assertCurrent();
       await source.assertUnchanged();
-      const receipt = await sourceCall(() =>
+      const receipt = await call(() =>
         runtime.client.call("finishConversation", access, {
           input,
           sourceWindow: window,

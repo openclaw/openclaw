@@ -66,6 +66,11 @@ describe("plugin runtime ingress admission", () => {
       expect.objectContaining({
         operatorDirectRoot: true,
         senderIsOwner: true,
+        inputProvenance: {
+          kind: "internal_system",
+          sourceTool: "plugin",
+          internalPluginId: "knowledge",
+        },
         sessionId: expect.any(String),
         runId: expect.any(String),
       }),
