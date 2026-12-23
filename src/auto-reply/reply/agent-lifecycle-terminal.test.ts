@@ -7,13 +7,17 @@ import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refre
 import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import * as providerFailover from "../../plugins/provider-failover.js";
-import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
+import {
+  createAgentLifecycleTerminalBackstop,
+  resolveDeferredLifecycleTerminal,
+} from "./agent-lifecycle-terminal.js";
 
 const { emitAgentEvent } = vi.hoisted(() => ({ emitAgentEvent: vi.fn() }));
 
@@ -21,6 +25,34 @@ vi.mock("../../infra/agent-events.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/agent-events.js")>()),
   emitAgentEvent,
 }));
+
+it.each([
+  {
+    kind: "compaction_failure",
+    stopReason: "error",
+    deferredError: "context length exceeded",
+    notice: "Start a new session.",
+  },
+  {
+    kind: "incomplete_turn",
+    stopReason: "length",
+    deferredError: undefined,
+    notice: CUT_OFF_SUMMARY_NOTICE_TEXT,
+  },
+] as const)("keeps the saved reply ID private through a $kind notice", (test) => {
+  const meta = bindAgentRunTerminalMessageId(
+    {
+      durationMs: 1,
+      stopReason: test.stopReason,
+      error: { kind: test.kind, message: test.notice },
+    },
+    "saved-row",
+  );
+  const { metadata } = resolveDeferredLifecycleTerminal({ meta }, test.deferredError, undefined);
+  expect(metadata.errorNotice).toBe(test.notice);
+  expect(readAgentRunTerminalMessageId(metadata)).toBe("saved-row");
+  expect(JSON.stringify(metadata)).not.toContain("saved-row");
+});
 
 describe("createAgentLifecycleTerminalBackstop", () => {
   beforeEach(() => emitAgentEvent.mockClear());
@@ -158,6 +190,32 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       providerErrorCode: "api_key_rejected",
     });
   });
+
+  it.each(["credential_not_found", "no_service", "not_in_session"])(
+    "projects a public recovery code for a credential gateway's %s",
+    (label) => {
+      const terminal = createTerminal();
+      terminal.emit(
+        "error",
+        new FailoverError("Could not finish", {
+          provider: "fixture",
+          model: "test-model",
+          reason: "auth",
+          status: 401,
+          rawError: `401 {"error":"${label}","message":"Private setup instructions"}`,
+        }),
+      );
+      const { errorObservation } = emitted().data;
+      expect(errorObservation).toMatchObject({
+        failoverReason: "auth",
+        providerErrorCode:
+          label === "not_in_session"
+            ? "gateway_provider_not_in_session"
+            : "gateway_credential_missing",
+      });
+      expect(JSON.stringify(errorObservation)).not.toContain("Private");
+    },
+  );
 
   it("publishes a preparation failure once instead of its cancellation side effect", async () => {
     const preparation: { failure?: Error } = {};

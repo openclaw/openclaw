@@ -76,6 +76,7 @@ function hold<T>(value: T) {
 function start(busy = false) {
   const runtime = {
     tryPauseForUpdate: vi.fn(async () => !busy),
+    localAgentSessionConfig: () => undefined,
     resumeAfterUpdate: vi.fn(),
   };
   const onRestartAccepted = vi.fn();

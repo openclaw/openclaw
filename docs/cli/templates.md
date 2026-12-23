@@ -306,6 +306,8 @@ agent:
   the Gateway's default model.
 - Omit `agent.tools` to inherit the host's tool settings. Host policy always limits
   what a Template can grant.
+- Set `agent.tools.toolSearch` to `true` or `false` to override [Tool Search](/tools/tool-search)
+  for the new agent. Older Gateways that don't recognize this field reject the Template.
 - A Template cannot set providers, credentials, delegate agents, `tools.exec`, or
   `tools.message`. Set those after adding, for example with
   `openclaw config set agents.entries.<id>.tools.exec ...`.

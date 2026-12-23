@@ -1016,6 +1016,11 @@ export function createAgentEventHandler({
         : null;
     const agentPayload = {
       ...eventForClients,
+      ...(evt.stream === "compaction" &&
+        evt.data.phase === "context_bounded" &&
+        runContext?.webchatCompactionNotices && {
+          data: { ...eventForClients.data, webchatNotice: true },
+        }),
       ...(!isControlUiVisible && {
         sessionId: eventForClients.sessionId ?? runContext?.sessionId,
       }),

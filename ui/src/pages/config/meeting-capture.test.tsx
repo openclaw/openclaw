@@ -380,14 +380,16 @@ describe("curated meeting capture", () => {
     await expectSaved(runtimeConfig, request, [{ ...source, title: "Future occupied room" }]);
   });
 
-  it("returns focus to the exact source action after closing the editor", async () => {
+  it("moves focus into the source editor and back to the exact source action", async () => {
     const { page, runtimeConfig, original } = await mount();
     const second = { ...original, meetingUrl: "https://example.test/second-meeting" };
     runtimeConfig.patchForm(["transcripts", "autoStart"], [original, second]);
     flush();
 
     const firstEdit = click(page, "Edit source 1");
+    expect(document.activeElement).toBe(providerSelect(page));
     const secondEdit = click(page, "Edit source 2");
+    expect(document.activeElement).toBe(providerSelect(page));
     expect(inputControl(page, "meetingUrl").value).toBe(second.meetingUrl);
     settingsButton(page, "Cancel").focus();
     click(page, "Cancel");
@@ -572,7 +574,9 @@ describe("curated meeting capture", () => {
     expect(runtimeConfig.state.configFormDirty).toBe(false);
     expect(page.querySelector('[role="alert"]')?.textContent).toContain("Guild ID");
     input(page, "guildId", " second-guild ");
+    settingsButton(page, "Add source").focus();
     click(page, "Add source");
+    expect(document.activeElement).toBe(providerSelect(page));
     expect(providerSelect(page).value).toBe("test-voice");
     expect(inputControl(page, "guildId").value).toBe(" second-guild ");
     const pending = createDeferred<TranscriptsStatusResult>();

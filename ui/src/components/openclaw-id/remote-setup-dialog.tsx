@@ -211,6 +211,7 @@ export function showRemoteSetupDialog(options: Options) {
       let attempt = false;
       let running = false;
       let switching = false;
+      let cancelling = false;
       const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
       const kitDetails = createMemo(() => {
         const value = prepared();
@@ -455,7 +456,16 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         if (step() === "expired" && awaitingPopup()) {
-          void cancelAndClose().catch(() => modal.finish(false));
+          cancelling = true;
+          void cancelAndClose().catch(() => {
+            cancelling = false;
+            if (!current()) {
+              modal.finish(false);
+              return;
+            }
+            setStep("cancel");
+            setMessage(t("openclawId.remoteCancelPending"));
+          });
           return;
         }
         void run(cancelAndClose);
@@ -479,7 +489,7 @@ export function showRemoteSetupDialog(options: Options) {
           guard();
           setApproval(await setup.approve());
         } catch (error) {
-          if (current() && signInExpired()) {
+          if (current() && (signInExpired() || openClawIdErrorCode(error) === "signed_out")) {
             expire();
             return;
           }
@@ -598,7 +608,7 @@ export function showRemoteSetupDialog(options: Options) {
             setAwaitingPopup(false);
           }
         }
-        if (!current()) {
+        if (!current() || cancelling) {
           return;
         }
         if (canRecover()) {

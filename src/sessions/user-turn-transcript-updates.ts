@@ -221,6 +221,7 @@ export function preparePersistedModelPromptProjection(
       params.onCommitted(admission, rewritten.message);
       if (!rewritten.unchanged) {
         await publishTranscriptUpdate(admission, {
+          modelPromptProjectionOnly: true,
           message: rewritten.message,
           messageId: admission.entryId,
           messageSeq: admission.activeMessagePosition + 1,
