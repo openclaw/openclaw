@@ -6,6 +6,7 @@ import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-s
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { formatCommandResult } from "../process/command-error.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { signalProcessTree } from "../process/kill-tree.js";
 import {
   closeOwnedStdioProcess,
   createOwnedStdioProcess,
@@ -86,6 +87,7 @@ function launchGogServe(
     exactEnv: true,
     abortSignal: signal,
     terminateOnHostLoss: true,
+    allowProcessGroupFallback: true,
   });
 }
 
@@ -117,8 +119,13 @@ async function runGogServe(child: OwnedStdioProcess, signal: AbortSignal) {
   const exited = child.wait().catch(() => undefined);
   const finished = createDeferredCore();
   const finish = () => finished.resolve();
-  child.onExit(finish);
-  void exited.then(finish);
+  let running = true;
+  const finishExited = () => {
+    running = false;
+    finish();
+  };
+  child.onExit(finishExited);
+  void exited.then(finishExited);
   signal.addEventListener("abort", finish, { once: true });
   if (signal.aborted) {
     finish();
@@ -126,7 +133,11 @@ async function runGogServe(child: OwnedStdioProcess, signal: AbortSignal) {
   await finished.promise;
   signal.removeEventListener("abort", finish);
 
-  child.kill("SIGTERM");
+  if (process.platform === "win32" && running && child.pid !== undefined) {
+    signalProcessTree(child.pid, "SIGTERM");
+  } else {
+    child.kill("SIGTERM");
+  }
   await settlesWithin(
     Promise.allSettled([exited, child.waitForExtinction?.()]),
     GMAIL_STOP_GRACE_MS,
@@ -203,16 +214,17 @@ function startGogServe(
 
 async function stopWatcherResources(onProcessStop?: () => void): Promise<void> {
   const renewal = renewalScope;
+  const serve = gogServe;
+  gogServe = undefined;
+  if (serve) {
+    onProcessStop?.();
+  }
+  const serveStopped = serve?.stop();
   await renewal?.stop();
   if (renewalScope === renewal) {
     renewalScope = undefined;
   }
-  if (gogServe) {
-    onProcessStop?.();
-    const serve = gogServe;
-    gogServe = undefined;
-    await serve.stop();
-  }
+  await serveStopped;
 }
 
 type GmailWatcherStartResult = {

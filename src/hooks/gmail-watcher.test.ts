@@ -5,6 +5,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import {
   commandSuccess,
   gogSchemaSuccess,
@@ -22,12 +23,19 @@ const mocks = vi.hoisted(() => ({
   runCommandWithTimeout: vi.fn(),
   runUtf8CommandWithTimeout: vi.fn(),
   spawn: vi.fn(),
+  signalProcessTree: vi.fn(),
   log: { debug: vi.fn(), trace: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock("../process/owned-stdio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/owned-stdio.js")>()),
   createOwnedStdioProcess: mocks.spawn,
+}));
+
+// mock-isolation: taskkill must never reach a host process that reuses a synthetic PID.
+vi.mock("../process/kill-tree.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/kill-tree.js")>()),
+  signalProcessTree: mocks.signalProcessTree,
 }));
 
 // mock-isolation: binary availability belongs to the controlled watcher fixture.
@@ -90,6 +98,7 @@ beforeEach(async () => {
   mocks.runUtf8CommandWithTimeout.mockReset().mockResolvedValue(gogSchemaSuccess);
   Object.values(mocks.log).forEach((fn) => fn.mockClear());
   mocks.spawn.mockReset().mockImplementation(createMockWatcherChild);
+  mocks.signalProcessTree.mockReset();
 });
 
 afterEach(async () => {
@@ -208,24 +217,70 @@ it("replaces a child whose cleanup was not confirmed and ignores its late exit",
   expect(mocks.spawn.mock.calls[1]?.[0].argv).toContain("new@example.com");
 });
 
-it("gives descendants the shutdown grace period after the watcher exits", async () => {
-  const child = childAt(await startMockWatcher());
-  child.kill.mockImplementation((signal) => {
-    if (signal === "SIGKILL") {
-      child.exit(0);
+it.each(["stop", "unexpected exit"])(
+  "gives descendants the shutdown grace period after the watcher exits on %s",
+  async (cause) => {
+    const children = await startMockWatcher();
+    const child = childAt(children);
+    child.kill.mockImplementation((signal) => {
+      if (signal === "SIGKILL") {
+        child.exit(0);
+      } else {
+        child.exitRoot(0);
+      }
+    });
+
+    let stopping: Promise<void> | undefined;
+    if (cause === "stop") {
+      stopping = stopGmailWatcher();
     } else {
-      child.exitRoot(0);
+      child.exitRoot();
     }
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(child.kill.mock.calls).toEqual([["SIGTERM"]]);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+
+    expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+    expect(child.dispose).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(children).toHaveLength(cause === "stop" ? 1 : 2);
+  },
+);
+
+it("asks a running Windows watcher to close before its Job is terminated", async () => {
+  await withMockedWindowsPlatform(async () => {
+    const child = childAt(await startMockWatcher());
+
+    const stopping = stopGmailWatcher();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(mocks.signalProcessTree.mock.calls).toEqual([[child.pid, "SIGTERM"]]);
+    expect(child.alive).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(child.alive).toBe(false);
   });
+});
 
-  const stopping = stopGmailWatcher();
-  await vi.advanceTimersByTimeAsync(2_999);
-  expect(child.kill.mock.calls).toEqual([["SIGTERM"]]);
-  await vi.advanceTimersByTimeAsync(1);
-  await stopping;
+it("never signals the PID of a Windows watcher that already exited", async () => {
+  await withMockedWindowsPlatform(async () => {
+    const children = await startMockWatcher();
+    childAt(children).exitRoot();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mocks.signalProcessTree).not.toHaveBeenCalled();
+    expect(children).toHaveLength(2);
+    childAt(children, 1).exit();
+  });
+});
 
-  expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
-  expect(child.dispose).toHaveBeenCalled();
+it("ties every launch to the Gateway, including one running from source", async () => {
+  const children = await startMockWatcher();
+  childAt(children).exit();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(mocks.spawn).toHaveBeenCalledTimes(2);
+  for (const [options] of mocks.spawn.mock.calls) {
+    expect(options).toMatchObject({ terminateOnHostLoss: true, allowProcessGroupFallback: true });
+  }
 });
 
 it("reports a failed first launch to the caller without retrying", async () => {
@@ -326,6 +381,30 @@ it("stops retrying a bind conflict when the watcher is stopped", async () => {
   await stopGmailWatcher();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(children).toHaveLength(2);
+});
+
+it("does not relaunch while stop waits for an in-flight renewal", async () => {
+  const clock = createGatewaySchedulerClock();
+  const stalled = commandGate();
+  mocks.runCommandWithTimeout
+    .mockResolvedValueOnce(commandSuccess)
+    .mockImplementationOnce((_args, options: { signal?: AbortSignal }) => stalled.run(options));
+  await startWatcher(createGmailConfig(undefined, 1), {
+    scheduler: createTestGatewayScheduler(clock.clock),
+  });
+  const tick = clock.advanceBy(60_000);
+  childAt(allChildren).exit();
+  await vi.advanceTimersByTimeAsync(0);
+
+  const stopping = stopGmailWatcher();
+  try {
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(stalled.signal?.aborted).toBe(true);
+    expect(mocks.spawn).toHaveBeenCalledTimes(1);
+  } finally {
+    stalled.resolve({ code: 1, stdout: "", stderr: "aborted" });
+    await Promise.all([stopping, tick]);
+  }
 });
 
 it("bounds bind retries despite late oversized stderr and keeps renewing after exhaustion", async () => {

@@ -28,6 +28,7 @@ export type OwnedStdioProcessOptions = {
   assertCurrent?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
   terminateOnHostLoss?: true;
+  allowProcessGroupFallback?: true;
   stdoutConsumption?: "awaited";
 };
 

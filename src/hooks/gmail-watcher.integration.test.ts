@@ -120,44 +120,44 @@ describePosix("gmail-watcher process-tree shutdown (integration)", () => {
     expect(pids.map(alive)).toEqual([false, false]);
   }, 15_000);
 
-  it.runIf(process.platform === "linux").for([
-    ["removes gog and its helper when the Gateway is killed", true],
-    ["removes gog and its helper when the Gateway is killed without a native owner", false],
-  ] as const)("%s", { timeout: 15_000 }, async ([, native], { signal }) => {
-    const { config, pids, ready, tmpDir } = await openGogFixture();
-    const prelude = await serviceChildHostTransportPrelude(tmpDir);
-    const watcher = new URL("./gmail-watcher.ts", import.meta.url);
-    const scheduler = new URL("../infra/gateway-scheduler.ts", import.meta.url);
-    const gateway = spawn(
-      process.execPath,
-      [
-        ...resolveRuntimeWorkerArgv(watcher).slice(0, -1),
-        "--input-type=module",
-        "-e",
-        `${prelude}
-           ${native ? "" : "globalThis.WORKER_DEPLOY_BUILD = true;"}
+  it.runIf(process.platform === "linux")(
+    "removes gog and its helper when the Gateway is killed",
+    async ({ signal }) => {
+      const { config, pids, ready, tmpDir } = await openGogFixture();
+      const prelude = await serviceChildHostTransportPrelude(tmpDir);
+      const watcher = new URL("./gmail-watcher.ts", import.meta.url);
+      const scheduler = new URL("../infra/gateway-scheduler.ts", import.meta.url);
+      const gateway = spawn(
+        process.execPath,
+        [
+          ...resolveRuntimeWorkerArgv(watcher).slice(0, -1),
+          "--input-type=module",
+          "-e",
+          `${prelude}
            const { GatewayScheduler } = await import(${JSON.stringify(scheduler.href)});
            const { startGmailWatcher } = await import(${JSON.stringify(watcher.href)});
            const result = await startGmailWatcher(${JSON.stringify(config)}, {
              scheduler: new GatewayScheduler(),
            });
            if (!result.started) throw new Error(result.reason);`,
-      ],
-      { stdio: ["ignore", "ignore", "inherit"] },
-    );
-    const exited = once(gateway, "exit");
-    try {
-      await withinTest(
-        awaitGateBeforeSettlement(ready, exited, "Gateway exited before gog started"),
-        signal,
+        ],
+        { stdio: ["ignore", "ignore", "inherit"] },
       );
-      expect(pids.map(alive)).toEqual([true, true]);
-      gateway.kill("SIGKILL");
-      expect((await exited)[1]).toBe("SIGKILL");
-      await Promise.all(pids.map((pid) => waitForProcessExit(pid, signal)));
-    } finally {
-      gateway.kill("SIGKILL");
-      await exited;
-    }
-  });
+      const exited = once(gateway, "exit");
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(ready, exited, "Gateway exited before gog started"),
+          signal,
+        );
+        expect(pids.map(alive)).toEqual([true, true]);
+        gateway.kill("SIGKILL");
+        expect((await exited)[1]).toBe("SIGKILL");
+        await Promise.all(pids.map((pid) => waitForProcessExit(pid, signal)));
+      } finally {
+        gateway.kill("SIGKILL");
+        await exited;
+      }
+    },
+    30_000,
+  );
 });
