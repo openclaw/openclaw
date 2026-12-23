@@ -8,6 +8,7 @@ import {
   replaceConfigFile,
 } from "../config/config.js";
 import { createConfigIO } from "../config/io.factory.js";
+import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
 import { transformConfigFileWithRetry } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
@@ -503,10 +504,19 @@ export async function uninstallPluginWithPolicy(
             assertCurrent: beforePersistentApply,
           });
         }
+        const survivingMetadata =
+          prepared.mcpOAuthEndpoints.length > 0
+            ? await resolveConfigWidePluginMetadataSnapshotAsync({
+                config: nextConfig,
+                env,
+                allowCurrent: false,
+              })
+            : undefined;
         await prepareEffect();
         for (const warning of await clearRemovedPluginMcpOAuth({
           endpoints: prepared.mcpOAuthEndpoints,
           config: nextConfig,
+          metadata: survivingMetadata,
           assertCurrent: beforePersistentApply,
         })) {
           warnings.push(warning);

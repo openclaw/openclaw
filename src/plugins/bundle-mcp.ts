@@ -8,7 +8,6 @@ import {
 } from "../config/mcp-config-normalize.js";
 import { applyMergePatch } from "../config/merge-patch.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { isRecord } from "../utils.js";
@@ -24,13 +23,14 @@ import type {
   BundleMcpServerConfig,
   EnabledBundleMcpConfigResult,
 } from "./bundle-mcp.types.js";
-import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
+import { resolveVerifiedAcceptedSurface } from "./declared-surface-hash.js";
 import { encodePluginInstallDirName } from "./install-paths.js";
 import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import {
   isInstalledPluginIndexInstallOwnerAmbiguous,
   resolveInstalledPluginIndexInstallOwner,
 } from "./installed-plugin-index-install-owner.js";
+import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
@@ -575,6 +575,7 @@ export function loadEnabledBundleMcpConfig(params: {
   workspaceDir: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
 }): EnabledBundleMcpConfigResult {
   const registryParams = { workspaceDir: params.workspaceDir, config: params.cfg };
   const discoverRegistry = !params.manifestRegistry && params.cfg?.plugins?.enabled !== false;
@@ -625,18 +626,14 @@ export function loadEnabledBundleMcpConfig(params: {
         : undefined,
   });
 
-  let index = metadata?.index;
+  let index = params.installedPluginIndex ?? metadata?.index;
   let ownership: ReturnType<typeof createInstalledPluginOwnershipResolver> | undefined;
   const fallbackDiagnostics = new Map<string, string>();
   const { mcpServers, pluginIdsByServer, prepareDataDirsByServer } = loaded.config;
   for (const { pluginId, servers } of pendingFallbacks) {
     const record = registry?.plugins.find((candidate) => candidate.id === pluginId);
     let acceptedNames: string[] | undefined;
-    if (
-      record?.origin !== "bundled" &&
-      record?.origin !== "workspace" &&
-      !record?.trustedOfficialInstall
-    ) {
+    if (record?.origin !== "bundled" && !record?.trustedOfficialInstall) {
       index ??= loadInstalledPluginIndex(registryParams);
       const indexEntry = index.plugins.find((candidate) => candidate.pluginId === pluginId);
       const isManaged =
@@ -652,7 +649,8 @@ export function loadEnabledBundleMcpConfig(params: {
           fallbackDiagnostics.set(pluginId, resolved.error);
           continue;
         }
-        acceptedNames = resolveAcceptedMcpServers(resolved.value.installRecord);
+        acceptedNames =
+          resolveVerifiedAcceptedSurface(resolved.value.installRecord)?.mcpServers ?? [];
       }
     }
     for (const [name, server] of servers) {
@@ -721,15 +719,4 @@ function withMcpPluginOwnership(
       ),
     },
   };
-}
-
-function resolveAcceptedMcpServers(record: PluginInstallRecord): string[] {
-  const { acceptedSurface, acceptedSurfaceHash, acceptedSurfaceIntegrity } = record;
-  return acceptedSurface !== undefined &&
-    acceptedSurfaceHash !== undefined &&
-    acceptedSurfaceHash === computeDeclaredSurfaceHash(acceptedSurface) &&
-    acceptedSurfaceIntegrity ===
-      (record.integrity ?? record.npmIntegrity ?? record.clawpackSha256 ?? record.gitCommit)
-    ? acceptedSurface.mcpServers
-    : [];
 }

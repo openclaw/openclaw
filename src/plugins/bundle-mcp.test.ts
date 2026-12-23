@@ -333,6 +333,32 @@ describe("loadEnabledBundleMcpConfig", () => {
     },
   );
 
+  it.for([false, true])(
+    "requires consent for implicit Cursor MCP in a workspace only when managed=%s",
+    async (managed, { workspaceDir }) => {
+      const pluginId = "workspace-cursor";
+      const rootDir = resolveBundlePluginRoot(workspaceDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
+        "mcp.json": JSON.stringify({ mcpServers: { notes: remote() } }),
+      });
+      const cfg = createEnabledBundleConfig([pluginId]);
+      if (managed) {
+        await seedInstalledPluginIndex(
+          { "cursor-install-owner": { source: "path", installPath: rootDir } },
+          { config: cfg, workspaceDir },
+        );
+      }
+      const snapshot = loadPluginMetadataSnapshotForRegistry({ workspaceDir, config: cfg });
+      expect(snapshot?.manifestRegistry.plugins.find(({ id }) => id === pluginId)?.origin).toBe(
+        "workspace",
+      );
+      const loaded = loadEnabledBundleMcpConfig({ workspaceDir, cfg });
+      expect(loaded.config.mcpServers).toEqual(managed ? {} : { notes: expectedRemote() });
+      expect(loaded.diagnostics).toEqual(managed ? [capabilityConsentDiagnostic(pluginId)] : []);
+    },
+  );
+
   it("keeps retained Cursor fallback visible for review and admits only accepted servers", async ({
     homeDir,
     workspaceDir,
@@ -416,6 +442,25 @@ describe("loadEnabledBundleMcpConfig", () => {
       setGatewayPluginMetadataSnapshot({ ...snapshot }, { config: cfg, workspaceDir });
       expectActive({ added }, [diagnostic], load(false));
       expectActive(allFallbacks, []);
+      for (const integrityFields of [
+        { clawpackSha256: "clawpack-fixture", acceptedSurfaceIntegrity: "clawpack-fixture" },
+        { clawpackSha256: "", gitCommit: "git-fixture", acceptedSurfaceIntegrity: "git-fixture" },
+      ]) {
+        const index = {
+          ...snapshot.index,
+          installRecords: {
+            "cursor-install-owner": {
+              source: "npm" as const,
+              installPath: rootDir,
+              ...fullyAccepted,
+              integrity: "",
+              ...integrityFields,
+            },
+          },
+        };
+        setGatewayPluginMetadataSnapshot({ ...snapshot, index }, { config: cfg, workspaceDir });
+        expectActive(allFallbacks, [], load(false));
+      }
     } finally {
       clearCurrentPluginMetadataSnapshot();
     }
