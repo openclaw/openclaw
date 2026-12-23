@@ -76,7 +76,9 @@ it.each(["imperative", "declarative"] as const)(
 
     expect((await submit()).result).toEqual({ saved: true, jobId: job.id });
     expect(state.cronNotice).toContain("Reauthorization required");
-    expect(state.cronNotice).toContain("creator’s authenticated turn in the original conversation");
+    expect(state.cronNotice).toContain(
+      "recorded session and account are still authorized for the current requester",
+    );
     expect(state.cronNotice).toContain(warning);
     expect(state.cronError).toBeNull();
   },

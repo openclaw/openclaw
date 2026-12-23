@@ -32,7 +32,8 @@ const proofWidths = [
   { name: "narrow", viewport: { width: 400, height: 900 } },
 ] as const;
 const recoveryLabel = "Reauthorization required";
-const recoveryInstruction = "creator’s authenticated turn in the original conversation";
+const recoveryInstruction =
+  "recorded session and account are still authorized for the current requester";
 const failureReason = "The automation has no recorded creator channel.";
 
 suite.define(() => {
