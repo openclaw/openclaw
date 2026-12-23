@@ -833,6 +833,7 @@ it("stops a worker and a woken turn running with a lowered person's rights, and 
             async () => {
               enqueueSessionEventForHost(`Reply to hold-${name}-wake`, {
                 agentId: "main",
+                source: "plugin",
                 sessionKey,
               });
             },
