@@ -1,5 +1,7 @@
+import { Hash } from "node:crypto";
 import path from "node:path";
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toToolDefinitions } from "../../../../src/agents/agent-tool-definition-adapter.js";
@@ -29,12 +31,15 @@ import { createDeferred, withTestTimeout } from "../../../../test/helpers/promis
 import { Agent } from "../../../agent-core/src/agent.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { encodeTextSignatureV1 } from "../utils/text-signature.js";
+import { requestBody } from "./openai-responses-prompt-observer.test-support.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 import {
   completedResponse,
   outputItem,
   userMessage,
   wireCall,
+  wireMessage,
 } from "./openai-stream-cases.test-support.js";
 import { buildProviderReplayContext } from "./provider-replay-context.js";
 
@@ -42,6 +47,7 @@ const sseState = vi.hoisted(() => ({
   clientHeaders: [] as Array<Record<string, string>>,
   outcomes: [] as Array<Error | SdkResponse>,
   requests: [] as Array<Record<string, unknown>>,
+  requestBodies: [] as Uint8Array<ArrayBuffer>[],
 }));
 
 vi.mock("openai", async () => {
@@ -58,6 +64,9 @@ vi.mock("openai/resources/responses/ws.js", () => ({
     send(request: Record<string, unknown>) {
       sseState.requests.push(request);
       this.outcome = sseState.outcomes.shift();
+    }
+    sendRaw(request: string) {
+      this.send(JSON.parse(request));
     }
     close() {
       this.socket.readyState = 3;
@@ -80,7 +89,13 @@ vi.mock("openai/resources/responses/ws.js", () => ({
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
+import * as responsesContinuation from "./openai-responses-continuation.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
+import {
+  preserveCompactedTransition,
+  responsesInputFingerprint,
+} from "./openai-responses-input-replay.js";
+import * as responsesJsonProjection from "./openai-responses-json-projection.js";
 
 const initialHost = getAiTransportHost();
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-responses-transcript-");
@@ -131,7 +146,6 @@ function sdkCompletion(responseId: string, content: string): SdkResponse {
   return sdkEvents(completedEvent(responseId, content));
 }
 
-/** A completion without url_citation, for tool-flow tests whose replies cite nothing. */
 function sdkUncitedCompletion(responseId: string, content: string): SdkResponse {
   const event = completedEvent(responseId, content);
   for (const item of event.response.output) {
@@ -151,6 +165,21 @@ function sdkEvents(...events: Array<Record<string, unknown>>): SdkResponse {
   };
 }
 
+function sdkRateLimited(responseId: string): SdkResponse {
+  return sdkEvents(
+    { type: "response.created", response: { id: responseId, status: "in_progress", output: [] } },
+    {
+      type: "response.failed",
+      response: {
+        id: responseId,
+        status: "failed",
+        output: [],
+        error: { code: "rate_limit_exceeded", message: "Rate limit reached. Try again in 1s." },
+      },
+    },
+  );
+}
+
 const unoptedCustomEndpointModel = {
   ...model,
   provider: "omniroute",
@@ -162,6 +191,7 @@ async function run(
   options: {
     sessionId?: string;
     cacheRetention?: "none" | "short";
+    cacheRetentionDefault?: "none" | "short" | "long";
     onPayload: (payload: Record<string, unknown>) => Record<string, unknown>;
     signal?: AbortSignal;
     reasoningEffort?: "low" | "medium" | "high";
@@ -176,6 +206,7 @@ async function run(
     sessionId: options.sessionId ?? "session-1",
     [PROVIDER_STATE_SCOPE]: claimConversationProviderState(options.sessionId ?? "session-1"),
     cacheRetention: options.cacheRetention,
+    cacheRetentionDefault: options.cacheRetentionDefault,
     transport: options.transport ?? "sse",
     reasoningEffort: options.reasoningEffort ?? "low",
     asyncToolExecution: options.asyncToolExecution,
@@ -192,6 +223,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     sseState.clientHeaders.length = 0;
     sseState.outcomes.length = 0;
     sseState.requests.length = 0;
+    sseState.requestBodies.length = 0;
     let turn = 0;
     configureAiTransportHost({
       ...initialHost,
@@ -219,6 +251,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     cleanupSessionResources();
     configureAiTransportHost(initialHost);
     if (vi.isFakeTimers()) {
@@ -297,6 +330,161 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[0]?.input).toHaveProperty("0.content.0.text", text);
   });
 
+  it("only fingerprints once when a cold SSE turn keeps its saved effort", async () => {
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_cold_1", "first answer"),
+      sdkUncitedCompletion("resp_cold_2", "second answer"),
+    );
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    const history = "first question ".repeat(2048);
+    const firstUser = userMessage(history, 1);
+    configureAiTransportHost({ ...getAiTransportHost(), requiresManagedTransport: () => true });
+    const first = await run({ messages: [firstUser] }, { onPayload }, astra);
+    expect(first).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+    cleanupSessionResources();
+    configureAiTransportHost({ ...getAiTransportHost(), requiresManagedTransport: () => false });
+    const hashUpdate = vi.spyOn(Hash.prototype, "update");
+    try {
+      const result = await run(
+        { messages: [firstUser, first, userMessage("second question", 2)] },
+        { onPayload },
+        astra,
+      );
+      expect(result.stopReason).toBe("stop");
+      expect(
+        hashUpdate.mock.calls.filter(
+          ([value]) => typeof value === "string" && value.includes(history),
+        ),
+      ).toHaveLength(1);
+      expect(result).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+      expect(sseState.requests[1]?.input).toHaveLength(3);
+    } finally {
+      hashUpdate.mockRestore();
+    }
+  });
+
+  it("skips history comparison for an unchanged effort on unstored SSE", async () => {
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_unstored_1", "first answer"),
+      sdkUncitedCompletion("resp_unstored_2", "second answer"),
+    );
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    const firstUser = userMessage("first question", 1);
+    const first = await run({ messages: [firstUser] }, { onPayload }, astra);
+    const project = vi.spyOn(responsesJsonProjection, "projectJsonPair");
+    try {
+      const result = await run(
+        { messages: [firstUser, first, userMessage("second question", 2)] },
+        { onPayload },
+        astra,
+      );
+      expect(result.stopReason).toBe("stop");
+      expect(project).not.toHaveBeenCalled();
+      expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+      expect(sseState.requests[1]?.input).toHaveLength(3);
+    } finally {
+      project.mockRestore();
+    }
+  });
+
+  it("hashes only the new input tail of an unstored request after a mutable payload hook", async () => {
+    configureAiTransportHost({
+      ...getAiTransportHost(),
+      immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
+    });
+    const text = "x".repeat(2 * 1024 * 1024);
+    const firstAnswer = "first answer ".repeat(512);
+    const messages = [freezeJsonSnapshot(userMessage(text, 1))];
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_prefix_1", firstAnswer),
+      sdkUncitedCompletion("resp_prefix_2", "second answer"),
+    );
+    const first = await run({ messages }, { onPayload }, astra);
+    const stringify = vi.spyOn(JSON, "stringify");
+    let second: AssistantMessage;
+    try {
+      second = await run(
+        {
+          messages: [
+            ...messages,
+            freezeJsonSnapshot(first),
+            freezeJsonSnapshot(userMessage("second question", 2)),
+          ],
+        },
+        { onPayload },
+        astra,
+      );
+      const oldBytes = stringify.mock.calls.reduce(
+        (bytes, [value]) =>
+          bytes + (value === text || value === firstAnswer ? Buffer.byteLength(value) : 0),
+        0,
+      );
+      expect(oldBytes).toBe(0);
+    } finally {
+      stringify.mockRestore();
+    }
+    const request = sseState.requests[1] as responsesContinuation.ResponsesContinuationRequest;
+    const terminal = completedEvent("resp_prefix_2", "second answer").response.output;
+    expect(second).toHaveProperty(
+      "openclawResponsesInputReplay.reasoning.prefixHash",
+      responsesContinuation.responsesContinuationPrefixFingerprint(request.input ?? [], terminal),
+    );
+    expect(request.input).toHaveProperty("0.content.0.text", text);
+  });
+
+  it.each([
+    { cacheRetentionDefault: "none", env: undefined, expected: "none" },
+    { cacheRetentionDefault: "long", env: undefined, expected: "long" },
+    { cacheRetentionDefault: "none", env: "long", expected: "long" },
+  ] as const)(
+    "retains $expected for default $cacheRetentionDefault and env $env across stored HTTP continuations",
+    async ({ cacheRetentionDefault, env, expected }) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", env);
+      const requestModel = { ...model, compat: { sendSessionIdHeader: true } };
+      const firstUser = userMessage("first question", 1);
+      const streamFn = createOpenAIResponsesTransportStreamFn();
+      const options = {
+        apiKey: "test-key",
+        sessionId: "default-continuation",
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState("default-continuation"),
+        transport: "sse" as const,
+        cacheRetentionDefault,
+        onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), store: true }),
+      };
+      sseState.outcomes.push(
+        sdkCompletion("resp_default_1", "first answer"),
+        sdkCompletion("resp_default_2", "second answer"),
+      );
+      const first = await (
+        await streamFn(requestModel, { messages: [firstUser] }, options)
+      ).result();
+      const second = await (
+        await streamFn(
+          requestModel,
+          { messages: [firstUser, first, userMessage("next", 2)] },
+          options,
+        )
+      ).result();
+      expect([first.stopReason, second.stopReason]).toEqual(["stop", "stop"]);
+      expect(sseState.requests[1]?.previous_response_id).toBe("resp_default_1");
+      for (const request of sseState.requests) {
+        expect(request.prompt_cache_key).toBe(
+          expected === "none" ? undefined : "default-continuation",
+        );
+        expect(request.prompt_cache_options).toEqual(
+          expected === "long" ? { ttl: "30m" } : undefined,
+        );
+      }
+      expect(sseState.clientHeaders.map((headers) => headers.session_id)).toEqual(
+        expected === "none"
+          ? [undefined, undefined]
+          : ["default-continuation", "default-continuation"],
+      );
+      expect(options).not.toHaveProperty("cacheRetention");
+    },
+  );
+
   it.each(["short"] as const)(
     "continues stateful SSE turns with %s retention and matching affinity",
     async (cacheRetention) => {
@@ -340,6 +528,23 @@ describe("native OpenAI Responses SSE continuation", () => {
     },
   );
 
+  it("does not read dialogue content to guard timing across a payload hook", () => {
+    const content = vi.fn(() => "question");
+    const message = {
+      role: "user",
+      get content() {
+        return content();
+      },
+    };
+    const reminder = { type: "current_time_reminder", id: "ctr", current_time: "12:00" };
+    const payload = { input: [message, reminder] };
+    const validate = preserveCompactedTransition(payload, "hook");
+    expect(validate(payload)).toBe(payload);
+    reminder.current_time = "13:00";
+    expect(() => validate(payload)).toThrow("Persistent lost the response chain");
+    expect(content).not.toHaveBeenCalled();
+  });
+
   it.each([
     "archived",
     "two checkpoints",
@@ -349,6 +554,45 @@ describe("native OpenAI Responses SSE continuation", () => {
     "other session",
     "completed",
     "no deadline",
+    "fixed reply before return",
+    "fixed reply with nonterminal final item",
+    "fixed reply with terminal final item",
+    "fixed reply made nonterminal by adapter",
+    "fixed reply removed from request",
+    "fixed reply truncated",
+    "fixed reply followed by truncation",
+    "fixed reply with late reminder",
+    "fixed reply with developer preface",
+    "fixed reply with final policy preface",
+    "fixed reply with final policy redacting user",
+    "fixed reply with final policy redacting assistant",
+    "fixed reply with final policy redacting ambiguous assistant",
+    "fixed reply with final policy copying truncated text",
+    "fixed reply with final policy changing assistant identity",
+    "fixed reply with earlier assistant text redacted",
+    "fixed reply with unstored tool commentary",
+    "fixed reply with final policy redacting before unstored tool commentary",
+    "fixed reply with final policy reordering users",
+    "fixed reply with early hook reordering users",
+    "fixed reply with early hook redacting user",
+    "fixed reply with final policy redacting image",
+    "fixed reply with final policy moving activation",
+    "fixed reply with final policy restoring reminder",
+    "fixed reply duplicated by hook",
+    "fixed reply with extra trailing dialogue",
+    "fixed reply rebuilt without trailing commentary",
+    "fixed reply with copied payload",
+    "fixed reply with second reminder moved",
+    "fixed reply with unrelated reminder",
+    "fixed reply with overridden reasoning",
+    "fixed reply replaced in place",
+    "fixed reply removed by adapter",
+    "fixed reply rebuilt unchanged",
+    "fixed reply edited by adapter",
+    "fixed reply with different response identity",
+    "fixed reply with changed timing identity",
+    "fixed reply truncated by adapter",
+    "fixed reply reordered after user",
     "other turn",
     "yield and failed wakes",
     "wrong yield result",
@@ -357,7 +601,14 @@ describe("native OpenAI Responses SSE continuation", () => {
     "partial error",
     "new input after yield",
   ])("replays only the same compacted Persistent deadline: %s", async (scenario) => {
-    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const requestModel: Model = {
+      ...astra,
+      id: "gpt-6.3-astra",
+      input:
+        scenario === "fixed reply with final policy redacting image"
+          ? ["text", "image"]
+          : astra.input,
+    };
     const deadline = {
       type: "reasoning_deadline",
       id: "rd_old",
@@ -400,7 +651,10 @@ describe("native OpenAI Responses SSE continuation", () => {
         },
       },
     });
-    const original = assistant("original", scenario !== "no deadline");
+    const original = assistant(
+      "original",
+      scenario !== "no deadline" && !scenario.startsWith("fixed reply"),
+    );
     const first = assistant("one", scenario === "already retained");
     const last = assistant("two");
     const timestamp = "2026-12-07T14:01:00Z";
@@ -532,36 +786,561 @@ describe("native OpenAI Responses SSE continuation", () => {
       };
       messages.push(userMessage(text), rejected);
     }
-    messages.push(userMessage("continue"));
+    const host = getAiTransportHost();
+    const convert = vi.fn(host.transformTransportMessages);
+    configureAiTransportHost({ ...host, transformTransportMessages: convert });
+    if (scenario.startsWith("fixed reply")) {
+      const { openclawResponsesInputReplay: _timing, ...fixed } = last;
+      const redactsAmbiguous =
+        scenario === "fixed reply with final policy redacting ambiguous assistant" ||
+        scenario === "fixed reply with final policy copying truncated text";
+      if (scenario === "fixed reply with earlier assistant text redacted" || redactsAmbiguous) {
+        messages.push({
+          ...fixed,
+          responseId: "partial",
+          stopReason: "length",
+          content: [{ type: "text", text: "Earlier partial reply.", textSignature: "msg_partial" }],
+        });
+      }
+      if (scenario === "fixed reply removed from request") {
+        messages.push({
+          ...fixed,
+          responseId: "truncated",
+          stopReason: "length",
+          content: [{ type: "text", text: "Fixed-effort reply." }],
+        });
+      }
+      const markedFinal = scenario.endsWith(" final item");
+      const textSignature = markedFinal
+        ? encodeTextSignatureV1("msg_fixed", "final_answer")
+        : redactsAmbiguous || scenario === "fixed reply with different response identity"
+          ? "msg_fixed"
+          : undefined;
+      messages.push({
+        ...fixed,
+        responseId: "fixed",
+        stopReason: scenario === "fixed reply truncated" ? "length" : "stop",
+        ...(markedFinal ? { endTurn: scenario === "fixed reply with terminal final item" } : {}),
+        content: [
+          {
+            type: "text",
+            text: "Fixed-effort reply.",
+            ...(textSignature ? { textSignature } : {}),
+          },
+        ],
+      });
+      if (scenario === "fixed reply followed by truncation") {
+        messages.push(userMessage("another question"), {
+          ...fixed,
+          responseId: "later",
+          stopReason: "length",
+          content: [{ type: "text", text: "Partial answer." }],
+        });
+      }
+    }
+    const image = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    const redactedImage = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAUwAOw==";
+    messages.push(
+      scenario === "fixed reply with final policy redacting image"
+        ? {
+            ...userMessage("continue"),
+            content: [
+              { type: "text", text: "continue" },
+              { type: "image", mimeType: "image/gif", data: image },
+            ],
+          }
+        : userMessage("continue"),
+    );
+    if (scenario === "fixed reply rebuilt without trailing commentary") {
+      const { openclawResponsesInputReplay: _timing, ...commentary } = last;
+      messages.push({
+        ...commentary,
+        responseId: "progress",
+        content: [
+          {
+            type: "text",
+            text: "Looking that up.",
+            textSignature: encodeTextSignatureV1("msg_progress", "commentary"),
+          },
+        ],
+      });
+    }
+    if (scenario === "fixed reply with late reminder") {
+      messages.push({ ...first, responseId: "later" });
+    } else if (scenario === "fixed reply reordered after user") {
+      const deferred = {
+        ...last,
+        responseId: "fixed",
+        stopReason: "length" as const,
+        openclawResponsesInputReplay: {
+          afterResponseId: "two",
+          before: [
+            responsesInputFingerprint({
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: "continue" }],
+            }),
+          ],
+          after: [],
+        },
+      };
+      messages.push(deferred);
+    }
+    const unstoredTool = scenario.endsWith("unstored tool commentary");
+    if (unstoredTool) {
+      const output = [
+        { ...deadline, id: "rd_new" },
+        { ...wireMessage("msg_progress", "Looking that up."), phase: "commentary" },
+        wireCall("fresh", "lookup"),
+      ];
+      sseState.outcomes.push(
+        sdkEvents(
+          ...output.map((item, index) => outputItem("done", item, index)),
+          completedResponse("resp_lookup", output, { store: false }),
+        ),
+      );
+    }
     sseState.outcomes.push(sdkUncitedCompletion("resp_new", "ack"));
+    const native = createOpenAIResponsesTransportStreamFn();
+    const transport = vi.fn<typeof native>((targetModel, context, options) => {
+      if (scenario === "fixed reply rebuilt without trailing commentary") {
+        context.messages = context.messages.filter(
+          (item) => item.role !== "assistant" || item.responseId !== "progress",
+        );
+      }
+      if (scenario === "fixed reply removed by adapter") {
+        context.messages = context.messages.filter(
+          (message) => message.role !== "assistant" || message.responseId !== "fixed",
+        );
+      }
+      if (scenario === "fixed reply with changed timing identity") {
+        context.messages = context.messages.map((item) =>
+          item.role === "assistant" && item.responseId === "two"
+            ? {
+                ...last,
+                openclawResponsesInputReplay: {
+                  ...last.openclawResponsesInputReplay,
+                  timing: {
+                    ...last.openclawResponsesInputReplay.timing,
+                    items: [
+                      {
+                        index: 0,
+                        item: {
+                          type: "current_time_reminder",
+                          id: "ctr_rebuilt",
+                          current_time: "2026-12-07T14:01:00Z",
+                        },
+                      },
+                    ],
+                  },
+                },
+              }
+            : item,
+        );
+      }
+      const fixed = context.messages.findLast(
+        (item) => item.role === "assistant" && item.responseId === "fixed",
+      );
+      if (fixed?.role === "assistant") {
+        if (scenario === "fixed reply made nonterminal by adapter") {
+          fixed.endTurn = false;
+        }
+        if (scenario === "fixed reply truncated by adapter") {
+          fixed.stopReason = "length";
+        }
+        if (scenario === "fixed reply rebuilt unchanged") {
+          fixed.timestamp++;
+        }
+        if (scenario === "fixed reply edited by adapter") {
+          fixed.content = [{ type: "text", text: "Edited answer." }];
+        }
+        if (scenario === "fixed reply with different response identity") {
+          fixed.responseId = "another-response";
+        }
+      }
+      return native(targetModel, context, options);
+    });
     const stream = wrapStreamFnWithProviderPromptState({
-      streamFn: createOpenAIResponsesTransportStreamFn(),
+      streamFn: transport,
       state: {},
       persistent: true,
       readBranch: () => branch,
       effectiveContextTokenBudget: 272000,
+      transformPayload: scenario.startsWith("fixed reply with final policy")
+        ? async (payload) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected final Responses input");
+            }
+            const index = payload.input.findIndex((item) => item.type === "configuration_update");
+            expect(index).toBeGreaterThanOrEqual(0);
+            if (scenario === "fixed reply with final policy moving activation") {
+              payload.input.push(...payload.input.splice(index, 1));
+            } else if (scenario === "fixed reply with final policy reordering users") {
+              const previous = payload.input.findLastIndex(
+                (item, i) => i < index && item.role === "user",
+              );
+              const current = payload.input.findIndex(
+                (item, i) => i > index && item.role === "user",
+              );
+              expect(previous).toBeGreaterThanOrEqual(0);
+              expect(current).toBeGreaterThan(index);
+              [payload.input[current], payload.input[previous]] = [
+                payload.input[previous],
+                payload.input[current],
+              ];
+            } else if (unstoredTool) {
+              const fixed = payload.input
+                .slice(0, index)
+                .findLast((item) => item.role === "assistant");
+              expect(fixed.content[0].text).toBe("Fixed-effort reply.");
+              fixed.content[0].text = "Redacted answer";
+            } else if (scenario === "fixed reply with final policy restoring reminder") {
+              payload.input.push({
+                type: "current_time_reminder",
+                id: "ctr_two",
+                current_time: "2026-12-07T14:01:00Z",
+              });
+            } else if (scenario === "fixed reply with final policy changing assistant identity") {
+              const reply = payload.input.findLast((item) => item.role === "assistant");
+              reply.id = "msg_replacement";
+            } else if (scenario === "fixed reply with final policy redacting ambiguous assistant") {
+              for (const reply of payload.input.filter((item) => item.role === "assistant")) {
+                reply.content[0].text = "Redacted answer";
+              }
+            } else if (
+              scenario === "fixed reply with final policy redacting assistant" ||
+              scenario === "fixed reply with final policy copying truncated text"
+            ) {
+              const reply = payload.input.findLast((item) => item.role === "assistant");
+              reply.content[0].text =
+                scenario === "fixed reply with final policy copying truncated text"
+                  ? "Earlier partial reply."
+                  : "Redacted answer";
+            } else if (scenario === "fixed reply with final policy redacting image") {
+              const lastUser = payload.input.findLast((item) => item.role === "user");
+              const part = lastUser.content.find(
+                (block: { type: string }) => block.type === "input_image",
+              );
+              expect(part.image_url).toBe("data:image/gif;base64," + image);
+              part.image_url = redactedImage;
+            } else if (scenario === "fixed reply with final policy redacting user") {
+              const lastUser = payload.input.findLast((item) => item.role === "user");
+              lastUser.content = [{ type: "input_text", text: "Redacted question" }];
+            } else {
+              payload.input.unshift({ role: "developer", content: "Use metric units." });
+            }
+            return payload;
+          }
+        : undefined,
+      finalizePayload:
+        scenario === "fixed reply removed from request"
+          ? (payload) => {
+              if (Array.isArray(payload.input)) {
+                const lastAssistant = payload.input.findLastIndex(
+                  (item) => item.role === "assistant",
+                );
+                payload.input = payload.input.filter((_, index) => index !== lastAssistant);
+              }
+            }
+          : undefined,
     });
     const options = {
       apiKey: "synthetic-key",
       sessionId: "session-1",
       [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
+      onPayload: (() => {
+        if (scenario.startsWith("fixed reply with early hook")) {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            const current = payload.input.findLastIndex((item) => item.role === "user");
+            const previous = payload.input.findLastIndex(
+              (item, i) => i < current && item.role === "user",
+            );
+            expect(payload.input[current].content[0].text).toBe("continue");
+            expect(payload.input[previous].content[0].text).toBe("follow-up");
+            if (scenario === "fixed reply with early hook redacting user") {
+              payload.input[current].content[0].text = "Redacted question";
+            } else {
+              [payload.input[current], payload.input[previous]] = [
+                payload.input[previous],
+                payload.input[current],
+              ];
+            }
+          };
+        }
+        if (scenario === "fixed reply with earlier assistant text redacted") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            const earlier = payload.input.find(
+              (item) =>
+                item.role === "assistant" && item.content[0]?.text === "Earlier partial reply.",
+            );
+            earlier.content[0].text = "Redacted partial reply";
+          };
+        }
+        if (scenario === "fixed reply with developer preface") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            return {
+              ...payload,
+              input: [{ role: "developer", content: "Use metric units." }, ...payload.input],
+            };
+          };
+        }
+        if (scenario === "fixed reply with copied payload") {
+          return (payload: unknown): unknown => {
+            const serialized = JSON.stringify(payload);
+            return JSON.parse(serialized);
+          };
+        }
+        if (scenario === "fixed reply with overridden reasoning") {
+          return (payload: unknown) => {
+            if (!isRecord(payload)) {
+              throw new Error("Expected Responses request");
+            }
+            return { ...payload, reasoning: { effort: "low", summary: "auto" } };
+          };
+        }
+        if (scenario === "fixed reply with extra trailing dialogue") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            return {
+              ...payload,
+              input: [...payload.input, wireMessage("msg_note", "Local note.")],
+            };
+          };
+        }
+        if (scenario === "fixed reply with unrelated reminder") {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            return {
+              ...payload,
+              input: [
+                ...payload.input,
+                {
+                  type: "current_time_reminder",
+                  id: "ctr_unrelated",
+                  current_time: deadline.deadline,
+                },
+              ],
+            };
+          };
+        }
+        if (
+          scenario === "fixed reply with second reminder moved" ||
+          scenario === "fixed reply duplicated by hook" ||
+          scenario === "fixed reply replaced in place"
+        ) {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            if (scenario === "fixed reply with second reminder moved") {
+              const index = payload.input.findIndex((item) => item.id === "ctr_two");
+              expect(index).toBeGreaterThanOrEqual(0);
+              payload.input.push(...payload.input.splice(index, 1));
+            } else {
+              const index = payload.input.findLastIndex((item) => item.role === "assistant");
+              const reply = payload.input[index];
+              if (scenario === "fixed reply duplicated by hook") {
+                payload.input.splice(index, 0, structuredClone(reply));
+              } else {
+                reply.content[0].text = "Different reply.";
+              }
+            }
+          };
+        }
+        return undefined;
+      })(),
     };
+    if (unstoredTool) {
+      const execute = vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "found" }],
+        details: {},
+      }));
+      const agent = new Agent({
+        initialState: {
+          model: requestModel,
+          thinkingLevel: "high",
+          messages,
+          tools: [{ ...functionTool("lookup"), label: "Lookup", execute }],
+        },
+        streamFn: stream,
+        getApiKey: () => "synthetic-key",
+        sessionId: "session-1",
+        transport: "sse",
+      });
+      await agent.continue();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+      expect(sseState.requests).toHaveLength(2);
+      const encoded = await Promise.all(
+        sseState.requestBodies.map((body) => requestBody({ body })),
+      );
+      expect(encoded).toHaveLength(2);
+      const replay = encoded[1]?.input;
+      if (!Array.isArray(replay)) {
+        throw new Error("Expected a full replay");
+      }
+      if (scenario.startsWith("fixed reply with final policy")) {
+        expect(sseState.requests[0]?.input).toContainEqual(
+          expect.objectContaining({
+            role: "assistant",
+            content: [expect.objectContaining({ text: "Fixed-effort reply." })],
+          }),
+        );
+        for (const request of encoded) {
+          expect(request.input).toContainEqual(
+            expect.objectContaining({
+              role: "assistant",
+              content: [expect.objectContaining({ text: "Redacted answer" })],
+            }),
+          );
+        }
+      }
+      expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+      expect(replay.slice(-4)).toMatchObject([
+        { type: "reasoning_deadline", id: "rd_new" },
+        { role: "assistant", phase: "commentary", id: "msg_progress" },
+        { type: "function_call", call_id: "call_fresh" },
+        { type: "function_call_output", call_id: "call_fresh", output: "found" },
+      ]);
+      expect(replay.filter((item) => item.type === "configuration_update")).toHaveLength(1);
+      return;
+    }
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
-    if (
-      !["archived", "two checkpoints", "already retained", "yield and failed wakes"].includes(
-        scenario,
-      )
-    ) {
-      await expect(send()).rejects.toThrow("Persistent lost the response chain");
+    const succeeds = [
+      "archived",
+      "two checkpoints",
+      "already retained",
+      "yield and failed wakes",
+      "fixed reply before return",
+      "fixed reply with terminal final item",
+      "fixed reply rebuilt unchanged",
+      "fixed reply with final policy redacting user",
+      "fixed reply with final policy redacting assistant",
+      "fixed reply with final policy redacting image",
+      "fixed reply with early hook redacting user",
+      "fixed reply with earlier assistant text redacted",
+      "fixed reply with final policy preface",
+      "fixed reply with developer preface",
+      "fixed reply with copied payload",
+      "fixed reply with overridden reasoning",
+      "fixed reply followed by truncation",
+    ].includes(scenario);
+    if (!succeeds) {
+      if (
+        scenario === "fixed reply with final policy restoring reminder" ||
+        scenario === "fixed reply with final policy moving activation" ||
+        scenario === "fixed reply with final policy reordering users" ||
+        scenario === "fixed reply with early hook reordering users" ||
+        scenario === "fixed reply with final policy redacting ambiguous assistant" ||
+        scenario === "fixed reply with final policy copying truncated text" ||
+        scenario === "fixed reply with final policy changing assistant identity" ||
+        scenario === "fixed reply replaced in place" ||
+        scenario === "fixed reply duplicated by hook" ||
+        scenario === "fixed reply with extra trailing dialogue" ||
+        scenario === "fixed reply rebuilt without trailing commentary" ||
+        scenario === "fixed reply with second reminder moved" ||
+        scenario === "fixed reply with unrelated reminder" ||
+        scenario === "fixed reply removed from request" ||
+        scenario === "fixed reply removed by adapter" ||
+        scenario === "fixed reply edited by adapter" ||
+        scenario === "fixed reply made nonterminal by adapter" ||
+        scenario === "fixed reply with different response identity" ||
+        scenario === "fixed reply with changed timing identity" ||
+        scenario === "fixed reply truncated by adapter"
+      ) {
+        const rejected = await send();
+        expect(rejected.stopReason).toBe("error");
+        expect(rejected.errorMessage).toContain("Persistent lost the response chain");
+      } else {
+        await expect(send()).rejects.toThrow("Persistent lost the response chain");
+        expect(transport).not.toHaveBeenCalled();
+      }
       expect(sseState.requests).toHaveLength(0);
       return;
     }
     const answer = await send();
     expect(answer.stopReason, answer.errorMessage).toBe("stop");
-    const input = sseState.requests[0]?.input;
+    expect(sseState.requests).toHaveLength(1);
+    expect(sseState.requestBodies).toHaveLength(1);
+    const body = await requestBody({ body: sseState.requestBodies[0] });
+    const input = body.input;
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
+    }
+    if (scenario === "fixed reply with terminal final item") {
+      expect(input.at(-3)).toMatchObject({ role: "assistant", phase: "final_answer" });
+    }
+    if (scenario === "fixed reply with overridden reasoning") {
+      expect(body).not.toHaveProperty("reasoning");
+      expect(input.filter((item) => item.type === "configuration_update")).toMatchObject([
+        { reasoning: { experimental: { persistent: { deadline: "24h" } } } },
+      ]);
+    }
+    expect(convert).toHaveBeenCalledTimes(scenario === "fixed reply rebuilt unchanged" ? 2 : 1);
+    if (scenario === "fixed reply with earlier assistant text redacted") {
+      expect(input.at(-4)).toMatchObject({
+        role: "assistant",
+        content: [{ text: "Redacted partial reply" }],
+      });
+    }
+    if (scenario === "fixed reply with final policy redacting assistant") {
+      expect(input.at(-3)).toMatchObject({
+        role: "assistant",
+        content: [{ text: "Redacted answer" }],
+      });
+    }
+    if (scenario === "fixed reply with final policy redacting image") {
+      expect(input.at(-1)).toMatchObject({
+        role: "user",
+        content: [
+          { type: "input_text", text: "continue" },
+          { type: "input_image", image_url: redactedImage },
+        ],
+      });
+    }
+    if (
+      scenario === "fixed reply with final policy redacting user" ||
+      scenario === "fixed reply with early hook redacting user"
+    ) {
+      expect(input.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ text: "Redacted question" }],
+      });
+    }
+    if (
+      scenario === "fixed reply with developer preface" ||
+      scenario === "fixed reply with final policy preface"
+    ) {
+      expect(input[0]).toMatchObject({ role: "developer", content: "Use metric units." });
+    }
+    if (scenario.startsWith("fixed reply")) {
+      expect(input.slice(-3)).toMatchObject([
+        { role: "assistant" },
+        { type: "configuration_update" },
+        { role: "user" },
+      ]);
+      expect(input.filter((item) => item.type === "configuration_update")).toHaveLength(1);
+      expect(
+        input.filter((item) => ["reasoning_deadline", "current_time_reminder"].includes(item.type)),
+      ).toEqual([]);
+      expect(
+        input.filter((item) => item.type === "function_call_output").map((item) => item.call_id),
+      ).toEqual(["call_one", "call_two"]);
+      return;
     }
     expect(
       input.filter(
@@ -647,6 +1426,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "missing",
     "different account",
     "other model",
+    "rate limited",
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
     const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
@@ -735,8 +1515,13 @@ describe("native OpenAI Responses SSE continuation", () => {
           ? results.slice(1)
           : results),
     ];
+    if (scenario === "rate limited") {
+      sseState.outcomes.unshift(sdkRateLimited("resp_failed"));
+      expect((await send(messages)).stopReason).toBe("error");
+      expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
+    }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
-    if (scenario !== "committed" && scenario !== "unstored") {
+    if (!["committed", "unstored", "rate limited"].includes(scenario)) {
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(1);
       return;
@@ -769,9 +1554,14 @@ describe("native OpenAI Responses SSE continuation", () => {
     { store: true, stored: true },
     { store: true, stored: false },
     { store: true, stored: true, maxTokens: 1024 },
+    { store: true, stored: true, interrupt: "degenerate_output" },
+    { store: false, stored: false, interrupt: "degenerate_output" },
+    { store: true, stored: true, interrupt: "cancelled" },
+    { store: true, stored: true, interrupt: "rate_limit_exceeded" },
+    { store: false, stored: false, interrupt: "rate_limit_exceeded" },
   ])(
     "checks Persistent tool continuation after Fast Auto expires: %o",
-    async ({ store, stored, maxTokens }) => {
+    async ({ store, stored, maxTokens, interrupt }) => {
       const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const call = { ...wireCall("lookup", "lookup"), status: "completed" };
       const timing = [
@@ -804,7 +1594,11 @@ describe("native OpenAI Responses SSE continuation", () => {
         persistent: true,
         effectiveContextTokenBudget: 272_000,
       });
-      const send = async (overrides: { serviceTier?: "priority"; maxTokens?: number }) => {
+      const send = async (overrides: {
+        serviceTier?: "priority";
+        maxTokens?: number;
+        signal?: AbortSignal;
+      }) => {
         const options = {
           ...overrides,
           apiKey: "synthetic-key",
@@ -836,15 +1630,32 @@ describe("native OpenAI Responses SSE continuation", () => {
         isError: false,
         timestamp: 2,
       });
+      if (interrupt === "rate_limit_exceeded") {
+        sseState.outcomes.unshift(sdkRateLimited("resp_failed"));
+        expect((await send({})).stopReason).toBe("error");
+      } else if (interrupt) {
+        const controller = new AbortController();
+        sseState.outcomes.unshift({
+          response: new Response(null, { status: 200 }),
+          data: (async function* () {
+            yield outputItem("added", { ...wireCall("partial", "lookup"), arguments: "" });
+            controller.abort(Object.assign(new Error("Interrupted"), { code: interrupt }));
+            throw controller.signal.reason;
+          })(),
+        });
+        expect((await send({ signal: controller.signal })).stopReason).toBe("aborted");
+        messages.push(userMessage("Continue from the saved results.", 3));
+      }
       const second = await send({ maxTokens });
       if (maxTokens) {
         expect(second.errorMessage).toContain("Persistent lost the response chain");
+        expect(second.errorCode).toBe("persistent_chain_lost");
         expect(sseState.requests).toHaveLength(1);
         return;
       }
       expect(second.errorMessage).toBeUndefined();
       expect(second.stopReason).toBe("stop");
-      expect(sseState.requests).toHaveLength(2);
+      expect(sseState.requests).toHaveLength(interrupt ? 3 : 2);
       expect(sseState.requests[1]).not.toHaveProperty("service_tier");
       for (const request of sseState.requests) {
         expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
@@ -853,17 +1664,46 @@ describe("native OpenAI Responses SSE continuation", () => {
         expect(request).not.toHaveProperty("temperature");
         expect(request).not.toHaveProperty("top_p");
       }
-      const followup = sseState.requests[1];
+      const followup = sseState.requests.at(-1);
       const result = { type: "function_call_output", call_id: "call_lookup", output: "42" };
+      const tail =
+        interrupt && interrupt !== "rate_limit_exceeded" ? [result, { role: "user" }] : [result];
       if (stored) {
-        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: [result] });
+        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: tail });
       } else {
         expect(followup).not.toHaveProperty("previous_response_id");
         expect(sseState.requests[0]?.include).toContain("reasoning.encrypted_content");
-        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, result]);
+        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, ...tail]);
       }
     },
   );
+
+  it("retries the first Persistent request after a rate limit", async () => {
+    sseState.outcomes.push(
+      sdkRateLimited("resp_failed"),
+      sdkUncitedCompletion("resp_answer", "finished"),
+    );
+    const stream = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      state: {},
+      persistent: true,
+      effectiveContextTokenBudget: 272_000,
+    });
+    const send = async () =>
+      (
+        await stream(
+          { ...astra, id: "gpt-6.3-astra", reasoning: true },
+          { messages: [userMessage("start", 1)] },
+          { apiKey: "synthetic-key" },
+        )
+      ).result();
+    expect((await send()).stopReason).toBe("error");
+    const answer = await send();
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+    expect(sseState.requests[1]?.input).toEqual(sseState.requests[0]?.input);
+  });
 
   it("continues after a hosted web search answer with sources through effort and tool turns", async () => {
     const search = completedEvent("resp_search", "searched answer");
@@ -895,7 +1735,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     const tools = [functionTool("lookup")];
     const messages: Context["messages"] = [userMessage("first question", 1)];
     const first = await run({ messages, tools }, { onPayload }, astra);
-    // Sources reach the visible reply; the server keeps only the provider prose.
     expect(first.content).toContainEqual(
       expect.objectContaining({
         type: "text",
@@ -962,9 +1801,12 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[1]?.input).toHaveLength(3);
   });
 
-  it.each([{ transport: "websocket-cached", reset: "expiry" }] as const)(
-    "preserves effort controls through $transport $reset and transcript reload",
-    async ({ transport }) => {
+  it.each([
+    { transport: "websocket-cached", reset: "expiry", cacheRetentionDefault: undefined },
+    { transport: "websocket-cached", reset: "expiry", cacheRetentionDefault: "long" },
+  ] as const)(
+    "preserves effort controls through $transport $reset and transcript reload with $cacheRetentionDefault cache default",
+    async ({ transport, cacheRetentionDefault }) => {
       vi.useFakeTimers();
       sseState.outcomes.push(
         sdkCompletion("resp_1", "first answer"),
@@ -972,7 +1814,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         sdkCompletion("resp_3", "third answer"),
       );
       const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
-      const options = { onPayload, transport };
+      const options = { onPayload, transport, cacheRetentionDefault };
       const messages: Context["messages"] = [userMessage("first question", 1)];
       const first = await run({ messages }, options, astra);
       messages.push(first, userMessage("second question", 2));
@@ -1062,7 +1904,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
     const manager = SessionManager.open(scope, dir);
     for (const message of messages) {
-      // This append traverses the production transcript redactor and SQLite store.
       manager.appendMessage(message);
     }
     cleanupSessionResources();
@@ -1221,7 +2062,6 @@ describe("native OpenAI Responses SSE continuation", () => {
       }),
       sdkUncitedCompletion("resp_final", "used lookup result"),
     );
-    // plugins is synchronous but cannot collect async results (cron surfaces lack sessions_yield).
     const agent = new Agent({
       initialState: {
         model: astra,

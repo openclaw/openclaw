@@ -218,6 +218,7 @@ type DispatchCase = {
   realManagedWorkspace?: boolean;
   hostMedia?: "allowed" | "outside";
   retirePlacement?: boolean;
+  retireDuringProjection?: boolean;
   configuredContextEngine?: boolean;
   diffBaseline?: "settled" | "failed" | "revoked";
   retryCount?: number;
@@ -271,6 +272,7 @@ export const dispatchCases: DispatchCase[] = [
     agentId: "main",
     preparedAuth,
   })),
+  { agentId: "main", retireDuringProjection: true },
   { agentId: "main", cancelTrajectory: true },
   ...(["settled", "failed", "revoked"] as const).map((diffBaseline) => ({
     sandboxSessionKey: "global",

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { memoryPrincipal, pinPrincipal, type VaultAccess } from "./access.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import type {
@@ -5,15 +6,49 @@ import type {
   MemoryProviderRuntime,
   MemoryReference,
   MemorySearchRequest,
+  MemoryStoreFieldRequirement,
+  MemoryStoreRequest,
+  MemoryStoreResult,
 } from "./memory-provider-types.js";
 import type { LoadedRecord } from "./model.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import type { Stores } from "./stores.js";
 import { digest } from "./vault.js";
+
+const KNOWLEDGE_CLAIM_KINDS = [
+  "fact",
+  "preference",
+  "decision",
+  "commitment",
+  "event",
+  "belief",
+] as const;
+const KNOWLEDGE_STORE_FIELDS: readonly MemoryStoreFieldRequirement[] = [
+  {
+    field: "excerpt",
+    required: true,
+    description: "Verbatim quote from the user's message or source supporting this memory.",
+  },
+  {
+    field: "kind",
+    required: true,
+    description: "Knowledge claim kind.",
+    values: KNOWLEDGE_CLAIM_KINDS,
+  },
+  {
+    field: "subject",
+    required: false,
+    description: "Existing page title, alias, or ID this memory belongs to.",
+  },
+  {
+    field: "attribution",
+    required: false,
+    description: "Who stated or observed this memory.",
+  },
+];
 const revision = (r: Pick<LoadedRecord, "revision" | "hash">) => `${r.revision}:${r.hash}`;
-// References carry their store: a reference from a former store never
-// resolves against a coincidentally matching ID in another store.
 const reference = (
   r: Pick<LoadedRecord, "id" | "revision" | "hash">,
   vaultId: string,
@@ -34,16 +69,11 @@ const integer = (n: number | undefined, fallback: number, max: number) => {
 const attribution = (origin?: string, who?: string) =>
   `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.`;
 
-/** Resolves every provider call through the same store resolution as native
- * tools, so an agent's provider and tools always share one store runtime. */
 export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRuntime {
   let retiring = false;
   const generations = new Map<string, number>();
   return {
     async open({ agentId, context, purpose }) {
-      // A lease keeps the principal and service incarnation it was opened with.
-      // Grants load with the registry, so a cold lease waits for it before
-      // pinning; otherwise a granted conversation would pin its own partition.
       const incarnation = stores.incarnation;
       const resolvePrincipal = memoryPrincipal(
         context,
@@ -67,7 +97,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         await releaseCode?.();
         throw error;
       }
-      // Host readiness leases may validate storage but never release its content.
       const assertContentAccess = () => {
         if (pinned.principal.healthOnly) {
           throw new Error(
@@ -87,23 +116,37 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           throw new Error("Knowledge memory lease is closed or retiring.");
         }
       };
-      // Each call re-resolves: an assignment change moves the next call, and a
-      // call already bound to the former store fails its live checks.
+      const resolveWritePrincipal = memoryPrincipal(
+        context,
+        agentId,
+        stores.policy.operatorRead,
+        purpose,
+        stores.grantFor,
+        true,
+      );
+      const writePrincipal = () => {
+        if (!stores.policy.writesEnabled) {
+          throw new Error("Knowledge writes are disabled.");
+        }
+        const resolved = resolveWritePrincipal();
+        pinned.assertSame();
+        return resolved;
+      };
       const run = async <T>(
         provision: boolean,
         operation: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
         whenEmpty?: () => NoInfer<T>,
         content = true,
         useLane = true,
+        write = false,
       ): Promise<T> => {
         lease();
-        // Content access is decided by the lease, before any store resolution.
         if (content) {
           assertContentAccess();
         }
-        // Operator inspection never creates storage; only an agent session's own use does.
+        const resolveActive = write ? writePrincipal : principal;
         const opened = await stores.open(
-          principal,
+          resolveActive,
           { provision: provision && context.authority.kind === "session" },
           incarnation,
         );
@@ -118,10 +161,14 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           signal: context.signal,
           assertCurrent: () => {
             lease();
+            if (write) {
+              writePrincipal();
+            }
             opened.access.assertCurrent();
           },
         };
         const execute = async () => {
+          guarded.assertCurrent();
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
@@ -130,6 +177,112 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
           : execute();
       };
+      const excerptResolver =
+        context.authority.kind === "session"
+          ? context.authority.resolveUserMessageExcerpt
+          : undefined;
+      let canStore = false;
+      if (
+        stores.policy.writesEnabled &&
+        !pinned.principal.healthOnly &&
+        typeof excerptResolver === "function"
+      ) {
+        try {
+          writePrincipal();
+          canStore = true;
+        } catch {
+          canStore = false;
+        }
+      }
+      const storeClaim = (request: MemoryStoreRequest): Promise<MemoryStoreResult> =>
+        run(
+          true,
+          async ({ client: storage, vaultId }, guarded) => {
+            const text = request.text.trim();
+            if (text.length > 500) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge claims must be at most 500 characters.",
+              };
+            }
+            const excerpt = request.excerpt?.trim() ?? "";
+            if (!excerpt) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge requires a verbatim source quote in excerpt to store a memory.",
+              };
+            }
+            if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge excerpt exceeds 16 KiB.",
+              };
+            }
+            const rawKind = request.kind?.trim().toLowerCase() ?? "";
+            const kind = KNOWLEDGE_CLAIM_KINDS.find((candidate) => candidate === rawKind);
+            if (kind === undefined) {
+              return {
+                status: "rejected" as const,
+                reason: `Knowledge requires kind to be one of: ${KNOWLEDGE_CLAIM_KINDS.join(", ")}.`,
+              };
+            }
+            const subject = request.subject?.trim();
+            if (subject && subject.length > 200) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge subject must be at most 200 characters.",
+              };
+            }
+            const authoredExcerpt = excerptResolver?.(excerpt) ?? null;
+            const who = request.attribution?.trim() || "user in session";
+            let outcome;
+            try {
+              outcome = await storage.call("remember", guarded, {
+                value: {
+                  requestId: randomUUID(),
+                  attribution: who,
+                  excerpt,
+                  expectedVaultId: vaultId,
+                  items: [
+                    {
+                      text,
+                      kind,
+                      ...(subject ? { subject } : {}),
+                    },
+                  ],
+                },
+                authoredExcerpt,
+              });
+            } catch (error) {
+              if (error instanceof Error && error.message.startsWith("Nothing was saved.")) {
+                return { status: "rejected" as const, reason: error.message };
+              }
+              throw error;
+            }
+            const item = outcome.items[0];
+            if ((item?.status === "inserted" || item?.status === "duplicate") && item.id) {
+              const receiptItem = outcome.receipt?.items?.find((entry) => entry.id === item.id);
+              return {
+                status: "stored" as const,
+                reference:
+                  receiptItem?.hash !== undefined
+                    ? reference(
+                        { id: item.id, revision: receiptItem.revision, hash: receiptItem.hash },
+                        vaultId,
+                      )
+                    : { providerId: "knowledge", id: item.id },
+              };
+            }
+            return {
+              status: "rejected" as const,
+              reason: outcome.message || "Knowledge did not store the claim.",
+            };
+          },
+          undefined,
+          true,
+          true,
+          true,
+        );
       return {
         provider: {
           capabilities: {
@@ -137,7 +290,9 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
             pagination: true,
             candidates: ["trigger", "project"],
             projectFilter: false,
+            ...(canStore ? { store: true, storeFields: KNOWLEDGE_STORE_FIELDS } : {}),
           },
+          ...(canStore ? { store: storeClaim } : {}),
           search: (request: MemorySearchRequest) =>
             run(true, async ({ client: storage, vaultId }, guarded) => {
               if (request.sources && !request.sources.includes("memory")) {
@@ -152,7 +307,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               if (request.minScore !== undefined && !Number.isFinite(request.minScore)) {
                 throw new Error("minScore must be finite.");
               }
-              // Cursors bind to the store and partition; another store rejects them.
               const binding = digest(
                 JSON.stringify([
                   vaultId,
@@ -191,6 +345,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 query: request.query,
                 offset,
                 limit,
+                ...(request.minScore === undefined ? {} : { minScore: request.minScore }),
               });
               if (result.index.state !== "ready" || result.index.lag || !result.index.snapshot) {
                 throw new Error(result.index.message);
@@ -219,35 +374,28 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 warnings.push("Chat history was not searched.");
               }
               return {
-                hits: result.hits
-                  .filter(
-                    (h) =>
-                      request.minScore === undefined ||
-                      (h.score !== null && h.score >= request.minScore),
-                  )
-                  .map((h) =>
-                    Object.assign(
-                      {
-                        reference: reference(
-                          { id: h.record.id, revision: h.citation.revision, hash: h.citation.hash },
-                          vaultId,
-                        ),
-                        excerpt: `${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
-                      },
-                      h.score === null ? {} : { score: h.score },
-                      {
-                        source: "memory" as const,
-                        citations: [
-                          {
-                            label: `${h.record.title} (${h.citation.path})`,
-                            reference: reference(h.citation, vaultId),
-                          },
-                        ],
-                        // Evidence-backed is not synonymous with trusted automatic instruction/selection.
-                        automaticRecall: { eligible: false as const },
-                      },
-                    ),
+                hits: result.hits.map((h) =>
+                  Object.assign(
+                    {
+                      reference: reference(
+                        { id: h.record.id, revision: h.citation.revision, hash: h.citation.hash },
+                        vaultId,
+                      ),
+                      excerpt: `${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
+                    },
+                    h.score === null ? {} : { score: h.score },
+                    {
+                      source: "memory" as const,
+                      citations: [
+                        {
+                          label: `${h.record.title} (${h.citation.path})`,
+                          reference: reference(h.citation, vaultId),
+                        },
+                      ],
+                      automaticRecall: { eligible: false as const },
+                    },
                   ),
+                ),
                 ...(nextCursor ? { nextCursor } : {}),
                 coverage:
                   result.coverage.complete && !nextCursor && !omittedSessions
@@ -339,7 +487,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     reference: reference(record, runtime.vaultId),
                     excerpt: record.recall.summary,
                     source: "memory",
-                    // Citation framing is stable metadata; no unapproved title/path text enters the prompt.
                     citations: [
                       {
                         label: `knowledge:${record.id}`,
@@ -363,7 +510,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   warning:
                     "Approved private candidates only; partial coverage means validation issues, the requested limit or the response budget omitted candidates.",
                 };
-                // References/citations add framing absent from the worker result.
                 while (!withinBudget(result) && result.hits.length) {
                   result.hits.pop();
                   result.coverage = "partial";
@@ -395,8 +541,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   }
                   return {
                     status,
-                    message:
-                      "Scoped vault validation; keyword index readiness is checked on search.",
                     details: {
                       records: facts.records,
                       issues: facts.issues,
@@ -411,7 +555,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     ? { status: "ready" as const, message: "Knowledge vault readiness check." }
                     : {
                         status: "ready" as const,
-                        message: "This agent's store is created on first authorized use.",
                         details: {
                           records: 0,
                           issues: 0,
@@ -426,7 +569,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               if (!healthOnly) {
                 throw error;
               }
-              // Preserve caller/lifecycle fencing while withholding storage error details.
               lease();
               principal();
               return {
@@ -455,7 +597,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         },
       };
     },
-    // Closing one agent's leases never disposes a store another agent uses.
     async closeMemorySearchManager({ agentId }) {
       generations.set(agentId, (generations.get(agentId) ?? 0) + 1);
       const vaultId = stores.vaultFor(agentId);

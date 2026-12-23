@@ -2,7 +2,6 @@ import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-run
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 
 const TOKEN_TTL_MS = 15 * 60_000;
-// Keep callback retention separate from the message replay budget and its 24h window.
 export const cardActionReplayGuard = createChannelReplayGuard<string>({
   dedupe: {
     pluginId: "feishu",

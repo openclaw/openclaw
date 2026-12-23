@@ -9,7 +9,6 @@ import {
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type {
@@ -23,6 +22,7 @@ import {
   isSessionsGoalClearParams,
   isSessionsGoalUpdateParams,
 } from "../../lib/protocol-validators.generated/session-input.js";
+import { t } from "../../lib/reactive/i18n.ts";
 import {
   scopedAgentIdForSession,
   scopedAgentListParamsForSession,
@@ -53,25 +53,6 @@ export type GoalParams = SessionsGoalUpdateParams | SessionsGoalClearParams;
 class GoalOperationOwner {
   private readonly pending = new Map<string, ChatGoalPending>();
   private readonly listeners = createChangeListeners();
-  private startedExecution?: {
-    goalId: string;
-    runId: string;
-    isCurrent: () => boolean;
-  };
-
-  recordStartedExecution(goalId: string, runId: string, isCurrent: () => boolean): void {
-    // Retain only the latest accepted run, not another run lifecycle or durable store.
-    this.startedExecution = { goalId, runId, isCurrent };
-    this.publish();
-  }
-
-  confirmedRunId(goalId: string, currentRunId: string | null | undefined): string | undefined {
-    const execution = this.startedExecution;
-    return execution?.goalId === goalId && execution.runId === currentRunId && execution.isCurrent()
-      ? execution.runId
-      : undefined;
-  }
-
   readonly subscribe = this.listeners.subscribe;
 
   get(signature: string): ChatGoalPending | undefined {
@@ -103,25 +84,8 @@ export function chatGoalOperations(host: ChatHost): GoalOperationOwner {
   return owner;
 }
 
-type ChatGoalPresentation = {
-  value: SessionGoal;
-  executionConfirmed: boolean;
-  confirmedRunId?: string;
-};
-
-/** Receipt confirmation changes the label, never the presence of an existing Goal. */
-export function chatGoalPresentation(
-  host: ChatHost,
-  goal: SessionGoal | undefined,
-): ChatGoalPresentation | undefined {
-  if (!goal) {
-    return undefined;
-  }
-  const confirmedRunId =
-    goal.status === "active"
-      ? goalOperations.get(host)?.confirmedRunId(goal.id, host.chatRunId)
-      : undefined;
-  return { value: goal, executionConfirmed: confirmedRunId !== undefined, confirmedRunId };
+export function formatGoalRunStateLabel(state: GatewaySessionRow["goalRunState"]) {
+  return t(`chat.goals.${state ?? "active"}`);
 }
 
 export function rejectGoalOperation(host: ChatHost, message: string): false {
@@ -160,7 +124,6 @@ const GOAL_MANAGEMENT_ACTIONS = [
   "clear",
 ];
 
-/** Keep command completion until the draft unambiguously names an objective. */
 export function isChatGoalCreationDraft(message: string): boolean {
   const match = /^\s*\/goal\s+(\S+)([\s\S]*)$/iu.exec(message);
   if (!match?.[1]) {
@@ -181,7 +144,6 @@ export function isChatGoalCreationDraft(message: string): boolean {
   );
 }
 
-/** Only creation syntax is intercepted; explicit management commands keep their normal path. */
 export function chatGoalCreationObjective(message: string): string | undefined {
   const args = matchSlashCommandToken(message, "/goal");
   if (!args) {
@@ -238,11 +200,11 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
   }
 
   const pending = getChatPendingInputs(host);
-  // A stored "running" status can outlive the run; require an explicit live idle observation.
   return Boolean(
     !host.connected ||
     !host.currentSessionId ||
     row.sessionId !== host.currentSessionId ||
+    (row.goalRunState !== undefined && row.goalRunState !== "idle") ||
     row.hasActiveRun !== false ||
     row.activeRunIds?.length !== 0 ||
     row.status === "queued" ||
@@ -257,7 +219,6 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
   );
 }
 
-/** New goals, including successors to completed goals, use ordinary send/admission. */
 export async function replaceExistingChatGoal(
   host: ChatHost,
   objective: string,
@@ -307,7 +268,6 @@ export async function submitChatGoalDraft(
       objective: draft.objective,
     });
   }
-  // Goal mode owns a literal objective; normal admission owns cleanup and recovery.
   if (host.chatMessage !== draft.objective) {
     return false;
   }
@@ -335,7 +295,6 @@ export async function mutateChatGoal(
   if (operations.get(signature)) {
     return rejectGoalOperation(host, t("chat.goals.actionPending"));
   }
-  // A descriptor can expose Goal actions before history binds the session.
   if (!sessionId || isInitialChatHistoryUnavailable(host)) {
     return rejectGoalOperation(host, t("chat.thread.loading"));
   }
@@ -408,7 +367,6 @@ export async function mutateChatGoal(
       sessionId,
       rowAgentId,
       targetIsCurrent,
-      operations,
     });
   } catch (error) {
     if (targetIsCurrent()) {

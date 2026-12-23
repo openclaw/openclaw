@@ -19,8 +19,6 @@ type GatewayCloseFixtureMocks = Pick<
 };
 type GatewayCloseClient = GatewayCloseParams["clients"] extends Set<infer T> ? T : never;
 
-/** Read the captured first close-effect call without changing its mock behavior. */
-
 export function createGatewayCloseTestHandlerFactory({
   prepareGatewayClose,
   completeGatewayClose,

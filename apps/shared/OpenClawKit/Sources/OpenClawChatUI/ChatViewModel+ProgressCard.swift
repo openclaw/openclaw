@@ -259,15 +259,7 @@ extension OpenClawChatViewModel {
 
     static func parseLegacyProgressCardSteps(_ value: AnyCodable?) -> [ProgressCardStep] {
         guard let rawItems = value?.arrayValue else { return [] }
-        var hasInProgressStep = false
-        return rawItems.compactMap { rawItem in
-            guard let step = Self.parseLegacyProgressCardStep(rawItem.value) else { return nil }
-            if case .inProgress = step.status {
-                guard !hasInProgressStep else { return nil }
-                hasInProgressStep = true
-            }
-            return step
-        }
+        return rawItems.compactMap { Self.parseLegacyProgressCardStep($0.value) }
     }
 
     private static func parseLegacyProgressCardStep(_ rawValue: Any) -> ProgressCardStep? {
@@ -326,7 +318,7 @@ extension OpenClawChatViewModel {
 
     func clearActiveSessionRunIndicatorIfLatestUserAnswered() {
         guard self.hasActiveSessionRunWithoutChatSnapshot,
-              !Self.hasUnansweredLatestUser(in: self.messages)
+              !Self.hasUnansweredLatestUser(in: self.conversationMessages)
         else { return }
         self.updateActiveSessionRunWithoutChatSnapshot(false)
     }

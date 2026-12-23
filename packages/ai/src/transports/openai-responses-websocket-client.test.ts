@@ -21,6 +21,7 @@ import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { createOpenAIResponsesClient as createClient } from "../providers/openai-provider-client.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   responsesPromptObserver,
@@ -79,7 +80,11 @@ vi.mock("openai/resources/responses/ws.js", () => ({
     }
 
     send(request: Record<string, unknown>) {
-      transport.wsRequests.push(request);
+      this.sendRaw(JSON.stringify(request));
+    }
+
+    sendRaw(wire: string) {
+      transport.wsRequests.push(JSON.parse(wire));
       this.responseMessages = transport.responseBatches.shift() ?? [];
     }
 
@@ -277,6 +282,7 @@ async function run(
 
 describe("native OpenAI Responses WebSocket client integration", () => {
   beforeEach(() => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
     cleanupSessionResources();
     transport.closeCount = 0;
     for (const value of Object.values(transport)) {
@@ -318,6 +324,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     cleanupSessionResources();
     configureAiTransportHost(initialHost);
   });
@@ -363,6 +370,50 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     ]);
   });
 
+  it.each([
+    { tier: "ultrafast", omit: false, expected: 0.072 },
+    { tier: "ultrafast", omit: true, expected: 0.012 },
+    { tier: "fast", omit: false, expected: 0.024 },
+  ])(
+    "prices WebSocket tier $tier after serialization (omit=$omit)",
+    async ({ tier, omit, expected }) => {
+      const completed = completedEvent("priced", "ok");
+      completed.response.usage = { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 };
+      transport.responseBatches.push([message(completed)]);
+      const result = await (
+        await createStreamFn()(
+          {
+            ...model,
+            id: "gpt-6.1-sol",
+            cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
+          },
+          history(user("hello", 1)),
+          {
+            apiKey: "test-key",
+            transport: "websocket",
+            onPayload: (payload: unknown) => ({
+              ...(payload as Record<string, unknown>),
+              service_tier: tier,
+              ...(omit
+                ? {
+                    toJSON(this: Record<string, unknown>) {
+                      const wire = { ...this };
+                      delete wire.toJSON;
+                      delete wire.service_tier;
+                      return wire;
+                    },
+                  }
+                : {}),
+            }),
+          },
+        )
+      ).result();
+      expect(transport.wsRequests[0]?.service_tier).toBe(omit ? undefined : tier);
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+    },
+  );
+
   it.each(["after-output", "registered-hook", "active-hook", "no-fast"] as const)(
     "recovers tier rejection only before output: %s",
     async (shape) => {
@@ -407,6 +458,8 @@ describe("native OpenAI Responses WebSocket client integration", () => {
         },
       };
       responsesServiceTierObserver.set(options, (observation) => observations.push(observation));
+      const replay = vi.fn();
+      modelRequestBodyState(options).onReplayOverride = replay;
       const stream = await createStreamFn()(
         {
           ...model,
@@ -420,6 +473,9 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       );
       const result = await stream.result();
       expect(onActiveResponse).toHaveBeenCalledTimes(shape === "active-hook" ? 1 : 0);
+      expect(replay.mock.calls).toEqual(
+        transport.sdkRequests.map((request) => [{ service_tier: request.service_tier }]),
+      );
       if (shape === "after-output" || shape === "active-hook") {
         expect(result.stopReason).toBe("error");
         expect(transport.sdkRequests).toHaveLength(0);
@@ -455,6 +511,64 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       expect(transport.wsOptions[0]?.headers?.["x-client-request-id"]).toBe("session-1");
     },
   );
+
+  it.each([
+    { explicit: undefined, key: "session-1", ttl: { ttl: "30m" } },
+    { explicit: "short", key: "session-1", ttl: undefined },
+    { explicit: "none", key: undefined, ttl: undefined },
+  ] as const)("preserves WebSocket cache precedence with explicit $explicit", async (row) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
+    transport.responseBatches.push(reply("resp_env", "ok"));
+    const result = await run(history(user("hello", 1)), {
+      cacheRetentionDefault: "none",
+      cacheRetention: row.explicit,
+      model: { ...model, compat: { sendSessionIdHeader: true } },
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(transport.wsRequests[0]?.prompt_cache_key).toBe(row.key);
+    expect(transport.wsRequests[0]?.prompt_cache_options).toEqual(row.ttl);
+    expect(transport.wsOptions[0]?.headers?.session_id).toBe(row.key);
+  });
+
+  it.each(["none", "short", "long"] as const)(
+    "keeps cache default %s consistent in WebSocket payload and headers",
+    async (cacheRetentionDefault) => {
+      transport.responseBatches.push(reply("resp_default", "ok"));
+      const result = await run(history(user("hello", 1)), {
+        cacheRetentionDefault,
+        model: { ...model, compat: { sendSessionIdHeader: true } },
+      });
+      expect(result.stopReason).toBe("stop");
+      expect(transport.wsRequests[0]?.prompt_cache_key).toBe(
+        cacheRetentionDefault === "none" ? undefined : "session-1",
+      );
+      expect(transport.wsRequests[0]?.prompt_cache_options).toEqual(
+        cacheRetentionDefault === "long" ? { ttl: "30m" } : undefined,
+      );
+      expect(transport.wsOptions[0]?.headers?.session_id).toBe(
+        cacheRetentionDefault === "none" ? undefined : "session-1",
+      );
+      expect(transport.wsOptions[0]?.headers?.["x-provider-route"]).toBe("route-a");
+    },
+  );
+  it("preserves explicit TTL over default none through WebSocket-to-HTTP recovery", async () => {
+    transport.handshakeMessages.push({
+      type: "error",
+      error: new Error("fixture handshake failure"),
+    });
+    transport.sdkOutcomes.push(sdkCompletion("resp_recovered_default"));
+    const result = await run(history(user("hello", 1)), {
+      cacheRetentionDefault: "none",
+      promptCacheTtl: "12h",
+      model: { ...model, compat: { sendSessionIdHeader: true } },
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(transport.sdkRequests[0]).toMatchObject({
+      prompt_cache_key: "session-1",
+      prompt_cache_options: { ttl: "12h" },
+    });
+    expect(transport.wsOptions[0]?.headers?.session_id).toBe("session-1");
+  });
 
   it("preserves nonconflicting turn headers with an explicit OpenCode session", async () => {
     transport.responseBatches.push(reply("resp_accepted", "ok"));
@@ -811,9 +925,6 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       () => {
         expect(isRetryableAssistantError(websocket)).toBe(true);
         expect(isRetryableAssistantError(sse)).toBe(true);
-        // An unmatched provider hook may inspect body details too. Verify the
-        // structured code can actually stop retries on either transport instead
-        // of pinning how many diagnostic candidates the shared classifier reads.
         classifyFailoverReason.mockImplementation(({ code }) =>
           code === "server_error" ? "route_unavailable" : undefined,
         );

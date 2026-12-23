@@ -128,6 +128,7 @@ vi.mock("./update-command-result.js", async (importOriginal) => ({
   writeControlPlaneUpdateRestartSentinelBestEffort: mocks.writeSentinel,
 }));
 
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { createCliTtyMock } from "../test-runtime-capture.js";
 import { registerMaintenanceContentionTests } from "./update-command-maintenance-contention.test-support.js";
@@ -369,7 +370,6 @@ describe("successful update finalization ordering", () => {
       { gitRelease: true },
     );
 
-    // A failed trial switches core back; plugins replaced before that would require the new core.
     expect(mocks.restartService).toHaveBeenCalled();
     expect(mocks.updatePlugins).toHaveBeenCalled();
     expectBefore(mocks.restartService, mocks.updatePlugins);
@@ -506,7 +506,6 @@ describe("successful update finalization ordering", () => {
         packageTransaction: { backupRoot: previousRoot, rollback: vi.fn(), complete },
       },
     );
-    // A wrapper that stays is never a reason to restore the previous package.
     expect(rollback).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledExactlyOnceWith(
       { activationVerified: true },
@@ -530,9 +529,7 @@ describe("successful update finalization ordering", () => {
           ]
         : [],
     );
-    // The final notification carries the kept result, warning included.
     expect(mocks.writeSentinel.mock.lastCall?.[0].result).toEqual(reported);
-    // Only a retirement that succeeded removed the wrapper.
     await expect(
       fs.stat(wrapper).then(
         () => true,
@@ -723,14 +720,12 @@ describe("successful update finalization ordering", () => {
 
       await finishSuccessfulPackageSwitch();
 
-      expect(mocks.restartService).toHaveBeenCalledWith(
-        expect.objectContaining({
-          shouldRestart: true,
-          refreshServiceEnv: false,
-          serviceInstallEnv: null,
-          serviceUpdateVerdict: expect.objectContaining({ refreshDefinition: false }),
-        }),
-      );
+      expectPartialCall(mocks.restartService, {
+        shouldRestart: true,
+        refreshServiceEnv: false,
+        serviceInstallEnv: null,
+        serviceUpdateVerdict: expect.objectContaining({ refreshDefinition: false }),
+      });
       expect(mocks.restartService.mock.lastCall?.[0].gatewayPort).toBe(19305);
     });
 
@@ -858,17 +853,14 @@ describe("successful update finalization ordering", () => {
 
       expect(mocks.readServiceState).not.toHaveBeenCalled();
       expect(mocks.revalidateService).not.toHaveBeenCalled();
-      expect(mocks.restartService).toHaveBeenCalledWith(
-        expect.objectContaining({
-          shouldRestart: false,
-          serviceMutationSkipMessage: expect.stringContaining("HOME set to the OS account home"),
-        }),
-      );
+      expectPartialCall(mocks.restartService, {
+        shouldRestart: false,
+        serviceMutationSkipMessage: expect.stringContaining("HOME set to the OS account home"),
+      });
     });
   });
 
   it.each([
-    // owner, candidate runtime, adopted finalization, parent marker, inspections run, ready
     ["original updater", false, undefined, false, true, true],
     ["migrated worker with the marker", true, undefined, true, true, true],
     ["unadopted worker from a shipped updater", true, undefined, false, false, true],

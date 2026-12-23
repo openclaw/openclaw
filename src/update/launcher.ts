@@ -1,23 +1,20 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../gateway-shutdown-budget.mjs";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
 const LAUNCHER_FORMAT = 4;
-// Both starts share the wall-clock ceiling; migration keeps the full allowance.
 export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
-// A reported healthy host needed 496 seconds for agent preparation before ready.
 const POST_UPGRADE_BUDGET_MS = 10 * 60 * 1000;
 
-// Frozen source: the config resolver is embedded so a failed release cannot block recovery.
-// Only the best-effort Windows console binding imports from the selected release.
-const LAUNCHER_SOURCE = String.raw`#!/usr/bin/env node
+const UNSIGNED_LAUNCHER = String.raw`#!/usr/bin/env node
 // OpenClaw launcher format: ${LAUNCHER_FORMAT}
 import fs from "node:fs";
 import path from "node:path";
@@ -32,6 +29,7 @@ const trialFile = path.join(prefix, "releases", ".trial");
 const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
+const exitedAgo = process.argv[2]?.startsWith("--launcher-exited-ago=") ? process.argv.splice(2, 1)[0].split("=")[1] : undefined;
 const args = process.argv.slice(2);
 // Container routing belongs to the CLI, before any host Gateway start or retry.
 const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
@@ -144,6 +142,8 @@ if (!gatewayRun) {
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
+  if (path.isAbsolute(process.argv0)) process.execPath = process.argv0;
+  const self = fileURLToPath(import.meta.url), loaded = fs.readFileSync(self, "utf8"); // A committed release rewrites it; start() reloads.
   let child;
   let stopping = false;
   let killTimer;
@@ -151,8 +151,8 @@ if (!gatewayRun) {
   let restartTimer;
   let crashRestarts = 0;
   let consoleBound = false;
-  // Monotonic marks: wall clocks can jump between the old child's exit and the new one's ready.
-  let childExitedAt;
+  // Monotonic marks; a reload restores the exit relative to its own time origin: wall clocks can jump between the old child's exit and the new one's ready.
+  let childExitedAt = exitedAgo === undefined ? undefined : -Number(exitedAgo);
   let trialStoppedAt;
   function forceKill() {
     if (!child?.pid) return;
@@ -191,6 +191,8 @@ if (!gatewayRun) {
   }
 
   async function start() {
+    try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
+    catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
     finishSwitch();
     // Loaded lazily: only a Gateway run needs the embedded resolver.
     selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
@@ -328,59 +330,53 @@ if (!gatewayRun) {
 }
 `;
 
-const publishedLauncherDigests = Object.values({
-  "2026.12.1-beta.1": "f7ebf0b1c3e2c10fa39ab3330b087be685e1a89aafa77b66ce231fe2e0c9a5c1",
-  "2026.12.1-beta.3": "bf65e99a0576f2ebbe41e2ba386fc0ae7dc47ace265c7312b425f5183642128a",
-  "2026.12.1": "d83342e437d373eb3aca49c6f36db8b8d9351983c31397d0db6632f70d65c2cd",
-  "2026.12.6-beta.2": "154b78d4b8f5d279b2d18d6bbd57a0e40b34cec48e6d0332ec78433d708ed6b7",
-  "2026.12.9": "20a167a5e1308dccbc32fc53f832f784059a7a4ff9f37572d2f351f529a82530",
-});
-
-function resolveLauncherPath(prefix: string): string {
-  return path.resolve(prefix, "openclaw-launcher.mjs");
-}
+// A launcher signs its own text, so an edited launcher stays custom without a release-time list.
+const DIGEST_LINE = /^\/\/ OpenClaw launcher digest: ([0-9a-f]{64})\n/m;
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+const LAUNCHER_SOURCE = UNSIGNED_LAUNCHER.replace(
+  "\n",
+  `\n// OpenClaw launcher digest: ${sha256(UNSIGNED_LAUNCHER)}\n`,
+);
+// Closed set: unsigned launchers published through 2026.12.15-beta.1.
+const unsignedLauncherDigests = new Set([
+  "f7ebf0b1c3e2c10fa39ab3330b087be685e1a89aafa77b66ce231fe2e0c9a5c1", // 2026.12.1-beta.1
+  "bf65e99a0576f2ebbe41e2ba386fc0ae7dc47ace265c7312b425f5183642128a", // 2026.12.1-beta.3
+  "d83342e437d373eb3aca49c6f36db8b8d9351983c31397d0db6632f70d65c2cd", // 2026.12.1
+  "154b78d4b8f5d279b2d18d6bbd57a0e40b34cec48e6d0332ec78433d708ed6b7", // 2026.12.6-beta.2
+  "20a167a5e1308dccbc32fc53f832f784059a7a4ff9f37572d2f351f529a82530", // 2026.12.9 to 12.12-beta.2
+  "af8dfa4a49f9999ff7276097c248969db10110e5f6bd1763a657a623e1df409f", // 2026.12.12
+  "125bd8313876215a5ca0d6a328cfd80b28e1d918aec912c87d59c9cbf73feb42", // 2026.12.15-beta.1
+]);
 
 export async function isManagedReleaseLauncher(
   entry: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const { hasReleaseUpdateOwner, resolvePrefix } = await import("./store.js");
-  if (entry !== resolveLauncherPath(resolvePrefix(env)) || !(await hasReleaseUpdateOwner(env))) {
+  const launcher = path.resolve(resolvePrefix(env), "openclaw-launcher.mjs");
+  if (entry !== launcher || !(await hasReleaseUpdateOwner(env))) {
     return false;
   }
   const { readRegularFile } = await import("@openclaw/fs-safe/advanced");
-  const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
   const file = await readRegularFile({
     filePath: entry,
     maxBytes: Math.max(Buffer.byteLength(LAUNCHER_SOURCE), 128 * 1024),
   }).catch(() => null);
+  const text = file?.buffer.toString() ?? "";
   return (
     file !== null &&
-    (file.buffer.equals(Buffer.from(LAUNCHER_SOURCE)) ||
-      publishedLauncherDigests.includes(sha256Hex(file.buffer)))
+    (text.match(DIGEST_LINE)?.[1] === sha256(text.replace(DIGEST_LINE, "")) ||
+      unsignedLauncherDigests.has(sha256(file.buffer)))
   );
 }
 
 export async function writeLauncher(prefix: string): Promise<string> {
-  await fs.mkdir(prefix, { recursive: true });
-  const launcher = resolveLauncherPath(prefix);
-  const current = await fs.readFile(launcher, "utf8").catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return null;
-  });
+  const launcher = path.resolve(prefix, "openclaw-launcher.mjs");
+  const current = await fs.readFile(launcher, "utf8").catch(ignoreMissingPath);
   const format = current?.match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
   if (current !== LAUNCHER_SOURCE && (!format || Number(format[1]) <= LAUNCHER_FORMAT)) {
-    const temporary = `${launcher}.${process.pid}`;
-    const handle = await fs.open(temporary, "w", 0o755);
-    try {
-      await handle.writeFile(LAUNCHER_SOURCE);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await fs.rename(temporary, launcher);
+    const { atomicWrite } = await import("./store.js");
+    await atomicWrite(launcher, LAUNCHER_SOURCE, 0o755);
   }
   return launcher;
 }

@@ -1,11 +1,18 @@
+import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { expect, it, vi } from "vitest";
 import * as lookup from "../../gateway/session-utils-store-lookup.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
-import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { workerTaskPoolEntrypoints } from "../../infra/worker-task-pool-runtime.test-support.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import type {
+  PoolFixtureInput,
+  PoolFixtureResult,
+} from "../../infra/worker-task-pool.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as queues from "../../shared/store-writer-queue.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
@@ -241,7 +248,6 @@ it.each([false, true])(
                   expect(inner.result.snapshotSource ?? inner.result.source).toEqual(source);
                 });
                 expect(qualify.mock.calls.length).toBe(count);
-                // The caller owns its live guard; this reader must not repeat its physical checks.
                 if (!inspection) {
                   expect(stat.mock.calls.length + realpath.mock.calls.length - ownerCalls).toBe(0);
                 }
@@ -449,6 +455,31 @@ it("waits out a saturated store lane instead of failing a chat session read", ()
     }
   }));
 
+it("rechecks capacity when competing session reads wake for the same slot", async () => {
+  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
+    workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
+    maxWorkers: 1,
+    maxPendingTasks: 1,
+    idleTimeoutMs: 0,
+  });
+  try {
+    const labels = ["first", "second", "third"];
+    let submissions = 0;
+    const replies = await Promise.all(
+      labels.map((label) =>
+        preparation.runSessionReadWithCapacityWait(() => {
+          submissions++;
+          return pool.run({ label }, { inputBytes: 16 });
+        }),
+      ),
+    );
+    expect(replies.map((reply) => reply.label)).toEqual(labels);
+    expect(submissions).toBe(5);
+  } finally {
+    await pool.close();
+  }
+});
+
 it("bounds the capacity wait and keeps the pool's retry hint", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {
@@ -472,6 +503,55 @@ it("bounds the capacity wait and keeps the pool's retry hint", async () => {
     await outcome;
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it("keeps the deadline and reports the latest budget when a competing reader takes the slot", async () => {
+  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
+    workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
+    maxWorkers: 1,
+    maxPendingTasks: 2,
+    maxPendingBytes: 32,
+    idleTimeoutMs: 0,
+  });
+  const held = createDeferredCore<PoolFixtureInput>();
+  const work = [
+    pool.run({ label: "first" }, { inputBytes: 1 }),
+    pool.run({ label: "second" }, { inputBytes: 1 }),
+  ];
+  try {
+    const refused = await pool
+      .run({ label: "read" }, { inputBytes: 16 })
+      .catch((error: unknown) => error);
+    assert(refused instanceof WorkerTaskError && refused.capacityAvailable);
+    expect(refused.message).toContain("pool pending tasks");
+    await Promise.all(work);
+    work.push(pool.run(() => held.promise, { inputBytes: 24 }));
+    const first = createDeferredCore();
+    const run = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        throw refused;
+      })
+      .mockResolvedValue("unexpected retry");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = preparation.runSessionReadWithCapacityWait(run, 25);
+    const failure = pending.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(20);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(5);
+    const error = await failure;
+    assert(error instanceof WorkerTaskError && error.capacityAvailable);
+    expect(error.code).toBe("overloaded");
+    expect(error.message).toContain("pool pending bytes: pendingBytes=24");
+    expect(error.capacityAvailable).not.toBe(refused.capacityAvailable);
+    expect(run).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    held.resolve({ label: "competing" });
+    await Promise.allSettled(work);
+    await pool.close();
   }
 });
 

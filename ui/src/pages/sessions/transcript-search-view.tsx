@@ -29,7 +29,6 @@ registerSessionOrganizationEnglish();
 
 export type TranscriptSearchProps = TranscriptSearchState & {
   transcriptSearchAvailable: boolean;
-  /** Beside the phone toolbar's search field the trigger needs its own icon. */
   phoneLayout?: boolean;
   onTranscriptSearchChange: (query: string) => void;
   onTranscriptSearch: () => void;
@@ -50,7 +49,6 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
   const query = createMemo(() => props.transcriptSearchQuery);
   const queryLength = createMemo(() => query().trim().length);
   const tooLong = () => queryLength() > TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH;
-  // The retained controls observe pending work without holding the results boundary.
   const search = createDeferred(() => props.transcriptSearch, { loadingValue: null });
   const loading = () => isPending(search);
   return (
@@ -166,7 +164,7 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
           </div>
         )}
       >
-        {/* Query and scope changes unmount this slot; repeating the same search does not. */}
+        {}
         <Loading
           fallback={
             <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="true">
@@ -234,7 +232,9 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
       ) : undefined}
       {resultState() && results().length === 0 && !resultState()?.indexing ? (
         <div class="sessions-transcript-search__empty" role="status">
-          {t("sessionsView.transcriptSearchEmpty")}
+          {resultState()?.truncated
+            ? t("sessionsView.transcriptSearchEmptyRecent")
+            : t("sessionsView.transcriptSearchEmpty")}
         </div>
       ) : undefined}
       {results().length > 0 ? (

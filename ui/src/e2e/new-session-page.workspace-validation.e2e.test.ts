@@ -1,4 +1,6 @@
+import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
@@ -134,7 +136,6 @@ async function chooseCustomFolder(page: Page, gateway: MockGateway) {
 async function disconnectGateway(page: Page, gateway: MockGateway) {
   await pauseVirtualClock(page);
   await gateway.setOnline(false);
-  // Show the offline status after its grace window and start the first retry socket.
   await page.clock.fastForward(2_000);
   await waitForControlUiGatewayReconnecting(page);
 }
@@ -147,7 +148,6 @@ async function reconnectForBranchRediscovery(page: Page, gateway: MockGateway) {
 }
 
 async function resumeGateway(page: Page, gateway: MockGateway) {
-  // Disconnect advanced the retry; taking the mock online opens its waiting socket.
   await gateway.setOnline(true);
   await page.clock.resume();
   await waitForControlUiGatewayReady(page);
@@ -255,9 +255,67 @@ suite.define(() => {
     });
   });
 
+  it("keeps invalid worktree guidance visible when Checkout fails to load", async () => {
+    await suite.withPage(DESKTOP_CONTEXT, async ({ page }) => {
+      const workspace = WORKSPACE;
+      const gatewayUrl = suite.server.baseUrl.replace(/^http/u, "ws");
+      await page.addInitScript(
+        ({ key, preference }) => {
+          localStorage.setItem(key, JSON.stringify({ agents: { main: preference } }));
+        },
+        {
+          key: `openclaw.new-session.preferences.v1:${gatewayOriginScope(gatewayUrl)}`,
+          preference: {
+            workspace,
+            folder: workspace,
+            worktree: true,
+            baseRef: "main",
+            worktreeName: "-task",
+          },
+        },
+      );
+      await page.route(
+        controlUiE2eBuiltModuleRequest("ui/src/pages/new-session/checkout-picker-content.tsx"),
+        (route) => route.abort("failed"),
+      );
+      const gateway = await openNewPage(page, LOCAL_GIT_WORKSPACE_RESPONSES, {
+        workspaceGit: true,
+        models: NEW_SESSION_MODEL_CATALOG,
+      });
+      const guidance =
+        "Use 1–64 characters: a–z, 0–9, or hyphens. Start with a letter or number, or leave the name blank.";
+      const checkout = checkoutPopover(page);
+      const trigger = page.locator("#new-session-checkout-trigger");
+      const start = startButton(page);
+      const draft = "Keep the draft when Checkout fails";
+      await messageInput(page).fill(draft);
+      await expectBrowser(trigger).toHaveAccessibleName(/Worktree.*-task/u);
+      await expectBrowser(start).toHaveAccessibleDescription(guidance);
+      await trigger.click();
+      const reload = checkout.getByRole("button", { name: "Reload", exact: true });
+      await expectBrowser(reload).toBeEnabled();
+      await expectBrowser(checkout.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(
+        0,
+      );
+      await expectBrowser(checkout.getByText(guidance, { exact: true })).toBeVisible();
+      await expectBrowser(
+        page.getByText(guidance, { exact: true }).filter({ visible: true }),
+      ).toHaveCount(1);
+      await expectBrowser(start).toBeDisabled();
+      await reload.press("Escape");
+      await expectOpen(checkout, false);
+      await expectBrowser(start).toHaveAccessibleDescription(guidance);
+      await expectInput(messageInput(page), draft);
+      await expectRequests(gateway, "sessions.create", 0);
+    });
+  });
+
   it("keeps worktree editing stable and resets the accepted name", async () => {
     await suite.withPage(DESKTOP_CONTEXT, async ({ page }) => {
       const sessionKey = "agent:main:picker-inputs";
+      const branchPrefix =
+        "science/optics/calibration/annual-catalog/archive/observatory-reference-runway-";
+      const listedBranches = [branchPrefix + "amber", branchPrefix + "violet"];
       const gateway = await openNewPage(
         page,
         {
@@ -267,6 +325,7 @@ suite.define(() => {
             branches: [
               { kind: "local", name: "main" },
               { kind: "local", name: "release/next" },
+              ...listedBranches.map((name) => ({ kind: "local", name })),
               ...Array.from({ length: 198 }, (_, index) => ({
                 kind: index < 98 ? "local" : "remote",
                 name: (index < 98 ? "release/" : "origin/release/") + index,
@@ -283,6 +342,33 @@ suite.define(() => {
 
       const baseRef = checkoutBaseRefInput(checkout);
       const reads = await requestCount(gateway, "worktrees.branches");
+      await baseRef.fill("optics");
+      const branches = checkout.getByRole("option");
+      await expect.poll(() => branches.allTextContents()).toEqual(listedBranches);
+      for (const [index, name] of listedBranches.entries()) {
+        const row = checkout.getByRole("option", { name, exact: true });
+        expect(await row.locator("[title]").getAttribute("title")).toBe(name);
+        expect(
+          await row.evaluate((element) => {
+            const [head, tail] = element.querySelector("[title]")!.children;
+            const start = head!.getBoundingClientRect();
+            const end = tail!.getBoundingClientRect();
+            return {
+              clipped: head!.scrollWidth > Math.ceil(start.width),
+              oneLine: start.top === end.top && start.height === end.height,
+              end: end.right <= element.getBoundingClientRect().right && tail!.textContent,
+            };
+          }),
+        ).toEqual({ clipped: true, oneLine: true, end: ["runway-amber", "unway-violet"][index] });
+      }
+      await baseRef.press("ArrowDown");
+      await baseRef.press("ArrowDown");
+      await expectAttribute(branches.nth(1), "aria-selected", "true");
+      await baseRef.press("Enter");
+      await expectInput(baseRef, branchPrefix + "violet");
+      await expectFocus(baseRef);
+      await expectRequests(gateway, "sessions.create", 0);
+
       await baseRef.fill("release");
       await expect.poll(() => checkout.locator("[data-worktree-suggestion]").count()).toBe(8);
       await checkout.locator('[data-worktree-suggestion="release/next"]').click();
@@ -309,14 +395,22 @@ suite.define(() => {
       await baseRef.press("Enter");
       await expectInput(baseRef, "release/next");
       await expectFocus(baseRef);
-      const name = checkout.getByLabel("Name", { exact: true });
+      const name = checkout.locator("[data-worktree-name]");
       await baseRef.press("Tab");
       await expectFocus(name);
       await expectOpen(checkout, true);
+      await expectBrowser(name).toHaveAccessibleName("Name");
       await name.fill("picker-inputs");
-      await expect
-        .poll(() => name.getAttribute("title"))
-        .toBe("Creates branch openclaw/picker-inputs in a separate checkout.");
+      const branchPreview = "Creates branch openclaw/picker-inputs in a separate checkout.";
+      await expectBrowser(name).toHaveAccessibleDescription(branchPreview);
+
+      await baseRef.hover();
+      await name.hover();
+      await expectBrowser(
+        name.locator("..").getByRole("tooltip", { name: branchPreview, exact: true }),
+      ).toBeVisible();
+      await expectBrowser(name).toHaveAccessibleName("Name");
+      await expectBrowser(name).toHaveAccessibleDescription(branchPreview);
 
       const box = await name.boundingBox();
       expect(box).not.toBeNull();
@@ -325,6 +419,7 @@ suite.define(() => {
       await page.mouse.move(box!.x - 12, box!.y + box!.height / 2, { steps: 6 });
       await page.mouse.up();
       await expectOpen(checkout, true);
+      await expectBrowser(name).toHaveAccessibleName("Name");
 
       await name.press("Enter");
       await expectOpen(checkout, false);
@@ -627,8 +722,6 @@ suite.define(() => {
       await whereTrigger.click();
       await whereSelect.getByRole("button", { name: "Old device" }).click();
 
-      // Keep an old-client browser request in flight. Replacement must close
-      // its menu and prevent its eventual completion from reviving old state.
       await gateway.deferNext("fs.listDir");
       await projectTrigger.click();
       await projectSelect.getByRole("button", { name: "Browse folders" }).click();
@@ -724,7 +817,6 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.create");
           if (hydration === "during chat preparation") {
             await gateway.resolveDeferred("sessions.create");
-            // The provisional route cannot adopt selection while its preview module is blocked.
             await expect
               .poll(() =>
                 evaluateControlUiContext(page, (context) => context.gateway.snapshot.sessionKey),
@@ -791,7 +883,6 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
         } else {
           await disconnectGateway(page, gateway);
-          // Transport loss keeps the submitted display while execution waits for reconnection.
           expect(await page.getByText(submittedMessage, { exact: true }).isVisible()).toBe(true);
           await expect
             .poll(() => page.locator(".chat-working-indicator").textContent())
@@ -864,8 +955,6 @@ suite.define(() => {
           await expectInput(messageInput(page), "do not duplicate this task");
           expect(await startButton(page).isDisabled()).toBe(true);
         } else {
-          // A different principal gets a fresh draft, not the previous owner's
-          // private text or frozen startup controller (including its error).
           await expectInput(messageInput(page), "");
           expect(await warning.isVisible()).toBe(false);
           expect(

@@ -39,6 +39,79 @@ const sole = <T>(items: T[]): T => {
 };
 afterEach(() => vi.restoreAllMocks());
 
+it("uses an intermediate capacity scale before stretching hosted jobs to the maximum", async () => {
+  const owners = ["agentic-commands-agent-channel", "agentic-commands-doctor-auth"];
+  const files = ["agent", "doctor-auth"].flatMap((prefix) =>
+    Array.from({ length: 12 }, (_, index) => commandFile(`${prefix}-fixture-${index}`)),
+  );
+  await withCommandInventory(
+    files,
+    [fixtureShard()],
+    () => Object.fromEntries(owners.map((owner) => [owner, 2000])),
+    async ({ createNodeTestShardBundles: create }) => {
+      const prerequisites = await import("../../scripts/lib/vitest-build-prerequisites.mts");
+      const mergeBuildModes = vi.spyOn(prerequisites, "mergeVitestPretestBuildModes");
+      const jobs = create({ ...planOptions, runnerBackend: "github", compactNodeJobCap: 5 });
+      expect(mergeBuildModes.mock.calls.length).toBeLessThan(400);
+      expect(jobs.length).toBeLessThanOrEqual(5);
+      expect(includedFiles(jobs.flatMap((job) => job.groups))).toEqual(files.toSorted());
+      expect(jobs.reduce((total, job) => total + job.predictedSeconds!, 0)).toBeGreaterThanOrEqual(
+        2000,
+      );
+      expect(Math.max(...jobs.map((job) => job.predictedSeconds!))).toBeLessThanOrEqual(600);
+    },
+  );
+});
+
+it("bounds stripe scans per plan and refreshes in-place observations", async () => {
+  const owner = "agentic-commands-agent-channel";
+  const files = ["agent-one", "agent-two", "agent-three", "agent-four"].map(commandFile);
+  let scans = 0;
+  const observations: Record<string, number> = { [owner]: 2000 };
+  const timings = new Proxy(observations, {
+    ownKeys(target) {
+      scans++;
+      return Reflect.ownKeys(target);
+    },
+  });
+  await withCommandInventory(
+    files,
+    [fixtureShard()],
+    () => timings,
+    async ({ createNodeTestShardBundles: create }) => {
+      const plan = () => create({ ...planOptions, runnerBackend: "github" });
+      const first = plan();
+      expect(first).toHaveLength(4);
+      expect(scans).toBeLessThanOrEqual(10);
+      const coldScans = scans;
+      scans = 0;
+      expect(plan()).toEqual(first);
+      expect(scans).toBe(coldScans);
+
+      const groups = first.flatMap((job) => job.groups);
+      for (const [index, seconds] of [500, 700].entries()) {
+        const key = groups[index]!.timing_key!;
+        observations[key.replace(/#generation-[a-f0-9]{12}/u, "#generation-000000000000")] =
+          seconds;
+      }
+      const prices = (jobs: ReturnType<typeof plan>) =>
+        groups
+          .slice(0, 2)
+          .map(
+            (group) =>
+              jobs.find((job) =>
+                job.groups.some((entry) =>
+                  entry.includePatterns?.includes(group.includePatterns![0]!),
+                ),
+              )!.predictedTestSeconds,
+          );
+      expect(prices(plan())).toEqual([500, 700]);
+      observations[groups[0]!.timing_key!] = 300;
+      expect(prices(plan())).toEqual([300, 700]);
+    },
+  );
+});
+
 const commandGroups = (job: CompactNodeTestShard) =>
   job.groups.filter((group) => group.configs.includes(commandsConfig));
 const ownerName = (name: string) => name.replace(/-hosted-\d+$/u, "");
@@ -111,14 +184,23 @@ it("keeps hosted timing changes out of native command partitions", async () => {
 
 it.each(["hybrid", "blacksmith", "github"])(
   "plans measured and fallback command allocations on %s",
-  (runnerBackend) => {
-    const commands = createNodeTestShardBundles({ ...planOptions, runnerBackend }).flatMap(
-      commandGroups,
+  async (runnerBackend) => {
+    const owner = "agentic-commands-agent-channel";
+    const memoryOwner = "agentic-commands-doctor-sessions-cron-memory";
+    const files = ["agent-one", "agent-two", "doctor-session-sqlite.memory"].map(commandFile);
+    await withCommandInventory(
+      files,
+      [fixtureShard(), fixtureShard("ordinary", "test/vitest/vitest.gateway-core.config.ts")],
+      () => ({ [owner]: 120, [memoryOwner]: 1000, ordinary: 50 }),
+      async ({ createNodeTestShardBundles: create }) => {
+        const commands = create({ ...planOptions, runnerBackend }).flatMap(commandGroups);
+        expect(commands.length).toBeGreaterThan(0);
+        expect(includedFiles(commands)).toEqual(files.toSorted());
+        const measured = commands.filter((group) => group.timing_key?.includes("#file-parallel-8"));
+        expect(measured.length > 0).toBe(runnerBackend !== "github");
+        expect(commands.some((group) => group.timing_key?.includes("#file-parallel-2"))).toBe(true);
+      },
     );
-    expect(commands.length).toBeGreaterThan(0);
-    const measured = commands.filter((group) => group.timing_key?.includes("#file-parallel-8"));
-    expect(measured.length > 0).toBe(runnerBackend !== "github");
-    expect(commands.some((group) => group.timing_key?.includes("#file-parallel-2"))).toBe(true);
   },
 );
 
@@ -271,7 +353,6 @@ it("projects serial timings once, retaining complete history and indivisible fil
       }
       observations = { ...priorObservations, [`${owner}#file-parallel-8`]: 250 };
       const commandJob = jobFor(create(), owner);
-      // Reserve the worker-specific sample before deciding whether rows can share.
       expect(commandJob.groups).toHaveLength(1);
       expect(commandJob.groups[0]?.includePatterns?.toSorted()).toEqual(files.toSorted());
       expect(commandJob.predictedTestSeconds).toBeLessThanOrEqual(300);
@@ -319,8 +400,6 @@ it("keeps Doctor session SQLite owners complete and isolated", () => {
     .filter((shard) => shard.projects.length > 0);
   fullSuiteVitestShards.splice(0, fullSuiteVitestShards.length, ...fixtureShards);
   try {
-    // Affordable descendants must also stay apart from their unsplit ancestors'
-    // siblings: an immediate-selector-only rule loses the Doctor/giant boundary.
     const fixtureTimings = Object.fromEntries(
       base
         .filter((shard) => shard.configs.some((config) => fixtureConfigs.has(config)))

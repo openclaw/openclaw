@@ -487,7 +487,6 @@ it("keeps history deliverable when a queued sibling fills the socket budget", ()
   broadcast("tick", {});
   broadcast("agent", text("Covered"), coalesced(group));
   broadcast("chat", text("S".repeat(2048)), coalesced(new AbortController().signal));
-  // RPC replies consume socket bytes independently of the live-text reservations.
   reader.socket.bufferedAmount = MAX_BUFFERED_BYTES - 1024;
   expect(captureChatHistoryEventSeq(reader.client, group)).toBeUndefined();
   expect(reader.socket.close).not.toHaveBeenCalled();

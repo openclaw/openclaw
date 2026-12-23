@@ -5,8 +5,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ConfigSetOperation } from "./config-cli-input.js";
 import { runConfigOperations } from "./config-cli-runner.js";
 
-// Real runner, path/roster mutators and reference restoration; mocked snapshot,
-// validation and persistence boundaries do not prove writer/topology or CLI acceptance.
 const state = vi.hoisted(() => ({
   snapshot: {} as Record<string, unknown>,
   prepare: vi.fn(),
@@ -71,7 +69,6 @@ vi.mock("./config-set-dryrun.js", () => ({
   printConfigDryRunResult: vi.fn(),
 }));
 vi.mock("./one-shot-exit.js", () => ({ exitCliAfterOutput: vi.fn() }));
-// Keep roster functions real, isolating only their workspace services.
 vi.mock("../agents/agent-dir-registry.js", () => ({ registerResolvedAgentDir: vi.fn() }));
 vi.mock("../agents/workspace-default.js", () => ({ resolveDefaultAgentWorkspaceDir: vi.fn() }));
 vi.mock("../utils.js", async () => ({
@@ -100,7 +97,6 @@ function op(
   path: string | string[],
   value?: unknown,
 ): ConfigSetOperation {
-  // Each command input is independently parsed JSON, not a shared fixture object.
   const segments = pathSegments(path);
   return {
     mutation,
@@ -256,7 +252,6 @@ describe("ordered runner supplied intent after deletion", () => {
   });
 });
 
-// Advice must name registered flags: config patch has --replace-path, not --merge/--replace.
 it.each([
   ["patch", "Use --replace-path models.providers.example.models to replace intentionally."],
   ["set", "Use --merge to merge by id or --replace to replace intentionally."],

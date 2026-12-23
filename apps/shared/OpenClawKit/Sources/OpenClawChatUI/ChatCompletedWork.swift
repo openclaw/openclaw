@@ -46,7 +46,10 @@ extension ChatTranscriptRow {
             switch row {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
-            case .systemNotice, .historyDivider: false
+            #if os(iOS)
+            case .pluginViews: false
+            #endif
+            case .systemNotice, .historyDivider, .delegatedActivity: false
             }
         }) else { return rows }
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
@@ -159,6 +162,7 @@ extension ChatTranscriptRow {
         }
         #if os(iOS)
         var parentCalls = Set<String>()
+        var groupingLaunches = false
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
             message.isActivityRow || (message.isNestedToolActivity &&
                 (runID(message).map(liveToolRunIDs.contains) == true ||
@@ -176,6 +180,7 @@ extension ChatTranscriptRow {
                 run.removeAll(keepingCapacity: true)
                 #if os(iOS)
                 parentCalls.removeAll(keepingCapacity: true)
+                groupingLaunches = false
                 #endif
             }
             // Hidden yield context rides along without counting as an operation.
@@ -199,6 +204,21 @@ extension ChatTranscriptRow {
         }
         for row in rows {
             #if os(iOS)
+            if case let .message(message) = row, !row.startsTurn, message.isActivityRow,
+               message.recordsSessionLaunch
+            {
+                let launches = ChatToolActivity.items(message: message).filter(\.isVisible)
+                if !launches.isEmpty, launches.allSatisfy({ item in
+                    item.sessionLaunch.map { $0.kind == .subagent && ($0.phase == .succeeded || $0.phase == .running) }
+                        ?? false
+                }) {
+                    if !groupingLaunches || run.last.flatMap(runID) != runID(message) { flush() }
+                    groupingLaunches = true
+                    run.append(message)
+                    continue
+                }
+            }
+            if groupingLaunches { flush() }
             // Some CLI histories retain a thinking signature without any reasoning to display.
             // No visible reasoning separates the surrounding operations in a live run either.
             if !row.startsTurn, case let .message(message) = row, message.role == "assistant",
@@ -210,8 +230,8 @@ extension ChatTranscriptRow {
             }
             #endif
             // A row that starts a turn keeps its own place so turn ownership stays visible; a
-            // launch stays its own row and bounds the logs around it, live or finished, as on the web.
-            if case let .message(message) = row, isActivity(message), !row.startsTurn, !message.recordsSessionLaunch {
+            // launch or a permission refusal stays its own row and bounds the logs around it, live or finished.
+            if case let .message(message) = row, isActivity(message), !row.startsTurn, !message.standsAlone {
                 #if os(iOS)
                 if let previous = run.last, runID(previous) != runID(message), !message.resumesProjectedTurn {
                     flush()
@@ -224,7 +244,11 @@ extension ChatTranscriptRow {
             flush()
             result.append(row)
         }
+        #if os(iOS)
+        flush(atTail: !groupingLaunches)
+        #else
         flush(atTail: true)
+        #endif
         return result
     }
 
@@ -313,16 +337,17 @@ extension ChatTranscriptRow {
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // Launches stay visible beside the answers: a reader must always see which agents started.
+            // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
+            // started, is blocked or was reviewed.
             if canFold, cursor != finalIndex, source.foldsAsWork,
-               !source.recordsSessionLaunch
+               !source.standsAlone
             {
                 work.append(source)
                 continue
             }
             // Answers keep their text; tools recorded inside an answer's envelope still fold.
             for part in source.workPresentationParts {
-                if canFold, part.isCollapsibleWork, !part.recordsSessionLaunch {
+                if canFold, part.isCollapsibleWork, !part.standsAlone {
                     work.append(part)
                 } else {
                     answers.append((Self.message(part), cursor))
@@ -360,7 +385,10 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
-            case .systemNotice, .historyDivider: []
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
+            case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where !message.isForwardedTurnBoundary {
                 guard let runID = message.workRunID else { continue }
@@ -403,25 +431,38 @@ extension ChatTranscriptRow {
         })
         let end = Self.completedWorkEnd(
             in: turn, after: finalIndex ?? turn.count - 1, runID: runID, replyRuns: replyRuns)
+        let answerRunID = finalIndex.flatMap { turn[$0].workMessage?.workRunID }
         let parts = (start...end).flatMap { cursor -> [(row: Self, kind: ChatWorkPartKind)] in
             let row = turn[cursor]
             guard let source = row.workMessage else { return [(row, .visible)] }
-            guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity),
-                  !source.recordsSessionLaunch else { return [(row, .visible)] }
+            guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity) else {
+                return [(row, .visible)]
+            }
+            let standsAlone = source.standsAlone
             if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
                !source.content.contains(where: \.isWorkContent) { return [] }
+            if !standsAlone, let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
+               source.hasWorkReplyContent, source.foldsAsWork
+            {
+                return [(row, .work)]
+            }
             let canFold = (finalIndex.map { cursor < $0 } ?? true) || !source.hasUnresolvedWork
+            // A standalone operation keeps its content position: narration around it still reads in order.
             return source.workPresentationParts.map { message in
-                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork ? .work : .visible
+                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork &&
+                    !(standsAlone && message.standsAlone) ? .work : .visible
                 return (.message(message), kind)
             }
         }
         let chunks = ChatWorkChunks.project(parts, kind: { $0.kind })
+        func hasActivity(_ chunk: ChatWorkChunk<(row: Self, kind: ChatWorkPartKind)>) -> Bool {
+            chunk.isWork && chunk.parts.contains { $0.row.workMessage?.recordsWork == true }
+        }
         // One interval can describe a single fold, never several separate work chunks.
-        let duration = chunks.lazy.filter(\.isWork).prefix(2).count == 1 && finalIndex != nil ?
+        let duration = chunks.lazy.filter(hasActivity).prefix(2).count == 1 && finalIndex != nil ?
             runID.flatMap { runDurations[$0] } : nil
         let projected = chunks.enumerated().flatMap { chunkIndex, chunk -> [Self] in
-            guard chunk.isWork else { return chunk.parts.map(\.row) }
+            guard hasActivity(chunk) else { return chunk.parts.map(\.row) }
             let messages = chunk.parts.compactMap(\.row.workMessage)
             guard let last = messages.last else { return [] }
             // History prepends change the first work row, but not the visible
@@ -571,7 +612,10 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
-            case .systemNotice, .historyDivider: []
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
+            case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where message.role.lowercased() == "assistant" &&
                 message.provider?.lowercased() != "openclaw" && message.streamSegmentID == nil &&
@@ -631,14 +675,18 @@ extension OpenClawChatMessage {
         return value.hasSuffix(":user") ? ChatPayloadDecoding.trimmedNonEmptyString(String(value.dropLast(5))) : value
     }
 
+    var hasRecommendation: Bool {
+        self.role.lowercased() == "assistant" && self.content.contains { $0.pluginRecommendation != nil }
+    }
+
     private var hasWorkMedia: Bool {
-        self.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+        self.hasRecommendation || self.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
     }
 
     var hasWorkReplyContent: Bool {
         self
             .hasWorkMedia ||
-            (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasWorkReplyText(in: self))
+            (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasVisibleText(in: self))
     }
 
     var workPhase: String? {
@@ -718,6 +766,11 @@ extension OpenClawChatMessage {
               self.hasWorkReplyContent else { return false }
         let phase = self.workPhase
         return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
+    }
+
+    /// A saved `aborted` stop reason alone is ambiguous: ACP and embedded runs store timeouts that way too.
+    var isInterruptedReply: Bool {
+        self.role.lowercased() == "assistant" && self.isOwnerAborted
     }
 
     /// The row that ended its run in failure: an error, or an interruption by its owner, a cancel,

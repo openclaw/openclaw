@@ -30,7 +30,6 @@ export function stripEnvelope(text: string): string {
     return text;
   }
   const header = match[1] ?? "";
-  // Only strip known generated envelopes; arbitrary `[name]` text may be part of the message.
   if (!looksLikeEnvelopeHeader(header)) {
     return text;
   }

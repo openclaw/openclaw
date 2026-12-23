@@ -1,5 +1,4 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-// Implements guided and non-interactive `openclaw channels add` account setup.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
@@ -15,7 +14,7 @@ import {
 import { parseOptionalDelimitedEntries } from "../../channels/plugins/helpers.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../cli/command-format.js";
 import {
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
@@ -45,7 +44,6 @@ export type ChannelsAddOptions = {
 
 const CHANNEL_ADD_CONTROL_OPTION_KEYS = new Set(["agent", "channel", "account"]);
 
-// CLI registration is selection-scoped; only legacy setup needs metadata coercion.
 function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "contract") {
   const valueMetadataByAttributeName =
     mode === "legacy"
@@ -82,7 +80,6 @@ function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "cont
   return input;
 }
 
-/** Add or configure a channel account, using the wizard when no concrete flags are supplied. */
 export async function channelsAddCommand(
   opts: ChannelsAddOptions,
   runtime: RuntimeEnv = defaultRuntime,
@@ -120,8 +117,8 @@ export async function channelsAddCommand(
       if (!isTerminalInteractive()) {
         runtime.error(
           channelOmitsEnvBackedSetupOption(opts.channel)
-            ? `Interactive channel setup requires a TTY. Run ${formatCliCommand(`openclaw channels add --channel ${opts.channel?.trim() || "<id>"} --help`)} to list the setup flags this channel accepts, then pass them for non-interactive setup.`
-            : "Interactive channel setup requires a TTY. Use `openclaw channels add --channel <id> --use-env` or pass the channel's credential flags for non-interactive setup.",
+            ? `Interactive channel setup requires a TTY. Run ${formatRecoveryCommand(`openclaw channels add --channel ${opts.channel?.trim() || "<id>"} --help`)} to list the setup flags this channel accepts, then pass them for non-interactive setup.`
+            : `Interactive channel setup requires a TTY. Use \`${formatRecoveryCommand("openclaw channels add --channel <id> --use-env")}\` or pass the channel's credential flags for non-interactive setup.`,
         );
         runtime.exit(1);
         return;
@@ -160,7 +157,6 @@ export async function channelsAddCommand(
           { cfg: nextConfig, workspaceDir: resolveWorkspaceDir() },
         )
       : undefined;
-    // May load a scoped plugin when the channel is not already registered.
     const loadScopedPlugin = async (
       channelId: ChannelId,
       pluginId?: string,

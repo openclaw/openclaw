@@ -42,6 +42,7 @@ import {
   resolveRequestedSessionAgentId,
 } from "../session-request-agent.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import type { GatewayTurnModel } from "../session-turn-model.types.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import {
   withGatewaySessionEntry,
@@ -55,6 +56,7 @@ import {
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { readIncognitoActivePath } from "./chat-send-active-leaf.js";
 import { chatSendIncarnationChangedError } from "./chat-send-admission-errors.js";
+import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { chatSendPreparationConfig } from "./chat-send-preparation-config.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
@@ -62,7 +64,6 @@ import { emitSessionsChanged } from "./session-change-event.js";
 import { resolveSessionNativeRuntimeRestriction } from "./sessions-patch-model-selection.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// Preparing the canonical creator defaults does not itself persist a session.
 export async function prepareChatSendSessionEntry(params: {
   cfg: OpenClawConfig;
   client: GatewayRequestHandlerOptions["client"];
@@ -82,8 +83,7 @@ export async function prepareChatSendSessionEntry(params: {
   const assertSkillSelection = () =>
     assertPreparedSkillLibrarySelection(creation.skillLibrarySelections);
   const createdAt = Date.now();
-  // A caller's retry ID must never revive a retained transcript window.
-  const sessionId = randomUUID();
+  const freshSessionId = randomUUID();
   return {
     entry: {
       ...buildSessionCreationStamp({
@@ -91,7 +91,7 @@ export async function prepareChatSendSessionEntry(params: {
         sandbox: resolveCreatorSandbox(cfg, creation),
         now: createdAt,
       }),
-      sessionId,
+      sessionId: freshSessionId,
       lifecycleRevision: randomUUID(),
       updatedAt: createdAt,
       sessionStartedAt: createdAt,
@@ -105,6 +105,7 @@ export async function prepareChatSendSessionEntry(params: {
 async function loadChatSendSessionContext(params: {
   request: NormalizedChatSendRequest;
   context: GatewayRequestHandlerOptions["context"];
+  diagnostics?: ChatSendDiagnostics;
 }) {
   const { request, context } = params;
   const { p, explicitOrigin, normalizedAttachments } = request;
@@ -139,6 +140,7 @@ async function loadChatSendSessionContext(params: {
     });
   }
   const sessionLoadStartedAtMs = performance.now();
+  const loadSessionDetail = params.diagnostics?.scope("detail.admission.load_session");
   const sessionLoadResult = await measureDiagnosticsTimelineSpan(
     "gateway.chat_send.load_session",
     () =>
@@ -164,7 +166,7 @@ async function loadChatSendSessionContext(params: {
         hasExplicitOrigin: explicitOrigin !== undefined,
       },
     },
-  );
+  ).finally(() => loadSessionDetail?.finish());
   assertConfigCurrent();
   const preparationFor = (config: OpenClawConfig) =>
     chatSendPreparationConfig(
@@ -218,12 +220,12 @@ async function loadChatSendSessionContext(params: {
   };
 }
 
-/** Load and validate the session/model facts shared by later admission and dispatch phases. */
 export async function prepareChatSendSession(params: {
   request: NormalizedChatSendRequest;
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
   assertCurrent?: () => void;
+  diagnostics?: ChatSendDiagnostics;
 }) {
   const loaded = await loadChatSendSessionContext(params);
   if (!loaded.ok) {
@@ -274,8 +276,7 @@ export async function prepareChatSendSession(params: {
       return { ok: false as const, error: creationError };
     }
   }
-  // Stop starts no turn, so it must not depend on reading the parent session.
-  const resolvedSessionModel = request.stopCommand
+  const resolvedSessionModel: GatewayTurnModel | undefined = request.stopCommand
     ? resolveSessionModelRef(cfg, entry, agentId)
     : await resolveGatewaySessionTurnModelRef({ cfg, agentId, sessionKey, entry });
   const timeoutMs = resolveAgentTimeoutMs({ cfg, overrideMs: p.timeoutMs });
@@ -301,6 +302,7 @@ export type LoadedChatSendSession = Extract<
 
 export type PreparedChatSendSession = LoadedChatSendSession & {
   sessionTarget: QualifiedSessionEntryAccessTarget;
+  physicalStorePath: string | undefined;
   releaseSessionStorage?: () => void;
   activeRunScopeKey: string;
   readSource?: CapturedSessionEntryReadSource;
@@ -323,13 +325,14 @@ export async function qualifyChatSendSession(
   return {
     ...loaded,
     sessionTarget: qualified,
+    // The captured source is absent until the agent database exists; the loader still names its path.
+    physicalStorePath: loaded.readSource?.path,
     releaseSessionStorage,
     activeRunScopeKey: qualified.canonicalKey,
     readSource: qualified.readSource,
   };
 }
 
-/** Validate a worker-prepared admission row against the qualified session source. */
 function assertCurrentChatSendSession(
   session: PreparedChatSendSession,
   latest: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
@@ -397,7 +400,6 @@ export function withCurrentChatSendSession<T>(params: {
         { ...session.sessionLoadOptions, includeMembership: params.includeMembership },
         transcript
           ? (latest, membership, assertSourceCurrent) => {
-              // Matches the facts qualified worker reads attach to their entry snapshot.
               const current = { ...latest, transcript };
               return consume(current, membership, assertSourceCurrent);
             }
@@ -437,7 +439,6 @@ export function withCurrentChatSendSession<T>(params: {
     assertConfigCurrent,
   }).catch((error: unknown) => {
     if (isSessionTranscriptProjectionUnavailableError(error)) {
-      // Read workers report readiness; the host owns deferred repair and retry.
       startSessionTranscriptIndexReconcile({
         agentId: session.agentId,
         path: session.sessionTarget.storePath,
@@ -448,7 +449,6 @@ export function withCurrentChatSendSession<T>(params: {
   });
 }
 
-/** Refuse before send admission so confirmation can retain the unsent composer. */
 export async function prepareChatSendNativeRuntimeRestriction(params: {
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
@@ -459,7 +459,6 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
 }): Promise<ErrorShape | undefined> {
   const { request, session, client, context } = params;
   const { entry, cfg, agentId, sessionKey, resolvedSessionModel } = session;
-  // Without a configured model there is no native runtime to restrict.
   if (
     !resolvedSessionModel ||
     request.turnKind !== "main" ||
@@ -522,8 +521,6 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     return restriction;
   }
 
-  // The original authorized send initializes its real row, not its input or a run.
-  // Reuse reply initialization so consent can bind the existing incarnation contract.
   const [
     { loadReplySessionInitializationSnapshot, commitReplySessionInitialization },
     { recordSessionCreated },
@@ -546,8 +543,6 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     agentId,
     getRuntimeConfig: context.getRuntimeConfig,
   });
-  // An uncreated session runs on the configured default unless it inherits a parent's pick,
-  // which a configuration change does not replace.
   const configuredModel = resolveSessionModelRef(cfg, undefined, agentId);
   const inheritsParentModel =
     configuredModel?.provider !== resolvedSessionModel.provider ||

@@ -1,14 +1,8 @@
-// canImport mirrors ElevenLabsKitShim: StreamingPlaybackResult only exists on
-// platforms ElevenLabsKit builds for (iOS/macOS); the watch build compiles this out.
 #if Talk && canImport(ElevenLabsKit)
 import AVFoundation
 import Foundation
 import OSLog
 
-/// Plays one complete TTS clip (MP3/WAV/FLAC container) at a time via
-/// AVAudioPlayer, with live level metering and a watchdog so a stalled or
-/// silently failing playback can never hang the talk loop. Shared by the iOS
-/// and macOS talk runtimes.
 @MainActor
 public final class TalkBufferedAudioPlayer: NSObject {
     public static let shared = TalkBufferedAudioPlayer()
@@ -65,13 +59,11 @@ public final class TalkBufferedAudioPlayer: NSObject {
     }
 
     private var playbackFailure: StreamingPlaybackResult {
-        // Only fall back to a new voice if the playhead never advanced.
         let position = max(self.player?.currentTime ?? 0, self.lastObservedPosition)
         return .init(finished: false, interruptedAt: position > 0 ? position : nil)
     }
 
     public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        // AVAudioPlayer can deliver callbacks after stop/replacement.
         guard self.player === player else { return }
         self.finish(flag ? .init(finished: true, interruptedAt: nil) : self.playbackFailure)
     }
@@ -103,7 +95,6 @@ public final class TalkBufferedAudioPlayer: NSObject {
                 let position = player.currentTime
                 self?.lastObservedPosition = position
                 let remaining = player.duration - position
-                // Bound the wait for progress, even if the clip reports a very long duration.
                 try? await Task.sleep(for: .seconds(min(max(2, remaining + 2), 5 * 60)))
                 guard player.currentTime > position else { break }
             }
@@ -114,8 +105,6 @@ public final class TalkBufferedAudioPlayer: NSObject {
     }
 }
 
-// SDK 27 imports AVAudioPlayerDelegate with compatible isolation. Older SDKs
-// still need the preconcurrency bridge for this main-actor implementation.
 #if compiler(>=6.4)
 extension TalkBufferedAudioPlayer: AVAudioPlayerDelegate {}
 #else

@@ -4,7 +4,6 @@ import { resolveWorkspaceIconSource } from "../../components/workspace-icon-sour
 import { WorkspaceIcon } from "../../components/workspace-icon.tsx";
 import { ProjectFolderIcon } from "./project-folder-icon.tsx";
 
-/** A registered project's own icon, served by the Gateway's workspace icon scanner. */
 export function ProjectIcon(props: { context: ApplicationContext | undefined; projectId: string }) {
   const fallbackIcon = <ProjectFolderIcon />;
   const source = createMemo(() => {

@@ -91,7 +91,6 @@ it.each([false, true])(
             await Promise.race([started.promise, work]);
             expect(phases).toEqual(["detect"]);
             expect(process.listenerCount(nativeEvent)).toBe(nativeBefore + 1);
-            // This caller has no inherited provider lease; a pending probe cannot hold installs.
             await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async (lease) =>
               lease.assertOwned(),
             );
@@ -121,7 +120,6 @@ it.each([false, true])(
         expect(process.listenerCount(nativeEvent)).toBe(nativeBefore);
       } finally {
         backend.mockRestore();
-        // Restore only this fixture's events when running the regression against its leaking predecessor.
         process.removeAllListeners(nativeEvent);
         process.removeAllListeners(releaseEvent);
         process.removeAllListeners(observationEvent);

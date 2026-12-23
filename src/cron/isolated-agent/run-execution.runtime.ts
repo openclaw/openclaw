@@ -1,4 +1,3 @@
-/** Lazy runtime facade for isolated cron agent execution dependencies. */
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { createLazyRuntimeMethodBinder } from "../../shared/lazy-runtime.js";
 export { resolveSubagentModelFallbacksOverride } from "../../agents/agent-scope.js";
@@ -16,5 +15,4 @@ const cronExecutionCliRuntimeLoader = createLazyImportLoader(
 );
 const cli = createLazyRuntimeMethodBinder(cronExecutionCliRuntimeLoader.load);
 
-/** Lazily runs the CLI-backed agent path used by isolated cron execution. */
 export const runCliAgent = cli((runtime) => runtime.runCliAgent);

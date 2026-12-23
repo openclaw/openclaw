@@ -1,4 +1,3 @@
-/** Worker entrypoint for SQLite transcript archive materialization off the gateway event loop. */
 import { randomUUID } from "node:crypto";
 import { on } from "node:events";
 import fs from "node:fs";
@@ -34,6 +33,7 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import type { LegacyWorkerPromptRepair } from "./legacy-worker-prompt.js";
 import {
   hashSessionArchiveBytes,
   trackSqliteArchiveTemporaryFile,
@@ -42,6 +42,7 @@ import {
   resolveSqliteTranscriptArchivePath,
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
+  SessionColdBatchInput,
   SqliteArchiveOneShotWorkerData,
   SqliteArchiveSessionRequest,
   SqliteArchiveSessionResponse,
@@ -55,6 +56,7 @@ import type {
   TranscriptArchiveWorkerPlan,
   TranscriptArchiveWorkerResult,
 } from "./session-accessor.sqlite-archive-types.js";
+import { SQLITE_COLD_PREPARATION_CHILD } from "./session-accessor.sqlite-archive-types.js";
 import type {
   SqliteCanonicalValidationTaskMessage,
   SqliteCanonicalValidationTaskResult,
@@ -67,10 +69,24 @@ import {
 } from "./session-accessor.sqlite-delete-snapshot.js";
 import { isRecentHistoricalSessionId } from "./session-accessor.sqlite-history-recency.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
-import { iterateSessionColdRecords } from "./session-cold-storage-chunks.js";
+import {
+  iterateSessionColdRecords,
+  readVerifiedSessionColdChunks,
+} from "./session-cold-storage-chunks.js";
+import { decompressSessionColdArchive } from "./session-cold-storage-codec.js";
+import type { ColdPreparationReply } from "./session-cold-storage-prepare-process.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
+import type { SessionColdSource } from "./session-cold-storage.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+
+type ArchiveWorkerData = (
+  | SqliteArchiveOneShotWorkerData
+  | { operation: "archive-session"; env: NodeJS.ProcessEnv }
+  | { operation: "canonical-validation-pool" }
+  | { operation: "maintenance-size"; input: SessionTranscriptMaintenanceSizingInput }
+  | { operation: "reclaim"; databaseOptions: SqliteSessionReclamationPlan["databaseOptions"] }
+) & { databaseEngineSelection?: DatabaseEngineSelection };
 
 type TranscriptArchiveDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -97,7 +113,7 @@ function* readTranscriptArchiveRows(
     database.db,
     db
       .selectFrom("transcript_events")
-      .select(transcriptEventJsonSql(database.db).as("event_json"))
+      .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc"),
   );
@@ -385,6 +401,27 @@ export function publishTranscriptArchiveInWorker(
   }
 }
 
+async function prepareColdBatch(
+  input: SessionColdBatchInput & { source: SessionColdSource },
+  assertCurrent?: () => void,
+) {
+  const { prepareSessionColdBatchInWorker } = await import("./session-cold-storage-prepare.js");
+  const { assertSessionColdSourceCurrent } = await import("./session-cold-storage-worker.js");
+  const scope = new OpenClawAgentDatabaseReadOnlyScope();
+  try {
+    return await scope.run(
+      {
+        ...input.databaseOptions,
+        assertSourceCurrent: () =>
+          assertSessionColdSourceCurrent(input.databaseOptions.path, input.source),
+      },
+      () => prepareSessionColdBatchInWorker(input, assertCurrent),
+    );
+  } finally {
+    scope.close();
+  }
+}
+
 async function runArchiveSessionRequest(
   port: NonNullable<typeof parentPort>,
   env: NodeJS.ProcessEnv,
@@ -406,35 +443,16 @@ async function runArchiveSessionRequest(
   }
   let response: SqliteArchiveSessionResponse;
   if (request.operation === "cold-prepare") {
-    const { prepareSessionColdBatchInWorker } = await import("./session-cold-storage-prepare.js");
     const { assertSqliteReclamationAuthority } =
       await import("./session-accessor.sqlite-reclamation-commit.js");
-    const { assertSessionColdSourceCurrent } = await import("./session-cold-storage-worker.js");
-    const scope = new OpenClawAgentDatabaseReadOnlyScope();
-    try {
-      response = {
-        type: "cold-prepared",
-        results: [
-          await scope.run(
-            {
-              ...request.input.databaseOptions,
-              assertSourceCurrent: () =>
-                assertSessionColdSourceCurrent(
-                  request.input.databaseOptions.path,
-                  request.input.source,
-                ),
-            },
-            () =>
-              prepareSessionColdBatchInWorker(request.input, () =>
-                assertSqliteReclamationAuthority(request.commitGate, () => undefined),
-              ),
-          ),
-        ],
-      };
-    } finally {
-      // The reusable carrier must not retain the preparation's database lease.
-      scope.close();
-    }
+    response = {
+      type: "cold-prepared",
+      results: [
+        await prepareColdBatch(request.input, () =>
+          assertSqliteReclamationAuthority(request.commitGate, () => undefined),
+        ),
+      ],
+    };
   } else if (request.operation === "materialize") {
     const results: TranscriptArchiveWorkerResult[] = [];
     for await (const result of materializeTranscriptArchiveBatch(request.plans, env)) {
@@ -463,8 +481,6 @@ async function runArchiveSessionRequest(
     }
     response = { type: "final-read", results };
   }
-  // Each callee has closed its fresh database, streams, file descriptors and staging files.
-  // Failed publication still requires native exit in case its error came from native close.
   port.postMessage(response);
   return !(
     response.type === "published" && response.results.some((result) => result.error !== undefined)
@@ -477,7 +493,6 @@ async function runArchiveSession(
 ): Promise<void> {
   for await (const messages of on(port, "message")) {
     cancelWorkerIdleGc();
-    // Consume the event before waiting again; request payloads live only in the handler.
     if (!(await runArchiveSessionRequest(port, env, messages.pop()))) {
       break;
     }
@@ -486,11 +501,25 @@ async function runArchiveSession(
   port.close();
 }
 
-if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") {
-  // SAFETY: The paired archive owner captures this immutable private boot selection.
-  const { databaseEngineSelection } = workerData as {
-    databaseEngineSelection?: DatabaseEngineSelection;
-  };
+if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
+  routeLogsToStderr();
+  const reply = (message: ColdPreparationReply) =>
+    process.send?.(message, (error) => {
+      if (error) {
+        process.exitCode = 1;
+      }
+      process.disconnect?.();
+    });
+  process.once("message", (input: SessionColdBatchInput & { source: SessionColdSource }) => {
+    void prepareColdBatch(input).then(
+      (result) => reply({ type: "cold-prepared", results: [result] }),
+      (error: unknown) => reply({ type: "error", message: toStringifiedError(error).message }),
+    );
+  });
+} else if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") {
+  // SAFETY: The paired archive owners construct the private boot payload for each operation.
+  const data = workerData as ArchiveWorkerData;
+  const { databaseEngineSelection } = data;
   if (databaseEngineSelection) {
     installDatabaseEngineSelection(databaseEngineSelection);
   }
@@ -499,14 +528,12 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
   }
   const workerPort = parentPort;
   const run = async (port: MessagePort) => {
-    // Every mode returns results over IPC; lease cleanup diagnostics must preserve CLI JSON stdout.
     routeLogsToStderr();
-    const operation = workerData.operation;
+    const operation = data.operation;
     if (operation === "canonical-validation-pool") {
       const { serveWorkerTasks } = await import("../../infra/worker-task-server.js");
       const { runReclamationWorkerPort } =
         await import("./session-accessor.sqlite-mutation-worker.runtime.js");
-      // Coordination actor IDs remain unique even when the previous task retained failed cleanup.
       const taskSequence = { operationId: 0 };
       serveWorkerTasks<SqliteCanonicalValidationTaskResult>(async (value, channel) => {
         // SAFETY: the matching pool owns the typed private task and its transferred port.
@@ -540,15 +567,8 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
         }
       });
     } else if (operation === "archive-session") {
-      // SAFETY: the parent captures the state root before entering the scoped FIFO.
-      const data = workerData as { env: NodeJS.ProcessEnv };
       await runArchiveSession(port, data.env);
     } else if (operation === "materialize") {
-      // SAFETY: the paired archive owner constructs this private typed boot payload.
-      const data = workerData as Extract<
-        SqliteArchiveOneShotWorkerData,
-        { operation: "materialize" }
-      >;
       for await (const result of materializeTranscriptArchiveBatch(data.plans)) {
         port.postMessage(
           { type: "done", results: [result] } satisfies TranscriptArchiveWorkerMessage,
@@ -557,29 +577,71 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
       }
       port.close();
     } else if (operation === "publish") {
-      // SAFETY: the paired archive owner constructs this private typed boot payload.
-      const data = workerData as Extract<SqliteArchiveOneShotWorkerData, { operation: "publish" }>;
       const results = data.plans.map((plan) => publishTranscriptArchiveInWorker(plan));
       port.postMessage(
         { type: "published", results } satisfies TranscriptArchivePublishWorkerMessage,
         [],
       );
       port.close();
+    } else if (operation === "legacy-worker-prompts") {
+      const { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } =
+        await import("../../infra/node-sqlite.js");
+      const { legacyWorkerPromptPlan, mayContainLegacyWorkerPrompt } =
+        await import("./legacy-worker-prompt.js");
+      const { appendSqliteTranscriptSnapshotDigestRow, createEmptySqliteTranscriptSnapshotDigest } =
+        await import("./session-accessor.sqlite-read.js");
+      const { snapshot, sourceStorePath } = data;
+      if (snapshot) {
+        assertDatabasePathIdentity(snapshot.canonicalPath, snapshot);
+      }
+      using db = openNodeSqliteDatabase(
+        snapshot?.canonicalPath ?? resolveImmutableSqliteFileUri(sourceStorePath),
+        { readOnly: true },
+      );
+      const results: LegacyWorkerPromptRepair[] = [];
+      for (const sessionId of data.sessionIds) {
+        const cold = readSessionColdTranscript(db, sessionId);
+        if (cold) {
+          let candidate = false;
+          for (const chunk of readVerifiedSessionColdChunks(db, sourceStorePath, cold)) {
+            if (mayContainLegacyWorkerPrompt(decompressSessionColdArchive(chunk.bytes))) {
+              candidate = true;
+              break;
+            }
+          }
+          if (!candidate) {
+            continue;
+          }
+        }
+        const plan = legacyWorkerPromptPlan();
+        let digest = createEmptySqliteTranscriptSnapshotDigest();
+        for (const { seq, event_json: eventJson } of readTranscriptArchiveRows(
+          { db, path: sourceStorePath },
+          sessionId,
+          cold,
+        )) {
+          const row = { seq, eventJson };
+          digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
+          plan.visit(row);
+        }
+        const { edits, preserved } = plan.finish();
+        if (edits.length || preserved) {
+          results.push({ sessionId, snapshot: digest, cold: Boolean(cold), edits, preserved });
+        }
+      }
+      port.postMessage({ type: "done", results }, []);
+      port.close();
     } else if (operation === "cold-embed-snapshot") {
       const { openNodeSqliteDatabase, resolveExistingSqliteFileUri } =
         await import("../../infra/node-sqlite.js");
       const { embedSessionColdArchivesInSnapshotInWorker } =
         await import("./session-cold-storage-backup.worker.js");
-      // SAFETY: the snapshot owner retains this private file until the worker joins.
-      const data = workerData as Extract<
-        SqliteArchiveOneShotWorkerData,
-        { operation: "cold-embed-snapshot" }
-      >;
       {
         using database = openNodeSqliteDatabase(resolveExistingSqliteFileUri(data.snapshotPath));
         await embedSessionColdArchivesInSnapshotInWorker({
           database,
           sourceStorePath: data.sourceStorePath,
+          trajectoryDirectory: data.trajectoryDirectory,
         });
       }
       port.postMessage({ type: "done", results: [] }, []);
@@ -587,8 +649,7 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
     } else if (operation === "maintenance-size") {
       const { readSessionTranscriptJsonlBytesInDatabase } =
         await import("./session-accessor.sqlite-maintenance-store.js");
-      // SAFETY: the maintenance owner constructs this private worker payload.
-      const { input } = workerData as { input: SessionTranscriptMaintenanceSizingInput };
+      const { input } = data;
       const opened = withFreshOpenClawAgentDatabaseReadOnly(
         (database) => readSessionTranscriptJsonlBytesInDatabase(database, input.sessionIds),
         input,
@@ -603,20 +664,14 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
     } else if (operation === "reclaim") {
       const { runReclamationWorkerPort } =
         await import("./session-accessor.sqlite-mutation-worker.runtime.js");
-      await runReclamationWorkerPort(
-        port,
-        // SAFETY: the parent creates these cloneable boot options from its typed plan.
-        (workerData as { databaseOptions: SqliteSessionReclamationPlan["databaseOptions"] })
-          .databaseOptions,
-      );
+      await runReclamationWorkerPort(port, data.databaseOptions);
     } else {
       throw new Error("SQLite transcript archive worker requires a supported operation");
     }
   };
   const admissionPort = workerData.databaseAdmissionPort;
-  // Pooled validation serves its own diagnostics; dedicated carriers own them until exit.
   const memorySamples =
-    workerData.operation === "canonical-validation-pool"
+    data.operation === "canonical-validation-pool"
       ? undefined
       : serveWorkerMemorySamples(workerPort);
   try {
@@ -638,7 +693,6 @@ if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") 
         admissionPort.close();
       }
     } else {
-      // Task-pool dispatch installs its own existing admission exchange per task.
       await run(workerPort);
     }
   } finally {

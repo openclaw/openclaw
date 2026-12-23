@@ -11,7 +11,6 @@ const nativeProcessIdentityShape = {
 export const processIdentitySchema = z
   .strictObject({
     ...nativeProcessIdentityShape,
-    // Older strict readers must not mistake an argv digest for a dead process.
     startIdentitySource: z.literal("argv-sha256").nullable().optional(),
   })
   .refine(({ startIdentity, startIdentitySource }) =>
@@ -31,8 +30,6 @@ const nativeLifetimeSchema = z.strictObject({
     }),
   ]),
 });
-// Direct original owners and their descendants require cancellation-aware
-// admission. Strict older readers reject this marker before running a callback.
 const cancellationProtocol = z.literal("original-cancellation-v1");
 const cancellableUpdateAction = z.strictObject({
   kind: z.literal("update"),
@@ -82,9 +79,6 @@ const commonPayload = {
   helper: processIdentitySchema,
   action: actionSchema,
 };
-// Cancellation preserves the original v2 bytes for admitted-child lineage. It is
-// deliberately a distinct version: older readers and helper release receipts
-// must retain custody, never interpret this as an ordinary update lease.
 const originalUpdateSchema = z.strictObject({
   version: z.literal(2),
   executor: processIdentitySchema,
@@ -117,9 +111,6 @@ const cancellingPayloadSchema = z
     );
   });
 
-// Candidate package roots retain a non-recursive reference to the original
-// generation even after their child aliases have settled. Strict old readers
-// reject the extra field; it is not independent mutation or cancellation authority.
 const currentPayloadSchema = z
   .strictObject({
     version: z.literal(2),
@@ -138,8 +129,6 @@ const currentPayloadSchema = z
     );
   });
 
-// Preserve v3 decoding solely to refuse retained custody. No current producer
-// creates or upgrades these records, and process death never reclaims them.
 const payloadSchema = z.discriminatedUnion("version", [
   cancellingPayloadSchema,
   currentPayloadSchema,
@@ -164,8 +153,6 @@ export function isManagedHandoffLeasePayload(value: unknown): value is ManagedHa
   return payloadSchema.safeParse(value).success;
 }
 
-// A retired v1 record names one process. It predates both the executor/helper
-// split and native custody, so it can never carry a v3 borrower.
 const retiredPayloadSchema = z.strictObject({
   version: z.literal(1),
   ...nativeProcessIdentityShape,
@@ -175,7 +162,6 @@ export function parseManagedHandoffLeasePayload(value: string) {
   return safeParseJsonWithSchema(payloadSchema, value);
 }
 
-/** Distinguish an exactly decoded retired record from unreadable prospective data. */
 export function parseRetiredManagedHandoffLeasePayload(value: string) {
   return safeParseJsonWithSchema(retiredPayloadSchema, value);
 }

@@ -41,11 +41,7 @@ export type ReplyPayload = {
   presentation?: MessagePresentation;
   presentationTextMode?: "fallback";
   delivery?: ReplyPayloadDelivery;
-  /**
-   * @deprecated Use presentation.
-   *
-   * Internal legacy representation used by existing approval/reply helpers during migration.
-   */
+  /** @deprecated Use presentation. */
   interactive?: InteractiveReply;
   btw?: {
     question: string;

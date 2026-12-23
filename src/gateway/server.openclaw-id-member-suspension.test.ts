@@ -1,5 +1,5 @@
-import http, { createServer, type IncomingMessage } from "node:http";
-import { expect, it, vi } from "vitest";
+import { createServer } from "node:http";
+import { expect, it } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   formatIrohEndpointKey,
@@ -23,12 +23,12 @@ import {
   listenProvider,
   writeToolCall,
 } from "./gateway-provider-fixture.test-support.js";
-import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { observeOpenClawIdPeers } from "./server.openclaw-id-peers.test-support.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -42,8 +42,11 @@ type CutOff =
   | "openclaw-id-remove";
 type Hold = { marker: string; aborted: boolean; release: () => void };
 
+function isRoleReduction(cutOff: CutOff) {
+  return cutOff !== "control" && cutOff !== "openclaw-id-remove";
+}
+
 const ROLES: Record<string, GatewayOperatorRoleDefinition> = {
-  // Admission assigns this role before the first connection.
   "member-label": {
     sessions: { others: "none" },
     agents: "*",
@@ -134,7 +137,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         return;
       }
       if (pending.includes("PLEASE_SPAWN")) {
-        // Deferred tools are reached through dispatch_action.
         writeToolCall(response, "dispatch_action", {
           id: "sessions_spawn",
           args: { task: "CHILD_HOLD investigate" },
@@ -188,26 +190,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
   for (const person of Object.values(people)) {
     peers.set(person.origin, formatIrohEndpointKey((await generateEd25519Signer()).publicKey));
   }
-  // oxlint-disable-next-line typescript/unbound-method -- The observer supplies the original server receiver.
-  const emit = http.Server.prototype.emit;
-  const intercepted = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
-    this: http.Server,
-    event,
-    ...args
-  ) {
-    if (event === "upgrade" || event === "request") {
-      const req = args[0] as IncomingMessage;
-      const peerKey = req.headers.origin ? peers.get(req.headers.origin) : undefined;
-      if (peerKey) {
-        markGatewayIngressTransport(req, {
-          kind: "openclaw-id-tunnel",
-          peerKey,
-          clientIp: "fd7a:115c:a1e0::1",
-        });
-      }
-    }
-    return emit.call(this, event, ...args);
-  });
+  const intercepted = observeOpenClawIdPeers(peers);
   try {
     await state.writeConfig({
       agents: {
@@ -310,7 +293,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         closeCode: () => closeCode,
       };
     };
-    // First connection creates each linked profile under the membership label.
     const firstMember = await connect(people.member.origin);
     const firstAdmin = await connect(people.admin.origin);
     const memberProfile = firstMember.profileId!;
@@ -342,7 +324,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     const create = async () =>
       (await member.client.request<{ key: string }>("sessions.create", { agentId: "main" })).key;
 
-    // Work the member owns before the cut-off.
     const cronSession = await create();
     report.cronCreateTurn = await sendChatAndWait(
       member.client,
@@ -368,7 +349,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     report.spawnTurn = await send(member.client, s2, "PLEASE_SPAWN a helper");
     report.childStarted = await until(() => holds.has("CHILD_HOLD"));
 
-    // An owner device linked to a person profile; role-only changes must leave it alone.
     const person = await ensureCanonicalUserProfileForEmail("owner-person@example.test");
     setOpenClawIdOwnerAccountResolver(() => "acct_owner");
     await linkCanonicalOpenClawIdUserProfile({
@@ -426,7 +406,12 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     }
     if (cutOff !== "control") {
       expect(report.cut).toMatchObject({ ok: true });
-      await until(() => holds.get("HOLD_TURN")?.aborted === true, 3000);
+      await until(
+        () =>
+          holds.get("HOLD_TURN")?.aborted === true &&
+          (!isRoleReduction(cutOff) || holds.get("CHILD_HOLD")?.aborted === true),
+        3000,
+      );
     }
     report.inFlightTurnAborted = holds.get("HOLD_TURN")?.aborted ?? "never started";
     for (const hold of holds.values()) {
@@ -476,7 +461,6 @@ it.for<CutOff>([
   "openclaw-id-remove",
 ])("applies OpenClaw ID member access changes (%s)", async (cutOff, { signal }) => {
   const report = await runScenario(cutOff, signal);
-  // The assigned profile role controls tunnel admission.
   expect(report.profileRoleApplies).toMatchObject({
     member: ["operator.approvals", "operator.read", "operator.write"],
     memberProfileId: true,
@@ -494,10 +478,8 @@ it.for<CutOff>([
     cutOff === "openclaw-id-remove" ? 1008 : cut ? 4001 : "still open",
   );
   expect(report.inFlightTurnAborted).toBe(cut);
-  // Queued follow-ups and scheduled automation runs re-admit when they start.
   expect(report.queuedFollowupRanAfterCut).toBe(!cut);
-  // The independently admitted child keeps its own authority in every case.
-  expect(report.childRunAborted).toBe(false);
+  expect(report.childRunAborted).toBe(isRoleReduction(cutOff));
   expect(report.cronTurnReachedModelAfterCut).toBe(!cut);
   if (cut) {
     expect(report.cronRuns).toMatchObject({
@@ -509,7 +491,6 @@ it.for<CutOff>([
   if (cutOff === "admin-sets-null") {
     expect(report.ownerDeviceUntouched).toEqual({ open: true, adminCall: "allowed" });
   }
-  // B5: reconnect.
   const reconnect = {
     control: { connected: true, scopes: ["operator.read", "operator.write", "operator.approvals"] },
     "admin-sets-null": { connected: false, error: expect.stringMatching(/Gateway access/) },

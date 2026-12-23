@@ -129,19 +129,16 @@ describe("DailyChartCompact", () => {
     );
     bar.focus();
 
-    bar.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
-    expect(onSelectDay).toHaveBeenCalledWith("2026-05-04", true, ["2026-05-04"]);
-    flush();
-    expect(container.querySelector(".daily-bar-wrapper")).toBe(bar);
-    expect(document.activeElement).toBe(bar);
-    expect(bar.getAttribute("aria-pressed")).toBe("true");
-
-    bar.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
-    expect(onSelectDay).toHaveBeenCalledWith("2026-05-04", false, ["2026-05-04"]);
-    flush();
-    expect(container.querySelector(".daily-bar-wrapper")).toBe(bar);
-    expect(document.activeElement).toBe(bar);
-    expect(bar.getAttribute("aria-pressed")).toBe("false");
+    function activate(event: Event, shiftKey: boolean, pressed: string) {
+      bar.dispatchEvent(event);
+      expect(onSelectDay).toHaveBeenCalledWith("2026-05-04", shiftKey, ["2026-05-04"]);
+      flush();
+      expect(container.querySelector(".daily-bar-wrapper")).toBe(bar);
+      expect(document.activeElement).toBe(bar);
+      expect(bar.getAttribute("aria-pressed")).toBe(pressed);
+    }
+    activate(new MouseEvent("click", { bubbles: true, shiftKey: true }), true, "true");
+    activate(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }), false, "false");
 
     const space = new KeyboardEvent("keydown", {
       bubbles: true,
@@ -170,7 +167,6 @@ describe("DailyChartCompact", () => {
     }));
     const { container, bars } = renderDailyChart(daily, "cost", stacked ? "by-type" : "total");
     expect(texts(container, ".daily-chart-scale span")).toEqual(labels);
-    // The tallest day reaches the rounded scale maximum, never past it.
     const heights = bars.map((bar) =>
       Number.parseFloat(bar.querySelector<HTMLElement>(".daily-bar")?.style.height ?? ""),
     );
@@ -204,7 +200,6 @@ describe("DailyChartCompact", () => {
       { grow: "300", background: "var(--chart-series-1)" },
       { grow: "100", background: "var(--chart-series-2)" },
     ]);
-    // A provider with no usage that day adds no empty segment.
     expect(segments(bars[1]!)).toEqual([{ grow: "100", background: "var(--chart-series-2)" }]);
     bars[0]!.focus();
     flush();
@@ -260,7 +255,6 @@ describe("DailyChartCompact", () => {
       "40%",
     ]);
     expect(texts(container, ".daily-chart-legend li")).toEqual(["Other83%", "OpenAI17%"]);
-    // Day two has only unattributed usage, not a provider's assigned hue.
     expect(bars[1]?.querySelector<HTMLElement>(".cost-segment")?.style.background).toBe(
       "var(--muted-strong)",
     );

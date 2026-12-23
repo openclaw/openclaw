@@ -234,7 +234,6 @@ it("settles accepted voice work with diagnostics disabled even when provider cle
       "Voice transcript settled before its persistence boundary",
     );
     expect(acceptedSignal?.aborted).toBe(false);
-    // The first relay append is behind the held writer; the second is still in its outer FIFO.
     providerCallbacks?.onTranscript?.("user", "First accepted relay final", true);
     providerCallbacks?.onTranscript?.("user", "Second accepted relay final", true);
     kernel.scheduler.signal.addEventListener("abort", () => parentClosed.resolve(), { once: true });
@@ -253,7 +252,6 @@ it("settles accepted voice work with diagnostics disabled even when provider cle
     await expect(
       createOrResumeClientVoiceSession({ ...target, origin: "client", voiceSessionId: "too-late" }),
     ).rejects.toThrow("Voice session persistence admission is closed");
-    // Provider event dispatch need not inherit the asynchronous close caller's context.
     providerCallbacks?.onTranscript?.("assistant", "Final words during provider close", true);
     releaseProvider.resolve();
     await wait(expect(relayOwner.closing?.completion).rejects.toBe(providerFailure));
@@ -319,8 +317,6 @@ it("settles accepted voice work with diagnostics disabled even when provider cle
     releaseTool.resolve();
     await Promise.allSettled([writing, toolRun, closing]);
     restoreAppend?.();
-    // The failed close has been observed. Finish this fixture's Gateway teardown
-    // without allowing its exact synthetic provider error to strand the listener.
     finishingFixture = true;
     await finishGatewayClose?.();
     closeObserver.mockRestore();

@@ -259,7 +259,6 @@ describe("worker placement session maintenance ownership", () => {
           .mockImplementation(async (...args) => {
             const result = await read(...args);
             if (args[1].type === "workers.placementPreservation" && ++preservationReads === 1) {
-              // Commit after the real worker read, before its inventory can be published.
               if (claim) {
                 await store.releaseTurnIfOwned(claim);
                 claim = undefined;

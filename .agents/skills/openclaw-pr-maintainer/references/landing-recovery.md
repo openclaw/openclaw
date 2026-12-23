@@ -41,7 +41,7 @@
 
 ## Recovery and closeout
 
-- A dependency refresh on main does not require replacing an older workflow binding. Run the current trusted wrapper again: it installs the anchor's frozen dependency set outside shared checkouts and reuses the completed entry. Do not delete bindings or alter another operation's tooling root. Missing already-pinned package directories are a separate retained-projection recovery case; follow [the dependency recovery owner](../../../../docs/reference/scripts/pr-tooling.md#recover-a-retained-dependency-projection).
+- A dependency refresh on main does not require replacing an older workflow binding. Run the current trusted wrapper again: it installs the anchor's frozen dependency set outside shared checkouts and reuses the completed entry. Do not delete bindings or alter another operation's tooling root. Missing already-pinned package directories are a separate retained-projection recovery case; follow [the dependency recovery owner](../../../../contributing/reference/scripts/pr-tooling.md#recover-a-retained-dependency-projection).
 
 - Accepted/uncertain auto submission: retire retained request before remote-head replacement.
 
@@ -87,14 +87,15 @@ scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery \
 - Fresh review + exact-head `github_pending`, live admin/review/security/CI evidence for selected head. Explicit `--replacement-head` may equal retained head; no synthetic commit needed, but selection mandatory. Old-head evidence cannot qualify another head/current attempt.
 - Successor CAS keeps intent, confirmed cancellation, capture history; never relabel rejected/unsubmitted. Unconfirmed cancellation, renewed auto/queue request, missing explicit head, changed artifacts block. Queue cancellation unsupported.
 - Failed operation lock: verify no owned child tools remain; exact emitted token/command only. Never hand-remove lock or competing retries. After throttling, inspect quota before native prepare/merge retry.
-- Unaccepted prior-CI admin REST squash, same prepared head: recover only complete known response `Base branch was modified. Review and try the merge again.` + HTTP 405 + matching `gh` diagnostic. Inspect request/outcome; current admin evidence + existing confirmations:
+- Fork prior-CI admin refused locally before dispatch: use the exact native refusal receipt, not its original intent. The same-head command below requalifies the original fork and branch with fresh authority. No receipt, a missing capture, or an unaccepted intent alone cannot establish non-dispatch. See [native merge recovery](../../../../contributing/reference/scripts/merge-recovery.md).
+- Prior-CI admin REST squash for which the request was sent, same prepared head: recover only complete known response `Base branch was modified. Review and try the merge again.` + HTTP 405 + matching `gh` diagnostic. Inspect request/outcome; current admin evidence + existing confirmations:
 
 ```bash
 scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery \
   --admin-evidence <path> --confirmed-operator-admin
 ```
 
-- Records `recovery.providerRejection`; successor CAS retains qualified captures/prior intent; repeats current review/security/admin/evidence/head checks. Exact-head `github_pending` stays pending.
+- A qualified 405 records `recovery.providerRejection`; successor CAS retains qualified captures/prior intent; repeats current review/security/admin/evidence/head checks. Exact-head `github_pending` stays pending.
 - Admission-mutated/extra captures, symlinks, other 405, timeouts, 5xx, mixed/truncated output block. Accepted/queue/Crabbox/replacement-head recovery excluded. Further explicit recovery needs new OID + independently qualified response; no automatic retry. PR merged meanwhile → reconcile, no new merge.
 - Unaccepted uncertain prior-CI REST admin request: different current head fences exact `sha`. Fresh review + exact-head `github_pending` → ordinary current-head request:
 
@@ -111,7 +112,7 @@ scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery \
 - Outcome + verification complete → remove task-owned test logs, receipts, proof archives, scratch, `.crabbox` outputs, task archives under `.local`/temp. Published PR proof needs no local duplicate.
 - For remaining owned worktrees and root artifacts use [finalized-task mode](#close-an-explicitly-selected-finalized-task). Inventory purposes, consumers and holders first. Names alone do not prove ownership. Existing authority covers exact selections. No archive, export or handoff receipt required.
 - Preserve unrelated/unknown files, deliverables, explicit retention, unfinished source/necessary recovery state, active owners, credentials, agent state, shared dependencies. Never force removal, clear locks, sign off for another owner. Report `removed` only after path + registration absent; else path + exact blocker.
-- Reconciled merge with completion pending: follow [delayed completion](https://docs.openclaw.ai/reference/scripts/merge-recovery#delayed-completion). Use the persistent checkout as cwd and an absolute, qualified wrapper for the retained workflow. The persistent checkout's own wrapper may be stale. This explicit closeout schedules no background retry. Resolve advanced/inaccessible remote branches separately without deleting them by name. An unresolved completion-comment attempt stays inspection-only until its marker is reconciled.
+- Reconciled merge with completion pending: follow [delayed completion](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/merge-recovery.md#delayed-completion). Use the persistent checkout as cwd and an absolute, qualified wrapper for the retained workflow. The persistent checkout's own wrapper may be stale. This explicit closeout schedules no background retry. Resolve advanced/inaccessible remote branches separately without deleting them by name. An unresolved completion-comment attempt stays inspection-only until its marker is reconciled.
 
 - Revalidates historical merge; native worktree, PR-owned local branches, remote head branch must be absent. Never merges/deletes resources. From `merged`, may post first completion comment; uncertain comment attempt → marker lookup only, never another POST. Missing/ambiguous marker stays pending; reread OID after every transition.
 - First admin comment requires retained prior-CI evidence. Before cleanup requirement: verify landed historical parent against retained admission main. Comment labels audit reconstructed after merge, not original at-landing audit; preserve historical CI qualification, never claim current-head success. Other admin receipts need owner review of original audit/completion record.

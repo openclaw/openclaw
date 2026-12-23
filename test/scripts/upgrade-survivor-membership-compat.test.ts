@@ -214,7 +214,6 @@ describe.skipIf(process.platform === "win32")("frozen managed membership contrac
 
   it("uses the committed pre-warning containment contract", () => {
     const f = target(false);
-    // A dirty working file is not a capability of the frozen commit.
     writeFileSync(join(f.selected, terminalOwner), readFileSync(terminalOwner));
     const run = runRecovery(f.root, expectMode(f, "native"));
     expect(run.status, run.stderr).toBe(0);

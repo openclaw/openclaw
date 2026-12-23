@@ -32,7 +32,6 @@ function fixture(shadow = false) {
 function keydown(target: EventTarget, key: string, cancelable = true) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable });
   target.dispatchEvent(event);
-  return event;
 }
 
 it("allocates presentation observation only once a hovercard has an active trigger", async () => {
@@ -67,7 +66,6 @@ it("keeps a Solid card open while its links hold focus and closes after focus le
   const controls = controlsForHovercard(card);
   onTestFinished(controls.registerSource(() => [first]));
   onTestFinished(controls.registerSource(() => [second]));
-  // The application delegates these events before the portal installs native listeners.
   delegateEvents(["focusin", "focusout"]);
   mountSolid(() => content, { container: card });
   const showPopover = card.showPopover.bind(card);

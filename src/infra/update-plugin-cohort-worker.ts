@@ -18,8 +18,6 @@ import { assertUpdateRecoveryAdmission } from "./update-run-recovery-admission.j
 import { loadPluginCohortRecovery } from "./update-run-recovery-store.js";
 import { pluginCohortRecoveryMatchesSource } from "./update-run-recovery.js";
 
-// Operations run only inside the existing executable worker. Its outer owner
-// retains stdin bounds, native/process cleanup and result publication ordering.
 export async function commitReadyUpdatePluginCohort(
   input: UpdatePluginCohortCommitInput,
 ): Promise<UpdatePluginCohortSettlementResult> {
@@ -28,8 +26,6 @@ export async function commitReadyUpdatePluginCohort(
     throw new Error("Plugin cohort commit does not match its installed runtime and run.");
   }
   const result = await withUpdateCommandExecutor(input.runId, async (executor) => {
-    // The foreground helper has joined and released custody before successor startup.
-    // A still-live helper or another updater refuses this ordinary native claim.
     const fence = await executor.enter(input.installKey);
     const { withUpdateDatabaseEngine } =
       await import("../cli/update-cli/update-command-database-engine.js");

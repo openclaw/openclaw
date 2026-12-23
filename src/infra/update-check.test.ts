@@ -369,7 +369,23 @@ it.each([
     status: "resolved",
     selector: "extended-stable",
     version,
+    nodeEngine: null,
+    ...(name === "openclaw" ? { schemaVersions: legacySchemaVersions } : {}),
     packageSpec: `${name}@${version}`,
+  });
+});
+
+it("keeps the Node requirement and database limits of the exact extended-stable release", async () => {
+  registryReply("extended-stable", { json: { version: "2026.6.33" } });
+  const schemaVersions = { state: 40, agent: 42 };
+  registryReply("2026.6.33", {
+    json: { ...packageMetadata("2026.6.33", ">=999"), openclaw: { schemaVersions } },
+  });
+  await expect(
+    resolveNpmChannelTag({ channel: "extended-stable", timeoutMs: 1000 }),
+  ).resolves.toMatchObject({
+    version: "2026.6.33",
+    metadata: { nodeEngine: ">=999", schemaVersions },
   });
 });
 

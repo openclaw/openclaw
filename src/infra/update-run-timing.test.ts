@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 import { projectUpdateRunTiming } from "./update-run-timing.js";
 
-const run = (overrides: Parameters<typeof createUpdateRunRecordFixture>[1]) =>
-  createUpdateRunRecordFixture("6631ecee-adbf-41e8-a0e3-1b88b28b0a59", {
-    status: "succeeded",
-    createdAtMs: 0,
-    finishedAtMs: 130_000,
-    ...overrides,
-  });
+const run = (overrides: Partial<Parameters<typeof projectUpdateRunTiming>[0]>) => ({
+  createdAtMs: 0,
+  finishedAtMs: 130_000,
+  downtimeMs: null,
+  steps: [],
+  ...overrides,
+});
 
 describe("projectUpdateRunTiming", () => {
   it("nests sub-steps in their phase and keeps the breakdown inside the total", () => {
@@ -36,7 +35,6 @@ describe("projectUpdateRunTiming", () => {
       "prepare:pack",
       "prepare:install",
     ]);
-    // Sub-steps sit inside their phase, so they never add to the phase sum.
     expect(timing.other).toEqual({ state: "measured", ms: 10_000 });
     expect(timing.pluginsTail).toEqual({ state: "measured", ms: 20_000 });
     expect(timing.unplaced.map(({ step }) => step)).toEqual(["plugins"]);
@@ -60,7 +58,6 @@ describe("projectUpdateRunTiming", () => {
       { step: "prepare:pack", status: "in_progress", span: { state: "open", startedAtMs: 1_000 } },
     ]);
     expect(timing.phases.map(({ span }) => span.state)).toEqual(["measured", "skew", "skew"]);
-    // An unknown step from a newer release renders as a plain row.
     expect(timing.unplaced).toEqual([
       { step: "restart:spawn", status: "completed", span: { state: "unrecorded" } },
     ]);
@@ -81,7 +78,7 @@ describe("projectUpdateRunTiming", () => {
   });
 
   it("leaves a running update's total open", () => {
-    expect(projectUpdateRunTiming(run({ status: "running", finishedAtMs: null })).total).toEqual({
+    expect(projectUpdateRunTiming(run({ finishedAtMs: null })).total).toEqual({
       state: "open",
       startedAtMs: 0,
     });

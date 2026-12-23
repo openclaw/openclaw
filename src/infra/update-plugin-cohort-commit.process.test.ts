@@ -29,9 +29,6 @@ it.each([false, true])(
   async (wrongBuild) => {
     const { root: installKey, control } = fixture();
     const binding = createManagedHandoffTestBinding(control);
-    // The prepared generation deliberately is not an installation root. Copy its
-    // actual graph and build metadata together so checkout dist cannot supply the
-    // expected identity while a different compiled generation executes the guard.
     const { root: runtimeRoot } = createUpdatePackageRuntime((prefix) =>
       fs.mkdtempSync(path.join(installKey, prefix)),
     );

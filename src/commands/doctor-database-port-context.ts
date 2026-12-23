@@ -14,6 +14,7 @@ import {
 import { DatabasePortError } from "../infra/database-engine/port-command.worker.js";
 import type { PortVerification } from "../infra/database-engine/port.worker.js";
 import type { PostgresPlannerStatistics } from "../infra/database-engine/postgres-planner-statistics.js";
+import { postgresStoreNamespace } from "../infra/database-engine/postgres-schema.js";
 import {
   resolveDatabaseFamilyEngines,
   listDatabaseEngineStores,
@@ -87,7 +88,6 @@ export function assertPortSelection(
 }
 
 export const inputsSchema = z.object({
-  // Legacy v1 inputs retain their original global-selection recovery reader.
   originalEngine: z.string().nullable().optional(),
   remainingSqlite: z.array(z.string()).optional(),
   selection: z
@@ -155,7 +155,6 @@ export function refuseFailure(ctx: Context, error: unknown): never {
   if (error instanceof DatabasePortError) {
     throw error;
   }
-  // Untrusted driver/config messages may contain a DSN or row payload.
   const parsed = z.object({ code: z.string().regex(/^[A-Z0-9_]+$/) }).safeParse(error);
   return refuse(
     ctx,
@@ -268,7 +267,6 @@ export function finalize(ctx: Context, outcome: "ported" | "rolled-back") {
     current.outcome = outcome;
     revise(ctx);
   }
-  // Existing v1 recoveries stored only the profile-global capture at the operation root.
   const legacyBinding = current.artifacts.find(
     (artifact) => artifact.path === path.join(ctx.directory, "client-credential-binding.json"),
   );
@@ -278,6 +276,20 @@ export function finalize(ctx: Context, outcome: "ported" | "rolled-back") {
   }
   for (const [index, target] of current.targets.entries()) {
     const sharedPath = livePath(target);
+    if (
+      outcome === "ported" &&
+      target.original.engine === "sqlite" &&
+      target.intended.engine === "postgres" &&
+      ctx.engineSelection.postgres &&
+      target.intended.namespace ===
+        postgresStoreNamespace(ctx.engineSelection.postgres.schemaPrefix, "agent", target.storeId)
+    ) {
+      const logs = sharedPath + ".trajectories";
+      if (fs.existsSync(logs)) {
+        ctx.assertCurrent();
+        fs.renameSync(logs, logs + ".before-port-" + current.operationId);
+      }
+    }
     const binding =
       current.artifacts.find(
         (artifact) =>

@@ -389,7 +389,6 @@ describe("renderUsage", () => {
     expect(chartModeButton("Tokens")?.getAttribute("aria-pressed")).toBe("false");
     expect(chartModeButton("Cost")?.getAttribute("aria-pressed")).toBe("true");
     expect(values()).toEqual(["second", "first"]);
-    // The replacement report is already scoped by the Gateway.
     setData({
       ...data(),
       ...projectUsageData(data().sessions.filter((session) => session.agentId === "main")),
@@ -408,6 +407,28 @@ describe("renderUsage", () => {
     expect(props.callbacks.filters.onQueryDraftChange).toHaveBeenCalledWith(
       'label:"Team  Planning" provider:second-new ',
     );
+  });
+
+  it("keeps model suggestions visible after picking a key-prefix suggestion", () => {
+    const props = usageFixture(projectUsageData([usageSession("alpha", "main", "openai")]), {
+      queryDraft: "m",
+    });
+    const { container, filters, setFilters } = mountReactiveUsage(props);
+    props.callbacks.filters.onQueryDraftChange = (queryDraft) =>
+      setFilters((current) => ({ ...current, queryDraft }));
+    openUsageFilter(container);
+    const clickSuggestion = (label: string) => {
+      [...container.querySelectorAll<HTMLButtonElement>(".usage-filter-menu__suggestion")]
+        .find((button) => button.textContent?.trim() === label)
+        ?.click();
+      flush();
+    };
+    clickSuggestion("model:");
+    expect(filters().queryDraft).toBe("model:");
+    expect(texts(container, ".usage-filter-menu__suggestion")).toEqual(["model:openai-model"]);
+    clickSuggestion("model:openai-model");
+    expect(filters().queryDraft).toBe("model:openai-model ");
+    expect(texts(container, ".usage-filter-menu__suggestion")).toEqual([]);
   });
 
   it("keeps available provider usage visible when refresh stalls", () => {

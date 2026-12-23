@@ -2,6 +2,7 @@
 import { createEffect, createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -87,10 +88,9 @@ describe("transcript arrival scroll ownership", () => {
     text.mockClear();
     published.mockClear();
     for (const seq of [1, 2, 3]) {
-      handlePageGatewayEvent(state, {
-        type: "event",
-        event: "agent",
-        payload: {
+      handlePageGatewayEvent(
+        state,
+        gatewayEventFrame("agent", {
           sessionKey: state.sessionKey,
           runId: "tool-run",
           seq,
@@ -102,8 +102,8 @@ describe("transcript arrival scroll ownership", () => {
             phase: seq === 1 ? "start" : "update",
             partialResult: `Output ${seq}`,
           },
-        },
-      });
+        }),
+      );
       vi.advanceTimersToNextFrame();
       flush();
     }
@@ -150,17 +150,16 @@ describe("transcript arrival scroll ownership", () => {
     flush();
     observed.mockClear();
     const delta = (seq: number) =>
-      handlePageGatewayEvent(state, {
-        type: "event",
-        event: "chat",
-        payload: {
+      handlePageGatewayEvent(
+        state,
+        gatewayEventFrame("chat", {
           state: "delta",
           sessionKey: state.sessionKey,
           runId: "stream-run",
           seq,
           message: { role: "assistant", content: [{ type: "text", text: `Reply ${seq}` }] },
-        },
-      });
+        }),
+      );
     delta(1);
     vi.advanceTimersToNextFrame();
     flush();

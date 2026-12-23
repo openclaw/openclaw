@@ -29,7 +29,6 @@ it.each([false, true])(
         finishUpdateRun(run.runId, { status: "succeeded" }, { env: state.env });
         const pathname = openOpenClawStateDatabase({ env: state.env }).path;
         await closeOpenClawStateDatabaseAsync();
-        // Retain real idle WAL bookkeeping as after a process exits without native close.
         const child = spawnSync(
           process.execPath,
           [
@@ -82,7 +81,6 @@ it.each([false, true])(
             expect(writer.status, writer.stderr).toBe(0);
           }
           await maintenance!.releaseState();
-          // An outside write before native close may be included in the close postimage.
           if (!foreignWrite) {
             expect(maintenance!.databaseWrites?.unchanged).toBe(true);
           }
@@ -121,8 +119,6 @@ it("refuses rollback attribution for a foreign write during Doctor maintenance",
       try {
         expect(maintenance).toBeDefined();
         expect(maintenance!.databaseWrites).toBeUndefined();
-        // A raw SQLite connection does not participate in Gateway ownership.
-        // Doctor never opens this database or owns this writer's transaction.
         {
           using foreign = new DatabaseSync(pathname);
           foreign.exec("INSERT INTO evidence VALUES (99)");

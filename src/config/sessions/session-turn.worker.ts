@@ -81,14 +81,12 @@ export function prepareSessionTurn(
   let input = requested;
   const database = context.open();
   let runtimeTarget: ResolvedSessionTranscriptRuntimeTarget | undefined;
-  // Custody's authority read shares the existing preparation facts and snapshot.
   const readPreparation = input.custody?.preparedAuthority
     ? runSqliteReadSnapshotSync
     : runSqliteReadOperationSync;
   const prepared = readPreparation(database.db, () => {
     let runtimeSelection: ReturnType<typeof readQualifiedSessionEntryRow>;
     if (input.options.resolveRuntimeTarget) {
-      // Cron base/run keys can share an ID; the retained window owns its transcript.
       const persistedKey = resident
         ? resident.window?.session_key
         : readSessionKeyBySessionIdInDatabase(database, input.options.expectedSessionId);
@@ -257,7 +255,6 @@ export function applySessionTurn<T>(
                 ...(append.freshGuard || append.preparedMessage
                   ? {
                       beforeFreshMessageCommit: () => {
-                        // The append kernel invokes this only after replay and custody recognition.
                         if (append.preparedMessage && !append.preparedMessage.prepared) {
                           throw new SqliteTranscriptMutationConflictError(scope.sessionId);
                         }
@@ -375,7 +372,6 @@ export function applySessionTurn<T>(
                 publication,
               };
               if (incarnation && candidate.publication?.source) {
-                // The publication and its commit receipt share this locally created source.
                 Object.assign(candidate.publication.source, {
                   identity: incarnation,
                   incarnation,

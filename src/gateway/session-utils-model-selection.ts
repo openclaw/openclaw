@@ -1,13 +1,24 @@
+import { resolveAutoFallbackPrimaryProbe } from "../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   readSessionRuntimeOwnership,
   readSessionRuntimeOwnershipAsync,
 } from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
-import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
+import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import type { ModelManifestNormalizationContext, ModelRef } from "../agents/model-ref-shared.js";
 import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
+import {
+  needsSelectionCatalog,
+  createModelVisibilityPolicy,
+  type ModelVisibilityPolicy,
+} from "../agents/model-visibility-policy.js";
+import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
-import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveStoredSelection } from "../agents/stored-model-decision.js";
+import type { MsgContext } from "../auto-reply/templating.js";
+import { resolveSessionChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
@@ -15,47 +26,37 @@ import {
   resolveStoredModelOverrideCore,
   type StoredModelOverride,
 } from "../sessions/stored-model-overrides.js";
-import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
+import { sameModelRoute } from "../shared/model-key.js";
+import type { GatewayTurnModel } from "./session-turn-model.types.js";
 import type {
   GatewaySessionModelSource,
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 
-/**
- * `channels.modelByChannel` from the session's persisted conversation facts, gated like the
- * reply path: a session model pick or a model lock keeps the mapping out.
- */
-function resolveSessionChannelModelRef(
+export function resolveSessionChannelModelRef(
   params: {
     cfg: OpenClawConfig;
     agentId: string;
     entry: SessionEntry | undefined;
+    sessionKey?: string;
+    ctx?: MsgContext;
+    agentPolicy?: Pick<ModelVisibilityPolicy, "allows">;
+    operatorPolicy?: PreparedOperatorModelPolicy;
     defaultProvider: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
 ) {
   const { cfg, entry } = params;
-  if (
-    !cfg.channels?.modelByChannel ||
-    !entry ||
-    entry.modelOverride?.trim() ||
-    entry.providerOverride?.trim() ||
-    isModelSelectionLocked(entry)
-  ) {
+  if (!cfg.channels?.modelByChannel || !entry || isModelSelectionLocked(entry)) {
     return undefined;
   }
-  const origin = sessionDeliveryOrigin(entry);
-  const channelModel = resolveChannelModelOverride({
+  const channelModel = resolveSessionChannelModelOverride({
     cfg,
-    channel: sessionDeliveryChannel(entry),
-    groupId: entry.groupId,
-    groupChatType: entry.chatType,
-    groupChannel: entry.groupChannel,
-    groupSubject: entry.subject,
-    parentSessionKey: entry.parentSessionKey,
-    directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
+    sessionEntry: entry,
+    sessionKey: params.sessionKey,
+    ctx: params.ctx,
   });
-  return channelModel
+  const ref = channelModel
     ? resolveModelRefWithConfiguredAliases({
         cfg,
         agentId: params.agentId,
@@ -65,25 +66,112 @@ function resolveSessionChannelModelRef(
         manifestPlugins: params.manifestPlugins,
       })?.ref
     : undefined;
+  if (
+    ref &&
+    (params.agentPolicy?.allows(ref) === false || params.operatorPolicy?.allows(ref) === false)
+  ) {
+    return undefined;
+  }
+  return ref;
+}
+
+export function shouldClearSessionModelPin(
+  selection: ModelRef & { isDefault: boolean; resetToDefault?: true },
+  entry: SessionEntry,
+  session: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    sessionKey: string;
+    ctx?: MsgContext;
+  },
+): boolean {
+  if (!selection.isDefault || selection.resetToDefault || !session.cfg.channels?.modelByChannel) {
+    return selection.isDefault;
+  }
+  const channel = resolveSessionChannelModelRef({
+    ...session,
+    entry,
+    defaultProvider: selection.provider,
+  });
+  return !channel || sameModelRoute(selection, channel);
+}
+
+export function resolveGatewayStoredDecision(
+  params: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    entry: SessionEntry | undefined;
+    primary: ReturnType<typeof resolveSessionConfiguredDefault>;
+    stored: StoredModelOverride;
+    channelPrimary?: GatewayTurnModel["channelSelection"];
+    sessionKey?: string;
+    catalog?: ModelCatalogSnapshot;
+  } & ModelManifestNormalizationContext,
+) {
+  const { cfg, agentId, entry, primary, stored } = params;
+  const normalization = {
+    allowPluginNormalization: false,
+    allowManifestNormalization: true,
+    manifestPlugins: params.manifestPlugins,
+  };
+  const direct = stored.source === "session" ? entry : undefined;
+  const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
+  const model = { provider: stored.provider ?? defaultProvider, model: stored.model };
+  const incoming =
+    params.channelPrimary ??
+    (direct?.modelOverrideSource === "auto" && cfg.channels?.modelByChannel
+      ? (resolveSessionChannelModelRef({
+          cfg,
+          agentId,
+          entry: direct,
+          defaultProvider,
+          ...normalization,
+        }) ?? primary)
+      : primary);
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    catalog: [],
+    defaultProvider,
+    defaultModel: primary,
+    ...normalization,
+  });
+  const requiresAuthority = needsSelectionCatalog(visibility, primary);
+  const decision = resolveStoredSelection({
+    cfg,
+    agentId,
+    sessionKey: params.sessionKey,
+    model,
+    entry: direct,
+    primary: incoming,
+    incoming,
+    visibility,
+    catalog: params.catalog?.entries,
+    locked: entry?.modelSelectionLocked,
+    authoritative: !requiresAuthority || params.catalog?.authoritative !== false,
+    normalization,
+  });
+  return { ...decision, visibility };
 }
 
 export function resolveSessionSelectedModelRef(
   params: {
     cfg: OpenClawConfig;
     source: GatewaySessionModelSource;
+    operatorPolicy?: PreparedOperatorModelPolicy;
+    forTurn?: boolean;
+    catalog?: ModelCatalogSnapshot;
     agentId: string;
     sessionKey?: string;
     rowContext?: Pick<SessionListRowContext, "configuredDefaultModelByAgent">;
     allowPluginNormalization?: boolean;
-    /** Null records a worker-prepared absence; undefined retains final-authority reads. */
     preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
   } & ModelManifestNormalizationContext,
 ):
-  | (NonNullable<ReturnType<typeof resolveSessionConfiguredDefault>> & {
+  | (GatewayTurnModel & {
       storedOverrideSource: StoredModelOverride["source"] | null;
     })
   | undefined {
-  // Native ownership remains session-specific even when configured defaults are shared.
   const ownership =
     params.preparedRuntimeOwnership === undefined
       ? readSessionRuntimeOwnership({
@@ -101,8 +189,7 @@ export function resolveSessionSelectedModelRef(
     manifestPlugins: params.manifestPlugins,
     configuredDefaultModelByAgent: params.rowContext?.configuredDefaultModelByAgent,
   });
-  const storedOverride = resolveStoredModelOverrideCore({
-    // A prepared miss is authoritative; the presentation store can contain another owner's alias.
+  const lookup = {
     loadSessionEntry: params.source.readSourceEntry,
     sessionEntry: params.source.entry,
     sessionKey: params.sessionKey,
@@ -110,28 +197,131 @@ export function resolveSessionSelectedModelRef(
     defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,
+  };
+  const storedOverride = resolveStoredModelOverrideCore(lookup);
+  const entry = params.source.entry;
+  const channelModel = resolveSessionChannelModelRef({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    entry,
+    sessionKey: params.sessionKey,
+    defaultProvider: lookup.defaultProvider,
+    operatorPolicy: params.operatorPolicy,
+    allowPluginNormalization: params.allowPluginNormalization,
+    manifestPlugins: params.manifestPlugins,
   });
+  const primary = channelModel ?? configuredDefault;
+  const channel = channelModel ? { channelSelection: channelModel } : {};
+  const asPrimary = (replacement: boolean) =>
+    primary && {
+      ...primary,
+      storedOverrideSource: null,
+      ...channel,
+      ...(replacement ? { replacedOverride: true as const } : {}),
+    };
   if (!storedOverride) {
-    // No stored, channel-mapped or configured model: the session has none.
-    const selected =
-      resolveSessionChannelModelRef({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        entry: params.source.entry,
-        defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
-        allowPluginNormalization: params.allowPluginNormalization,
-        manifestPlugins: params.manifestPlugins,
-      }) ?? configuredDefault;
-    return selected && { ...selected, storedOverrideSource: null };
+    return asPrimary(false);
+  }
+  const stored = {
+    provider: storedOverride.provider ?? lookup.defaultProvider,
+    model: storedOverride.model,
+  };
+  if (!params.forTurn) {
+    return { ...stored, storedOverrideSource: storedOverride.source };
+  }
+  const direct = storedOverride.source === "session";
+  const { reset, visibility, chat } = resolveGatewayStoredDecision({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    entry,
+    sessionKey: params.sessionKey,
+    primary: configuredDefault,
+    stored: storedOverride,
+    channelPrimary: channelModel,
+    manifestPlugins: params.manifestPlugins,
+    catalog: params.catalog,
+  });
+  if (chat === false) {
+    return {
+      ...stored,
+      storedOverrideSource: storedOverride.source,
+      unsupportedChat: true,
+      ...(direct ? {} : { inherited: true as const }),
+    };
+  }
+  if (
+    direct &&
+    entry &&
+    !entry.modelSelectionLocked &&
+    primary &&
+    entry.modelOverrideFallbackOriginModel
+  ) {
+    const probe = resolveAutoFallbackPrimaryProbe({
+      entry,
+      sessionKey: params.sessionKey,
+      primaryProvider: primary.provider,
+      primaryModel: primary.model,
+    });
+    if (probe) {
+      return {
+        ...primary,
+        ...channel,
+        probeFallback: stored,
+        replacedOverride: true,
+        storedOverrideSource: null,
+      };
+    }
+  }
+  const hasParent =
+    direct && (entry?.parentSessionKey || resolveSessionParentSessionKey(params.sessionKey));
+  if (reset !== "keep") {
+    const parent =
+      hasParent && reset === "reset"
+        ? resolveStoredModelOverrideCore({ ...lookup, sessionEntry: undefined })
+        : undefined;
+    if (parent) {
+      const inherited = {
+        provider: parent.provider ?? lookup.defaultProvider,
+        model: parent.model,
+      };
+      if (visibility.allows(inherited)) {
+        return {
+          ...inherited,
+          ...channel,
+          storedOverrideSource: "parent",
+          inherited: true,
+          replacedOverride: true,
+        };
+      }
+    }
+    const replacement = asPrimary(true);
+    return replacement && !direct ? { ...replacement, retainedOverride: stored } : replacement;
   }
   return {
-    provider: storedOverride.provider ?? configuredDefault?.provider ?? DEFAULT_PROVIDER,
-    model: storedOverride.model,
+    ...stored,
+    ...channel,
     storedOverrideSource: storedOverride.source,
+    ...(direct ? {} : { inherited: true as const }),
   };
 }
 
-/** Ordinary preparation reads native ownership through the harness's worker-owned contract. */
+export function resolvePatchedSessionModelRef(
+  cfg: OpenClawConfig,
+  entry: SessionEntry,
+  agentId: string,
+  sessionKey: string,
+  operatorPolicy?: PreparedOperatorModelPolicy,
+) {
+  return resolveSessionSelectedModelRef({
+    operatorPolicy,
+    cfg,
+    agentId,
+    sessionKey,
+    source: { entry, readSourceEntry: () => undefined },
+    preparedRuntimeOwnership: null,
+  });
+}
+
 export async function resolveSessionSelectedModelRefAsync(
   params: Omit<Parameters<typeof resolveSessionSelectedModelRef>[0], "preparedRuntimeOwnership"> & {
     assertCurrent?: () => void;

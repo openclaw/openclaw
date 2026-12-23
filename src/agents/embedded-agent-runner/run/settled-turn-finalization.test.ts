@@ -5,14 +5,15 @@ import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { resolveSourceReplyExpectation } from "../../../auto-reply/reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import * as modelsConfig from "../../models-config-state.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../reply-completion.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { createUncheckedFileChanges } from "../../unchecked-file-changes.js";
 import type { NormalizedUsage } from "../../usage.js";
 import {
   mergeAttemptToolSummaryIntoAccumulator,
   mergeUsageIntoAccumulator,
 } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
-import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "./lane-runtime.js";
 import { buildTraceToolSummary } from "./run-attempt-result.js";
 import { useFinalizationAdmission } from "./settled-finalization-harness.test-support.js";
@@ -79,9 +80,11 @@ function makeAttempt(
 
 function expectPayload(
   result: Awaited<ReturnType<typeof finalize>>,
-  payload: Record<string, unknown>,
+  ...payloads: Record<string, unknown>[]
 ) {
-  expect(result.prepared.payloadsWithToolMedia).toEqual([expect.objectContaining(payload)]);
+  expect(result.prepared.payloadsWithToolMedia).toEqual(
+    payloads.map((payload) => expect.objectContaining(payload)),
+  );
 }
 
 function settledAttempt(failed = true): EmbeddedRunAttemptWithReceiptEvidence {
@@ -279,7 +282,6 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["length", "stop"] as const)(
     "labels a recovered summary only when the settled turn was cut off (%s)",
     async (stopReason) => {
-      // A tool-free summary of a cut-off turn must not read as a clean finish.
       backendMocks.finalize.mockResolvedValueOnce(
         finalizationReply("answered", "All steps are complete."),
       );
@@ -295,9 +297,51 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     },
   );
 
+  it("asks the tools-off finalizer to name edits made after the last check", async () => {
+    const finalizeReasoningOnlyStop = async (edited: boolean) => {
+      const uncheckedFileChanges = createUncheckedFileChanges();
+      uncheckedFileChanges.observe({ toolName: "exec", command: { exited: true } });
+      if (edited) {
+        uncheckedFileChanges.observe({ toolName: "apply_patch", changedPaths: ["src/parse.py"] });
+      }
+      const input = finalizationInput(cutOffAttempt("stop"));
+      Object.assign(input.finalization.preparedAttempt, {
+        oneShotCliRun: true,
+        completionCheck: { unfinishedPlan: false, uncheckedFileChanges },
+      });
+      const answer = edited
+        ? "Fixed the parser. The src/parse.py edit after the last test run is untested."
+        : "Fixed the parser and the tests pass.";
+      backendMocks.finalize.mockClear();
+      backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", answer));
+      const result = await finalize(input);
+      return {
+        requests: backendMocks.finalize.mock.calls.length,
+        prompt: String(backendMocks.finalize.mock.calls[0]?.[0]?.prompt),
+        tools: backendMocks.finalize.mock.calls[0]?.[0]?.disableTools,
+        payloads: result.prepared.payloadsWithToolMedia?.map((payload) => payload.text),
+        laterNotice: uncheckedFileChanges.takeNotice(),
+      };
+    };
+
+    const checked = await finalizeReasoningOnlyStop(false);
+    const edited = await finalizeReasoningOnlyStop(true);
+
+    expect(checked.prompt).not.toContain("Runtime notice");
+    expect(edited.prompt).toBe(
+      `${checked.prompt}\n\nRuntime notice: 1 file changed after your last command ran (src/parse.py). Say which of these changes are untested in your final answer.`,
+    );
+    expect(edited.requests).toBe(checked.requests);
+    expect(edited.requests).toBe(1);
+    expect(edited.tools).toBe(true);
+    expect(edited.payloads).toEqual([
+      "Fixed the parser. The src/parse.py edit after the last test run is untested.",
+    ]);
+    expect(edited.laterNotice).toBeUndefined();
+  });
+
   it("holds the cut-off notice back with a summary whose source reply was already delivered", async () => {
     const input = finalizationInput(cutOffAttempt("length"));
-    // The source reply lands while the finalizer runs, so its summary must not be sent.
     input.terminalBase.runParams.resolveReplyDelivery = vi
       .fn()
       .mockResolvedValueOnce("missing")
@@ -315,9 +359,6 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["answered", "empty"] as const)(
     "carries only a real finalizer answer across message-tool-only suppression (%s)",
     async (outcome) => {
-      // The stranded-reply retry finalizes in message_tool_only mode with the
-      // harness-captured context. A real answer must reach the source channel; a failed
-      // recovery must leave no visible text for the retry's diagnostic to misread.
       const attempt = settledAttempt(false);
       attempt.messagingToolSentTargets = [
         { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
@@ -385,7 +426,6 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     async ({ delivery, observation, expected }) => {
       const attempt = settledAttempt(false);
       attempt.sourceReplyDeliveryState = delivery === "progress" ? undefined : delivery;
-      // Current custody outranks old final markers; progress alone is not a final reply.
       attempt.messagingToolSentTargets = [
         {
           tool: "message",
@@ -624,10 +664,13 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
         expect(result.finalizationOutcome).toBe("failed");
         expect(result.attempt).toBe(attempt);
         expect(result.terminalState).toBe(input.initial.terminalState);
-        expectPayload(result, {
-          isError: true,
-          text: expect.stringContaining(errorText),
-        });
+        expectPayload(
+          result,
+          ...(attempt.lastToolError
+            ? [{ isError: true, text: expect.stringContaining("native context compaction failed") }]
+            : []),
+          { isError: true, text: expect.stringContaining(errorText) },
+        );
         if (attempt.lastToolError) {
           expect(result.prepared.attemptToolSummary).toMatchObject({
             failures: 1,
@@ -726,7 +769,11 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     expect(backendMocks.finalize).toHaveBeenCalledOnce();
     expect(result.finalizationOutcome).toBe("failed");
     expect(result.attempt).toBe(attempt);
-    expectPayload(result, { text: expect.stringContaining("failed"), isError: true });
+    expectPayload(
+      result,
+      { text: expect.stringContaining("native context compaction failed"), isError: true },
+      { text: expect.stringContaining("Exec failed"), isError: true },
+    );
     expect(result.prepared.failureSignal).toEqual({
       kind: "execution_denied",
       source: "tool",

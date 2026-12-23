@@ -54,7 +54,6 @@ describe("withMemoryWikiVaultMutation", () => {
 
   it("serializes independent mutation owners through the shared vault lock", async () => {
     const vaultPath = await createTempDir("memory-wiki-mutation-owners-");
-    // A fresh coordinator instance has its own queue and reentrancy context.
     vi.resetModules();
     const { withMemoryWikiVaultMutation: otherMutate } = await import("./mutation-coordinator.js");
     const order: string[] = [];
@@ -76,7 +75,6 @@ describe("withMemoryWikiVaultMutation", () => {
       });
     const second = otherMutate(vaultPath, async () => void order.push("second"));
     try {
-      // The broken coordinator completes instead of reaching a lock retry.
       await Promise.race([retryScheduled.promise, second]);
       expect(order).toEqual(["first:start"]);
     } finally {

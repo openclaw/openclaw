@@ -7,7 +7,11 @@ import {
 import { closedObject } from "./closed-object.js";
 import { ErrorShapeSchema } from "./error-shape.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
-import { ChatAttachmentsSchema, ChatHistoryParamsSchema } from "./logs-chat.js";
+import {
+  ChatAttachmentSchema,
+  ChatAttachmentsSchema,
+  ChatHistoryParamsSchema,
+} from "./logs-chat.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
 import { SessionOwnerSchema } from "./sessions-row.js";
@@ -92,7 +96,6 @@ export const SESSION_OBSERVER_HEALTH_VALUES = [
   "failed",
 ] as const;
 
-/** Trajectory judgment produced for one observed agent session. */
 export const SessionObserverHealthSchema = stringLiteralUnion(SESSION_OBSERVER_HEALTH_VALUES);
 
 export const SessionObserverPlanProgressSchema = closedObject({
@@ -100,7 +103,6 @@ export const SessionObserverPlanProgressSchema = closedObject({
   total: Type.Integer({ minimum: 0 }),
 });
 
-/** Live session status judgment broadcast to subscribed operator clients. */
 export const SessionObserverDigestSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -115,7 +117,6 @@ export const SessionObserverDigestSchema = closedObject({
   planProgress: Type.Optional(SessionObserverPlanProgressSchema),
 });
 
-/** Declares whether this connection currently renders session observer output. */
 export const SessionsObserverVisibilityParamsSchema = closedObject({
   visible: Type.Boolean(),
 });
@@ -124,7 +125,6 @@ export const SessionsObserverVisibilityResultSchema = closedObject({
   ok: Type.Literal(true),
 });
 
-/** One bounded question/answer exchange in the ephemeral session companion. */
 const SessionCompanionAnswerSchema = Type.String({
   minLength: 1,
   maxLength: SESSION_COMPANION_MAX_EXCHANGE_BYTES,
@@ -135,7 +135,6 @@ export const SessionCompanionExchangeSchema = closedObject({
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/** Asks the read-only companion about one session and its workspace. */
 export const SessionsCompanionAskParamsSchema = closedObject({
   askId: Type.Optional(NonEmptyString),
   sessionKey: NonEmptyString,
@@ -145,23 +144,14 @@ export const SessionsCompanionAskParamsSchema = closedObject({
     Type.String({ minLength: 1, maxLength: SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS }),
   ),
   attachments: Type.Optional(ChatAttachmentsSchema),
-  /** Side chat model for this question; omitted uses the agent's utility model. */
   model: Type.Optional(NonEmptyString),
-  /** Reasoning level for this question; omitted uses the model default. */
-  thinkingLevel: Type.Optional(NonEmptyString),
-  /** Speed for this question; omitted uses the model default. */
-  fastMode: Type.Optional(
-    Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
-  ),
 });
 
-/** Companion answer returned only to the requesting operator. */
 export const SessionsCompanionAskResultSchema = closedObject({
   answer: SessionCompanionAnswerSchema,
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/** Selects the in-memory companion thread for one session. */
 export const SessionsCompanionStateParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -169,11 +159,9 @@ export const SessionsCompanionStateParamsSchema = closedObject({
 
 export const SessionsCompanionStateResultSchema = closedObject({
   exchanges: Type.Array(SessionCompanionExchangeSchema, { maxItems: 24 }),
-  /** Model Side chat answers with when a question names none; absent when unavailable. */
   defaultModel: Type.Optional(NonEmptyString),
 });
 
-/** Without cancelAskId clear the thread; with it stop only that question. */
 export const SessionsCompanionResetParamsSchema = closedObject({
   ...SessionsCompanionStateParamsSchema.properties,
   cancelAskId: Type.Optional(NonEmptyString),
@@ -211,7 +199,6 @@ export const SessionDiffFileSchema = closedObject({
   deletions: Type.Integer({ minimum: 0 }),
   binary: Type.Optional(Type.Boolean()),
   untracked: Type.Optional(Type.Boolean()),
-  /** Per-file unified patch text; absent for binary or oversized files. */
   patch: Type.Optional(Type.String()),
   truncated: Type.Optional(Type.Boolean()),
 });
@@ -221,39 +208,29 @@ export const SessionDiffCommitSchema = closedObject({
   subject: Type.String(),
 });
 
-/** Selects the session checkout state represented by the diff. */
 export const SessionDiffScopeSchema = stringLiteralUnion(["all", "uncommitted", "commit"]);
 
-/** Reads the git diff of a session checkout against its base branch. */
 export const SessionsDiffParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   scope: Type.Optional(SessionDiffScopeSchema),
   commit: Type.Optional(NonEmptyString),
-  /** File metadata and line counts only; skip patches and branch history. */
   summaryOnly: Type.Optional(Type.Boolean()),
-  /** Return a computing result while a shared checkout read is pending. */
   poll: Type.Optional(Type.Boolean()),
 });
 
-/** Branch + working-tree diff for one session checkout. */
 export const SessionsDiffResultSchema = closedObject({
   sessionKey: NonEmptyString,
   root: Type.Optional(NonEmptyString),
   branch: Type.Optional(NonEmptyString),
-  /** Display label of the diff base: the default branch name or "HEAD". */
   baseRef: Type.Optional(NonEmptyString),
-  /** Number of commits between the resolved branch merge base and HEAD. */
   aheadCount: Type.Optional(Type.Integer({ minimum: 0 })),
-  /** Newest-first commits between the resolved branch merge base and HEAD. */
   commits: Type.Optional(Type.Array(SessionDiffCommitSchema, { maxItems: 50 })),
-  /** The resolved branch merge-base commit. */
   mergeBase: Type.Optional(SessionDiffCommitSchema),
   files: Type.Array(SessionDiffFileSchema),
   additions: Type.Integer({ minimum: 0 }),
   deletions: Type.Integer({ minimum: 0 }),
   truncated: Type.Optional(Type.Boolean()),
-  /** Poll again for the completed diff; empty files do not mean no changes. */
   computing: Type.Optional(Type.Boolean()),
   unavailableReason: Type.Optional(
     stringLiteralUnion(["unknown_session", "not_git", "unknown_commit", "workspace_stopped"]),
@@ -269,7 +246,6 @@ export {
   type SessionsSearchResult,
 } from "./sessions-search.js";
 
-/** Repairs or removes invalid session records from the selected agent scope. */
 export const SessionsCleanupParamsSchema = closedObject({
   agent: Type.Optional(NonEmptyString),
   allAgents: Type.Optional(Type.Boolean()),
@@ -314,7 +290,6 @@ export const SessionsCreateResultSchema = Type.Object(
   { additionalProperties: true },
 );
 
-/** Discover one steerable physical backend under the same write policy as active steering. */
 export const SessionsSteerTargetParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -328,7 +303,6 @@ export const SessionsSteerTargetResultSchema = closedObject({
 export type SessionsSteerTargetParams = Static<typeof SessionsSteerTargetParamsSchema>;
 export type SessionsSteerTargetResult = Static<typeof SessionsSteerTargetResultSchema>;
 
-/** Literal human input for one exact running backend; never starts a turn. */
 export const SessionsSteerActiveParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -364,15 +338,10 @@ export const SessionsSendParamsSchema = closedObject({
 export const SessionsMessagesSubscribeParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
-  /** Stable connection-local observer identity; omission replaces the legacy observer. */
   subscriptionId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  /** Background narration receives bounded digests; omission preserves full transcript streams. */
   mode: Type.Optional(Type.Literal("narration")),
-  /** Opt in to sanitized durable approval events for this session and its descendants. */
   includeApprovals: Type.Optional(Type.Literal(true)),
-  /** Opt in to optional live tool stdout; legacy tool updates and history are unchanged. */
   includeLiveToolOutput: Type.Optional(Type.Literal(true)),
-  /** Read the first transcript snapshot after this observer is admitted. */
   initialHistory: Type.Optional(
     closedObject({
       cursor: ChatHistoryParamsSchema.properties.cursor,
@@ -385,7 +354,6 @@ export const SessionsMessagesSubscribeParamsSchema = closedObject({
   ),
 });
 
-/** Latest bounded assistant text for a background narration subscriber. */
 export const SessionNarrationEventSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -403,13 +371,10 @@ export const SessionsAbortParamsSchema = closedObject({
   key: Type.Optional(NonEmptyString),
   runId: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
-  /** Also discard followup and lane queues for a key-only non-global session abort. */
   clearQueued: Type.Optional(Type.Boolean()),
-  /** Explicit Stop action; presentation only, never cancellation authority. */
   userInitiated: Type.Optional(Type.Boolean()),
 });
 
-/** Updates or clears one plugin namespace value on a session record. */
 export const SessionsPluginPatchParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -432,7 +397,6 @@ export const SessionsResetParamsSchema = closedObject({
   expectedSessionId: Type.Optional(NonEmptyString),
 });
 
-/** Reassigns mutable session responsibility without changing provenance or sharing authority. */
 export const SessionsAssignOwnerParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -448,7 +412,6 @@ export const SessionsAssignOwnerResultSchema = closedObject({
   owner: SessionOwnerSchema,
 });
 
-/** Lists the gateway-owned custom session group catalog (names + order). */
 export const SessionsGroupsListParamsSchema = closedObject({});
 
 export const SessionGroupSchema = closedObject({
@@ -456,7 +419,6 @@ export const SessionGroupSchema = closedObject({
   position: Type.Integer({ minimum: 0 }),
 });
 
-/** New Session defaults visible only to operators who can update them. */
 export const SessionGroupDefaultsSchema = closedObject({
   name: SessionLabelString,
   cwd: Type.Optional(NonEmptyString),
@@ -465,7 +427,6 @@ export const SessionGroupDefaultsSchema = closedObject({
 
 const SidebarSectionIdString = Type.String({ minLength: 1, maxLength: 512 });
 
-/** Custom session group catalog in display order. */
 export const SessionsGroupsListResultSchema = closedObject({
   groups: Type.Array(SessionGroupSchema),
   sectionOrder: Type.Optional(Type.Array(SidebarSectionIdString)),
@@ -473,45 +434,37 @@ export const SessionsGroupsListResultSchema = closedObject({
 
 export const SessionsGroupsDefaultsParamsSchema = closedObject({});
 
-/** Write-scoped group defaults, kept separate from the read-scoped catalog. */
 export const SessionsGroupsDefaultsResultSchema = closedObject({
   defaults: Type.Array(SessionGroupDefaultsSchema),
 });
 
-/** Atomically adds a group without replacing existing groups, defaults, or order. */
 export const SessionsGroupsCreateParamsSchema = closedObject({
   name: Type.String({ ...SessionLabelString, pattern: "\\S" }),
 });
 
-/** Replaces the ordered group catalog; creates listed names, keeps member categories untouched. */
 export const SessionsGroupsPutParamsSchema = closedObject({
   names: Type.Array(SessionLabelString),
   sectionOrder: Type.Optional(Type.Array(SidebarSectionIdString)),
 });
 
-/** Renames a group and repoints every member session's category. */
 export const SessionsGroupsRenameParamsSchema = closedObject({
   name: SessionLabelString,
   to: SessionLabelString,
 });
 
-/** Updates the New Session defaults owned by one custom group. */
 export const SessionsGroupsUpdateParamsSchema = closedObject({
   name: SessionLabelString,
   cwd: Type.Union([NonEmptyString, Type.Null()]),
   worktree: Type.Boolean(),
 });
 
-/** Result after updating defaults without widening the read-scoped catalog. */
 export const SessionsGroupsUpdateResultSchema = closedObject({
   ok: Type.Literal(true),
   defaults: Type.Array(SessionGroupDefaultsSchema),
 });
 
-/** Deletes a group and clears every member session's category. */
 export const SessionsGroupsDeleteParamsSchema = closedObject({ name: SessionLabelString });
 
-/** Result for group catalog mutations, with member sessions updated where applicable. */
 export const SessionsGroupsMutationResultSchema = closedObject({
   ok: Type.Literal(true),
   groups: Type.Array(SessionGroupSchema),
@@ -525,17 +478,18 @@ export const SessionsCompactParamsSchema = closedObject({
   maxLines: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 
-/** Repoints a session to the active-path state before one persisted user message. */
 export const SessionsRewindParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   entryId: NonEmptyString,
 });
 
-/** Creates a new session from the active-path state before one persisted user message. */
 export const SessionsForkParamsSchema = closedObject(SessionsRewindParamsSchema.properties);
 
 const SessionEditorAttachmentSchema = closedObject({
+  origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+  type: Type.Optional(Type.Literal("native-audio")),
+  recordingRevision: ChatAttachmentSchema.properties.recordingRevision,
   mimeType: Type.String(),
   data: Type.String(),
   fileName: Type.Optional(Type.String()),
@@ -562,7 +516,6 @@ export const SessionBranchSchema = closedObject({
   active: Type.Boolean(),
 });
 
-/** Lists transcript DAG tips available for branch switching. */
 export const SessionsBranchesListParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -572,7 +525,6 @@ export const SessionsBranchesListResultSchema = closedObject({
   branches: Type.Array(SessionBranchSchema),
 });
 
-/** Repoints the active transcript path to one existing DAG tip. */
 export const SessionsBranchesSwitchParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -581,32 +533,22 @@ export const SessionsBranchesSwitchParamsSchema = closedObject({
 
 export const SessionsBranchesSwitchResultSchema = closedObject({});
 
-/** Usage report query across one session, one agent, or all agent sessions. */
 export const SessionsUsageParamsSchema = closedObject({
-  /** Specific session key to analyze; if omitted returns sessions for the effective agent. */
   key: Type.Optional(NonEmptyString),
-  /** Agent scope for list-style usage queries. */
   agentId: Type.Optional(NonEmptyString),
-  /** Explicit all-agent scope for list-style usage queries. */
   agentScope: Type.Optional(Type.Literal("all")),
-  /** Opaque creator identity returned by sessions.usage; filters before the row limit. */
   creatorKey: Type.Optional(NonEmptyString),
   startDate: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })),
   endDate: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })),
-  /** How start/end dates should be interpreted. Defaults to UTC when omitted. */
   mode: Type.Optional(stringLiteralUnion(["utc", "gateway", "specific"])),
-  /** Preset range for usage queries when explicit start/end dates are omitted. */
   range: Type.Optional(stringLiteralUnion(["7d", "30d", "90d", "1y", "all"])),
-  /** Usage row grouping. `family` rolls up known rotated session ids for a logical key. */
   groupBy: Type.Optional(stringLiteralUnion(["instance", "family"])),
-  /** Backward-compatible alias for requesting family grouping. */
   includeHistorical: Type.Optional(
     Type.Boolean({
       deprecated: true,
       description: "Deprecated alias for groupBy: family.",
     }),
   ),
-  /** UTC offset to use when mode is `specific` (for example, UTC-4 or UTC+5:30). */
   utcOffset: Type.Optional(
     Type.String({
       pattern: "^UTC[+-]\\d{1,2}(?::[0-5]\\d)?$",
@@ -614,27 +556,20 @@ export const SessionsUsageParamsSchema = closedObject({
       description: "Deprecated compatibility fallback; use timeZone.",
     }),
   ),
-  /** IANA time zone for `specific`; preferred over `utcOffset`, which remains a compatibility fallback. */
   timeZone: Type.Optional(NonEmptyString),
-  /** Maximum sessions to return (default 50). */
   limit: Type.Optional(Type.Integer({ minimum: 1 })),
-  /** Bounded, server-filtered usage view; omitted preserves the full legacy projection. */
-  projection: Type.Optional(Type.Literal("overview")),
+  projection: Type.Optional(stringLiteralUnion(["overview", "activity"])),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   query: Type.Optional(Type.String()),
   selectedDays: Type.Optional(Type.Array(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))),
   selectedHours: Type.Optional(Type.Array(Type.Integer({ minimum: 0, maximum: 23 }))),
   selectedSessions: Type.Optional(Type.Array(NonEmptyString)),
-  /** Restrict only the comparison roster; charts keep their selected population. */
   recentKeys: Type.Optional(Type.Array(NonEmptyString, { maxItems: 8 })),
   sort: Type.Optional(stringLiteralUnion(["recent", "tokens", "cost", "messages", "errors"])),
   sortDirection: Type.Optional(stringLiteralUnion(["asc", "desc"])),
-  /** Include context weight breakdown (systemPromptReport). */
   includeContextWeight: Type.Optional(Type.Boolean()),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type SessionsCleanupParams = Static<typeof SessionsCleanupParamsSchema>;
 export type SessionsPreviewParams = Static<typeof SessionsPreviewParamsSchema>;
 export type SessionsDescribeParams = Static<typeof SessionsDescribeParamsSchema>;

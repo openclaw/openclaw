@@ -42,7 +42,6 @@ export function resolveGroupThreadConfig(params: {
   };
 }
 
-/** Only an explicit address selects a participant; names in prose and bare emoji do not. */
 export function resolveGroupThreadMentionedAgentIds(
   cfg: OpenClawConfig,
   agents: readonly string[],

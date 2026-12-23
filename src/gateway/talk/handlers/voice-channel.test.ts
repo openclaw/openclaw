@@ -13,7 +13,6 @@ import { registerRealtimeVoiceSelection } from "../../../talk/voice-selection-co
 import { createAgentRuntimeApprovalAuthorityValidator } from "../../agent-runtime-approval-authority.js";
 import { createDirectChatContext } from "../../server-chat.agent-events.test-helpers.js";
 import { expectFailure, expectSuccess, voiceRpc, voiceRuntimes } from "./voice-rpc.test-support.js";
-// Managed admin calls use in-memory authority and do not need a session store.
 describe("channel-owned voice selection RPC", () => {
   const agentId = "main";
   const sessionKey = "agent:main:discord:channel:voice-room";

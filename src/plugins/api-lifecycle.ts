@@ -12,7 +12,6 @@ const LATE_CALLABLE_PLUGIN_API_METHODS: ReadonlySet<string> = new Set<
   "enqueueNextTurnInjection",
   "steerActiveRun",
   "getRunContext",
-  // Registered callbacks still need these pure utilities after register() returns.
   "inlineView",
   "resolvePath",
   "sendSessionAttachment",
@@ -37,7 +36,6 @@ function createGuardedPluginRegistrationApi(api: OpenClawPluginApi): {
         return (...args: unknown[]) => Reflect.apply(value, target, args);
       }
       return (...args: unknown[]) => {
-        // A retained module may now hold another generation's API.
         const caller = pluginInstanceInvocation.getStore()?.instance;
         if (caller && owner && caller !== owner) {
           throw new Error(

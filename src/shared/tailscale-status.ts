@@ -184,7 +184,6 @@ export function resolveTailscalePublishedHost(params: {
   if (!serviceName) {
     return tailnetHost;
   }
-  // Preserve the shipped plugin SDK formatter while managed Gateway routes reject Services.
   if (/^[\d.:]+$/.test(tailnetHost)) {
     return null;
   }

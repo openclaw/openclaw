@@ -1,4 +1,3 @@
-// Confirmed final replies end the turn; progress and unconfirmed delivery keep it open.
 import type { Agent, AfterToolCallContext } from "openclaw/plugin-sdk/agent-core";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -61,7 +60,6 @@ function settledResult(sourceReplyDelivered?: boolean): AfterToolCallContext["re
   };
 }
 
-// Invoke within the hook's current accepted input, as the agent runtime does.
 function scoped(f: ReturnType<typeof fixture>) {
   const completion = getInternalToolTurnCompletion(f.agent);
   if (!completion) {
@@ -336,7 +334,6 @@ describe("message-tool-only source replies", () => {
   ])(
     "ends a delivered send to a configured target only when final resolves true (default $finalByDefault, final $final)",
     async ({ finalByDefault, final, terminates }) => {
-      // Cron supplies an explicit target and confirmed delivery, but no delivery-mode override.
       const f = fixture({
         currentProvider: "telegram",
         currentChannelId: "-1001234567890",
@@ -453,7 +450,6 @@ describe("message-tool-only source replies", () => {
       });
     await invoke({ toolName: "exec", args: { command: "sleep 25" } });
     commitInternalToolTurnInput(completion);
-    // The steered input's answer is delivered, but the earlier input is still open.
     await expect(invoke({ args: { action: "send", message: "4" } })).resolves.toBeUndefined();
     expect(completesTurn()).toBe(false);
     await expect(invoke({ args: { action: "send", message: "file content" } })).resolves.toEqual({
@@ -485,7 +481,6 @@ describe("already-pending yield after a delivered reply", () => {
       await invoke(progressSend);
     }
     const result = await invoke({ toolName: "sessions_yield", args: {}, result: alreadyPending });
-    // Without a delivered reply, already_pending keeps the turn for its normal answer.
     expect(result).toEqual(sent ? { terminate: true } : undefined);
   });
 
@@ -575,8 +570,6 @@ function createAfterToolCallContext({
 }
 
 function createChannelSendResult(messageId?: string): AfterToolCallContext["result"] {
-  // Delivered replies carry both the adapter's nested ID and the durable receipt;
-  // suppressed replies carry neither, despite otherwise identical channel routing.
   const payload = {
     channel: "discord",
     to: "channel:source",

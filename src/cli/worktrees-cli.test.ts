@@ -7,12 +7,16 @@ import { WorktreeRecordNotFoundError } from "../agents/worktrees/errors.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
+import { UnstagedWorkspacePathError } from "../gateway/worker-environments/local-workspace-checkpoint.js";
+import { UnsafeWorkspaceManifestPathError } from "../gateway/worker-environments/workspace-manifest.js";
+import { WorkspaceStageCurrentPathError } from "../gateway/worker-environments/workspace-result-inventory.js";
 import { defaultRuntime } from "../runtime.js";
-import { formatCliFailureLines } from "./failure-output.js";
+import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerWorktreesCli } from "./worktrees-cli.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   resetConfigRuntimeState();
 });
 
@@ -104,11 +108,39 @@ describe("worktrees cli", () => {
       expect(remove).toHaveBeenLastCalledWith(expect.objectContaining({ retryPreserved: true }));
     },
   );
+  it.each([false, true])(
+    "shows filename recovery guidance without changing JSON (debug: %s)",
+    async (debug) => {
+      setRuntimeConfigSnapshot({}, {});
+      vi.stubEnv("OPENCLAW_DEBUG", debug ? "1" : "");
+      const manifestError = new UnsafeWorkspaceManifestPathError();
+      const refusal = new UnstagedWorkspacePathError(
+        "refs/openclaw/worker-results/fixture",
+        new WorkspaceStageCurrentPathError(manifestError.message, { cause: manifestError }),
+      );
+      const originalMessage = formatCliJsonFailure(refusal).error.message;
+      vi.spyOn(owner, "remove").mockRejectedValue(refusal);
+      const error = await run(["remove", "worktree-id"]).catch((cause: unknown) => cause);
+      const output = formatCliFailureLines({
+        title: "The CLI command failed.",
+        error,
+        argv: ["node", "openclaw", "worktrees", "remove", "worktree-id"],
+        env: {},
+      }).join("\n");
+      expect(output).toContain("Your pending changes are kept.");
+      expect(output).toContain("Rename the unsupported entry");
+      expect(output).toContain("Learn more: https://docs.openclaw.ai/concepts/managed-worktrees");
+      expect(formatCliJsonFailure(error).error.message).toBe(originalMessage);
+    },
+  );
   it.each([
     ["remove", "--exact-state", "/missing-request", "--force"],
     ["remove", "--exact-state", "/missing-request", "--if-lossless"],
     ["remove", "--if-lossless", "--force"],
     ["remove", "--if-lossless", "--retry-preserved"],
+    ["remove", "--owner-terminal-before", "1", "--force"],
+    ["remove", "--owner-terminal-before", "1", "--retry-preserved"],
+    ["remove", "--owner-terminal-before", "1", "--exact-state", "/missing-request"],
     ["remove", "--exact-state", "."],
     ["restore", "--recover-exact-state", "."],
     ["create", "--source-profile"],
@@ -234,3 +266,48 @@ describe("worktrees cli", () => {
     );
   });
 });
+
+it("keeps an earlier failure reason out of ordinary lossless removal output", async () => {
+  const record = makeWorktreeRecord("/repo", "worktree-id", {
+    runEndCleanup: { outcome: "failed", at: 1, reason: "earlier failure" },
+  });
+  vi.spyOn(owner, "removeIfLossless").mockImplementation(async function (
+    this: ManagedWorktreeService,
+  ) {
+    vi.spyOn(this, "listRegistryRecords").mockResolvedValue([record]);
+    return false;
+  });
+  const text = muteOutput(false);
+  await run(["remove", "worktree-id", "--if-lossless"]);
+  expect(text).toHaveBeenCalledWith("Retained worktree-id: failed.");
+});
+
+it("passes conditional owner cleanup and reports this attempt's retention", async () => {
+  const cleanup = { outcome: "retained-busy" as const, at: 2, reason: "owner resumed" };
+  const remove = vi.spyOn(owner, "removeIfLossless").mockImplementation(async (_id, options) => {
+    options?.onCleanup?.(cleanup);
+    return false;
+  });
+  const output = muteOutput();
+  await run(["remove", "worktree-id", "--owner-terminal-before", "1", "--json"]);
+  expect(remove).toHaveBeenCalledWith("worktree-id", {
+    ...admission,
+    ownerCleanup: { terminalBefore: 1 },
+    onCleanup: expect.any(Function),
+  });
+  expect(output).toHaveBeenCalledWith({ removed: false, cleanup });
+  const text = muteOutput(false);
+  await run(["remove", "worktree-id", "--owner-terminal-before", "1"]);
+  expect(text).toHaveBeenCalledWith("Retained worktree-id: owner resumed.");
+});
+
+it.each(["1700000000100ms", "-1", "", "9007199254740993", String(Date.now())])(
+  "rejects unsafe owner cutoff %j before mutation",
+  async (cutoff) => {
+    const remove = vi.spyOn(owner, "removeIfLossless");
+    await expect(run(["remove", "worktree-id", "--owner-terminal-before", cutoff])).rejects.toThrow(
+      "at least 24 hours ago",
+    );
+    expect(remove).not.toHaveBeenCalled();
+  },
+);

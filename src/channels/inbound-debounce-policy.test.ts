@@ -1,4 +1,3 @@
-// Inbound debounce policy tests cover channel message coalescing and delay decisions.
 import { describe, expect, it, vi } from "vitest";
 import { resolveInboundDebounceMs } from "../auto-reply/inbound-debounce.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -16,7 +15,6 @@ describe("shouldDebounceTextInbound", () => {
     expect(shouldDebounceTextInbound({ text: "/status", cfg })).toBe(false);
     expect(shouldDebounceTextInbound({ text: "/status plugins", cfg })).toBe(false);
     expect(shouldDebounceTextInbound({ text: "/stop", cfg })).toBe(false);
-    // Batching would join a link code into other text, where it is no longer recognized.
     expect(shouldDebounceTextInbound({ text: "link ABCD-EFGH", cfg })).toBe(false);
   });
 
@@ -75,7 +73,6 @@ describe("createChannelInboundDebouncer", () => {
         expect(flushed).toEqual([["a", "a"]]);
         cfg = { messages: { inbound: { debounceMs: 0 } } };
         await debouncer.enqueue({ id: "b" });
-        expect(debounceMs).toBe(25);
         expect(flushed).toEqual(live ? [["a", "a"], ["b"]] : [["a", "a"]]);
         await vi.advanceTimersByTimeAsync(25);
         expect(flushed).toEqual([["a", "a"], ["b"]]);

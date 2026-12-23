@@ -26,7 +26,7 @@ final class ChatSessionPresence {
     /// People matching the composer's "@" query, and who has been picked for this message.
     var mentionCandidates: [OpenClawChatMentionCandidate] = []
     @ObservationIgnored var mentionTask: Task<Void, Never>?
-    @ObservationIgnored var mentionPicks: [ChatMentionPick] = []
+    var mentionPicks: [ChatMentionPick] = []
     /// Who has access to the chat, as the owner's `session.members.listEvidence` reports it.
     var members: ChatSessionMembers?
     @ObservationIgnored var membersTask: Task<Void, Never>?
@@ -79,10 +79,24 @@ extension OpenClawChatViewModel {
         self.sessionPresence.routeID != nil && self.sessionPresence.hasMultiplePeople
     }
 
+    public var viewedSessionID: String? {
+        guard let declared = self.sessionPresence.declared, declared == self.currentSessionTarget else { return nil }
+        return self.sessionId
+    }
+
+    private var usesGatewayPresence: Bool {
+        !self.usesWebConversation && !self.isTransportDetached &&
+            OpenClawChatSessionKey.catalogSource(self.sessionKey) == nil
+    }
+
+    var transcriptViewerProfileID: String? {
+        if let viewer = self.sessionPresence.viewerProfileID { return viewer }
+        return self.usesGatewayPresence ? self.displayProfileID() : nil
+    }
+
     /// Declares the chat while you can see it, and reads the roster once per connection.
     func syncSessionPresence() {
-        let eligible = !self.usesWebConversation && self.healthOK && !self.isTransportDetached &&
-            OpenClawChatSessionKey.catalogSource(self.sessionKey) == nil
+        let eligible = self.healthOK && self.usesGatewayPresence
         let shown = eligible && self.outboxRestoreEvidence.isComposerPresentationActive
             ? self.currentSessionTarget : nil
         self.declareViewedSession(shown)

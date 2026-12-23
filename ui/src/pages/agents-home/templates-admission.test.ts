@@ -21,7 +21,6 @@ const source = {
   packageName: workflowOperator.packageName,
   version: workflowOperator.latestVersion,
 };
-/** What the catalog hands over: the card, its release, and the Template's own agent. */
 const template = {
   entry: workflowOperator,
   source,
@@ -289,7 +288,6 @@ it.each([false, true])(
         riskConsentRequired: true,
       });
     const { first, second, attempts } = deferSetup(request, "partial-setup", "retry-setup");
-    // Consent was already given at the catalog seam; retry must reuse it, not re-add.
     const applying = addTemplateAgent(context, template, true);
     const creation = context.chatSubmissions.creation;
     const composer = context.chatSubmissions.readCreate()!.composer!;
@@ -314,7 +312,6 @@ it.each([false, true])(
     await waitForSolid(() =>
       expect(view.getByRole("button", { name: "Retry setup" })).toBeDefined(),
     );
-    // Editing the retained draft must not erase the recovery action.
     composer.setMessage("Draft edited after setup failed");
     await waitForSolid(() =>
       expect(view.getByRole("button", { name: "Retry setup" })).toHaveProperty("disabled", false),
@@ -569,7 +566,6 @@ it.each([false, true])(
 it("asks for an id its roster does not use and retries the id the Gateway admitted", async () => {
   const { request, calls, context, navigate } = await createLoadedPage();
   const original = request.getMockImplementation()!;
-  // Another client took harbor-2 first, so the Gateway chose the next unused id.
   const saved = { agentId: "harbor-3", sessionKey: "agent:harbor-3:team-room" };
   request.mockImplementation((method, params, options) =>
     method === "templates.add.apply"
@@ -583,7 +579,6 @@ it("asks for an id its roster does not use and retries the id the Gateway admitt
         })
       : original(method, params, options),
   );
-  // This Template's own agent id belongs to an agent already in the roster.
   await addTemplateAgent(context, { ...template, agentId: "harbor" }, false);
   expect(navigate).toHaveBeenCalledWith(
     "chat",

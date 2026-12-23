@@ -20,6 +20,7 @@ import {
   SqliteTranscriptMutationConflictError,
 } from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-unavailable.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import {
   parseTranscriptAppendRefusal,
@@ -63,7 +64,6 @@ import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "./openclaw-st
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
 import { SessionMetadataUnavailableError } from "./session-metadata-unavailable-error.js";
 
-// Keep constructor implementations out of the worker wire declaration.
 function messageOnlyErrors<K extends string>(errors: Record<K, new (message: string) => Error>) {
   return errors;
 }
@@ -152,6 +152,11 @@ type ErrorVariant =
   | { type: "session-mutation-conflict"; operationLabel: string }
   | { type: "session-transcript-mutation-conflict"; sessionId: string }
   | {
+      type: "session-transcript-projection";
+      sessionId: string;
+      reason: SessionTranscriptProjectionUnavailableError["reason"];
+    }
+  | {
       type: "session-metadata";
       reason: SessionMetadataUnavailableError["reason"];
       missingTables: string[];
@@ -169,8 +174,6 @@ type ErrorVariant =
   | { type: "agent-media-migration"; pathname: string; schemaVersion: number }
   | { type: "maintenance"; kind: StartupMaintenanceRequiredError["kind"] };
 
-// These fields were readable without narrowing on the published union. Other fields
-// belong only to their variants so plugins can use property presence to narrow them.
 type SharedErrorField =
   | "aliasPath"
   | "currentWorkspacePath"
@@ -290,6 +293,13 @@ export function identifyError(error: Error): ErrorIdentity {
   if (error instanceof SqliteSessionMutationConflictError) {
     return { type: "session-mutation-conflict", operationLabel: error.operationLabel };
   }
+  if (error instanceof SessionTranscriptProjectionUnavailableError) {
+    return {
+      type: "session-transcript-projection",
+      sessionId: error.sessionId,
+      reason: error.reason,
+    };
+  }
   if (error instanceof SqliteTranscriptMutationConflictError) {
     return { type: "session-transcript-mutation-conflict", sessionId: error.sessionId };
   }
@@ -344,8 +354,6 @@ export function identifyError(error: Error): ErrorIdentity {
       schemaVersion: error.schemaVersion,
     };
   }
-  // Parameter-bearing ownership subclasses precede their generic parent;
-  // the newer-schema subtype must precede generic startup maintenance.
   // SAFETY: Entries retain the literal keys and constructors of this private table.
   for (const [type, ErrorType] of Object.entries(MESSAGE_ONLY_ERRORS) as [
     MessageOnlyErrorIdentity["type"],
@@ -395,6 +403,8 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
       return new SessionEntryLifecycleUpsertConflictError(node.sessionKey);
     case "session-mutation-conflict":
       return new SqliteSessionMutationConflictError(node.operationLabel);
+    case "session-transcript-projection":
+      return new SessionTranscriptProjectionUnavailableError(node.sessionId, node.reason);
     case "session-transcript-mutation-conflict":
       return new SqliteTranscriptMutationConflictError(node.sessionId);
     case "session-transcript-writer-claim-rebound":

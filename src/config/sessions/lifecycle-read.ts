@@ -14,7 +14,6 @@ export async function hasTerminalMainSessionTranscriptNewerThanRegistryAsync(
     return false;
   }
   try {
-    // Read the mutation watermark without transferring or parsing transcript events.
     const { metadata } = await readSessionTranscriptAnchorsAsync(
       { ...params, sessionKey: params.sessionKey, sessionId: check.sessionId },
       { entryIds: [], includeMetadata: true },
@@ -31,7 +30,6 @@ export async function hasTerminalMainSessionTranscriptNewerThanRegistryAsync(
   }
 }
 
-/** Recover missing lifecycle metadata while the transcript reader retains its original owner. */
 export async function resolveSessionLifecycleTimestampsAsync(
   params: Omit<Parameters<typeof resolveSessionLifecycleTimestampsWithHeader>[0], "readHeader"> & {
     sessionKey: string;

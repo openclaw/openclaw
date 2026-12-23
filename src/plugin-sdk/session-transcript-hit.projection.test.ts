@@ -60,13 +60,11 @@ it.each([
       });
       expect(incognitoEntry).toMatchObject({ sessionId: "private-session", incognito: true });
 
-      // Drain fixture writes and their maintenance before observing the read itself.
       await closeOpenClawAgentDatabasesAsync();
       await closeStateDatabaseForTest();
 
       const invocation = new AsyncLocalStorage<boolean>();
       const queries: string[] = [];
-      // Ambient WAL maintenance has its own context and is not work caused by this SDK read.
       const sql = observeHostDataSql((query) => invocation.getStore() && queries.push(query));
       let store: Awaited<ReturnType<typeof loadStore>>["store"];
       try {

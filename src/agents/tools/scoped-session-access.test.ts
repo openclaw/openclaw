@@ -32,7 +32,9 @@ it("checks scoped incarnations in the reader worker before allowing effects", as
     } finally {
       queries.restore();
     }
-    writeSessionEntry(database, sessionKey, { sessionId: "replacement", updatedAt: 2 });
+    writeSessionEntry(database, sessionKey, { sessionId: "original", updatedAt: 2, archivedAt: 2 });
+    await expect(access()).rejects.toThrow("changed after access was granted");
+    writeSessionEntry(database, sessionKey, { sessionId: "replacement", updatedAt: 3 });
     await expect(access()).rejects.toThrow("changed after access was granted");
     expect(run).toHaveBeenCalledOnce();
   });

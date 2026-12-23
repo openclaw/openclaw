@@ -30,6 +30,7 @@ import {
 } from "../../infra/update-run-ledger.js";
 import { defaultRuntime } from "../../runtime.js";
 import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { writeOpenClawPackageFixture } from "./update-cli-package.test-support.js";
 import { registerUnverifiedDefinitionRecoveryTests } from "./update-command-definition-recovery.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
@@ -160,10 +161,7 @@ vi.mock("./update-command-result.js", async (importOriginal) => ({
 }));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 const fixture = (profile?: string) =>
   createPostUpdateRepairFixture(dirs.make("post-update-repair-"), profile);
@@ -257,7 +255,6 @@ describe("post-activation failure settlement without inference", () => {
       const root = dirs.make("startup-package-");
       const entry = await writeOpenClawPackageFixture(root, "2026.9.3", { entrySource: "" });
       const node = path.join(root, "node.exe");
-      // Two spellings of the same installed runtime, as with a Windows short path.
       params.packageUpdateNodeRunner = path.join(root, "selected-node.exe");
       await fs.writeFile(node, "fixture runtime");
       await fs.link(node, params.packageUpdateNodeRunner);
@@ -504,7 +501,6 @@ describe("post-activation failure settlement without inference", () => {
           "./update-command-rollback.js",
         );
         mocks.rollback.mockImplementation(async (rollbackParams) => {
-          // Real rollback must inspect the restored generation, not the candidate-phase fixture.
           mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
           return await actual.rollbackFailedUpdate(rollbackParams);
         });
@@ -552,7 +548,6 @@ describe("post-activation failure settlement without inference", () => {
           after: { version: rollback === "restored" ? "2026.9.1" : "2026.9.3" },
         },
       });
-      // Plugin writes remain in the original stopped interval and never rerun after restoration.
       expect(mocks.converge).toHaveBeenCalledOnce();
       expect(mocks.converge.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.restart.mock.invocationCallOrder[0]!,
@@ -696,7 +691,6 @@ describe("post-activation failure settlement without inference", () => {
             result: { status: "error" },
           });
         }
-        // Refused rollback leaves the original recovery owner in charge.
         await originalRecovery.restore();
         await originalRecovery.complete();
         expect(mocks.rollback).toHaveBeenCalledTimes(activated ? 0 : 1);

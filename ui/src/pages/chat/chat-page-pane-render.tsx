@@ -8,6 +8,7 @@ import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectSource } from "../../lib/reactive/projection.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
@@ -25,7 +26,6 @@ import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, splitRatio } from "./split-layout.ts";
 
-// The overlay is optional: an unavailable chunk must not interrupt the draft or the drop.
 const ChatDropPreview = lazy(() =>
   import("./chat-drop-preview.tsx").catch(() => ({ default: () => null })),
 );
@@ -168,11 +168,9 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
     areUiSessionKeysEquivalent(props.sessionKey, props.options.data.sessionKey)
       ? props.options.data
       : undefined;
-  // Hidden retained panes keep the last route presentation.
   const retainedRoute = createMemo<SessionChatRouteData | undefined>(
     (previous) => routeData() ?? previous,
   );
-  // Canonicalization can omit the initial loading flag before this pane's startup settles.
   const routeLoadingSkeleton = createMemo<boolean>(
     (previous) => routeData()?.routeLoadingSkeleton ?? previous ?? false,
   );
@@ -180,10 +178,29 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
     active()
       ? routeDraft(props.options.data, props.options.consumedDraftData, props.sessionKey)
       : undefined;
-  const pending = () =>
-    props.options.context &&
-    (routeData()?.creation?.admitted === false ||
-      readDeletedSessionStartup(props.options.context, props.sessionKey));
+  const creations = createMemo(() => {
+    const context = props.options.context;
+    return (
+      context &&
+      projectSource(context.chatSubmissions, {
+        read: (owner) => owner,
+        subscribe: (owner, notify) => owner.subscribeCreate(notify),
+        equality: "revision",
+      })
+    );
+  });
+  const pending = () => {
+    const context = props.options.context;
+    if (!context) {
+      return false;
+    }
+    creations()?.read();
+    return (
+      routeData()?.creation?.admitted === false ||
+      context.chatSubmissions.creationFor(props.sessionKey)?.admitted === false ||
+      Boolean(readDeletedSessionStartup(context, props.sessionKey))
+    );
+  };
   const className = () => [
     "chat-pane-cache__pane",
     {

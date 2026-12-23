@@ -14,7 +14,6 @@ export function ChatSubagentCompletion(props: {
   elapsed?: number;
   onOpenSession?: (key: string) => void;
 }) {
-  // A batch can settle with mixed outcomes; each outcome reads as its own sentence.
   return (
     <For each={groupSubagentCompletions(props.completions)} keyed={(group) => group.key}>
       {(group, index) => (

@@ -31,20 +31,11 @@ import { editSchema, EditToolOutputSchema } from "./tool-schemas.js";
 const EDIT_MISMATCH_MESSAGE = "Could not find the exact text in";
 const EDIT_MISMATCH_HINT_LIMIT = 800;
 
-/**
- * Pluggable operations for the edit tool.
- * Override these to delegate file editing to remote systems (for example SSH).
- */
 interface EditOperations {
-  /** Resolve the physical identity used to order this backend's file operations. */
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
-  /** Read file contents as a Buffer */
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
-  /** Write content to a file */
   writeFile: (absolutePath: string, content: string, signal?: AbortSignal) => Promise<void>;
-  /** Stat the target before reporting success */
   statFile: (absolutePath: string, signal?: AbortSignal) => Promise<PersistedFileStat | null>;
-  /** Check if file is readable and writable (throw if not) */
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
 }
 
@@ -56,7 +47,6 @@ const defaultEditOperations: EditOperations = {
 };
 
 export interface EditToolOptions {
-  /** Custom operations for file editing. Default: local filesystem */
   operations?: EditOperations;
 }
 
@@ -67,8 +57,6 @@ function prepareEditArguments(input: unknown): EditToolInput {
 
   const args = { ...(input as Record<string, unknown>) };
 
-  // Serialized replacements contain literal file text, so valid JSON escapes must
-  // survive rather than being reinterpreted by the repair owner's path heuristic.
   if (typeof args.edits === "string") {
     try {
       const parsed = JSON.parse(repairJson(args.edits, { preserveValidControlEscapes: true }));
@@ -106,7 +94,6 @@ function prepareEditArguments(input: unknown): EditToolInput {
     edits = batch;
   }
 
-  // Keep the strict provider schema while tolerating model-added metadata.
   return { path: args.path, edits } as EditToolInput;
 }
 

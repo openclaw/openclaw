@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-# The binary path is an internal, step-scoped CI opt-in. Local runs stay stock.
+
 simslim_binary="${OPENCLAW_CI_SIMSLIM_BINARY:-}"
 [[ -n "$simslim_binary" ]] || exit 0
 
@@ -20,15 +20,16 @@ if [[ "$simslim_binary" != /* || ! -x "$simslim_binary" ]]; then
 fi
 
 simulator_id="$1"
-# Disable only Spotlight search and Family/Screen Time, retaining app capabilities.
-readonly kept_categories="widgets,siri,icloud,store,pim,web,health,photos,apps,messaging,connectivity,telemetry,other"
+
+readonly kept_categories="icloud,store,pim,web,photos,messaging,connectivity"
+readonly kept_services="com.apple.assistantd,com.apple.gamed"
 
 run_timed() {
   local phase="$1"
   shift
   local status=0
   local TIMEFORMAT
-  # Bash's elapsed wall time adds no timer subprocesses or command-output capture.
+
   time {
     "$@" || status=$?
     TIMEFORMAT=$'\n'"OPENCLAW_SIMULATOR_TIMING phase=$phase seconds=%3R exit=$status"
@@ -36,8 +37,7 @@ run_timed() {
   return "$status"
 }
 
-# Finish the initial cold boot before starting SimSlim's reconfiguration deadline.
-run_timed cold-boot xcrun simctl bootstatus "$simulator_id" -b
-run_timed configure "$simslim_binary" on "$simulator_id" --except "$kept_categories"
+
+run_timed configure "$simslim_binary" on "$simulator_id" --except "$kept_categories" --keep "$kept_services"
 run_timed ready xcrun simctl bootstatus "$simulator_id" -b
-run_timed verify "$simslim_binary" verify "$simulator_id" --except "$kept_categories"
+run_timed verify "$simslim_binary" verify "$simulator_id" --except "$kept_categories" --keep "$kept_services"

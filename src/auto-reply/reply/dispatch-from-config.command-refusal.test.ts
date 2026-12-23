@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import * as configSnapshot from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -106,7 +103,6 @@ async function persistConfig(allowMember = false) {
   configSnapshot.setRuntimeConfigSnapshot(cfg);
 }
 
-// Ingress has admitted the member; command authorization is the boundary under test.
 async function send(
   sender: string,
   body: string,
@@ -325,8 +321,10 @@ it.for(["queue", "reject"] as const)(
     });
     const incumbent = send("owner", "Keep working on Alice's task", false);
     try {
-      const operation = await withinTest(
-        awaitGateBeforeSettlement(run.entered.promise, incumbent, "Incumbent never started"),
+      const operation = await waitForGate(
+        run.entered.promise,
+        incumbent,
+        "Incumbent never started",
         signal,
       );
       const { texts, result } = await withinTest(
@@ -389,12 +387,10 @@ it.for([false, true])(
       },
     });
     try {
-      const [operation] = await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([run.entered.promise, started.promise]),
-          dispatch,
-          "Followup never started",
-        ),
+      const [operation] = await waitForGate(
+        Promise.all([run.entered.promise, started.promise]),
+        dispatch,
+        "Followup never started",
         signal,
       );
       if (cancelled) {

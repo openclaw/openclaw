@@ -344,6 +344,11 @@ it("applies timeoutSeconds to manual cron.run isolated executions", async () => 
     expect(result).toEqual({ ok: true, ran: true });
     expect(abortAwareRunner.getObservedAbortSignal()?.aborted).toBe(true);
 
+    await vi.waitFor(() =>
+      expect(state.store?.jobs.find((entry) => entry.id === job.id)?.state.lastStatus).toBe(
+        "error",
+      ),
+    );
     const updated = state.store?.jobs.find((entry) => entry.id === job.id);
     expect(updated?.state.lastStatus).toBe("error");
     expect(updated?.state.lastError).toContain("timed out");
@@ -428,6 +433,7 @@ it.each(["removed", "disabled"] as const)(
         onExecutionStarted?.();
         started.resolve(abortSignal);
         await Promise.race([releaseProvider.promise, waitForAbort(abortSignal)]);
+        await releaseProvider.promise;
         providerExited.resolve();
         return { status: "ok" as const, summary: "late provider result" };
       }),
@@ -450,6 +456,9 @@ it.each(["removed", "disabled"] as const)(
 
       expect(abortSignal.aborted).toBe(true);
       expect(abortSignal.reason).toBe(reason);
+      await expect(waitForManualRun(state, runId, 50)).resolves.toBe(false);
+      expect(events.some((evt) => evt.action === "finished" && evt.runId === runId)).toBe(false);
+      releaseProvider.resolve();
       await providerExited.promise;
       await expect(waitForManualRun(state, runId, 5_000)).resolves.toBe(true);
 
@@ -466,7 +475,6 @@ it.each(["removed", "disabled"] as const)(
         }).entries,
         expected,
       );
-      // Terminal history can precede the separate execution-receipt write.
       await vi.waitFor(() => {
         expect(latestRunReceipt(state.deps.storePath, job.id)).toEqual({
           status: "error",
@@ -524,7 +532,6 @@ it("#102238 waits for a disabled run to abort before a re-enabled timer tick", a
   const firstAbortSignal = await firstRunStarted.promise;
   expect(isCronJobActive(job.id)).toBe(true);
 
-  // The early manual run is still active when its separate scheduled occurrence becomes due.
   now = scheduledAt;
   await update(state, job.id, { enabled: false });
   expect(firstAbortSignal.aborted).toBe(true);

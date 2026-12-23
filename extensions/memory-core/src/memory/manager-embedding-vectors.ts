@@ -1,4 +1,3 @@
-/** Require a finite, nonempty vector compatible with the active embedding dimensions. */
 export function isValidMemoryEmbedding(embedding: number[], dimensions?: number): boolean {
   return (
     Array.isArray(embedding) &&

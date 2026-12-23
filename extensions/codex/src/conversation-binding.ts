@@ -192,7 +192,6 @@ async function runBoundTurn(params: {
       const clientLease: CodexAppServerClientLease = { client };
       let activeTurnId: string | undefined;
       let activeTurnCleanup: () => void = () => undefined;
-      // Released or retired subscriptions need no further cleanup on that physical client.
       let isolatedSubscriptionClient: CodexAppServerClient | undefined;
       let turnRoute: CodexThreadRouteReservation | undefined;
       let liveThreadOwnership:
@@ -218,7 +217,6 @@ async function runBoundTurn(params: {
       };
       try {
         if (!networkProxyBindingChanged && binding.clientId !== client.getInstanceId()) {
-          // A new client may already retain this parent's child; check before claiming it.
           await assertResumeInputAllowed();
         }
         if (!incognito && isCodexAppServerClientRuntimeLive(client)) {
@@ -299,8 +297,6 @@ async function runBoundTurn(params: {
             try {
               await previousOwnership.ownership.release(previousOwnership.threadId);
             } catch (error) {
-              // A failed unsubscribe leaves the old subscription alive. Restore
-              // its exact branded owner before rolling back the new native thread.
               const restored =
                 isCodexAppServerClientRuntimeLive(previousOwnership.client) &&
                 (await retainCodexAppServerBindingSubscription(
@@ -323,8 +319,6 @@ async function runBoundTurn(params: {
                   clientId: client.getInstanceId(),
                 })
           ) {
-            // Keep the old physical owner authoritative until unsubscribe succeeds;
-            // failed migration then rolls back only the newly resumed connection.
             await releaseCodexAppServerBindingSubscription(binding, {
               withCurrent,
               retainedClientId: client.getInstanceId(),
@@ -335,6 +329,7 @@ async function runBoundTurn(params: {
             clientId: client.getInstanceId(),
             cwd: response.thread.cwd ?? (networkProxyBindingChanged ? workspaceDir : binding.cwd),
             model: response.model ?? modelSelection?.model ?? binding.model,
+            reasoningEffort: response.reasoningEffort,
             modelProvider: await normalizeCodexAppServerBindingModelProvider({
               authProfileId: binding.authProfileId,
               modelProvider:
@@ -389,8 +384,6 @@ async function runBoundTurn(params: {
           threadId,
           onNotification: turnCollector.handleNotification,
         });
-        // The client denies unclaimed approvals and dynamic tools. Its keyed router owns
-        // pre-bind buffering so this conversation cannot claim sibling turn requests.
         turnRoute.armTurn();
         const response: CodexTurnStartResponse = await client
           .request(
@@ -417,8 +410,6 @@ async function runBoundTurn(params: {
             { timeoutMs: runtime.requestTimeoutMs, withCurrent },
           )
           .catch((error: unknown) => {
-            // turn/start resolves the loaded thread before submitting any input.
-            // Only that exact RPC rejection permits replay, never a transport failure.
             if (
               !incognito &&
               error instanceof CodexAppServerRpcError &&
@@ -458,8 +449,6 @@ async function runBoundTurn(params: {
         }
         if (error instanceof CodexThreadDirectInputError) {
           if (incognito && ownsNativeSubscription) {
-            // Resume can reveal a cold child's capability only after subscribing.
-            // Release that subscription without clearing the preserved binding.
             const released = await unsubscribeCodexThreadBestEffort(client, {
               threadId,
               timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
@@ -477,15 +466,11 @@ async function runBoundTurn(params: {
           (error instanceof CodexConversationTurnTimeoutError && activeTurnId) ||
           (turnRoute && isCodexAppServerIndeterminateRequestCancellationError(error))
         ) {
-          // Per-thread serialization makes an empty startup interrupt follow an
-          // accepted turn whose id was lost to local request cancellation.
           const completed = await interruptCodexTurnAndWaitBestEffort(client, {
             threadId,
             turnId: activeTurnId ?? "",
           });
           if (!completed) {
-            // Retirement detaches the physical client while sibling leases finish;
-            // never send another cleanup request or retire that detached client twice.
             await retireUnsafeCodexTurnClientBestEffort(client, "turn interrupt");
             isolatedSubscriptionClient = client;
           }
@@ -516,8 +501,6 @@ async function runBoundTurn(params: {
             !incognito &&
             isCodexAppServerClientRuntimeLive(client)
           ) {
-            // Ownership callbacks are branded to one physical client and native
-            // thread; an old generation must never clean up its replacement.
             const currentLiveThreadOwnership =
               liveThreadOwnership?.client === client && liveThreadOwnership.threadId === threadId
                 ? liveThreadOwnership.ownership
@@ -529,8 +512,6 @@ async function runBoundTurn(params: {
                 if (latest?.threadId !== threadId || latest.clientId !== client.getInstanceId()) {
                   return false;
                 }
-                // Claim before turn/start and republish only its unchanged owner;
-                // TTL/LRU eviction must never detach an active conversation turn.
                 return await retainCodexAppServerBindingSubscription(
                   client,
                   threadId,
@@ -574,8 +555,6 @@ export async function runBoundTurnWithMissingThreadRecovery(
     if (!(error instanceof CodexConversationUnloadedThreadError)) {
       throw error;
     }
-    // Resume the same native history through the existing subscription owner.
-    // A second failure stays visible; no new thread or further replay is attempted.
     return await runBoundTurn({ ...params, resumeThreadId: error.threadId });
   }
 }

@@ -1,4 +1,3 @@
-// A Gateway client hosts targeted channel setup as one dialog, not a prompt per note.
 import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
@@ -82,7 +81,6 @@ it.each([
     { agentId: "helper", match: { channel: "whatsapp", accountId: "default" } },
   ]);
   expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
-  // The client draws its own title, routing and completion; the terminal still narrates them.
   const steps = [prompter.intro, prompter.outro, prompter.note, prompter.select];
   for (const step of steps) {
     expect(vi.mocked(step).mock.calls.length > 0).toBe(!clientHosted);

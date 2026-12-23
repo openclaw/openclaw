@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  persistSessionTranscriptTurn,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.js";
 import {
   loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
@@ -11,7 +14,7 @@ import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
-import { invokeUsage, writeUsage } from "./usage.test-support.js";
+import { invokeUsage, usageMessage, writeUsage } from "./usage.test-support.js";
 
 type DecodeObservation = {
   operation: string;
@@ -99,7 +102,6 @@ it("refreshes registered usage.cost without decoding unchanged date partitions",
       } finally {
         await work.drain();
       }
-      // The report refreshes the appended session before it answers.
       expect(respond.mock.calls).toMatchObject([
         [true, { totals: { totalTokens: 50 } }, undefined],
       ]);
@@ -113,13 +115,13 @@ it("refreshes registered usage.cost without decoding unchanged date partitions",
       expect(refreshes).toHaveLength(2);
       expect(refreshes[1]).toMatchObject({
         threadId: refreshes[0]!.threadId,
-        parsedCheckpoints: 1,
-        parsedBucketBodies: 1,
+        parsedCheckpoints: 0,
+        parsedBucketBodies: 0,
       });
       expect(records).toContainEqual(
         expect.objectContaining({
           operation: "summary",
-          parsedCheckpoints: 4,
+          parsedCheckpoints: 0,
           parsedBucketBodies: 0,
         }),
       );
@@ -148,10 +150,14 @@ it.each([
       const session = { agentId: "main", sessionKey: "agent:main:midnight", sessionId: "midnight" };
       const timestamps = instants.map((time) => Date.parse(time));
       replaceSessionEntrySync(session, { sessionId: session.sessionId, updatedAt: timestamps[2]! });
-      // The first and last events belong to the repeated day. The middle event belongs to the previous day.
-      for (const [index, timestamp] of timestamps.entries()) {
-        await writeUsage(session, state.workspaceDir, 2 ** index, timestamp);
-      }
+      await persistSessionTranscriptTurn(session, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: timestamps.map((now, index) => ({
+          message: usageMessage(2 ** index, now),
+          now,
+        })),
+      });
       await loadCostUsageSummary({
         config,
         agentId: session.agentId,

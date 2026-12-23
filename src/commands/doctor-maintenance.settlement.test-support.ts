@@ -36,6 +36,7 @@ const boundary = vi.hoisted(() => ({
   config: vi.fn(async () => ({ config: {} })),
   revalidate: vi.fn<typeof revalidateManagedGatewayServiceAfterUpdate>(),
   repair: vi.fn(async () => ({})),
+  scan: vi.fn(),
   restart: vi.fn(),
   health: vi.fn(),
   resume: vi.fn(),
@@ -187,8 +188,10 @@ vi.mock("../daemon/service-operation-lock.js", () => ({
     }
   },
 }));
-vi.mock("./doctor-gateway-services.js", () => ({
+vi.mock("./doctor-gateway-services.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-gateway-services.js")>()),
   maybeRepairGatewayServiceConfig: boundary.repair,
+  maybeScanExtraGatewayServices: boundary.scan,
 }));
 vi.mock("./doctor-prompter.js", () => ({ createDoctorPrompter: () => ({}) }));
 vi.mock("../cli/update-cli/update-command-service-plan.js", async (original) => ({
@@ -299,7 +302,6 @@ afterEach(() => {
   try {
     expect(boundary.native).not.toHaveBeenCalled();
   } finally {
-    // Retained runtime owners can outlive this module; restore captured callables in place.
     for (const native of nativeFunctions) {
       vi.mocked(native).mockReset();
     }

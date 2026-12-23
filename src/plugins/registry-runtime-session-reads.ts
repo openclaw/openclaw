@@ -5,7 +5,6 @@ import { readSessionEntrySummariesInWorker } from "../config/sessions/session-en
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
-/** Read plugin ownership from the memory actor or the durable worker. */
 export function createPluginSessionOwnershipReads({
   runtime,
   currentSessionConfig,

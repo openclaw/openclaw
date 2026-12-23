@@ -104,7 +104,6 @@ it.each([
     );
     expect(requests.map((input) => input.quiescence?.action)).toEqual(["acquire", "release"]);
     expect(requests[1]?.quiescence?.nonce).toBe(requests[0]?.quiescence?.nonce);
-    // Only a real exact-nonce release acknowledgement may unpin the dialect.
     if (mode === "native-abandoned-release-fails") {
       supported = false;
       await expectBlocked(run);

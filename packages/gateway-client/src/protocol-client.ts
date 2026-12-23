@@ -9,7 +9,11 @@ import { filterStringEntries } from "@openclaw/normalization-core/string-normali
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import { resolveSleepDelayMs, RetrySupervisor, sleepWithAbort } from "@openclaw/retry";
 import { GatewayEventListeners } from "./event-listeners.js";
-import { GatewayPendingRequests, type GatewayProtocolRequestTiming } from "./pending-request.js";
+import {
+  GatewayPendingRequests,
+  type GatewayProtocolRequestTiming,
+  type GatewayRequestTrace,
+} from "./pending-request.js";
 import type {
   CloseSnapshot,
   ConnectTimingState,
@@ -32,6 +36,7 @@ export {
   GatewayProtocolRequestTimeoutError,
   type GatewayProtocolRequestOptions,
   type GatewayProtocolRequestTiming,
+  type GatewayRequestTrace,
 };
 
 export type {
@@ -58,16 +63,12 @@ const DEFAULT_CONNECT_FAILURE: Readonly<
   ReturnType<NonNullable<GatewayProtocolClientOptions<unknown>["onConnectPlanError"]>>
 > = Object.freeze({ closeCode: 1008, closeReason: "connect failed" });
 
-/**
- * Browser-safe gateway wire client. Environment adapters own transport and auth
- * policy; this class owns the single socket/handshake/reconnect/frame state machine.
- */
 export class GatewayProtocolClient<TPlan> {
-  private socket: GatewayProtocolSocket | null = null;
+  #socket: GatewayProtocolSocket | null = null;
   readonly #requests: GatewayPendingRequests;
-  private readonly listeners = new GatewayEventListeners<EventFrame>();
-  private stopped = true;
-  private generation = 0;
+  readonly #listeners = new GatewayEventListeners<EventFrame>();
+  #stopped = true;
+  #generation = 0;
   #connectionAbort: AbortController | null = null;
   #lastSeq: number | null = null;
   #challenge?: { nonce: string; ts: number | null; capabilities: string[] };
@@ -91,7 +92,7 @@ export class GatewayProtocolClient<TPlan> {
   }
 
   get connected(): boolean {
-    return this.socket?.isOpen() ?? false;
+    return this.#socket?.isOpen() ?? false;
   }
 
   get hasPendingRequests(): boolean {
@@ -102,9 +103,8 @@ export class GatewayProtocolClient<TPlan> {
     return this.#handshake > Handshake.Waiting && this.#handshake < Handshake.Hello;
   }
 
-  /** A transport upgrade is in flight; the socket adapter bounds how long it may stay open. */
   get opening(): boolean {
-    return this.socket !== null && !this.#socketOpened;
+    return this.#socket !== null && !this.#socketOpened;
   }
 
   get hasUnboundedPendingRequests(): boolean {
@@ -112,27 +112,25 @@ export class GatewayProtocolClient<TPlan> {
   }
 
   start(): void {
-    if (this.socket || this.#reconnectSignal) {
+    if (this.#socket || this.#reconnectSignal) {
       return;
     }
-    this.stopped = false;
+    this.#stopped = false;
     this.reconnectSupervisor.cancel();
-    this.connect();
+    this.#connect();
   }
 
   stop(): void {
-    this.stopped = true;
+    this.#stopped = true;
     this.#connectionAbort?.abort();
     this.#clearHandshakeTimer();
     this.#reconnectSignal = null;
     this.reconnectSupervisor.reset();
-    const socket = this.socket;
+    const socket = this.#socket;
     if (socket && this.opts.notifyStoppedClose) {
-      // Node callers observe the transport's final close during explicit stop;
-      // browser callers intentionally suppress it.
       this.#stoppedSocket = { socket, context: this.#closeContext() };
     }
-    this.socket = null;
+    this.#socket = null;
     this.#connectFailure = undefined;
     this.#connectTiming = null;
     this.#requests.flush(new Error("gateway client stopped"));
@@ -144,7 +142,7 @@ export class GatewayProtocolClient<TPlan> {
     params?: unknown,
     options?: GatewayProtocolRequestOptions,
   ): Promise<T> {
-    const socket = this.socket;
+    const socket = this.#socket;
     if (!socket || (this.#socketOpened && !socket.isOpen())) {
       return Promise.reject(new Error("gateway not connected"));
     }
@@ -166,12 +164,12 @@ export class GatewayProtocolClient<TPlan> {
   }
 
   addEventListener(listener: (event: EventFrame) => void): () => void {
-    return this.listeners.add(listener);
+    return this.#listeners.add(listener);
   }
 
   closeSocket(code?: number, reason?: string): void {
     this.#connectionAbort?.abort();
-    this.socket?.close(code, reason);
+    this.#socket?.close(code, reason);
   }
 
   resetReconnectBackoff(initialMs: number): void {
@@ -192,7 +190,7 @@ export class GatewayProtocolClient<TPlan> {
     }
     state.hasChallenge ||= phase === "challenge";
     state.usedFallback ||= phase === "fallback";
-    this.invoke("connect timing", () =>
+    this.#invoke("connect timing", () =>
       this.opts.onTiming?.({
         phase,
         generation,
@@ -210,12 +208,12 @@ export class GatewayProtocolClient<TPlan> {
     }
   }
 
-  private connect(): void {
-    if (this.stopped) {
+  #connect(): void {
+    if (this.#stopped) {
       return;
     }
-    const generation = this.generation + 1;
-    this.#lastSeq = null; // Outer event sequences belong to one WebSocket generation.
+    const generation = this.#generation + 1;
+    this.#lastSeq = null;
     this.#challenge = undefined;
     this.#handshake = Handshake.Waiting;
     this.#socketOpened = false;
@@ -260,18 +258,18 @@ export class GatewayProtocolClient<TPlan> {
         },
         message: (data) => this.#handleMessage(socket, generation, data),
         close: (code, reason) => {
-          if (this.socket !== socket) {
+          if (this.#socket !== socket) {
             if (this.#stoppedSocket?.socket === socket) {
               const context = { ...this.#stoppedSocket.context, code, reason };
               this.#stoppedSocket = undefined;
-              this.invoke("close", () =>
+              this.#invoke("close", () =>
                 this.opts.onClose?.(context, { retry: false, notify: true }),
               );
             }
             return;
           }
-          this.socket = null;
-          this.#connectionAbort?.abort();
+          this.#socket = null;
+          const closing = this.#connectionAbort;
           this.#clearHandshakeTimer();
           const context: GatewayProtocolCloseContext = {
             ...this.#closeContext(),
@@ -286,12 +284,11 @@ export class GatewayProtocolClient<TPlan> {
               context.connectFailure?.error ??
               new Error(`gateway closed (${code}): ${reason}`),
           );
-          this.invoke("close", () => this.opts.onClose?.(context, decision));
+          this.#invoke("close", () => this.opts.onClose?.(context, decision));
+          closing?.abort();
           // A close callback can reconnect synchronously and already own the next socket or retry.
-          if (decision.retry && !this.stopped && !this.socket && !this.#reconnectSignal) {
+          if (decision.retry && !this.#stopped && !this.#socket && !this.#reconnectSignal) {
             const error = decision.pendingError ?? context.connectFailure?.error;
-            // Apply server timing only after adapter policy admits retry; a hint
-            // must never turn terminal authentication failures into reconnects.
             const retryAfterMs =
               error instanceof GatewayProtocolRequestError &&
               error.retryable &&
@@ -300,7 +297,7 @@ export class GatewayProtocolClient<TPlan> {
               error.retryAfterMs > 0
                 ? error.retryAfterMs
                 : undefined;
-            this.scheduleReconnect(
+            this.#scheduleReconnect(
               decision.reconnectDelayMs ?? context.connectFailure?.reconnectDelayMs,
               retryAfterMs,
             );
@@ -319,27 +316,31 @@ export class GatewayProtocolClient<TPlan> {
       this.opts.onSocketFactoryError?.(normalized);
       this.opts.onConnectError?.(normalized);
       if (this.opts.rethrowSocketFactoryError?.(normalized)) {
-        if (this.generation > 0 && !this.stopped && !this.socket && !this.#reconnectSignal) {
+        if (this.#generation > 0 && !this.#stopped && !this.#socket && !this.#reconnectSignal) {
           this.opts.onReconnectStopped?.(normalized);
         }
         throw normalized;
       }
-      // Callbacks can stop or restart synchronously; never schedule over their replacement socket.
       if (
         this.opts.shouldRetrySocketFactoryError?.(normalized) &&
-        !this.stopped &&
-        !this.socket &&
+        !this.#stopped &&
+        !this.#socket &&
         !this.#reconnectSignal
       ) {
-        this.scheduleReconnect();
-      } else if (this.generation > 0 && !this.stopped && !this.socket && !this.#reconnectSignal) {
+        this.#scheduleReconnect();
+      } else if (
+        this.#generation > 0 &&
+        !this.#stopped &&
+        !this.#socket &&
+        !this.#reconnectSignal
+      ) {
         this.opts.onReconnectStopped?.(normalized);
       }
       return;
     }
-    this.generation = generation;
+    this.#generation = generation;
     this.#connectionAbort = new AbortController();
-    this.socket = socket;
+    this.#socket = socket;
     const now = this.#requests.nowMs();
     this.#connectTiming = {
       generation,
@@ -356,8 +357,6 @@ export class GatewayProtocolClient<TPlan> {
     }
     this.#handshake = Handshake.Preparing;
     this.#clearHandshakeTimer();
-    // The challenge timer ends before asynchronous device preparation. Keep
-    // the same socket supervised until hello so a silent peer cannot strand it.
     this.#handshakeTimer = startGatewayConnectTimeout(() => {
       if (this.#isActive(socket, generation) && this.#handshake < Handshake.Hello) {
         socket.close(4000, "connect timeout");
@@ -390,7 +389,7 @@ export class GatewayProtocolClient<TPlan> {
     const outcome = this.opts.onConnectPlanError?.(normalized) ?? DEFAULT_CONNECT_FAILURE;
     this.opts.onConnectError?.(outcome.error ?? normalized);
     if (outcome.stop) {
-      this.stopped = true;
+      this.#stopped = true;
     }
     socket.close(outcome.closeCode, outcome.closeReason);
   }
@@ -407,7 +406,6 @@ export class GatewayProtocolClient<TPlan> {
     this.recordTiming("connect-plan-ready", generation, plan);
     void this.#requests
       .request<HelloOk>(socket, "connect", this.opts.buildConnectParams(plan), {
-        // The handshake watchdog already covers preparation and this response.
         timeoutMs: null,
         onSent: () => {
           this.#handshake = Math.max(this.#handshake, Handshake.ConnectSent);
@@ -426,7 +424,6 @@ export class GatewayProtocolClient<TPlan> {
         this.#requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
         this.#clearHandshakeTimer();
         this.#connectFailure = undefined;
-        this.reconnectSupervisor.reset();
         this.recordTiming("hello", generation, plan);
         const accepted = this.opts.onConnectHello?.(hello, context);
         if (accepted instanceof Promise) {
@@ -435,7 +432,8 @@ export class GatewayProtocolClient<TPlan> {
         if (!isCurrent()) {
           return;
         }
-        this.invoke("hello", () => this.opts.onHello?.(hello));
+        this.reconnectSupervisor.reset();
+        this.#invoke("hello", () => this.opts.onHello?.(hello));
         // Keep reentrant hello/onSent requests behind earlier held work.
         this.#requests.releaseHeldRequests(isCurrent);
         if (isCurrent()) {
@@ -450,7 +448,6 @@ export class GatewayProtocolClient<TPlan> {
           error instanceof GatewayProtocolRequestError
             ? error
             : new GatewayProtocolRequestError({ message: String(error) });
-        // Close can arrive while adapter cleanup is pending; retain the received error now.
         this.#connectFailure = { error: requestError };
         const outcome =
           this.opts.onConnectFailure?.(requestError, context) ?? DEFAULT_CONNECT_FAILURE;
@@ -468,7 +465,7 @@ export class GatewayProtocolClient<TPlan> {
           return;
         }
         if (decision.stop) {
-          this.stopped = true;
+          this.#stopped = true;
         }
         this.#connectionAbort?.abort();
         socket.close(decision.closeCode, decision.closeReason);
@@ -527,15 +524,12 @@ export class GatewayProtocolClient<TPlan> {
             parsed.event === "chat" &&
             (state === "final" || state === "error" || state === "aborted")
           ) {
-            // Terminal snapshots settle runs even when an earlier append was lost.
             this.#dispatchEvent(socket, generation, parsed);
           }
           if (!this.#canDeliver(socket, generation)) {
             return;
           }
-          this.invoke("gap", () => this.opts.onGap?.({ expected, received: seq }));
-          // An adapter may already have replaced the socket. Otherwise reconnect
-          // here: a lost append cannot be repaired by the next append-only frame.
+          this.#invoke("gap", () => this.opts.onGap?.({ expected, received: seq }));
           if (this.#canDeliver(socket, generation)) {
             this.closeSocket(4000, "event sequence gap");
           }
@@ -554,8 +548,7 @@ export class GatewayProtocolClient<TPlan> {
   }
 
   #dispatchEvent(socket: GatewayProtocolSocket, generation: number, event: EventFrame): void {
-    // Snapshot before callbacks so replacement listeners cannot inherit a retired event.
-    const listeners = this.listeners.snapshot();
+    const listeners = this.#listeners.snapshot();
     if (event.event === "gateway.suspension") {
       this.#requests.setSuspensionPhase(asRecord(event.payload).phase);
     } else if (
@@ -564,20 +557,19 @@ export class GatewayProtocolClient<TPlan> {
     ) {
       this.#requests.setSuspensionPhase("draining");
     }
-    this.invoke("event", () => this.opts.onEvent?.(event));
+    this.#invoke("event", () => this.opts.onEvent?.(event));
     for (const [listener, subscription] of listeners) {
       if (!this.#canDeliver(socket, generation)) {
         return;
       }
-      if (this.listeners.isCurrent(listener, subscription)) {
-        this.invoke("event listener", () => listener(event));
+      if (this.#listeners.isCurrent(listener, subscription)) {
+        this.#invoke("event listener", () => listener(event));
       }
     }
   }
 
-  private scheduleReconnect(overrideMs?: number, minimumMs = 0): void {
+  #scheduleReconnect(overrideMs?: number, retryFloorMs = 0): void {
     if (overrideMs !== undefined) {
-      // Adapter-owned startup timing does not consume a transport attempt.
       this.reconnectSupervisor.nextDelayOverrideMs = overrideMs;
     }
     const retry = this.reconnectSupervisor.next();
@@ -585,19 +577,14 @@ export class GatewayProtocolClient<TPlan> {
       return;
     }
     this.#reconnectSignal = retry.signal;
-    // Ignore cancelled sleeps only; reconnect start failures stay observable.
-    // Wire Retry-After is a floor: repeated short hints must still advance
-    // normal backoff, while adapter-owned startup overrides stay independent.
     let delayMs = overrideMs;
     if (delayMs === undefined) {
-      const base = Math.max(retry.delayMs, minimumMs);
+      const base = Math.max(retry.delayMs, retryFloorMs);
       const ceiling = Math.max(
         this.opts.reconnect.maxMs,
-        Math.min(Number.MAX_VALUE, minimumMs * 1.2),
+        Math.min(Number.MAX_VALUE, retryFloorMs * 1.2),
       );
-      // Shift the interval before sampling: clamping a draw would synchronize
-      // clients at the cap or a shared server floor.
-      const lower = Math.max(minimumMs, Math.min(base, ceiling / 1.2));
+      const lower = Math.max(retryFloorMs, Math.min(base, ceiling / 1.2));
       const upper = Math.min(base * 1.2, ceiling);
       delayMs = Math.ceil(lower + Math.random() * (upper - lower));
     }
@@ -608,8 +595,7 @@ export class GatewayProtocolClient<TPlan> {
           return;
         }
         this.#reconnectSignal = null;
-        // Explicit start retains synchronous policy errors; background retries cannot reject orphaned.
-        this.invoke("reconnect", () => this.connect());
+        this.#invoke("reconnect", () => this.#connect());
       },
       () => {
         if (this.#reconnectSignal === retry.signal) {
@@ -617,14 +603,14 @@ export class GatewayProtocolClient<TPlan> {
         }
       },
     );
-    this.invoke("reconnect scheduled", () =>
+    this.#invoke("reconnect scheduled", () =>
       this.opts.onReconnectScheduled?.(delayMs, retry.signal),
     );
   }
 
   #closeContext(): CloseSnapshot {
     return {
-      generation: this.generation,
+      generation: this.#generation,
       socketOpened: this.#socketOpened,
       helloReceived: this.#handshake >= Handshake.Hello,
       connectRequestSent: this.#handshake >= Handshake.ConnectSent,
@@ -660,14 +646,14 @@ export class GatewayProtocolClient<TPlan> {
   }
 
   #isActive(socket: GatewayProtocolSocket, generation: number): boolean {
-    return !this.stopped && this.socket === socket && this.generation === generation;
+    return !this.#stopped && this.#socket === socket && this.#generation === generation;
   }
 
   #clearHandshakeTimer(): void {
     this.#handshakeTimer = clearGatewayConnectTimeout(this.#handshakeTimer);
   }
 
-  private invoke(label: string, callback: () => void): void {
+  #invoke(label: string, callback: () => void): void {
     try {
       callback();
     } catch (error) {

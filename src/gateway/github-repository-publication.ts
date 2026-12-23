@@ -96,8 +96,6 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   const instanceId = placements.workspaceResultInstanceId();
   const active = new Map<string, string>();
   const sharedRequests = new Set<string>();
-  // A foreground retry and the recovery sweep can see the same durable request
-  // before either claims its workspace. Only one needs to run it.
   const beginSharedRequest = (id: string): Disposable | undefined => {
     if (active.has(id) || sharedRequests.has(id)) {
       return undefined;
@@ -404,7 +402,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     async requestForSessionV2(
       input: GitHubPublicationSessionRequestV2,
     ): Promise<SessionGitHubPublicationResult> {
-      if (input.selection?.source === "personal") {
+      if (input.selection && input.selection.source !== "shared") {
         throw new Error("My GitHub publication requires direct personal authorization.");
       }
       using selectedSession = await prepareGitHubPublicationSession(input.sessionKey!, {
@@ -442,7 +440,6 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
         return prepared;
       }
       row = prepared;
-      // The input is immutable; worker refresh must not retain a placement-admission hold.
       return await placements.withWorkspaceExclusion(
         row.session_id,
         async (assertCustody) =>
@@ -531,6 +528,11 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       );
       if (!("request_id" in prepared)) {
         return prepared;
+      }
+      if (action.requireConfirmation) {
+        const source = await preparePersonalStatus(prepared.request_id);
+        using _ = { [Symbol.dispose]: () => source?.release() };
+        return (await personalStatus(prepared, action, action, source)).result;
       }
       return await placements.withWorkspaceExclusion(prepared.session_id, (assertCustody) =>
         execute(prepared, { assertCustody, assertCurrent: action.assertCurrent, action }),
