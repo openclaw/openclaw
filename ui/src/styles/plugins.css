@@ -156,7 +156,7 @@
   }
 }
 
-.plugins-hub-header .hub-page-header__actions {
+.plugins-hub-header__actions {
   display: flex;
   align-items: center;
   gap: var(--space-1);

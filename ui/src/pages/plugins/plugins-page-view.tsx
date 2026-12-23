@@ -444,12 +444,12 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
               page().context.navigate(tab);
             }
           }}
-          filter={
+          filter={() => (
             <PluginCatalogFilterMenu
               selection={discovery()}
               onChange={(selection) => page().selectDiscovery(selection)}
             />
-          }
+          )}
           secondaryAction={{
             label: t("pluginsPage.pluginSettings"),
             icon: <Icon name="settings" />,
