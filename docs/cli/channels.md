@@ -40,7 +40,7 @@ openclaw channels dead-letters list --channel telegram --account default
 
 `--json` includes `label`, `origin`, accounts, and install state for each channel, and `docsPath` for official channels.
 
-If you set `channels.<id>.enabled` to `false`, the channel stays in the list, but its plugin is not started and the agent does not see its tools.
+If you set `channels.<id>.enabled` to `false`, its saved accounts stay listed as disabled (`enabled: false` in JSON). Accounts from environment variables or old logins are not included. The plugin is not started and the agent does not see its tools.
 
 ## Status and logs
 

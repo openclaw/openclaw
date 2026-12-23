@@ -4,7 +4,10 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { isChannelVisibleInConfiguredLists } from "../../channels/plugins/exposure.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
-import { resolveChannelAccountSnapshot } from "../../channels/plugins/status.js";
+import {
+  buildChannelAccountSnapshotFromAccount,
+  resolveChannelAccountSnapshot,
+} from "../../channels/plugins/status.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelAccountSnapshot } from "../../channels/plugins/types.public.js";
 import { normalizeRuntimeChannelAccountSnapshots } from "../../channels/status/read-model.js";
@@ -14,6 +17,7 @@ import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../pl
 import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import { listPluginContributionIds } from "../../plugins/plugin-registry.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
+import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { listTrustedChannelPluginCatalogEntries } from "../channel-setup/trusted-catalog.js";
 import {
@@ -123,6 +127,7 @@ export async function channelsListCommand(
   });
 
   const plugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
+    includeDisabledConfiguredChannels: true,
     ...(!opts.json ? { includeSetupFallbackPlugins: true } : {}),
     metadataSnapshot,
   });
@@ -164,9 +169,10 @@ export async function channelsListCommand(
 
   for (const plugin of opts.json ? [] : renderedPlugins) {
     const accountIds = accountIdsByPlugin.get(plugin.id) ?? [];
+    const disabled = !isAccountEnabled(cfg.channels?.[plugin.id]);
     let snapshots: ChannelAccountSnapshot[];
     if (accountIds.length > 0) {
-      const runtimeAccounts = runtimeAccountsByChannel.get(plugin.id) ?? [];
+      const runtimeAccounts = disabled ? [] : (runtimeAccountsByChannel.get(plugin.id) ?? []);
       snapshots = [];
       for (const accountId of uniqueStrings([
         ...accountIds,
@@ -174,7 +180,14 @@ export async function channelsListCommand(
       ])) {
         snapshots.push(
           runtimeAccounts.find((account) => account.accountId === accountId) ??
-            (await resolveChannelAccountSnapshot({ plugin, cfg, accountId })),
+            (disabled
+              ? await buildChannelAccountSnapshotFromAccount({
+                  plugin,
+                  cfg,
+                  accountId,
+                  account: plugin.config.resolveAccount(cfg, accountId),
+                })
+              : await resolveChannelAccountSnapshot({ plugin, cfg, accountId })),
         );
       }
     } else {
@@ -216,6 +229,7 @@ export async function channelsListCommand(
       label: string;
       docsPath?: string;
       installed: boolean;
+      enabled?: false;
       origin: "configured" | "available" | "installable";
     };
     const chat: Record<string, JsonChannelEntry> = {};
@@ -233,6 +247,7 @@ export async function channelsListCommand(
         ...metadata,
         installed,
         origin: accountIds.length > 0 ? "configured" : "available",
+        ...(!isAccountEnabled(cfg.channels?.[plugin.id]) ? { enabled: false as const } : {}),
       };
     }
     for (const line of catalogOnlyLines) {

@@ -421,6 +421,14 @@ describe("listReadOnlyChannelPluginsForConfig", () => {
     expect(pluginIds(read())).not.toContain(channelId);
     fs.writeFileSync(persistedAuthPath, "linked again", "utf8");
     expect(read().find((plugin) => plugin.id === channelId)).toBe(linked);
+    expect(
+      pluginIds(
+        listReadOnlyChannelPluginsForConfig(
+          { ...cfg, channels: { [channelId]: { enabled: false } } },
+          { metadataSnapshot, includeDisabledConfiguredChannels: true },
+        ),
+      ),
+    ).not.toContain(channelId);
     expectMarkers(setupMarker, fullMarker);
   });
 
@@ -651,9 +659,13 @@ Object.assign(module.exports.plugin.config, {
       {},
       { "external-chat": { enabled: false } },
     );
-    const plugins = list({ env: { ...process.env, EXTERNAL_CHAT_TOKEN: "configured" } });
-
-    expect(pluginIds(plugins)).not.toContain("external-chat");
+    for (const includeDisabledConfiguredChannels of [false, true]) {
+      const plugins = list({
+        env: { ...process.env, EXTERNAL_CHAT_TOKEN: "configured" },
+        includeDisabledConfiguredChannels,
+      });
+      expect(pluginIds(plugins)).not.toContain("external-chat");
+    }
     expectMarkers(setupMarker, fullMarker);
   });
 
