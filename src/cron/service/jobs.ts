@@ -483,7 +483,9 @@ export function applyJobPatch(
       (!patch.delivery ||
         (job.delivery &&
           isDeepStrictEqual(
+            // oxlint-disable-next-line unicorn/prefer-structured-clone -- Compare the persisted JSON representation, including omitted undefined fields.
             JSON.parse(JSON.stringify(deliveryToJson(previousNoneDelivery))),
+            // oxlint-disable-next-line unicorn/prefer-structured-clone -- Compare the persisted JSON representation, including omitted undefined fields.
             JSON.parse(JSON.stringify(deliveryToJson(job.delivery))),
           )));
     if (!keepNoneDelivery) {
