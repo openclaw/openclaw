@@ -2245,16 +2245,6 @@ openclaw-tooltip:last-child > .refresh-button,
 .data-table {
   --data-table-row-bg: var(--card);
   --data-table-hover-bg: color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--card));
-  --data-table-selected-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-amount),
-    var(--card)
-  );
-  --data-table-selected-hover-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-hover-amount),
-    var(--card)
-  );
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -2276,14 +2266,6 @@ openclaw-tooltip:last-child > .refresh-button,
   user-select: none;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-.data-table th[data-sortable] {
-  transition: color var(--duration-fast) ease;
-}
-
-.data-table th[data-sortable]:hover {
-  color: var(--text);
 }
 
 .channels-item__detail,
