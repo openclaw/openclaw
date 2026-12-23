@@ -397,7 +397,10 @@ function claimSessionControllerMailboxSelection(
     (input) => !input.fromPerson && input.phase === "waiting" && !inputs.includes(input),
   );
   const people = inputs.filter((input) => input.fromPerson).length;
-  claim.personStreakBefore = mailbox.personStreak;
+  // One put-back is free; inputs that keep failing to start must let others run.
+  if (!inputs.some((input) => input.putBack)) {
+    claim.personStreakBefore = mailbox.personStreak;
+  }
   mailbox.personStreak = people && otherWaits ? mailbox.personStreak + people : 0;
   if (mailbox.priority === first) {
     mailbox.priority = undefined;

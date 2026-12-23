@@ -1,11 +1,15 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
-import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import {
+  createQueueTestRun,
+  rejectQueuePreparation,
+} from "../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { FollowupRunDeferredError, type FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
@@ -538,6 +542,33 @@ describe("controller mailbox scheduling", () => {
       const last = await next;
       retireSessionControllerInput(person);
       await releaseClaim(last);
+    });
+
+    it("lets an older result run when a group that keeps being put back grows", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      let tries = 0;
+      const dispatch = async (run: FollowupRun) => {
+        if (order.length || tries >= 20) {
+          return;
+        }
+        tries++;
+        addPerson();
+        rejectQueuePreparation(run, new FollowupRunDeferredError("busy"));
+      };
+      const addPerson = () => {
+        const run = source(`person ${tries}`);
+        const settings = { mode: "collect" as const, debounceMs: 0 };
+        expect(enqueueFollowupRun(key, run, settings, "none", dispatch)).toBe(true);
+        run.controllerInput!.fromPerson = true;
+        ownedInputs.push(run.controllerInput!);
+      };
+      addPerson();
+      active.complete();
+      await result.done;
+      expect(tries).toBeGreaterThan(1);
+      expect(tries).toBeLessThan(20);
     });
 
     it.each(["result", "person"])(
