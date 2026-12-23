@@ -120,6 +120,24 @@ describe("ordinary session event execution", () => {
     expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
   });
 
+  it("tells a queued scheduled turn when its workspace was recreated", async () => {
+    const workspace = await import("../../cron/run-workspace.js");
+    using prepare = vi.spyOn(workspace, "prepareCronSessionWorktree").mockResolvedValueOnce({
+      workspaceDir: "/tmp/recreated-workspace",
+      notice: "The workspace was recreated.",
+    });
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(
+      createMinimalRunAgentTurnParams({
+        followupRun: createFollowupRun({ scheduledAutomation: createScheduledAutomation() }),
+      }),
+    );
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(
+      JSON.stringify(state.runEmbeddedAgentMock.mock.lastCall?.[0].currentInboundContext),
+    ).toContain("The workspace was recreated.");
+  });
+
   it("saves a confirmed late result before publishing the continuation completion", async ({
     signal,
     onTestFinished,

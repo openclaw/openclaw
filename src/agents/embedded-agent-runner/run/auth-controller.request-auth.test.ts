@@ -484,7 +484,11 @@ it.each([
             ).toBeDefined();
           }
           if (profileThinking) {
-            expect(runtime!.snapshot()).toMatchObject({
+            const attempt = runtime!.snapshot();
+            expect(attempt.canRetryThinkingLevel("high")).toBe(false);
+            expect(attempt.canRetryThinkingLevel("low")).toBe(true);
+            expect(providerThinking.resolveEffectiveThinkingProfile).toHaveBeenCalledOnce();
+            expect(attempt).toMatchObject({
               preparedModelProfile,
               thinkLevel: "medium",
             });
@@ -517,10 +521,18 @@ it.each([
                 api: current.effectiveModel.api,
                 harnessId: current.agentHarness.id,
                 preparedModelProfile: current.preparedModelProfile,
+                thinkingDecision: {
+                  thinking: current.thinking,
+                  canRetryThinkingLevel: current.canRetryThinkingLevel,
+                },
               },
             });
             expect(refreshedRuntime.snapshot().preparedModelProfile).toBe(
               current.preparedModelProfile,
+            );
+            expect(refreshedRuntime.snapshot().thinking).toBe(current.thinking);
+            expect(refreshedRuntime.snapshot().canRetryThinkingLevel).toBe(
+              current.canRetryThinkingLevel,
             );
             expect(prepareProfile).not.toHaveBeenCalled();
             expect(captures).toHaveLength(0);
