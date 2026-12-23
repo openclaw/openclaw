@@ -522,7 +522,7 @@ it.each(["status", "restart"] as const)(
         return { ok: true };
       });
     }
-    await runReleaseUpdateCli({
+    const updating = runReleaseUpdateCli({
       json: true,
       restart: true,
       runningRoot: root,
@@ -530,6 +530,11 @@ it.each(["status", "restart"] as const)(
       tag: method === "restart" ? VERSION : undefined,
       timeoutMs: 5_000,
     });
+    if (method === "restart") {
+      await expect(updating).rejects.toMatchObject({ name: "ExitError", code: 0 });
+    } else {
+      await updating;
+    }
     expect(json).toHaveBeenCalledWith(
       method === "status"
         ? record
@@ -613,7 +618,9 @@ it.each([true, false])(
         },
       };
     });
-    await runReleaseUpdateCli({ json, restart: true, runningRoot: root, timeoutMs: 5_000 });
+    await expect(
+      runReleaseUpdateCli({ json, restart: true, runningRoot: root, timeoutMs: 5_000 }),
+    ).rejects.toMatchObject({ name: "ExitError", code: 0 });
     if (json) {
       expect(output).toHaveBeenCalledWith(
         expect.objectContaining({ status: "running", phase: "activating", finishedAtMs: null }),
@@ -672,7 +679,7 @@ it.each(nextStartScenarios)(
         return { run: { status: "running", phase: "activating", steps: [] } };
       });
     }
-    await runReleaseUpdateCli({
+    const updating = runReleaseUpdateCli({
       json: false,
       restart,
       runningRoot: "/tmp/openclaw-package",
@@ -680,6 +687,11 @@ it.each(nextStartScenarios)(
       tag: VERSION,
       timeoutMs: 5_000,
     });
+    if (restart) {
+      await expect(updating).rejects.toMatchObject({ name: "ExitError", code: 0 });
+    } else {
+      await updating;
+    }
     expect(
       log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
     ).toBe(!restart);

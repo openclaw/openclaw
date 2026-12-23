@@ -79,28 +79,28 @@ export async function updateCommand(
       if (await tryRunImmutableUpdateCommand(inputOpts)) {
         return;
       }
-      if (!executorOptions && (await tryRunSystemServicePackageUpdate(inputOpts))) {
-        return;
+      if (executorOptions || !(await tryRunSystemServicePackageUpdate(inputOpts))) {
+        const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
+        await preparePostgresPoolForUpdate("openclaw update repair");
+        const { withRetainedUpdateRuntime } =
+          await import("../../infra/update-retained-runtime.js");
+        await withRetainedUpdateRuntime(import.meta.url, (retainRuntime) =>
+          updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+        );
       }
-      const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
-      await preparePostgresPoolForUpdate("openclaw update repair");
-      const { withRetainedUpdateRuntime } = await import("../../infra/update-retained-runtime.js");
-      return await withRetainedUpdateRuntime(import.meta.url, (retainRuntime) =>
-        updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
-      );
+      if (nodeRuntime && !process.exitCode) {
+        try {
+          for (const name of ["current.previous", "current"]) {
+            rmSync(path.join(nodeRuntime, name), { force: true });
+          }
+        } catch (error) {
+          defaultRuntime.error(
+            `Warning: OpenClaw update completed, but the node may still start its previous version. Resolve this error and retry the same update: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
     }),
   );
-  if (nodeRuntime && !process.exitCode) {
-    try {
-      for (const name of ["current.previous", "current"]) {
-        rmSync(path.join(nodeRuntime, name), { force: true });
-      }
-    } catch (error) {
-      defaultRuntime.error(
-        `Warning: OpenClaw update completed, but the node may still start its previous version. Resolve this error and retry the same update: ${formatErrorMessage(error)}`,
-      );
-    }
-  }
 }
 
 async function updateCommandWithRuntime(

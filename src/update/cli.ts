@@ -427,8 +427,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record =
-          (await followRun(record.runId, connection, logProgress, deadline, record)) ?? record;
+        record = await followRun(record.runId, connection, logProgress, deadline, record);
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -539,6 +538,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     isPendingActivation(record)
       ? 0
       : 1;
+  if (opts.restart && isPendingActivation(record)) {
+    return defaultRuntime.exit(0);
+  }
 }
 
 async function requestLocalGatewayRestart(
