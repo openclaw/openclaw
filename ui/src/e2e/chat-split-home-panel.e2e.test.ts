@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { UI_COMMAND_EVENT } from "../components/panel-toggle-contract.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Home sidebar beside split chats" });
@@ -115,6 +116,19 @@ suite.define(() => {
       await expect.poll(mainFocused).toBe(true);
       expect(await cells.nth(1).getAttribute("aria-current")).toBe("true");
       expect(await cells.first().getByText("Release notes 39.").isVisible()).toBe(true);
+
+      await select(0);
+      await selectTextAndReleasePointer(cells.first().getByText("Release notes 39."));
+      await page
+        .getByRole("toolbar", { name: "Selection actions" })
+        .getByRole("button", { name: "Add to Home agent", exact: true })
+        .click();
+      const comment = page.getByRole("dialog").getByRole("textbox");
+      await comment.fill("Use this in the summary");
+      await comment.press("Enter");
+      await cells.nth(1).locator(".chat-selection-annotations__chip").waitFor();
+      await expect.poll(mainFocused).toBe(true);
+      expect(await cells.first().locator(".chat-selection-annotations__chip").count()).toBe(0);
 
       await select(0);
       await cells.nth(1).getByRole("button", { name: "Close pane", exact: true }).click();
