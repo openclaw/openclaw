@@ -268,15 +268,37 @@ it("does not double-destroy a child the native agent still owns", async () => {
 
 it("shares one teardown across repeat destroy calls", async () => {
   // A second destroy issued while the first is still closing must await the same
-  // teardown and not run its own empty-native-only pass.
+  // teardown, not resolve early on an empty native Agent whose map close cleared.
   const agent = createHttp1Agent() as unknown as MockAgent;
   const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
   await agent.close();
 
-  const [first, second] = await Promise.all([agent.destroy(), agent.destroy()]);
-  expect(first).toBeUndefined();
-  expect(second).toBeUndefined();
-  expect(child.destroyed).toBe(true);
+  let releaseChild!: () => void;
+  const childSettled = new Promise<void>((resolve) => {
+    releaseChild = resolve;
+  });
+  child.destroy = () => {
+    child.destroyCalls += 1;
+    child.destroyed = true;
+    return childSettled;
+  };
+
+  const first = agent.destroy();
+  const second = agent.destroy();
+  let firstDone = false;
+  let secondDone = false;
+  void first.then(() => (firstDone = true));
+  void second.then(() => (secondDone = true));
+  // Let the native agent's own destroy settle and any empty-map pass resolve; a
+  // shared teardown keeps both pending until the child socket finishes closing.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(firstDone).toBe(false);
+  expect(secondDone).toBe(false);
+
+  releaseChild();
+  await Promise.all([first, second]);
+  expect(firstDone).toBe(true);
+  expect(secondDone).toBe(true);
   expect(child.destroyCalls).toBe(1);
 });
 
