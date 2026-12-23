@@ -678,6 +678,58 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it("keeps a versionless local prompt in Settings without admitting it from a desktop link", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const owner = {
+      ...installed,
+      version: undefined,
+      clawhubFamily: "bundle-plugin" as const,
+      recommendedPrompts: undefined,
+    };
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: {
+        ...responses(owner),
+        "plugins.list": inventory([owner]),
+        "plugins.inspect": {
+          ...calendarInspection,
+          plugin: owner,
+          source: {
+            kind: "clawhub",
+            packageName: owner.clawhubPackage,
+            integrity: "a".repeat(64),
+            integrityKind: "sha256",
+          },
+          overview: { recommendedPrompts: [prompts[1]] },
+        },
+        "plugins.catalog.get": {
+          ...detail,
+          detail: {
+            ...detail.detail,
+            remoteError: "offline",
+            selectedRelease: null,
+            recommendedPrompts: undefined,
+          },
+        },
+      },
+    });
+    try {
+      await page.goto(new URL(`/settings/plugins/${owner.id}`, server.baseUrl).href);
+      await gateway.waitForRequest("plugins.catalog.get");
+      await recommendation(page).first().waitFor();
+      expect(await recommendation(page).allTextContents()).toEqual([
+        expect.stringContaining(prompts[1]),
+      ]);
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      await gateway.waitForRequest("plugins.inspect");
+      await settleLaunch(page);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
   it.each(["mirror", "missing embedded release", "no saved version"] as const)(
     "publishes local Settings details before recovering the installed release: %s",
     async (scenario) => {

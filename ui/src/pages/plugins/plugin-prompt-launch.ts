@@ -85,7 +85,11 @@ export function createPluginPromptLaunch(host: {
     const localPrompts =
       installed &&
       inspection &&
-      (!installed.clawhubPackage || inspection.source?.kind !== "clawhub") &&
+      (!installed.clawhubPackage ||
+        inspection.source?.kind !== "clawhub" ||
+        (!installed.version &&
+          inspection.plugin.installed &&
+          inspection.source.packageName === installed.clawhubPackage)) &&
       inspection.plugin.id === installed.id &&
       inspection.plugin.version === installed.version
         ? inspection.overview?.recommendedPrompts

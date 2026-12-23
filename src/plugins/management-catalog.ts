@@ -167,7 +167,7 @@ export async function resolvePluginIconSources(params: {
   if (isInstalledClawHubBundle(installed)) {
     const legacy = resolveLegacyInstalledClawHubRelease(installed);
     const release = legacy ? preparedRelease(legacy) : readInstalledClawHubPresentation(installed);
-    if (legacy && !release?.iconUrl) {
+    if (legacy && !release) {
       return [
         {
           kind: "clawhub",

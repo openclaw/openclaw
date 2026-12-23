@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import * as client from "../infra/clawhub-client.js";
 import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
-import { clearManagedPluginCatalogCache, resolvePluginIconSources } from "./management-catalog.js";
+import {
+  clearManagedPluginCatalogCache,
+  prepareInstalledClawHubRelease,
+  resolvePluginIconSources,
+} from "./management-catalog.js";
 import * as catalog from "./official-external-plugin-catalog.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 
@@ -144,4 +149,25 @@ it("keeps the publisher last if saved and installed artwork cannot load", async 
     { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl, file },
     { kind: "clawhub", baseUrl, packageName, publisherOnly: true },
   ]);
+});
+
+it("uses the installed file without repeating an already prepared iconless lookup", async () => {
+  const integrity = "a".repeat(64);
+  const legacy = { ...receipt, integrity, clawhubReleasePresentation: undefined };
+  const [cold] = await sources(legacy);
+  if (cold?.kind !== "clawhub" || !cold.legacyRelease) {
+    throw new Error("Missing legacy lookup");
+  }
+  const fetch = vi.spyOn(client, "fetchClawHubJson").mockResolvedValue({
+    package: { name: packageName, family: "bundle-plugin" },
+    version: { version, sha256hash: integrity },
+  });
+  await prepareInstalledClawHubRelease(cold.legacyRelease);
+  const publisher = { kind: "clawhub", baseUrl, packageName, publisherOnly: true };
+  expect(await sources(legacy)).toEqual([
+    { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl: undefined, file },
+    publisher,
+  ]);
+  expect(await sources(legacy, { file: false })).toEqual([publisher]);
+  expect(fetch).toHaveBeenCalledOnce();
 });
