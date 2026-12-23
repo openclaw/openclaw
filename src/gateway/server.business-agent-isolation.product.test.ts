@@ -65,13 +65,13 @@ it(
     await fs.writeFile(canonical, rule);
     const workspaces = new Map<string, string>();
     cleanup.defer(
-      registerSandboxBackend("docker", async ({ sessionKey, workspaceDir }) => {
+      registerSandboxBackend("case-proof", async ({ sessionKey, workspaceDir }) => {
         expect(path.dirname(workspaceDir)).toBe(
           path.join(state.home, "business-agent", "case-output"),
         );
         workspaces.set(sessionKey, workspaceDir);
         return {
-          id: "docker",
+          id: "case-proof",
           runtimeId: sessionKey,
           runtimeLabel: "case filesystem transport",
           workdir: workspaceDir,
@@ -170,7 +170,17 @@ it(
     const keyPath = await state.writeText("tls/key.pem", TEST_TLS_KEY_PEM);
     const cfg: OpenClawConfig = {
       ...profile,
-      agents: { ...profile.agents, defaults: { ...profile.agents?.defaults, ...defaults } },
+      agents: {
+        ...profile.agents,
+        defaults: { ...profile.agents?.defaults, ...defaults },
+        entries: {
+          ...profile.agents?.entries,
+          cases: {
+            ...profile.agents?.entries?.cases,
+            sandbox: { ...profile.agents?.entries?.cases?.sandbox, backend: "case-proof" },
+          },
+        },
+      },
       models,
       plugins: { enabled: false, slots: { memory: "none" } },
       gateway: {
