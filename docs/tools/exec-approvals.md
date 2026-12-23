@@ -468,21 +468,32 @@ recreate them. Manual rules are unchanged. For a manual path-only rule, omit
 Chains (`&&`, `||`, `;`) are allowed when every top-level segment satisfies the
 allowlist, safe bins, or skill auto-allow. Redirections are unsupported in
 allowlist mode. Command substitution (`$()` / backticks) is rejected, even in
-double quotes; use single quotes for literal text. Standalone assignments using
-`$((...))` or `${...}` expansion, or with subscripted names or compound-array
-values, are rejected; plain `x=$HOME` and unkeyed arrays are allowed. Leading
+double quotes; use single quotes for literal text. Standalone assignments and arithmetic loops (`for ((…))`) fail allowlist analysis. Leading
 `NAME=value cmd` and `NAME+=value cmd` assignments never pass on the allowlist
-alone.
+alone. If approval cannot be bound to the command, the request is denied before prompting.
 
 macOS companion approvals treat raw shell text containing `&&`, `||`, `;`, `|`,
 `` ` ``, `$`, `<`, `>`, `(`, or `)` as a miss unless the shell itself is
 allowlisted. Shell wrappers (`bash|sh|zsh ... -c/-lc`) reduce request env
 overrides to `TERM`, `LANG`, `LC_*`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`.
 
-For `allow-always`, transparent wrappers (`env`, `flock`, `nice`, `nohup`,
-`stdbuf`, `timeout`) persist the inner executable, and `busybox` / `toybox`
-shell applets are unwrapped the same way. If unwrapping is unsafe, nothing is
-persisted.
+`allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
+BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
+After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
+or those with blank arguments may offer only **Allow once** or **Deny**.
+Upgrades can stop unattended jobs without deleting rules. For an unverified
+interpreter such as a private Bash installation, separately approve the exact
+executable, arguments and working directory.
+
+Linux node login startup can change directories, affecting relative launchers,
+`PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
+preparation through `exec` with `host=node`, which sends shell text.
+
+For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the
+returned plan to `system.run`. Direct invocation skips login startup.
+Absolute script paths can change `$0`.
+
 
 Package-manager exec forms (`npx`, `npm exec`, `pnpm exec|dlx|node`,
 `yarn exec|dlx`, `bunx`) match the package manager itself. **Always allow
