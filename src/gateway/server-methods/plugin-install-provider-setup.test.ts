@@ -26,7 +26,12 @@ const replaced =
   "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, choose brave in Settings → Search or set tools.web.search.provider to brave.";
 
 async function withInstall(
-  options: { agents?: typeof twoAgents; notReady?: string; unreadable?: boolean },
+  options: {
+    agents?: typeof twoAgents;
+    notReady?: string;
+    unreadable?: boolean;
+    autoDetectedFor?: string;
+  },
   run: (install: {
     setup: (target: typeof chat | undefined, pluginIds: string[]) => Promise<unknown>;
     provider: () => Promise<string | undefined>;
@@ -36,7 +41,7 @@ async function withInstall(
   await withOpenClawTestState({ label: "install-slots" }, async (state) => {
     await state.writeConfig({
       gateway: { mode: "local" },
-      tools: { web: { search: { provider: "brave" } } },
+      ...(options.autoDetectedFor ? {} : { tools: { web: { search: { provider: "brave" } } } }),
       ...options.agents,
     });
     const cfg = (await readConfigFileSnapshot()).runtimeConfig;
@@ -55,9 +60,13 @@ async function withInstall(
             config: cfg,
             status: {
               enabled: true,
-              provider: "brave",
+              provider: options.autoDetectedFor ? null : "brave",
               model: { runtime: "openclaw" },
-              route: { kind: "managed", provider: "brave", label: "Brave" },
+              route: !options.autoDetectedFor
+                ? { kind: "managed", provider: "brave", label: "Brave" }
+                : request.agentId === options.autoDetectedFor
+                  ? { kind: "managed", provider: "duckduckgo", label: "DuckDuckGo" }
+                  : { kind: "native", provider: "anthropic", label: "Native web search" },
               providers: [
                 entry("example", "duckduckgo", "DuckDuckGo", request.agentId !== options.notReady),
                 entry("sibling", "exa", "Exa", true),
@@ -112,6 +121,18 @@ it.each([
     });
   },
 );
+
+it("saves the provider for every agent when one of them already uses it automatically", async () => {
+  await withInstall(
+    { agents: twoAgents, autoDetectedFor: "research" },
+    async ({ setup, provider }) => {
+      const change =
+        "Web search now uses DuckDuckGo (duckduckgo). To switch back, choose Automatic in Settings → Search or remove tools.web.search.provider.";
+      expect(await setup(undefined, ["example"])).toEqual({ hints: [change], notices: [change] });
+      expect(await provider()).toBe("duckduckgo");
+    },
+  );
+});
 
 it("changes a slot once when two plugins in the package can serve it", async () => {
   await withInstall({}, async ({ setup, provider, writes }) => {

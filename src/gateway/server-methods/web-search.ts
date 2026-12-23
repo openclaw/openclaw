@@ -95,7 +95,7 @@ export function planInstalledWebSearch(
   status: WebSearchStatusResult,
   pluginId: string,
   severalAgents = false,
-): { select?: string; guidance: string } | undefined {
+): { select?: string; ready?: string; guidance: string } | undefined {
   const entries = status.providers.filter(
     (entry) => entry.pluginId === pluginId && entry.available,
   );
@@ -120,6 +120,7 @@ export function planInstalledWebSearch(
   const selected = ready.find((entry) => entry.id === active);
   if (selected) {
     return {
+      ready: selected.id,
       guidance: `Web search already uses ${selected.label} (${selected.id}). No switch is needed.`,
     };
   }
@@ -138,6 +139,7 @@ export function planInstalledWebSearch(
   const saved = status.providers.find((entry) => entry.id === provider?.toLowerCase());
   return {
     select: next.id,
+    ready: next.id,
     guidance: [
       `Web search now uses ${next.label} (${next.id})${previous ? ` instead of ${previous}` : ""}.`,
       provider

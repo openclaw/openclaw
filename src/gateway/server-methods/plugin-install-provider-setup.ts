@@ -33,11 +33,13 @@ function planInstalledSearch(
         "Web search was not changed because its current setup could not be read. To use this plugin for search, choose it in Settings → Search.",
     };
   }
-  const [plan, ...rest] = known.map((entry) =>
+  const candidates = known.map((entry) =>
     planInstalledWebSearch(entry, pluginId, known.length > 1),
   );
+  const plan = candidates.find((candidate) => candidate?.select) ?? candidates[0];
   const select = plan?.select;
-  if (rest.some((other) => other?.select !== select)) {
+  const usable = candidates.find((candidate) => candidate?.ready)?.ready;
+  if (candidates.some((candidate) => candidate?.ready !== usable)) {
     return {
       slot: "search",
       guidance:
