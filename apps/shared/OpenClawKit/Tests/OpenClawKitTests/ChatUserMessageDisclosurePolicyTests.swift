@@ -81,4 +81,10 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatMarkdownPreprocessor.accessibleExcerpt("[A &amp; Trail `openclaw", from: text) ==
             "[A \\& Trail openclaw](<https://example.org/>)")
     }
+
+    @Test func `a single rendered line ends at the link rather than inside the following word`() {
+        let start = "[Trail](https://example.org/"
+        let link = start + String(repeating: "a", count: 1393 - start.utf16.count) + ")"
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(link + "forecast for Saturday") == link)
+    }
 }
