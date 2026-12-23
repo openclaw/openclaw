@@ -95,6 +95,7 @@ async function fixture(
     "node-compile-cache.mjs",
     "openclaw.mjs",
     "release-launcher-forward.mjs",
+    "release-launcher-profile.generated.mjs",
   ]) {
     await write(pack, name, "// portable fixture\n");
   }

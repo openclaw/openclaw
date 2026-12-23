@@ -12,7 +12,7 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 // A managed release serving from <state>/git-install, with frontends that forward to its launcher.
 async function resolveWithForwardingFrontends(
   managers: Array<"npm" | "bun" | "pnpm">,
-  options: { pnpmLayout?: "isolated" | "direct"; pnpmForwards?: boolean } = {},
+  options: { pnpmLayout?: "isolated" | "direct"; pnpmForwards?: boolean; profile?: string } = {},
 ) {
   const base = dirs.make("openclaw-package-frontend-");
   const stateDir = path.join(base, "state");
@@ -58,9 +58,19 @@ async function resolveWithForwardingFrontends(
   for (const manager of managers) {
     const target = manager === "pnpm" && options.pnpmForwards === false ? otherLauncher : launcher;
     await fs.writeFile(path.join(roots[manager], ".openclaw-launcher"), `${target}\n`);
+    if (options.profile) {
+      const own = path.join(roots[manager], `.openclaw-launcher.${options.profile}`);
+      await fs.writeFile(own, `${launcher}\n`);
+      await fs.writeFile(path.join(roots[manager], "release-launcher-profile.generated.mjs"), "");
+    }
   }
   const result = await withEnvAsync(
-    { OPENCLAW_STATE_DIR: stateDir, BUN_INSTALL: bunInstall, BUN_INSTALL_GLOBAL_DIR: undefined },
+    {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_PROFILE: options.profile,
+      BUN_INSTALL: bunInstall,
+      BUN_INSTALL_GLOBAL_DIR: undefined,
+    },
     () =>
       resolveServingPackageFrontend(releaseRoot, 1000, async (argv) => ({
         code: 0,
@@ -97,5 +107,13 @@ describe("resolveServingPackageFrontend", () => {
   it("ignores a pnpm global package that forwards to another release", async () => {
     const { result } = await resolveWithForwardingFrontends(["pnpm"], { pnpmForwards: false });
     expect(result).toBeUndefined();
+  });
+
+  it("finds a shared global package through the profile's own marker", async () => {
+    const { result, roots } = await resolveWithForwardingFrontends(["pnpm"], {
+      pnpmForwards: false,
+      profile: "ops",
+    });
+    expect(result).toEqual({ manager: "pnpm", frontend: roots.pnpm });
   });
 });

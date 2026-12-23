@@ -15,22 +15,24 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-it.each([false, true])(
-  "checks the package's active write target (launcher=%s)",
-  async (launcher) => {
-    const marker = path.join(root, ".openclaw-launcher");
-    if (launcher) {
-      await fs.writeFile(marker, "launcher");
-    }
-    const target = launcher ? marker : root;
-    const access = vi.spyOn(fs, "access");
-    expect(await canWriteUpdatePackage(root, "package")).toBe(true);
-    expect(access).toHaveBeenCalledWith(target, constants.W_OK);
+it.each([
+  { marker: undefined, profile: undefined },
+  { marker: ".openclaw-launcher", profile: undefined },
+  { marker: ".openclaw-launcher.ops", profile: "ops" },
+])("checks the package's active write target ($marker)", async ({ marker, profile }) => {
+  if (marker) {
+    await fs.writeFile(path.join(root, marker), "launcher");
+    await fs.writeFile(path.join(root, "release-launcher-profile.generated.mjs"), "");
+  }
+  const env = { ...process.env, OPENCLAW_PROFILE: profile };
+  const target = marker ? path.join(root, marker) : root;
+  const access = vi.spyOn(fs, "access");
+  expect(await canWriteUpdatePackage(root, "package", env)).toBe(true);
+  expect(access).toHaveBeenCalledWith(target, constants.W_OK);
 
-    access.mockRejectedValueOnce(Object.assign(new Error("Read only"), { code: "EACCES" }));
-    expect(await canWriteUpdatePackage(root, "package")).toBe(false);
-  },
-);
+  access.mockRejectedValueOnce(Object.assign(new Error("Read only"), { code: "EACCES" }));
+  expect(await canWriteUpdatePackage(root, "package", env)).toBe(false);
+});
 
 it("leaves Git and state-owned releases outside the global package check", async () => {
   const access = vi.spyOn(fs, "access");

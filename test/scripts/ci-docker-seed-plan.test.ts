@@ -50,6 +50,7 @@ it.each([
   ["src/daemon/service.test.ts", ["release-update-survivor"]],
   ["openclaw.mjs", ["release-update-survivor"]],
   ["release-launcher-forward.mjs", ["release-update-survivor"]],
+  ["release-launcher-profile.generated.mjs", ["release-update-survivor"]],
   ["src\\update\\launcher.ts", ["release-update-survivor"]],
   ["scripts/e2e/lib/upgrade-survivor/release-fixture.mjs", ["release-update-survivor"]],
   ["scripts/e2e/upgrade-survivor-docker.sh", ["release-update-survivor"]],

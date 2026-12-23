@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { resolveSelectedProfile } from "../cli/selected-profile.js";
 import { consumeRootCommandOptionToken, FLAG_TERMINATOR } from "../infra/cli-root-options.js";
 import { pathExists } from "../infra/fs-safe.js";
 import {
@@ -21,6 +22,7 @@ import {
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceProcessEnv,
   type GatewayServiceCommandConfig,
+  type GatewayServiceEnv,
   type GatewayServiceState,
 } from "./service-types.js";
 import { isSystemdManagerUid } from "./systemd-bus-query.js";
@@ -170,8 +172,32 @@ export function resolveServiceInvocation(
   return undefined;
 }
 
+type ServiceEntrypointCommand = Pick<
+  GatewayServiceCommandConfig,
+  "programArguments" | "workingDirectory"
+> & { environment?: GatewayServiceEnv };
+
+export function resolveServiceProfile(command: ServiceEntrypointCommand) {
+  const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
+  return resolveSelectedProfile(
+    ["node", ...command.programArguments.slice(entrypointIndex)],
+    command.environment ?? {},
+  );
+}
+
+export function isForwardedServiceEntrypoint(command: ServiceEntrypointCommand): boolean {
+  const index = resolveServiceEntrypointIndex(command.programArguments);
+  const entrypoint = index === undefined ? undefined : command.programArguments[index];
+  return (
+    entrypoint !== undefined &&
+    path.isAbsolute(entrypoint) &&
+    resolveGitReleaseEntrypointForForwardingTree(entrypoint, resolveServiceProfile(command)) !==
+      null
+  );
+}
+
 export function resolveServiceEntrypoint(
-  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  command: ServiceEntrypointCommand,
   checkDeadline?: () => void,
 ): string | undefined {
   const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
@@ -195,14 +221,19 @@ export function resolveServiceEntrypoint(
   checkDeadline?.();
   return (
     resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
-    resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
+    resolveGitReleaseEntrypointForForwardingTree(
+      entrypoint,
+      resolveServiceProfile(command),
+      checkDeadline,
+    ) ??
     entrypoint
   );
 }
 
-export function resolveServiceRuntimeArguments(programArguments: string[]): string[] {
+export function resolveServiceRuntimeArguments(command: ServiceEntrypointCommand): string[] {
+  const { programArguments } = command;
   const index = resolveServiceEntrypointIndex(programArguments);
-  const entrypoint = resolveServiceEntrypoint({ programArguments });
+  const entrypoint = resolveServiceEntrypoint(command);
   return index !== undefined && entrypoint
     ? programArguments.with(index, entrypoint)
     : programArguments;
@@ -287,7 +318,7 @@ async function resolveOpenClawPackageRoot(entrypoint: string, checkDeadline?: ()
 }
 
 export async function resolveGatewayServicePackage(
-  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  command: ServiceEntrypointCommand,
   checkDeadline?: () => void,
 ) {
   const entrypoint = resolveServiceEntrypoint(command, checkDeadline);
@@ -304,10 +335,7 @@ export async function resolveGatewayServicePackage(
 }
 
 export async function summarizeGatewayServiceLayout(
-  command: Pick<
-    GatewayServiceCommandConfig,
-    "programArguments" | "workingDirectory" | "sourcePath"
-  > | null,
+  command: (ServiceEntrypointCommand & Pick<GatewayServiceCommandConfig, "sourcePath">) | null,
 ): Promise<GatewayServiceLayoutSummary | undefined> {
   if (!command) {
     return undefined;

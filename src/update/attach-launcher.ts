@@ -3,6 +3,7 @@ import path from "node:path";
 import { isNamedProfile } from "../config/paths.js";
 import { resolveServiceEntrypointIndex } from "../daemon/service-layout.js";
 import { readSystemdUserGatewayCommand } from "../daemon/systemd-scope.js";
+import { resolveForwardingMarkers } from "../infra/update-npm-frontend.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
@@ -44,11 +45,12 @@ export async function markForwarding(root: string, launcher: string, env = proce
     return;
   }
   const gitDir = await fs.stat(path.join(root, ".git")).catch(() => null);
-  if (!gitDir && (await usesProfileLauncher(launcher, env))) {
+  const marker = resolveForwardingMarkers(root, env)[gitDir?.isDirectory() ? 1 : 0];
+  const shared = marker === path.join(root, ".openclaw-launcher");
+  if (shared && !gitDir && (await usesProfileLauncher(launcher, env))) {
     return;
   }
-  const marker = gitDir?.isDirectory() ? ".git/openclaw-launcher" : ".openclaw-launcher";
-  await fs.writeFile(path.join(root, marker), `${launcher}\n`);
+  await fs.writeFile(marker, `${launcher}\n`);
 }
 
 export async function usesProfileLauncher(launcher: string, env = process.env) {
@@ -56,6 +58,5 @@ export async function usesProfileLauncher(launcher: string, env = process.env) {
     return false;
   }
   const args = (await readSystemdUserGatewayCommand(env))?.command.programArguments ?? [];
-  const entry = resolveServiceEntrypointIndex(args);
-  return entry !== undefined && args[entry] === launcher;
+  return args[resolveServiceEntrypointIndex(args) ?? -1] === launcher;
 }

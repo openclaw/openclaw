@@ -164,8 +164,8 @@ describe("gateway startup log", () => {
         const launcher = path.join(prefix, "openclaw-launcher.mjs");
         const marker = path.join(bootstrap, ".openclaw-launcher");
         await fs.writeFile(launcher, "");
-        const warnings = async () =>
-          (await startup({ env: { PATH: bin } })).warn.mock.calls
+        const warnings = async (env: NodeJS.ProcessEnv = {}) =>
+          (await startup({ env: { PATH: bin, ...env } })).warn.mock.calls
             .flat()
             .filter((line) => typeof line === "string" && line.startsWith("PATH CLI "));
         await fs.writeFile(marker, launcher + "\n");
@@ -175,6 +175,10 @@ describe("gateway startup log", () => {
           '{"name":"openclaw","version":"2026.12.8"}',
         );
         expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.8 at ")]);
+        await fs.writeFile(path.join(bootstrap, "release-launcher-profile.generated.mjs"), "");
+        expect(await warnings({ OPENCLAW_PROFILE: "ops" })).toEqual([
+          expect.stringContaining("PATH CLI 2026.12.1 at "),
+        ]);
         await fs.writeFile(marker, path.join(prefix, "missing", "openclaw-launcher.mjs") + "\n");
         expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.1 at ")]);
         await fs.rm(marker);

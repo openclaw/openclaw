@@ -31,7 +31,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FORMAT_OPTIONS = JSON5.parse(
   fs.readFileSync(new URL("../.oxfmtrc.jsonc", import.meta.url), "utf8"),
 );
-/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url"} & ({program: true, exportName?: string} | {program?: false, exportName: string}))[]} */
+/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url", banner?: string, define?: Record<string, string>} & ({program: true, exportName?: string} | {program?: false, exportName: string}))[]} */
 const ASSETS = [
   {
     entry: "src/shared/provider-rejection-text.ts",
@@ -78,6 +78,19 @@ const ASSETS = [
     exportName: "resolveLauncherConfig",
   },
   {
+    entry: "src/cli/selected-profile.ts",
+    output: "release-launcher-profile.generated.mjs",
+    constant: "LAUNCHER_PROFILE_URL",
+    platform: "node",
+    encoding: "data-url",
+    program: true,
+    exportName: "resolveSelectedProfile",
+    // dotenv is CommonJS and requires Node modules; a data URL has no path of its own.
+    banner: 'import{createRequire}from"node:module";const require=createRequire(process.execPath);',
+    // Node 18 can start the package before it switches to a supported Node.
+    define: { "process.getBuiltinModule": "require" },
+  },
+  {
     entry: "src/cli/update-cli/update-command-native-gate.worker.ts",
     output: "src/cli/update-cli/update-command-native-gate.generated.ts",
     constant: "UPDATE_NATIVE_GATE_SOURCE",
@@ -120,6 +133,8 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
         sourcefile: "runtime-script.ts",
       },
       bundle: true,
+      banner: { js: asset.banner ?? "" },
+      define: asset.define,
       format: asset.program ? "esm" : "iife",
       globalName: asset.program || browserScript ? undefined : "__openclawRuntimeScript",
       legalComments: "none",

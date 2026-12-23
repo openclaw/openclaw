@@ -76,6 +76,7 @@
     "openclaw.mjs",
     "release-launcher-forward.mjs",
     "release-launcher-forward.d.mts",
+    "release-launcher-profile.generated.mjs",
     "standalone-runtime-profile.mjs",
     "worker-heap-flag.mjs",
     "pnpm-workspace.yaml",

@@ -3,6 +3,7 @@ import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { LauncherProfile } from "../../release-launcher-forward.mjs";
 import {
   resolveGitReleaseEntrypointForForwardingTree,
   resolveGitReleaseEntrypointForLauncher,
@@ -126,6 +127,7 @@ export function findForwardedGatewayAncestors(
   entries: WindowsProcessSnapshotEntry[],
   installedArguments: string[],
   owner: { pid: number; startedAt: number | null },
+  profile: LauncherProfile | null,
 ): Map<number, number> {
   const captured = new Map<number, number>();
   const { position } = resolveRuntimeScriptPosition(installedArguments);
@@ -165,7 +167,9 @@ export function findForwardedGatewayAncestors(
           WINDOWS_TASK_SUPERVISOR_FLAG,
         ]) ||
         matchesInstalledGatewayChildArguments(comparable, installedArguments);
-      const forwarded = matches ? resolveGitReleaseEntrypointForForwardingTree(entrypoint) : null;
+      const forwarded = matches
+        ? resolveGitReleaseEntrypointForForwardingTree(entrypoint, profile)
+        : null;
       if (
         forwarded &&
         normalizeProgramArguments([forwarded])[0] === normalizeProgramArguments([selected])[0]

@@ -1004,7 +1004,7 @@ it("refuses --no-restart from another checkout before preparation or creating a 
   await switchLink(installed);
   await expect(
     runReleaseUpdateCli({ json: true, restart: false, runningRoot: root }),
-  ).rejects.toThrow(`Nothing changed. To update that installation, run:`);
+  ).rejects.toThrow(/Nothing changed\. .*To update that installation, run:/);
   expect(await fs.realpath(path.join(resolvePrefix(), "openclaw"))).toBe(
     await fs.realpath(installed),
   );
@@ -1140,6 +1140,7 @@ const newerBunPackage = {
 
 it.each([
   { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.10", target: true, action: undefined, profile: "ops" },
   { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
   { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
   { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
@@ -1147,9 +1148,12 @@ it.each([
   { ...newerBunPackage, action: undefined, failedBuild: "installed" },
   { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
 ] as const)(
-  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
+  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending, profile=$profile)",
   async (scenario) => {
-    const { manager, version, target, action, pending } = scenario;
+    const { manager, version, target, action } = scenario;
+    const pending = "pending" in scenario && scenario.pending;
+    const profile = "profile" in scenario ? scenario.profile : undefined;
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
     const npmPrefix = path.join(home.home, "npm");
     const globalDir =
       manager === "bun"
@@ -1174,9 +1178,16 @@ it.each([
     const receipt = path.join(home.home, "resident-update.json");
     const launcher = await writeLauncher(resolvePrefix());
     await fs.mkdir(path.join(resident, "dist"));
+    const shared = path.join(frontend, ".openclaw-launcher");
+    let olderRelease = "";
+    if (profile) {
+      await fs.writeFile(path.join(frontend, "release-launcher-profile.generated.mjs"), "");
+      await fs.writeFile(shared, "/main/openclaw-launcher.mjs\n");
+      olderRelease = `fs.writeFileSync(${JSON.stringify(shared)}, ${JSON.stringify(`${launcher}\n`)});`;
+    }
     await fs.writeFile(
       path.join(resident, "dist", "entry.js"),
-      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
+      `import fs from "node:fs"; ${olderRelease} fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const failedBuild = "failedBuild" in scenario ? scenario.failedBuild : undefined;
@@ -1259,6 +1270,10 @@ it.each([
     expect(prepared).toEqual([]);
     expect(sent).toEqual([]);
     expect(process.exitCode).toBe(0);
+    if (profile) {
+      expect(await fs.readFile(shared, "utf8")).toBe("/main/openclaw-launcher.mjs\n");
+      expect(await fs.readFile(`${shared}.${profile}`, "utf8")).toBe(`${launcher}\n`);
+    }
     if (!target) {
       expect(log).toHaveBeenCalledWith(expect.stringContaining("It was not downgraded"));
       expect(log).toHaveBeenCalledWith(expect.stringContaining(`openclaw update --tag ${version}`));

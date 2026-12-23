@@ -213,9 +213,12 @@ async function expectReplacement(completion: Promise<boolean>) {
 }
 
 describe("runtime recovery discovery", () => {
-  it.each([undefined, "custom-prefix"])(
-    "uses a patched Node for the Windows npm release launcher and preserves the prefix (%s)",
-    async (override) => {
+  it.each([
+    { override: undefined, marker: ".openclaw-launcher" },
+    { override: "custom-prefix", marker: ".openclaw-launcher.ops" },
+  ])(
+    "uses a patched Node for the Windows npm release launcher and preserves the prefix (%o)",
+    async ({ override, marker: markerName }) => {
       mockProcessPlatform("win32");
       mocks.currentAdmitted = true;
       Object.defineProperty(process.versions, "node", { value: "26.12.1", configurable: true });
@@ -225,7 +228,7 @@ describe("runtime recovery discovery", () => {
       const alias = path.join(home, "linked-install");
       await fs.symlink(path.dirname(launcher), alias, "junction");
       const marker = await writeFixture(
-        "portable-node/node_modules/openclaw/.openclaw-launcher",
+        `portable-node/node_modules/openclaw/${markerName}`,
         path.join(alias, "launcher.mjs"),
       );
       const entry = path.join(home, "install/openclaw/dist/entry.js");

@@ -3400,10 +3400,10 @@ JS
       export serviceEntry="$repo/dist/index.js"
       mkdir -p "$repo/dist"
       touch "$release/dist/index.js"
-      cp release-launcher-forward.mjs "$repo/"
+      cp release-launcher-forward.mjs release-launcher-profile.generated.mjs "$repo/"
       echo 'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
         if (!await forwardToReleaseLauncher(new URL("../", import.meta.url))) throw Error("Lost service forwarding");' > "$serviceEntry"
-      printf '%s\\n' /dist /release-launcher-forward.mjs /openclaw.mjs >> "$HOME/source/.git/info/exclude"
+      printf '%s\\n' /dist /release-launcher-forward.mjs /release-launcher-profile.generated.mjs /openclaw.mjs >> "$HOME/source/.git/info/exclude"
       printf '%s\\n' "$launcher" > "$repo/.openclaw-launcher"
       git -C "$repo" worktree add -q --detach "$HOME/sibling"
       (
@@ -3592,6 +3592,7 @@ PROBE
       ln -s "$project/src/config" source/src/config
       ln -s "$project/src/state" source/src/state
       ln -s "$project/src/cli" source/src/cli
+      ln -s "$project/release-launcher-forward.mjs" "$project/release-launcher-profile.generated.mjs" source/
       ln -s "$project/src/daemon/runtime-binary.ts" source/src/daemon/runtime-binary.ts
       ln -s "$project/src/daemon/service-env-merge.ts" source/src/daemon/service-env-merge.ts
       echo '{"type":"module"}' > source/package.json
@@ -3710,20 +3711,20 @@ CLI
       cp "$prefix/releases/.trial" before-sibling
       (gateway_status_before="$PWD/status.json" git_gateway_release_seen=true prepare_stopped_git_gateway node "$PWD/linked") > sibling.log
       if [[ -e prepared ]] || ! cmp -s before-sibling "$prefix/releases/.trial"; then echo "sibling changed saved selection"; fi
-      cp source/.git/openclaw-launcher linked/.openclaw-launcher
+      cp source/.git/openclaw-launcher linked/.openclaw-launcher.ops
       if gateway_status_before="$PWD/status.json" git_gateway_release_seen=true activate_git_checkout_cli node "$PWD/linked" prepare_stopped_git_gateway > ambiguous.log 2>&1; then
         echo "ambiguous owner accepted"
       fi
-      cmp source/.git/openclaw-launcher linked/.openclaw-launcher
+      cmp source/.git/openclaw-launcher linked/.openclaw-launcher.ops
       rm source/.git/openclaw-launcher
       rm -f prepared "$prefix/releases/.trial"
       cp legacy.mjs "$prefix/openclaw-launcher.mjs"
       mv saved/node saved/away
       touch linked/local-edit
-      (gateway_status_before="$PWD/status.json" git_gateway_release_seen=true activate_git_checkout_cli node "$PWD/linked" prepare_stopped_git_gateway)
+      (gateway_status_before="$PWD/status.json" git_gateway_release_seen=true OPENCLAW_PROFILE=ops activate_git_checkout_cli node "$PWD/linked" prepare_stopped_git_gateway)
       rm linked/local-edit
       mv saved/away saved/node
-      test ! -e prepared && test ! -e linked/.openclaw-launcher || exit 1
+      test ! -e prepared && test ! -e linked/.openclaw-launcher.ops || exit 1
       set +e
       cp service-env.json explicit-service-env.json
       node -e 'const fs=require("fs"), env=require("./service-env.json"); delete env.OPENCLAW_CONFIG_PATH; fs.writeFileSync("service-env.json", JSON.stringify(env))'

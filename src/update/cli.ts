@@ -31,6 +31,7 @@ import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/upda
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
+import { keepSharedForwarding } from "../infra/update-npm-frontend.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
@@ -256,15 +257,14 @@ async function delegateInstalledPackageUpdate(
   ];
   const preparationJson = Boolean(action && opts.json);
   await releaseOpenClawStateDatabaseCustody();
+  const settleForwarding = await keepSharedForwarding(opts.runningRoot, launcher);
   const result = await runCommandWithTimeout(argv, {
     timeoutMs: opts.timeoutMs ?? RUN_DEADLINE_MS,
     stdinFileDescriptor: process.stdin.fd,
     outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
-    onOutputChunk: (chunk, stream) => {
-      process[preparationJson ? "stderr" : stream].write(chunk);
-    },
+    onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
     killProcessTree: true,
-  });
+  }).then(settleForwarding);
   process.exitCode = result.code ?? 1;
   if (preparationJson && process.exitCode !== 0) {
     process.stdout.write(result.stdout);

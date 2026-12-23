@@ -43,6 +43,7 @@ const targets = [
   "node-version.mjs",
   "openclaw.mjs",
   "release-launcher-forward.mjs",
+  "release-launcher-profile.generated.mjs",
   "standalone-runtime-profile.mjs",
   "tsdown.ai.config.ts",
   "tsdown.config.ts",

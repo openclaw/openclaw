@@ -77,7 +77,10 @@ export async function logGatewayStartup(params: {
       const cliEntry = await realpathOrResolve(cliPath);
       const [gatewayRoot, cli] = await Promise.all([
         resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
-        summarizeGatewayServiceLayout({ programArguments: [cliEntry, "gateway"] }),
+        summarizeGatewayServiceLayout({
+          programArguments: [cliEntry, "gateway"],
+          environment: params.env,
+        }),
       ]);
       if (
         gatewayRoot &&

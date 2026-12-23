@@ -20,6 +20,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { NodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
+import { isForwardingMarker } from "../infra/update-npm-frontend.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
@@ -144,13 +145,11 @@ export async function preflight(params: {
         timeoutMs: 30_000,
         killProcessTree: true,
       });
-      let changes = status.stdout.trim().split("\n").filter(Boolean);
-      if (changes.includes("?? .openclaw-launcher")) {
-        const marker = await fs
-          .readFile(path.join(checkout, ".openclaw-launcher"), "utf8")
-          .catch(ignoreMissingPath);
-        if (marker === `${path.join(params.prefix, "openclaw-launcher.mjs")}\n`) {
-          changes = changes.filter((line) => line !== "?? .openclaw-launcher");
+      const changes: string[] = [];
+      for (const line of status.stdout.trim().split("\n").filter(Boolean)) {
+        const marker = /^\?\? (\.openclaw-launcher(?:\.[\w-]+)?)$/.exec(line)?.[1];
+        if (!marker || !(await isForwardingMarker(path.join(checkout, marker), env))) {
+          changes.push(line);
         }
       }
       if (status.code !== 0 || changes.length > 0) {

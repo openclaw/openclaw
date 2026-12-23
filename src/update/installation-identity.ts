@@ -91,11 +91,10 @@ export async function resolveUpdateInstallationIdentity(
   }
   const canonicalRoot = await fs.realpath(root);
   const prefix = await realpathOrResolve(resolvePrefix(env));
-  const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
     (release.length === 2 && release[0] !== ".." && release[1] === "openclaw") ||
-    launcher === path.join(prefix, "openclaw-launcher.mjs");
+    (await readPackageForwardingLauncher(root, env)) === path.join(prefix, "openclaw-launcher.mjs");
   return { packageRoot: managed ? path.join(prefix, "openclaw") : canonicalRoot };
 }
 
@@ -115,7 +114,7 @@ export async function updateInstallationMismatch(
   const command = [process.execPath, entry]
     .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
     .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. If openclaw starts another profile's version here, first reinstall the shared package (for npm: npm install -g openclaw@latest) and restart this Gateway. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
 }
 
 export async function isNodeOnlyUpdateInstallation(
