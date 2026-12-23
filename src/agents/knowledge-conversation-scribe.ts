@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { statusFromText } from "../../extensions/knowledge/scribe-status-api.js";
+import { parseScribeStatus } from "../shared/scribe-status.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 
 export class ConversationScribeWork {
@@ -369,7 +369,7 @@ export class ConversationScribeWork {
 
   checkReply(finalText: string) {
     const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
-    const state = statusFromText(text)?.state;
+    const state = parseScribeStatus(text)?.state;
     return state === "failed" ? undefined : this.check(state === "needs-attention");
   }
 

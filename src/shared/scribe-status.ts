@@ -6,7 +6,7 @@ export type ScribeResult = {
 const STATUS_LINE =
   /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 
-export function statusFromText(text: string): ScribeResult | undefined {
+export function parseScribeStatus(text: string): ScribeResult | undefined {
   for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line
@@ -15,8 +15,10 @@ export function statusFromText(text: string): ScribeResult | undefined {
         .replace(/^_+|_+$/g, ""),
     );
     if (match) {
-      const state = match[1]!.toLowerCase().replace(" ", "-") as ScribeResult["state"];
-      return { state, summary: match[2]!.trim() };
+      const state = match[1]!.toLowerCase().replace(" ", "-");
+      if (state === "on" || state === "done" || state === "failed" || state === "needs-attention") {
+        return { state, summary: match[2]!.trim() };
+      }
     }
   }
   return undefined;

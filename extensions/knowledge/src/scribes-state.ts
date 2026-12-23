@@ -1,7 +1,10 @@
-import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
+import {
+  parseScribeStatus,
+  type ScribeResult,
+  type ControlUiHost,
+} from "openclaw/plugin-sdk/control-ui";
 import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { statusFromText, type ScribeResult } from "../scribe-status-api.js";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
@@ -159,7 +162,7 @@ function parseScribeResult(
     if (run && until !== undefined && (until < run.start || until > run.end)) {
       continue;
     }
-    const result = statusFromText(messageText(message));
+    const result = parseScribeStatus(messageText(message));
     const source = message.openclawAutomation;
     if (run?.sharedJobId) {
       if (
@@ -707,7 +710,7 @@ async function loadRuns(
       if (!expectsReport(run)) {
         return;
       }
-      run.report = statusFromText(run.summary ?? "");
+      run.report = parseScribeStatus(run.summary ?? "");
       if (!run.sessionKey || run.runAtMs === undefined) {
         return;
       }

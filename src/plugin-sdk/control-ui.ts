@@ -5,6 +5,7 @@ import type {
   SessionsListParams,
 } from "@openclaw/gateway-protocol";
 import type { ControlUiComponents } from "./control-ui-components.js";
+export { parseScribeStatus, type ScribeResult } from "../shared/scribe-status.js";
 export { createSessionHeaderLink } from "./control-ui-session-link.js";
 export { translateControlUiMessage } from "./control-ui-translation.js";
 export type {
