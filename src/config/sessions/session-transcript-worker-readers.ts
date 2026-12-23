@@ -280,6 +280,15 @@ const readers: Readers & ThisType<ReaderContext> = {
     }),
     (value) => value.archives,
   ),
+  readArchiveIdentities: reader(
+    "session-archive-identities",
+    (input) => ({
+      kind: "session-archive-identities",
+      ...input,
+      env: captureSessionTranscriptStorageEnvironment(input.env ?? process.env),
+    }),
+    (value) => value.archives,
+  ),
   readCorpusInventory: reader(
     "session-corpus-inventory",
     (input) => ({

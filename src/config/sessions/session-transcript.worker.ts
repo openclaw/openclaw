@@ -298,6 +298,17 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           }),
         };
       }
+      if (request.kind === "session-archive-identities") {
+        const { listSessionTranscriptArchiveIdentitiesReadOnly } =
+          await import("./session-history-read.js");
+        return {
+          kind: request.kind,
+          archives: listSessionTranscriptArchiveIdentitiesReadOnly({
+            ...request,
+            env: cloneEnvWithPlatformSemantics(request.env ?? process.env),
+          }),
+        };
+      }
       if (request.kind === "session-corpus-inventory") {
         const { readSessionTranscriptCorpusInventory } =
           await import("../../../packages/memory-host-sdk/src/host/session-transcript-corpus.worker.js");

@@ -1,7 +1,7 @@
 import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   readSessionResetRecallCutoff,
-  loadArchivedSessionsAsync,
+  loadArchivedSessionIdentitiesAsync,
   loadMemorySearchSessionStore,
   parseUsageCountedSessionIdFromFileName,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
@@ -173,7 +173,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     ),
   ];
   const archives = archiveNames.length
-    ? await loadArchivedSessionsAsync({
+    ? await loadArchivedSessionIdentitiesAsync({
         agentId: scopedAgentId,
         archiveNames,
         storePath: resolveStorePath(params.cfg.session?.store, { agentId: scopedAgentId }),

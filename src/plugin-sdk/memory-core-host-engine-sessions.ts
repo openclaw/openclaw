@@ -67,6 +67,7 @@ export function loadArchivedSessions(
 }
 export {
   listSessionTranscriptArchivesInWorker as loadArchivedSessionsAsync,
+  listSessionTranscriptArchiveIdentitiesInWorker as loadArchivedSessionIdentitiesAsync,
   resolveMemorySessionTargetsInWorker as resolveMemorySessionTargetsAsync,
 } from "../config/sessions/session-transcript-inventory-runtime.js";
 

@@ -398,7 +398,9 @@ it.each(["live", "archive"] as const)(
     const { manager } = await pollutedIndex("keyword-only");
     const failure = new Error("session identity reader unavailable");
     const method =
-      kind === "live" ? "loadMemorySessionMetadataBatchAsync" : "loadArchivedSessionsAsync";
+      kind === "live"
+        ? "loadMemorySessionMetadataBatchAsync"
+        : "loadArchivedSessionIdentitiesAsync";
     const metadata = vi.spyOn(sessionMetadata, method).mockRejectedValueOnce(failure);
     const memoryOnly = await manager.search("alpha", { ...lexicalOptions, sources: ["memory"] });
     expect(resultPaths(memoryOnly)).toEqual([memoryFilePath]);

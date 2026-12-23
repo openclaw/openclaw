@@ -3,7 +3,10 @@ import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
-import { listTranscriptArchivesFromDatabase } from "./session-accessor.sqlite-archive-metadata.js";
+import {
+  listTranscriptArchiveIdentitiesFromDatabase,
+  listTranscriptArchivesFromDatabase,
+} from "./session-accessor.sqlite-archive-metadata.js";
 import type {
   SessionTranscriptInstance,
   SessionTranscriptInstanceListOptions,
@@ -26,7 +29,10 @@ import {
   type CanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
-import type { SessionArchiveInventoryScope } from "./session-transcript-inventory.types.js";
+import type {
+  SessionArchiveIdentityScope,
+  SessionArchiveInventoryScope,
+} from "./session-transcript-inventory.types.js";
 import type { SessionEntry } from "./types.js";
 
 export function listSessionTranscriptInstances(
@@ -181,15 +187,29 @@ export function listSessionTranscriptArchivesReadOnly(scope: SessionArchiveInven
   if (selectors.length === 0 && archiveNames.length === 0) {
     return [];
   }
+  return readArchiveInventory(scope, (database, logicalAgentId) =>
+    listTranscriptArchivesFromDatabase(database, logicalAgentId, selectors, archiveNames),
+  );
+}
+export function listSessionTranscriptArchiveIdentitiesReadOnly(scope: SessionArchiveIdentityScope) {
+  const archiveNames = [...new Set(scope.archiveNames ?? [])];
+  if (archiveNames.length === 0) {
+    return [];
+  }
+  return readArchiveInventory(scope, (database, logicalAgentId) =>
+    listTranscriptArchiveIdentitiesFromDatabase(database, archiveNames, logicalAgentId),
+  );
+}
+function readArchiveInventory<T>(
+  scope: SessionArchiveIdentityScope,
+  read: (
+    database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
+    logicalAgentId: string | undefined,
+  ) => T[],
+): T[] {
   const resolved = resolveSqliteReadScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly(
-    (database) =>
-      listTranscriptArchivesFromDatabase(
-        database,
-        scope.includeAllAgents ? undefined : resolved.agentId,
-        selectors,
-        archiveNames,
-      ),
+    (database) => read(database, scope.includeAllAgents ? undefined : resolved.agentId),
     toDatabaseOptions(resolved),
   );
   return result.found ? result.value : [];

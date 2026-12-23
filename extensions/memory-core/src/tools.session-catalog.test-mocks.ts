@@ -21,6 +21,7 @@ vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOri
   return {
     ...actual,
     loadArchivedSessionsAsync: vi.fn(async () => []),
+    loadArchivedSessionIdentitiesAsync: vi.fn(async () => []),
     loadMemorySearchSessionStore: vi.fn(async () => ({
       storePath: "(test)",
       store: sessionStore,

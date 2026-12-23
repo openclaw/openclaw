@@ -460,7 +460,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/memory-core-host-engine-curated` | Project keys from curated memory entries |
     | `plugin-sdk/memory-core-host-engine-fs` | Filesystem, file classification, and extra-path selection for memory workers and doctor migrations |
     | `plugin-sdk/memory-core-host-engine-embeddings` | Embedding contracts and batch/remote helpers. Register through the generic embedding provider API |
-    | `plugin-sdk/memory-core-host-engine-sessions` | Session transcript and query helpers, including `loadArchivedSessionsAsync`, `resolveMemorySessionTargetsAsync`, and synchronous `loadArchivedSessions` |
+    | `plugin-sdk/memory-core-host-engine-sessions` | Session transcript and query helpers, including `loadArchivedSessionsAsync`, `loadArchivedSessionIdentitiesAsync` (archive names without dates or ordering), `resolveMemorySessionTargetsAsync`, and synchronous `loadArchivedSessions` |
     | `plugin-sdk/memory-core-host-engine-schema` | Memory index schema and sqlite-vec operations |
     | `plugin-sdk/memory-core-host-engine-indexing` | Chunk preparation, annotations, hashes, and embedding input limits |
     | `plugin-sdk/memory-core-host-engine-knn` | Read-only SQLite checks, sqlite-vec, text/vector primitives, and query token expansion |
