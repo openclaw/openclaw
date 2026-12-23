@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness";
-import { LEGACY_HISTORY_RECOVERY_GUIDANCE } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -10,12 +9,10 @@ import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtim
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
-import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
   assistantMessage,
   setupRunAttemptTestHooks,
-  runCodexAppServerAttempt as runToolfulCodexAttempt,
   tempDir,
   threadStartResult,
   userMessage,
@@ -95,111 +92,6 @@ const unquote = (part: JsonValue) =>
 const historyText = (parts: JsonValue[]) => parts.map(unquote).join("");
 const isImage = (part: JsonValue) => isJsonObject(part) && part.type === "input_image";
 
-function installHistoryTools(params: EmbeddedRunAttemptParams) {
-  setCodexTestToolFactory(params, () =>
-    ["sessions_search", "sessions_history"].map((name) => ({
-      name,
-      label: name,
-      description: name,
-      parameters: { type: "object", properties: {}, additionalProperties: true },
-      execute: async () => ({ content: [{ type: "text" as const, text: "" }], details: {} }),
-    })),
-  );
-}
-
-it("does not displace a full truncated projection for recovery advice", async () => {
-  const { params, assemble } = seedParams();
-  delete params.authoredContextTokenCap;
-  params.contextTokenBudget = 8_000;
-  installHistoryTools(params);
-  let allowed = true;
-  params.hostCapabilities = {
-    ...params.hostCapabilities,
-    canSearchCurrentSessionHistory: () => allowed,
-    prepareContextMedia: async () => ({ images: [] }),
-  };
-  assemble.mockResolvedValue({
-    messages: [userMessage("earlier ".repeat(5000), 1), userMessage("latest correction", 2)],
-    estimatedTokens: 10_000,
-  });
-  const harness = selectedHarness();
-  for (const phase of ["fresh", "reuse", "withdrawn"]) {
-    allowed = phase !== "withdrawn";
-    const requests = await runTurn(params, harness, phase, "thread-selected-1", true);
-    expect(requests.some(({ method }) => method === "thread/start")).toBe(phase === "fresh");
-    const turn = requests.find(({ method }) => method === "turn/start")?.params;
-    expect(turn).toMatchObject({
-      additionalContext: {
-        openclaw_source_delivery: {
-          kind: "application",
-          value: expect.stringContaining("replaces earlier source-delivery guidance"),
-        },
-      },
-    });
-    expect(JSON.stringify(turn)).not.toContain("openclaw_history_recovery");
-    expect(JSON.stringify(turn)).toContain("chars from older context");
-    expect(JSON.stringify(turn)).toContain("latest correction");
-  }
-});
-
-it.each(["allowed", "denied", "withdrawn", "framed-overflow"] as const)(
-  "sends only current host-approved recovery advice (%s)",
-  async (mode) => {
-    let allowed = mode !== "denied";
-    const shouldDeliver = mode === "allowed";
-    const { params } = seedParams();
-    delete params.contextEngine;
-    installHistoryTools(params);
-    params.hostCapabilities = {
-      ...params.hostCapabilities,
-      canSearchCurrentSessionHistory: () => allowed,
-      prepareBoundedSeed: async ({ availableTools, onRecoveryGuidance }) => {
-        expect(availableTools?.has("sessions_search")).toBe(allowed);
-        expect(availableTools?.has("sessions_history")).toBe(allowed);
-        if (allowed) {
-          onRecoveryGuidance?.("bounded", mode === "framed-overflow" ? 1024 : 8192);
-        }
-        if (mode === "withdrawn") {
-          allowed = false;
-        }
-        return [
-          {
-            role: "compactionSummary",
-            summary: `saved summary\n\n${LEGACY_HISTORY_RECOVERY_GUIDANCE}`,
-            tokensBefore: 100,
-            timestamp: 0,
-          },
-          {
-            role: "user",
-            content: "Older history omitted.",
-            timestamp: 1,
-          },
-        ];
-      },
-    };
-    const requests = await runTurn(
-      params,
-      selectedHarness(),
-      "guided-seed",
-      "thread-selected-1",
-      true,
-    );
-    const injected = selectedHistoryRequests(requests);
-    const serialized = JSON.stringify(injected);
-    expect(serialized).not.toContain("If a material reference to this conversation is unresolved");
-    expect(serialized).not.toContain('"role":"developer"');
-    expect(serialized).toContain("saved summary");
-    expect(serialized).toContain("Older messages and tool output are archived");
-    expect(serialized).toContain("Older history omitted.");
-    const turn = JSON.stringify(requests.filter(({ method }) => method === "turn/start"));
-    expect(turn.includes("openclaw_history_recovery")).toBe(shouldDeliver);
-    expect(turn.includes("If a material reference to this conversation is unresolved")).toBe(
-      shouldDeliver,
-    );
-    expect(turn).not.toContain("sessionKey=current only");
-  },
-);
-
 function selectedHarness(threadId?: string) {
   let starts = 0;
   return createStartedThreadHarness(
@@ -216,16 +108,9 @@ async function runTurn(
   harness: TurnHarness,
   runId: string,
   threadId = "thread-selected-1",
-  toolful = false,
 ) {
   const offset = harness.requests.length;
-  const run = toolful
-    ? runToolfulCodexAttempt({
-        ...params,
-        runId,
-        model: { ...params.model, compat: { ...params.model.compat, supportsTools: true } },
-      })
-    : runCodexAppServerAttempt({ ...params, runId });
+  const run = runCodexAppServerAttempt({ ...params, runId });
   await run.waitForTurnAccepted();
   const requests = harness.requests.slice(offset);
   const turn = requests.find(({ method }) => method === "turn/start");

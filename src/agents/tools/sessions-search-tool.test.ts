@@ -10,7 +10,10 @@ import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch
 import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
+import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
   createSessionsSearchTool,
   SESSIONS_SEARCH_NO_MATCH_WARNING,
@@ -69,6 +72,8 @@ function createTool(params: {
   config?: OpenClawConfig;
   agentId?: string;
   agentSessionKey?: string;
+  sessionReadScopeKey?: string;
+  sessionReadAgentOnly?: boolean;
   sandboxed?: boolean;
   requests?: CallGatewayRequest[];
   sessionLinkBase?: string;
@@ -87,6 +92,8 @@ function createTool(params: {
     },
     agentId: params.agentId,
     agentSessionKey: params.agentSessionKey,
+    sessionReadScopeKey: params.sessionReadScopeKey,
+    sessionReadAgentOnly: params.sessionReadAgentOnly,
     sandboxed: params.sandboxed,
     sessionLinkBase: params.sessionLinkBase,
     callGateway: async <T = Record<string, unknown>>(request: CallGatewayRequest): Promise<T> => {
@@ -147,6 +154,143 @@ function expectSearch(requests: CallGatewayRequest[], agentId: string, sessionKe
 
 describe("sessions_search tool", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  const topic = "agent:main:telegram:group:-100001:topic:31";
+  const sibling = "agent:main:telegram:group:-100001:topic:32";
+
+  it.each([
+    [{}, 5],
+    [{ limit: 25 }, 5],
+    [{ sessionKey: "current", limit: 2 }, 2],
+  ] as const)("bounds current recovery at the Gateway with %j", async (input, limit) => {
+    const { requests, result, tool } = await searchFixture(
+      {
+        config: fixtureConfig("all"),
+        agentSessionKey: topic,
+        results: [
+          hit({ sessionKey: sibling }),
+          ...Array.from({ length: 6 }, (_, n) =>
+            hit({ sessionKey: topic, messageId: `message-${n}` }),
+          ),
+        ],
+      },
+      { recoverCurrent: true, ...input },
+    );
+    expect(requests.map(({ method, params }) => ({ method, params }))).toEqual([
+      {
+        method: "sessions.search",
+        params: { query: "text", limit, agentId: "main", sessionKeys: [topic] },
+      },
+    ]);
+    expect(result.details).toMatchObject({
+      results: Array.from({ length: limit }, () =>
+        expect.objectContaining({
+          sessionKey: topic,
+          sessionId: "session-main",
+          messageId: expect.any(String),
+        }),
+      ),
+      truncated: true,
+    });
+    expect(tool.parameters).toMatchObject({ properties: { recoverCurrent: { type: "boolean" } } });
+  });
+
+  it.each([
+    {},
+    { agentSessionKey: "  " },
+    { agentSessionKey: "unknown" },
+    { agentSessionKey: topic, sessionReadScopeKey: sibling },
+    { agentSessionKey: topic, sessionReadAgentOnly: true },
+    { agentSessionKey: topic, agentId: "work" },
+  ])("refuses recovery without an eligible current topic: %j", async (options) => {
+    const { requests, result } = await searchFixture(
+      { config: fixtureConfig("all"), ...options },
+      { recoverCurrent: true },
+    );
+    expect(requests).toEqual([]);
+    expect(result.details).toMatchObject({ status: "forbidden" });
+  });
+
+  it("rejects mismatched caller and inherited restrictions before retrieval", async () => {
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({ agentSessionKey: topic, requests });
+    const recover = (source: typeof tool) => search(source, { recoverCurrent: true });
+    const denied = { details: { status: "forbidden" } };
+    expect(
+      await withGatewayToolCallerIdentity({ agentId: "main", sessionKey: sibling }, () =>
+        recover(tool),
+      ),
+    ).toMatchObject(denied);
+    for (const policy of [{ sessionReadScopeKey: sibling }, { sessionReadAgentOnly: true }]) {
+      expect(await recover(wrapToolWithSessionReadInvocationPolicy(tool, policy))).toMatchObject(
+        denied,
+      );
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps a bounded history read anchored to the hit even with stray sibling results", async () => {
+    const requests: CallGatewayRequest[] = [];
+    const options = {
+      config: fixtureConfig("all"),
+      agentSessionKey: topic,
+      callGateway: async <T>(request: CallGatewayRequest): Promise<T> => {
+        requests.push(request);
+        if (request.method === "sessions.search") {
+          return { results: [hit({ sessionKey: sibling }), hit({ sessionKey: topic })] } as T;
+        }
+        if (request.method === "sessions.resolve") {
+          return { key: topic, agentId: "main" } as T;
+        }
+        return { messages: [] } as T;
+      },
+    };
+    const result = await search(createSessionsSearchTool(options), { recoverCurrent: true });
+    const { results } = result.details as {
+      results: Array<{ sessionKey: string; sessionId: string; messageId: string }>;
+    };
+    expect(results).toHaveLength(1);
+    const { sessionKey, messageId, sessionId } = results[0]!;
+    await createSessionsHistoryTool(options).execute("read", {
+      sessionKey,
+      messageId,
+      sessionId,
+      limit: 4,
+    });
+    expect(requests.at(-1)).toMatchObject({
+      method: "chat.history",
+      params: {
+        sessionKey: topic,
+        messageId: "message-1",
+        sessionId: "session-main",
+        limit: 4,
+      },
+    });
+  });
+
+  it("never widens a failed recovery but preserves ordinary broader searches", async () => {
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({
+      agentSessionKey: topic,
+      config: fixtureConfig("all"),
+      requests,
+      results: [hit({ sessionKey: sibling, agentId: "main" })],
+    });
+    await expect(search(tool, { recoverCurrent: true, sessionKey: sibling })).rejects.toThrow(
+      /sessionKey/,
+    );
+    await expect(search(tool, { recoverCurrent: "true" })).rejects.toThrow(/recoverCurrent/);
+    expect(requests).toEqual([]);
+    expect((await search(tool, { recoverCurrent: true })).details).toMatchObject({ results: [] });
+    expect(requests).toHaveLength(1);
+    for (const params of [{}, { recoverCurrent: false, sessionKey: sibling }]) {
+      expect((await search(tool, params)).details).toMatchObject({
+        results: [{ sessionKey: sibling }],
+      });
+    }
+    expect(requests[1]?.params).toHaveProperty("recall");
+    expectSearch(requests, "main", [sibling]);
+  });
 
   it.each([
     { elapsed: 4999, fails: false },

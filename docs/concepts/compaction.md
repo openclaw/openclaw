@@ -67,7 +67,7 @@ The most recent part of the conversation is not summarized. `keepRecentTokens` s
 
 ## Recovering older detail
 
-When a needed detail is missing, the agent can look it up in this session before asking you to repeat it. It needs the `sessions_search` and `sessions_history` tools. With them, it can search the saved conversation, including tool output. If the reference is ambiguous or unavailable, it may ask a follow-up. Model behavior can vary, so you can also ask it to look up a detail explicitly.
+If a follow-up depends on a missing detail, the agent can [search just this conversation](/concepts/session-search#agent-search) before asking you to repeat it. It can read nearby messages and tool output with `sessions_history` if available. The model decides whether to look; if the reference is unclear, it may ask a follow-up.
 
 ## When the checkpoint fails
 

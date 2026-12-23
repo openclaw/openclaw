@@ -1,9 +1,3 @@
-import { estimateTokens } from "openclaw/plugin-sdk/agent-core";
-import {
-  HISTORY_RECOVERY_CONTEXT,
-  HISTORY_RECOVERY_CONTEXT_BYTES,
-  HISTORY_RECOVERY_CONTEXT_TOKENS,
-} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { GPT5_BEHAVIOR_CONTRACT as CODEX_GPT5_BEHAVIOR_CONTRACT } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -113,45 +107,6 @@ it("refreshes and clears presence without rewriting native turn input", async ()
     expect(turn.input).toEqual(textInput(params.prompt));
   }
 });
-it("charges the whole recovery application entry without changing delivery precedence", async () => {
-  const params = paramsForTurn();
-  const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: true }));
-  const ordinary = await buildTurnStartParams(params, turnOptions());
-  expect(deliveryValue(active)).toEqual(deliveryValue(ordinary));
-  const key = "openclaw_history_recovery";
-  const entry = active.additionalContext?.[key];
-  expect(entry).toEqual(application(expect.stringContaining(HISTORY_RECOVERY_CONTEXT.value)));
-  const serialized = JSON.stringify({ [key]: entry });
-  const rendered = `<${key}>${entry?.value}</${key}>`;
-  expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_BYTES);
-  expect(Buffer.byteLength(rendered)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_BYTES);
-  const estimate = (content: string) => estimateTokens({ role: "user", content, timestamp: 0 });
-  expect(estimate(rendered)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_TOKENS);
-  expect(estimate(serialized)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_TOKENS);
-});
-it("refreshes eligible turns without adding a reset to ordinary turns", async () => {
-  const params = paramsForTurn();
-  const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: true }));
-  const inactive = await buildTurnStartParams(params, turnOptions({ historyRecovery: false }));
-  const guidance = active.additionalContext?.openclaw_history_recovery?.value;
-  expect(guidance).toContain("Only for the next user request; ignore on all later turns");
-  expect(guidance).toContain("includeTools: true");
-  expect(guidance).toContain("only for tool output");
-  expect(inactive.additionalContext).not.toHaveProperty("openclaw_history_recovery");
-  const next = (runId: string) =>
-    buildTurnStartParams({ ...params, runId }, turnOptions({ historyRecovery: true }));
-  const first = await next("first");
-  const again = await next("first");
-  const second = await next("second");
-  const resumed = await next("resumed");
-  const cue = (turn: typeof first) => turn.additionalContext?.openclaw_history_recovery?.value;
-  expect(cue(first)).toEqual(cue(again));
-  expect(cue(second)).not.toEqual(cue(first));
-  expect(cue(resumed)).not.toEqual(cue(second));
-  expect(inactive.input).toEqual(active.input);
-  expect(deliveryValue(inactive)).toEqual(deliveryValue(active));
-});
-
 it("uses the configured user timezone on every turn without changing cron input", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-02T00:30:00.000Z"));
   const params = paramsForTurn(

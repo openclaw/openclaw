@@ -1,12 +1,8 @@
-import { estimateTokens, IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
   isOpenClawRuntimeContextCustomMessage,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  HISTORY_RECOVERY_CONTEXT_BYTES,
-  HISTORY_RECOVERY_CONTEXT_TOKENS,
-} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { asFiniteNumber, asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -15,7 +11,6 @@ import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
   developerInstructionAddition?: string;
-  historyRecovery?: true;
   promptText: string;
   promptContextRange?: CodexProjectedContextRange;
   imageGroups?: CodexProjectedImageGroup[];
@@ -53,16 +48,6 @@ const DEFAULT_CODEX_PROJECTION_RESERVE_TOKENS = 20_000;
 const MIN_PROMPT_BUDGET_RATIO = 0.5;
 const MIN_PROMPT_BUDGET_TOKENS = 8_000;
 const CODEX_CONTEXT_SENDER_FIELD_MAX_CHARS = 256;
-
-export function fitsCodexHistoryRecovery(text: string, imageBytes: number, maxBytes: number) {
-  return (
-    Buffer.byteLength(text) + imageBytes + HISTORY_RECOVERY_CONTEXT_BYTES <= maxBytes &&
-    estimateTokens({ role: "user", content: text, timestamp: 0 }) +
-      Math.ceil(imageBytes / 4) +
-      HISTORY_RECOVERY_CONTEXT_TOKENS <=
-      Math.floor(maxBytes / 4)
-  );
-}
 
 export function measureCodexContextImageChars(images: readonly ImageContent[]): number {
   return images.reduce(
@@ -125,7 +110,6 @@ export async function projectContextEngineAssemblyForCodex(params: {
   currentUserTurnIdempotencyKey?: string;
   currentUserMessage?: AgentMessage;
   imageHistory?: "none" | "latest-turn";
-  historyRecovery?: boolean;
 }): Promise<CodexContextProjection> {
   const prompt = params.prompt.trim();
   const maxRenderedContextChars = normalizeRenderedContextMaxChars(params.maxRenderedContextChars);
@@ -249,16 +233,6 @@ export async function projectContextEngineAssemblyForCodex(params: {
   const promptText = boundedContext
     ? `${promptPrefix}${boundedContext}${promptSuffix}`
     : currentRequest;
-  const recovery =
-    params.historyRecovery &&
-    boundedContext &&
-    (fitted.retainedStart > 0 ||
-      messages.some((message) => message.role === "compactionSummary")) &&
-    fitsCodexHistoryRecovery(
-      promptText.slice(0, promptText.length - currentRequest.length),
-      retainedImageChars,
-      maxRenderedContextChars,
-    );
   const promptContextRange =
     promptPrefix && boundedContext
       ? { start: promptPrefix.length, end: promptPrefix.length + boundedContext.length }
@@ -268,7 +242,6 @@ export async function projectContextEngineAssemblyForCodex(params: {
     ...(params.systemPromptAddition?.trim()
       ? { developerInstructionAddition: params.systemPromptAddition.trim() }
       : {}),
-    ...(recovery ? { historyRecovery: true } : {}),
     promptText,
     ...(promptContextRange ? { promptContextRange } : {}),
     ...(context.imageGroups.length && promptPrefix

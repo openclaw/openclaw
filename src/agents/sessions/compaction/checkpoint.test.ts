@@ -40,7 +40,6 @@ import {
 } from "./checkpoint.js";
 import { checkpointText } from "./checkpoint.test-support.js";
 import type { CompactionPreparation } from "./compaction.js";
-import { LEGACY_HISTORY_RECOVERY_GUIDANCE } from "./history-recovery.js";
 
 const preparation = {
   firstKeptEntryId: "kept",
@@ -209,16 +208,9 @@ describe("checkpoint compaction", () => {
       ),
     ).toBe(held);
     expect(withCheckpointRecovery(held, new Set(["sessions_history"]), () => true)).toBe(held);
-    const guided = withCheckpointRecovery(held, tools, () => true);
-    expect(guided.summary).toContain('sessionKey: "current"');
-    expect(withCheckpointRecovery(guided, tools, () => true)).toBe(guided);
-    const persisted = {
-      ...held,
-      summary: `${held.summary}\n\n${LEGACY_HISTORY_RECOVERY_GUIDANCE}`,
-    };
-    const upgraded = withCheckpointRecovery(persisted, tools, () => true);
-    expect(upgraded).toBe(persisted);
-    expect(persisted.summary).toContain(LEGACY_HISTORY_RECOVERY_GUIDANCE);
+    expect(withCheckpointRecovery(held, tools, () => true).summary).toContain(
+      "use the `sessions_search` tool",
+    );
     expect(held.summary).not.toContain("sessions_search");
   });
 
@@ -664,7 +656,7 @@ describe("checkpoint compaction", () => {
   ] as const)("adds the recovery footer only with both tools (%j)", async (tools, footer) => {
     const { summary } = await run({ warm: async () => reply(checkpointText()), tools: [...tools] });
 
-    expect(summary.includes("use the `sessions_search` tool")).toBe(footer);
+    expect(summary.includes("`recoverCurrent: true`")).toBe(footer);
   });
 
   it("drops the oldest messages until an all-text cold request fits the window", async () => {

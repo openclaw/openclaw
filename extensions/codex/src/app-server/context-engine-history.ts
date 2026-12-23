@@ -1,13 +1,9 @@
 import { createHash } from "node:crypto";
-import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
   AgentMessage,
   ContextEngineProjection,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  hasHistoryRecoveryTools,
-  type ContextHandoffRecord,
-} from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
@@ -22,7 +18,6 @@ import { projectCodexModelHistory } from "./codex-model-history.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
-  fitsCodexHistoryRecovery,
   isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
 } from "./context-engine-projection.js";
@@ -83,8 +78,6 @@ export async function prepareCodexContextEngineHistory(params: {
   runtimeParams: CodexAttemptContext["runtime"]["runtimeParams"];
   startupBinding: CodexAttemptContext["runtime"]["connection"]["mutable"]["startupBinding"];
   toolSpecs: Parameters<typeof codexLegacyDynamicToolsFingerprint>[0];
-  availableRecoveryTools?: ReadonlySet<string>;
-  onRecoveryGuidance?: () => void;
   hasContinuation: boolean;
   continuationMessages: AgentMessage[] | undefined;
   preserveToolPayload: boolean;
@@ -193,39 +186,19 @@ export async function prepareCodexContextEngineHistory(params: {
       ? async (assertSeedCurrent: () => void) => {
           params.recordSwitch?.(undefined);
           const switched = await buildSwitchSeed(messages);
-          if (switched) {
-            assertSeedCurrent();
-            return switched;
-          }
-          let recoveryBytes = 0;
-          const seed = await prepareSeed({
-            assertCurrent: assertSeedCurrent,
-            signal: params.runtimeParams.abortSignal,
-            tokenBudget: params.historyTokenBudget,
-            availableTools: params.availableRecoveryTools,
-            onRecoveryGuidance: (_source, maxBytes) => {
-              recoveryBytes = Math.min(maxBytes, (params.historyTokenBudget ?? 0) * 4);
-            },
-          });
-          const items = await buildSeed(
-            projectCodexModelHistory(seed, projectionParams.currentUserMessage).filter(
-              includeMessage,
-            ),
-          );
+          const items =
+            switched ??
+            (await buildSeed(
+              projectCodexModelHistory(
+                await prepareSeed({
+                  assertCurrent: assertSeedCurrent,
+                  signal: params.runtimeParams.abortSignal,
+                  tokenBudget: params.historyTokenBudget,
+                }),
+                projectionParams.currentUserMessage,
+              ).filter(includeMessage),
+            ));
           assertSeedCurrent();
-          if (recoveryBytes && hasHistoryRecoveryTools(params.availableRecoveryTools)) {
-            let imageBytes = 0;
-            const rendered = JSON.stringify(items, (key, value: unknown) => {
-              if (key === "image_url" && typeof value === "string") {
-                imageBytes += Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(value));
-                return "";
-              }
-              return value;
-            });
-            if (fitsCodexHistoryRecovery(rendered, imageBytes, recoveryBytes)) {
-              params.onRecoveryGuidance?.();
-            }
-          }
           return items;
         }
       : await buildSeed(messages);

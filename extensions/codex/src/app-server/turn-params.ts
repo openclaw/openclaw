@@ -1,12 +1,7 @@
-import { createHash } from "node:crypto";
 import {
   buildTemporalContextText,
   buildHarnessVisibleReplyGuidance,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  HISTORY_RECOVERY_CONTEXT,
-  HISTORY_RECOVERY_CONTEXT_KEY,
-} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -94,7 +89,6 @@ export async function buildTurnStartParams(
     parentLocalEgress?: boolean;
     clearInheritedServiceTier?: boolean;
     sessionStatusAvailable?: boolean;
-    historyRecovery?: boolean;
     messageToolAvailable?: boolean;
     taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
@@ -159,13 +153,6 @@ export async function buildTurnStartParams(
       ].join("\n"),
     },
   };
-  if (options.historyRecovery) {
-    const turn = createHash("sha256").update(params.runId).digest("hex").slice(0, 12);
-    additionalContext[HISTORY_RECOVERY_CONTEXT_KEY] = {
-      kind: "application",
-      value: `Turn ${turn}. ${HISTORY_RECOVERY_CONTEXT.value}`,
-    };
-  }
   if (currentSender) {
     additionalContext.openclaw_current_sender = {
       kind: "untrusted",

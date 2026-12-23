@@ -58,7 +58,6 @@ import {
 } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
-import { LEGACY_HISTORY_RECOVERY_GUIDANCE, hasHistoryRecoveryTools } from "./history-recovery.js";
 
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
 const CHECKPOINT_TOLERANCE = 1.5;
@@ -80,7 +79,12 @@ export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for t
 const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`).join("\n");
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
-const RECOVERY_FOOTER = LEGACY_HISTORY_RECOVERY_GUIDANCE;
+const RECOVERY_FOOTER =
+  "Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`recoverCurrent: true`), then `sessions_history` around the hit (`includeTools: true` for tool output); if they are not listed here, find them in the tool catalog. Do not guess.";
+
+function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
+  return tools.has("sessions_search") && tools.has("sessions_history");
+}
 
 // A held checkpoint can be shared across turns. Add guidance only after
 // resolving the current tools, and never displace the checkpoint to fit it.
@@ -89,7 +93,7 @@ export function withCheckpointRecovery(
   tools: ReadonlySet<string>,
   fits: (candidate: CompactionResult) => boolean,
 ): CompactionResult {
-  if (!hasHistoryRecoveryTools(tools) || result.summary.includes(RECOVERY_FOOTER)) {
+  if (!hasCheckpointRecoveryTools(tools)) {
     return result;
   }
   const guided = { ...result, summary: `${result.summary}\n\n${RECOVERY_FOOTER}` };
@@ -852,7 +856,7 @@ export async function runCheckpointCompaction(params: {
     messages.set(message.ref, message);
   }
   const refs = new Set([...messages.keys(), ...previousCited]);
-  const historyTools = hasHistoryRecoveryTools(params.toolNames);
+  const historyTools = hasCheckpointRecoveryTools(params.toolNames);
   const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
   const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
   const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";

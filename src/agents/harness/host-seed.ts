@@ -21,11 +21,6 @@ import { requireCompactionWriterEntry } from "../embedded-agent-runner/compactio
 import { log } from "../embedded-agent-runner/logger.js";
 import { attachCompactionAccountingRecorder } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
-import {
-  HISTORY_RECOVERY_CONTEXT_BYTES,
-  HISTORY_RECOVERY_CONTEXT_TOKENS,
-  hasHistoryRecoveryTools,
-} from "../sessions/compaction/history-recovery.js";
 import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
 import { readSessionManagerContextAsync } from "../sessions/session-manager-incognito.js";
 import type {
@@ -82,8 +77,6 @@ export function bindBoundedSeed(
     assertCurrent,
     signal: callerSignal,
     tokenBudget: requestedTokenBudget,
-    availableTools,
-    onRecoveryGuidance,
   }) => {
     const signal = combineSignals(callerSignal, attempt.abortSignal);
     const assert = () => {
@@ -129,7 +122,6 @@ export function bindBoundedSeed(
     let cut = 0;
     let retainedInputTokens = 0;
     let retainedHistoryTokens = 0;
-    const additionalBytes = new Map<AgentMessage, number>();
     const read = async () => {
       const snapshot = await readSessionManagerContextAsync(
         sessionTarget,
@@ -168,7 +160,6 @@ export function bindBoundedSeed(
       messages: AgentMessage[],
       seedFacts: NonNullable<SessionTranscriptContextSnapshot["seed"]>,
     ) => {
-      additionalBytes.clear();
       cut = seedFacts.omittedCount;
       const history = activeCount ? messages.slice(0, -activeCount) : messages;
       const active = activeCount ? messages.slice(-activeCount) : [];
@@ -176,6 +167,7 @@ export function bindBoundedSeed(
       if (!cut && !prepareMedia && !activeCount) {
         return history;
       }
+      const additionalBytes = new Map<AgentMessage, number>();
       if (prepareMedia) {
         for (const message of activeCount ? [...bounded.messages, ...active] : bounded.messages) {
           if (message.role !== "user" && message.role !== "assistant") {
@@ -346,22 +338,6 @@ export function bindBoundedSeed(
         `Older history omitted from new runtime thread: sessionId=${sessionId} sessionKey=${redactIdentifier(sessionKey)}`,
       );
       await emitCompactionProgress({ phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE });
-    }
-    if (
-      onRecoveryGuidance &&
-      hasHistoryRecoveryTools(availableTools) &&
-      (cut || bounded.some((message) => message.role === "compactionSummary"))
-    ) {
-      let bytes = HISTORY_RECOVERY_CONTEXT_BYTES + Buffer.byteLength(JSON.stringify(bounded));
-      let tokens = HISTORY_RECOVERY_CONTEXT_TOKENS;
-      for (const message of bounded) {
-        const mediaBytes = additionalBytes.get(message) ?? 0;
-        bytes += mediaBytes;
-        tokens += estimateTokens(message) + Math.ceil(mediaBytes / 4);
-      }
-      if (bytes <= maxSeedBytes && tokens <= tokenBudget) {
-        onRecoveryGuidance(cut ? "bounded" : "checkpoint", maxSeedBytes);
-      }
     }
     return bounded;
   };

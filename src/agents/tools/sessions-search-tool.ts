@@ -15,9 +15,14 @@ import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { renderCreatorReadAudienceRefusal } from "../../plugin-sdk/session-visibility-internal.js";
-import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isIncognitoSessionKey,
+  isUnscopedSessionKeySentinel,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
+import { getSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import {
   describeSessionLinkRule,
   describeSessionsSearchTool,
@@ -31,7 +36,10 @@ import {
   readToolStringParam,
   ToolInputError,
 } from "./common.js";
-import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  wrapGatewayPersonalToolExecution,
+} from "./gateway-caller-context.js";
 import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller as GatewayCaller,
@@ -52,6 +60,7 @@ import {
 
 const SESSIONS_SEARCH_DEFAULT_LIMIT = 10;
 const SESSIONS_SEARCH_MAX_LIMIT = 25;
+const RECOVERY_LIMIT = 5;
 const SESSIONS_SEARCH_MAX_QUERY_CHARS = 4096;
 const SESSIONS_SEARCH_MAX_BYTES = 32 * 1024;
 const SESSIONS_SEARCH_SNIPPET_MAX_CHARS = 300;
@@ -107,6 +116,11 @@ const SessionsSearchToolSchema = Type.Object({
     description: "Required non-empty keywords to match in past user and assistant text.",
   }),
   sessionKey: Type.Optional(Type.String()),
+  recoverCurrent: Type.Optional(
+    Type.Boolean({
+      description: `Search only this conversation for a missing detail. Omit sessionKey. At most ${RECOVERY_LIMIT} hits; never falls back to other chats.`,
+    }),
+  ),
   limit: optionalPositiveIntegerSchema({
     maximum: SESSIONS_SEARCH_MAX_LIMIT,
     description: `Maximum search results: ${SESSIONS_SEARCH_MAX_LIMIT}. Defaults to ${SESSIONS_SEARCH_DEFAULT_LIMIT}.`,
@@ -249,10 +263,42 @@ export function createSessionsSearchTool(opts?: {
             `query must not exceed ${SESSIONS_SEARCH_MAX_QUERY_CHARS} characters`,
           );
         }
-        const limit =
+        if (params.recoverCurrent !== undefined && typeof params.recoverCurrent !== "boolean") {
+          throw new ToolInputError("recoverCurrent must be a boolean");
+        }
+        const recoverCurrent = params.recoverCurrent === true;
+        const inputKey = readToolStringParam(params, "sessionKey");
+        if (recoverCurrent) {
+          if (inputKey && inputKey !== "current") {
+            throw new ToolInputError("Omit sessionKey when using recoverCurrent");
+          }
+          const key = opts?.agentSessionKey?.trim();
+          const parsed = parseAgentSessionKey(key);
+          const caller = getGatewayToolCallerIdentity();
+          const inherited = getSessionReadInvocationPolicy();
+          if (
+            !key ||
+            !parsed ||
+            isUnscopedSessionKeySentinel(parsed.rest) ||
+            isIncognitoSessionKey(key) ||
+            (opts?.agentId && opts.agentId !== parsed.agentId) ||
+            (caller && (caller.sessionKey !== key || caller.agentId !== parsed.agentId)) ||
+            (opts?.sessionReadScopeKey !== undefined && opts.sessionReadScopeKey !== key) ||
+            inherited?.sessionReadAgentOnly ||
+            (inherited?.sessionReadScopeKey !== undefined && inherited.sessionReadScopeKey !== key)
+          ) {
+            return jsonResult({
+              status: "forbidden",
+              error:
+                "Cannot establish the current conversation for recovery. Ask for the missing detail.",
+            });
+          }
+        }
+        const requestedLimit =
           readPositiveIntegerParam(params, "limit", {
             max: SESSIONS_SEARCH_MAX_LIMIT,
           }) ?? SESSIONS_SEARCH_DEFAULT_LIMIT;
+        const limit = recoverCurrent ? Math.min(requestedLimit, RECOVERY_LIMIT) : requestedLimit;
         const {
           cfg,
           mainKey,
@@ -264,10 +310,11 @@ export function createSessionsSearchTool(opts?: {
           a2aPolicy,
           creatorReads,
         } = await resolveSessionReadToolContext(opts, gatewayCall);
-        const requestedSessionKey =
-          readToolStringParam(params, "sessionKey") ||
-          opts?.sessionReadScopeKey ||
-          (visibility === "self" ? "current" : undefined);
+        const requestedSessionKey = recoverCurrent
+          ? "current"
+          : inputKey ||
+            opts?.sessionReadScopeKey ||
+            (visibility === "self" ? "current" : undefined);
         const requesterAgentId = resolveSessionAgentId({
           sessionKey: effectiveRequesterKey,
           config: cfg,
@@ -378,7 +425,7 @@ export function createSessionsSearchTool(opts?: {
             timeoutMs: 90_000,
             params: {
               query,
-              limit: SESSIONS_SEARCH_MAX_LIMIT,
+              limit: recoverCurrent ? limit : SESSIONS_SEARCH_MAX_LIMIT,
               ...(sessionTarget
                 ? {
                     agentId: sessionTarget.agentId,

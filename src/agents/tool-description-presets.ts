@@ -93,6 +93,7 @@ export function describeSessionsHistoryTool(options?: SessionLinkDescriptionOpti
 
 export function describeSessionsSearchTool(options?: SessionLinkDescriptionOptions): string {
   return [
+    "For an unresolved follow-up in this conversation, use recoverCurrent: true with a distinctive word, not a broad search. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices.",
     "Search visible past sessions for matching user and assistant text.",
     "For memory session hits, search distinctive snippet text (sessionKey = transcript ID when known), then use sessions_history if available with the returned sessionKey, messageId and sessionId. Without history, hits are snippets only. Search line numbers are not history offsets; never read raw transcript files.",
     ...(options?.sessionLinkBase ? [describeSessionLinkRule(options.sessionLinkBase)] : []),
