@@ -26,9 +26,11 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
 import {
+  nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
   createConfiguredInputLookup,
   supportsRecordingInput,
+  supportsRecordingRuntime,
 } from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
@@ -539,9 +541,10 @@ export async function prepareModelsListResult({
         const projectedAvailability = evaluation.availability;
         const runtimeId = preparedEntry.agentRuntime.id;
         const speedPolicy = fastMode(entry, evaluation, runtimeId);
-        const nativeTiers = preparedCatalog
+        const nativeVariant = preparedCatalog
           .variantsOf(entry)
-          ?.find((variant) => variant.nativeRuntime === runtimeId)?.compat?.supportedServiceTiers;
+          ?.find((variant) => variant.nativeRuntime === runtimeId);
+        const nativeTiers = nativeVariant?.compat?.supportedServiceTiers;
         const projectedTiers = projectModelServiceTiers({
           config: cfg,
           agentId,
@@ -584,8 +587,10 @@ export async function prepareModelsListResult({
           entry,
           route ?? entry,
         );
+        const nativeDenied = nativeRuntimeRejectsAudio(nativeVariant, route ?? entry);
         const recording =
-          runtimeId === "openclaw" &&
+          !nativeDenied &&
+          supportsRecordingRuntime(runtimeId) &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
           supportsRecordingInput(entry, route, {
             cfg,
@@ -595,7 +600,7 @@ export async function prepareModelsListResult({
           });
         const deniedInput =
           !recording &&
-          (accountAudio === false || entry.inference?.audioInput === false) &&
+          (nativeDenied || accountAudio === false || entry.inference?.audioInput === false) &&
           preparedEntry.input?.includes("audio")
             ? preparedEntry.input.filter((modality) => modality !== "audio")
             : undefined;
