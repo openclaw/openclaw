@@ -143,6 +143,7 @@ export function startNodeHostAutoUpdate(params: {
   const configIO = createConfigIO({ env, observe: false, pluginValidation: "skip" });
   let pending: (PreparedNodeRuntimeUpdate & { channel: UpdateChannel }) | undefined;
   let requested: { requestId: string; targetVersion?: string } | undefined;
+  let attempted: string | undefined;
   let unavailable: string | undefined;
   let unconfirmed: NodeUpdateStatus | undefined;
   let handedOff = false;
@@ -341,9 +342,7 @@ export function startNodeHostAutoUpdate(params: {
     if (!requested && !(await activationAllowed())) {
       return CHECK_INTERVAL_MS;
     }
-    if (request) {
-      request.targetVersion = targetVersion;
-    }
+    attempted = targetVersion;
     params.log(`node auto-update preparing ${targetVersion}`);
     const { prepareNodeRuntimeUpdate } = await import("./auto-update-install.js");
     signal.throwIfAborted();
@@ -388,6 +387,7 @@ export function startNodeHostAutoUpdate(params: {
     while (!signal.aborted) {
       let delay = CHECK_INTERVAL_MS;
       const request = requested;
+      attempted = pending?.version;
       try {
         delay = await check(request);
       } catch (error) {
@@ -396,7 +396,10 @@ export function startNodeHostAutoUpdate(params: {
         }
         pending = undefined;
         params.log(redactSensitiveText(String(error)));
-        reportRequest("failed", { reason: formatErrorMessage(error) });
+        reportRequest("failed", {
+          targetVersion: attempted ?? requested?.targetVersion,
+          reason: formatErrorMessage(error),
+        });
       }
       if (handedOff) {
         break;

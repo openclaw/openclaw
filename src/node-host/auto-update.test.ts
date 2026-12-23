@@ -405,6 +405,35 @@ describe("requested node update", () => {
     },
   );
 
+  it.each(["download", "wait"] as const)(
+    "names the adopted version when its %s fails after a request joined",
+    async (stage) => {
+      const failure = new Error(`${stage} fixture failure`);
+      const download = hold<void>(undefined);
+      if (stage === "download") {
+        mocks.prepare.mockImplementationOnce(() =>
+          download.promise.then(() => {
+            throw failure;
+          }),
+        );
+      } else {
+        mocks.compatible.mockRejectedValueOnce(failure);
+      }
+      const host = start(true);
+      await host.advance(0, { prepare: 1 });
+      host.runtime.tryPauseForUpdate.mockResolvedValue(true);
+      const requestId = host.controller.request("2026.9.19");
+      download.resolve();
+      await host.advance(0, { prepare: 1, restart: 0 });
+      expect(host.statuses().at(-1)).toEqual({
+        requestId,
+        phase: "failed",
+        targetVersion: candidate.version,
+        reason: failure.message,
+      });
+    },
+  );
+
   it("joins a running request and sends its status again", async () => {
     const host = start(true);
     await host.advance(0, { prepare: 1 });
