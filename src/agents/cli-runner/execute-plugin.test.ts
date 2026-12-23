@@ -17,6 +17,7 @@ import { callGatewayTool } from "../tools/gateway.js";
 import {
   closeCliLiveSession,
   createCliLiveSessionCapability,
+  prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import {
   closePluginTestAdmissions,
@@ -58,13 +59,19 @@ async function runTurn<T>(
   return value;
 }
 
-function registerOwnerSession(context: PreparedCliRunContext, generation: string, idle = true) {
+async function registerOwnerSession(
+  context: PreparedCliRunContext,
+  generation: string,
+  idle = true,
+) {
+  const signal = new AbortController().signal;
+  await prepareCliLiveSessionStart(context, signal);
   const capability = createCliLiveSessionCapability({
     context,
     argv: ["/bin/sh", "-p", "--permission-mode", "bypassPermissions"],
     env: { PATH: "/bin:/usr/bin", OPENCLAW_TEST_MARKER: "host-owned" },
     beginCapture: () => {},
-    abortSignal: new AbortController().signal,
+    abortSignal: signal,
   });
   const close = vi.fn(() => capability.remove(session));
   const session: CliBackendLiveSessionHandle = {
@@ -263,7 +270,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       if (mode === "reseed") {
         context.openClawHistoryPrompt = "Previously recorded conversation.";
       }
-      const session = registerOwnerSession(context, "previous-session");
+      const session = await registerOwnerSession(context, "previous-session");
       await runTurn(
         context,
         (execution) => {
@@ -281,11 +288,13 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  function fillLiveSessions(owner: PreparedCliRunContext, length = 16) {
-    return Array.from({ length }, (_, index) => {
+  async function fillLiveSessions(owner: PreparedCliRunContext, length = 16) {
+    const busy = [];
+    for (let index = 0; index < length; index++) {
       owner.params.sessionId = `busy-${index}`;
-      return registerOwnerSession(owner, owner.params.sessionId, false);
-    });
+      busy.push(await registerOwnerSession(owner, owner.params.sessionId, false));
+    }
+    return busy;
   }
 
   it.each([
@@ -308,7 +317,7 @@ describe("plugin-owned CLI execution host boundary", () => {
         cpus,
       });
       const { context: owner } = await createExecution();
-      const [first] = fillLiveSessions(owner, total > 16 ? total - 1 : total);
+      const [first] = await fillLiveSessions(owner, total > 16 ? total - 1 : total);
       assert(first);
       const starts: string[] = [];
       const queue = async (trigger: "event" | "user") => {
@@ -331,7 +340,7 @@ describe("plugin-owned CLI execution host boundary", () => {
   it("gives idle CLI slots to uncancelled user turns first without counting the wait as silence", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
-    const busy = fillLiveSessions(owner);
+    const busy = await fillLiveSessions(owner);
     const starts: string[] = [];
     const queue = async (name: string, trigger: "event" | "user") => {
       const controller = new AbortController();
@@ -366,7 +375,7 @@ describe("plugin-owned CLI execution host boundary", () => {
   it("reports host capacity if the turn deadline expires before launch", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
-    fillLiveSessions(owner);
+    await fillLiveSessions(owner);
     const { context } = await createExecution({ timeoutMs: 250 });
     const execute = vi.fn(async function* () {
       yield SUCCESS_RESULT;
@@ -392,7 +401,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     for (let index = 0; index < 16; index++) {
       const { context: parent } = await createExecution({ timeoutMs: 0 });
       parent.params.sessionKey = `agent:main:parent-${index}`;
-      registerOwnerSession(parent, `holder-${index}`, false);
+      await registerOwnerSession(parent, `holder-${index}`, false);
       parents.push(parent);
       const { context: child } = await createExecution({ timeoutMs: 0 });
       child.params.sessionKey = `agent:main:child-${index}`;
@@ -486,7 +495,7 @@ describe("plugin-owned CLI execution host boundary", () => {
 
   it("rechecks host memory after a slot opens and releases a failed reservation", async () => {
     const { context: owner } = await createExecution();
-    const busy = fillLiveSessions(owner);
+    const busy = await fillLiveSessions(owner);
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const { context } = await createExecution({ timeoutMs: 0 });
     const execute = vi.fn(async function* () {
@@ -502,7 +511,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).not.toHaveBeenCalled();
     hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
     owner.params.sessionId = "replacement";
-    const replacement = registerOwnerSession(owner, "replacement", false);
+    const replacement = await registerOwnerSession(owner, "replacement", false);
     const settled = vi.fn();
     const retry = runPlugin(context, execute, { liveSession: true }).finally(settled);
     const refused = expect(retry).rejects.toMatchObject({
@@ -523,7 +532,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     const owner = await createExecution();
     owner.context.params.sessionId = "other-owner";
     owner.context.params.sessionKey = "agent:main:other-owner";
-    const idle = registerOwnerSession(owner.context, "idle");
+    const idle = await registerOwnerSession(owner.context, "idle");
     const { context } = await createExecution({
       config: { agents: { defaults: { cliLiveSessionMinFreeMiB: 512 } } },
     });
@@ -598,7 +607,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     const owner = await createExecution({ runId: "memory-busy" });
     owner.context.params.sessionId = "memory-busy";
     owner.context.params.sessionKey = "agent:main:memory-busy";
-    const busy = registerOwnerSession(owner.context, "busy", false);
+    const busy = await registerOwnerSession(owner.context, "busy", false);
     const { context } = await createExecution({ runId: "memory-starved" });
     context.params.sessionId = "memory-starved";
     context.params.sessionKey = "agent:main:memory-starved";
@@ -642,7 +651,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       code: "cli_live_session_missing",
     });
 
-    const replacement = registerOwnerSession(context, "replacement-generation");
+    const replacement = await registerOwnerSession(context, "replacement-generation");
     await expect(runPlugin(context, requireCurrentSession, resumedOptions)).rejects.toMatchObject({
       reason: "session_expired",
       code: "cli_live_session_changed",
@@ -662,7 +671,7 @@ describe("plugin-owned CLI execution host boundary", () => {
 
   it("recovers an invalidated control-only resume", async () => {
     const { context } = await createExecution();
-    const session = registerOwnerSession(context, "required-generation");
+    const session = await registerOwnerSession(context, "required-generation");
     const run = runPlugin(
       context,
       async function* () {
@@ -681,7 +690,7 @@ describe("plugin-owned CLI execution host boundary", () => {
 
   it("does not replay an invalidated resume while operator input is pending", async () => {
     const { context } = await createExecution({ nativeTools: ["AskUserQuestion"] });
-    const session = registerOwnerSession(context, "required-generation");
+    const session = await registerOwnerSession(context, "required-generation");
     const answer = createDeferred<{ status: "cancelled" }>();
     mockCallGatewayTool.mockImplementation(async (method, _opts, rawParams) => {
       const params = rawParams as { id: string };

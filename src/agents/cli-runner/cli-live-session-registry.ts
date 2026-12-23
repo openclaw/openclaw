@@ -109,7 +109,7 @@ function admitWaitingStarts(): void {
 export async function prepareCliLiveSessionStart(
   context: PreparedCliRunContext,
   signal: AbortSignal,
-  onWait: (waiting: boolean) => void,
+  onWait?: (waiting: boolean) => void,
 ): Promise<void> {
   signal.throwIfAborted();
   if (liveSessions.has(buildCliLiveSessionKey(context)) || starting.has(signal)) {
@@ -147,7 +147,7 @@ export async function prepareCliLiveSessionStart(
           Math.ceil(deadline - now),
         );
     try {
-      onWait(true);
+      onWait?.(true);
       await racePromiseWithAbortSignal(entry.ready.promise, signal);
       signal.throwIfAborted();
     } finally {
@@ -160,7 +160,7 @@ export async function prepareCliLiveSessionStart(
         waiters.splice(index, 1);
       }
     }
-    onWait(false);
+    onWait?.(false);
   }
   await ensureCliLiveSessionMemory(context, signal);
 }
@@ -287,19 +287,6 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
-function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
-  if (hasFreeSlot(isForegroundStart(context))) {
-    return;
-  }
-  for (const { handle } of liveSessions.values()) {
-    if (handle.isIdle()) {
-      handle.close("idle");
-      return;
-    }
-  }
-  throw createSessionLimitError(context);
-}
-
 export function createSessionLimitError(context: PreparedCliRunContext) {
   return createCapacityError(
     context,
@@ -363,6 +350,7 @@ export function createCliLiveSessionCapability(params: {
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
   onProcessReused?: () => void;
+  onActivated?: () => void;
   onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
@@ -517,9 +505,7 @@ export function createCliLiveSessionCapability(params: {
         throw requiredSessionError("cli_live_session_changed");
       }
       await restartCliLiveSession(params.context, params.abortSignal);
-      if (params.onSlotWait) {
-        await prepareCliLiveSessionStart(context, params.abortSignal, params.onSlotWait);
-      }
+      await prepareCliLiveSessionStart(context, params.abortSignal, params.onSlotWait);
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();
@@ -539,10 +525,7 @@ export function createCliLiveSessionCapability(params: {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
       if (!starting.delete(params.abortSignal)) {
-        if (params.onSlotWait) {
-          throw createSessionLimitError(context);
-        }
-        ensureCliLiveSessionCapacity(context);
+        throw new Error("CLI live session registration requires a reserved slot.");
       }
       const cleanup = params.claimResources?.();
       const record: CliLiveSessionRecord = {
@@ -582,6 +565,7 @@ export function createCliLiveSessionCapability(params: {
       }
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
+      params.onActivated?.();
     },
     remove: (handle) => {
       const record = liveSessions.get(ownerKey);

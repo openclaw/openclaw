@@ -34,6 +34,7 @@ import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import {
   acceptsCliLiveSession,
   createCliLiveSessionCapability,
+  prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
 import {
@@ -263,12 +264,14 @@ export function registerCliMcpPreparationTests({
             };
             requests.push(request);
             const capture = expectDefined(backend.mcpClientGrantCapture, "capture");
+            const signal = new AbortController().signal;
+            await prepareCliLiveSessionStart(context, signal);
             const live = createCliLiveSessionCapability({
               context,
               argv,
               env: backend.env ?? {},
               captureKey,
-              abortSignal: new AbortController().signal,
+              abortSignal: signal,
               beginCapture: (key) => capture.activate(expectDefined(key, "capture key"), () => {}),
               claimResources: () => async () => {
                 if (retirement === "cleanup failed") {
@@ -380,6 +383,7 @@ export function registerCliMcpPreparationTests({
         await context.preparedBackend.cleanup?.();
       };
       try {
+        await prepareCliLiveSessionStart(first, signal);
         original.register(handle);
         original.activate(handle);
         expect(grants.resolveMcpLoopbackClientGrant(processGrant)?.context.runId).toBe(

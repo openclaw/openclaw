@@ -81,6 +81,64 @@ afterEach(() => {
 });
 
 describe("runCliAgentWithLifecycle", () => {
+  it.each(["activated", "cancelled", "refused", "progress off"] as const)(
+    "bridges a CLI slot wait without starting the conversation early (%s)",
+    async (outcome) => {
+      const runId = "cli-slot-wait";
+      const started = vi.fn();
+      const onItemEvent = vi.fn<NonNullable<ProductionLifecycleParams["onItemEvent"]>>();
+      const refusal = new Error("host limit");
+      cliDispatchState.runCliAgentMock.mockImplementationOnce(
+        async ({ onExecutionPhase }: ProductionLifecycleParams["runParams"]) => {
+          emitAgentEvent({
+            runId,
+            stream: "run_status",
+            data: { phase: "waiting_for_model", reason: "slot" },
+          });
+          expect(started).not.toHaveBeenCalled();
+          if (outcome === "refused") {
+            throw refusal;
+          }
+          if (outcome === "cancelled") {
+            return { payloads: [], meta: { aborted: true, durationMs: 1 } };
+          }
+          emitAgentEvent({ runId, stream: "run_status", data: { phase: "starting_model" } });
+          expect(started).not.toHaveBeenCalled();
+          onExecutionPhase?.({ phase: "process_spawned" });
+          expect(started).toHaveBeenCalledOnce();
+          return { payloads: [], meta: { durationMs: 1 } };
+        },
+      );
+      const pending = runCliAgentWithLifecycle({
+        runId,
+        onAgentRunStart: started,
+        onItemEvent: outcome === "progress off" ? undefined : onItemEvent,
+        runParams: createRunParams(runId),
+      });
+      if (outcome === "refused") {
+        await expect(pending).rejects.toBe(refusal);
+      } else {
+        await pending;
+      }
+      expect(started).toHaveBeenCalledTimes(
+        outcome === "activated" || outcome === "progress off" ? 1 : 0,
+      );
+      const item = { itemId: "model-wait", kind: "model-wait", suppressDurableProgress: true };
+      expect(onItemEvent.mock.calls.map(([event]) => event)).toEqual(
+        outcome === "progress off"
+          ? []
+          : [
+              {
+                ...item,
+                phase: "update",
+                progressText: "Message queued. It will send automatically when a slot opens.",
+              },
+              { ...item, phase: "end" },
+            ],
+      );
+    },
+  );
+
   it("settles workspace attribution before launching a CLI backend", async () => {
     const enteredGate = createEnteredGate();
     cliDispatchState.runCliAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });

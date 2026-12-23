@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleAgentExecutionError } from "../../auto-reply/reply/agent-runner-error-handler.js";
 import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execution.types.js";
-import type { CliBackendLiveSessionHandle } from "../../plugins/cli-backend.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import {
-  createCliLiveSessionCapability,
+  createSessionLimitError,
   ensureCliLiveSessionMemory,
 } from "./cli-live-session-registry.js";
 import { settlePreparedCliRun } from "./cli-run-settlement.js";
@@ -27,41 +26,12 @@ vi.mock("../../infra/host-memory.js", async (importOriginal) => ({
   readHostFreeMemoryBytes: hostMemory.freeBytes,
 }));
 
-const registered: Array<() => void> = [];
 afterEach(() => {
-  for (const remove of registered.splice(0)) {
-    remove();
-  }
   vi.clearAllMocks();
 });
 
-function registerBusyLiveSession(sessionId: string): unknown {
-  const context = buildPreparedCliRunContext({ provider: "claude-cli", sessionId });
-  const capability = createCliLiveSessionCapability({
-    context,
-    argv: ["claude", "-p"],
-    env: {},
-    beginCapture: () => {},
-    abortSignal: new AbortController().signal,
-  });
-  const handle: CliBackendLiveSessionHandle = {
-    generation: sessionId,
-    fingerprint: capability.fingerprint,
-    isIdle: () => false,
-    close: () => capability.remove(handle),
-    waitForExit: async () => {},
-  };
-  try {
-    capability.register(handle);
-  } catch (error) {
-    return error;
-  }
-  registered.push(() => capability.remove(handle));
-  return undefined;
-}
-
 const LIVE_SESSION_LIMIT_COPY =
-  "⚠️ All sessions were busy. This turn ended before the model received the message.";
+  "⚠️ No session slot was available for this request in time. The model did not receive your message. Please resend it after another session finishes.";
 const HOST_MEMORY_COPY =
   "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.";
 
@@ -136,10 +106,9 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
   });
 
   it("explains the host's session limit instead of blaming the provider", async () => {
-    for (let index = 0; index < 16; index += 1) {
-      expect(registerBusyLiveSession(`busy-${index}`)).toBeUndefined();
-    }
-    const refusal = registerBusyLiveSession("over-limit");
+    const refusal = createSessionLimitError(
+      buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "over-limit" }),
+    );
 
     expect(refusal).toMatchObject({ reason: "overloaded", status: undefined });
     expect(await settleWithSavedLogin(refusal)).toEqual([]);

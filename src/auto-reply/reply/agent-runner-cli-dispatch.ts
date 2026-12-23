@@ -301,7 +301,8 @@ async function runCliAgentWithLifecycleInternal(
       data: { phase: "start", startedAt },
     });
   };
-  if (!params.deferLifecycleStartUntilExecution) {
+  const deferClaudeStart = params.runParams.provider === "claude-cli";
+  if (!deferClaudeStart && !params.deferLifecycleStartUntilExecution) {
     startLifecycle();
   }
   const progressStartOrder = createAgentEventDeliveryStartOrder({
@@ -326,11 +327,24 @@ async function runCliAgentWithLifecycleInternal(
   let finalReasoningText: string | undefined;
   let lastReasoningText: string | undefined;
   let lastProgressTokens: number | undefined;
+  let waitingForSlot = false;
+  const endSlotWait = async () => {
+    if (!waitingForSlot) {
+      return;
+    }
+    waitingForSlot = false;
+    await params.onItemEvent?.({
+      itemId: "model-wait",
+      kind: "model-wait",
+      phase: "end",
+      suppressDurableProgress: true,
+    });
+  };
   const bridges = [
     params.onActivity
       ? createAgentEventBridge<Record<string, never>>({
           runId: params.runId,
-          read: () => ({}),
+          read: (event) => (event.stream === "lifecycle" ? undefined : {}),
           deliver: async () => {
             params.onActivity?.();
           },
@@ -425,6 +439,30 @@ async function runCliAgentWithLifecycleInternal(
           : undefined;
       },
     }),
+    createProgressBridge<boolean>("run_status", {
+      read: ({ data }) =>
+        data.phase === "waiting_for_model" && data.reason === "slot"
+          ? true
+          : data.phase === "starting_model"
+            ? false
+            : undefined,
+      deliver: params.onItemEvent
+        ? async (waiting) => {
+            if (!waiting) {
+              await endSlotWait();
+            } else if (!waitingForSlot) {
+              waitingForSlot = true;
+              await params.onItemEvent?.({
+                itemId: "model-wait",
+                kind: "model-wait",
+                phase: "update",
+                progressText: "Message queued. It will send automatically when a slot opens.",
+                suppressDurableProgress: true,
+              });
+            }
+          }
+        : undefined,
+    }),
     createProgressBridge("item", {
       read: (evt) =>
         evt.data.kind !== "preamble" && Value.Check(AgentActivityItemSchema, evt.data)
@@ -466,17 +504,21 @@ async function runCliAgentWithLifecycleInternal(
               if (params.runParams.beforePrompt) {
                 await params.runParams.beforePrompt();
               }
-              if (!lifecycleStarted) {
+              if (!deferClaudeStart && !lifecycleStarted) {
                 params.runParams.abortSignal?.throwIfAborted();
                 params.runParams.assertCurrent?.();
                 startLifecycle();
               }
             },
+          }
+        : {}),
+      ...(deferClaudeStart || params.deferLifecycleStartUntilExecution
+        ? {
             onExecutionPhase: (info) => {
               if (!lifecycleStarted && info.phase === "process_spawned") {
                 params.onCliLaunch?.();
                 startLifecycle();
-              } else if (info.phase === "before_agent_reply") {
+              } else if (!deferClaudeStart && info.phase === "before_agent_reply") {
                 startLifecycle();
               }
               if (lifecycleStarted) {
@@ -490,6 +532,9 @@ async function runCliAgentWithLifecycleInternal(
     const restartAbortReason = params.runParams.abortSignal?.reason;
     if (isAgentRunRestartAbortReason(restartAbortReason)) {
       throw restartAbortReason;
+    }
+    if (deferClaudeStart && !lifecycleStarted && !rawResult.meta.aborted) {
+      startLifecycle();
     }
     const result = params.transformResult?.(rawResult) ?? rawResult;
     await stopAgentEventBridges(bridges);
@@ -518,6 +563,7 @@ async function runCliAgentWithLifecycleInternal(
     await params.onErrorBeforeLifecycle?.(err);
     throw err;
   } finally {
+    await endSlotWait().catch(() => undefined);
     if (
       params.runParams.isFinalFallbackAttempt !== false &&
       params.runParams.fastMode === "auto" &&

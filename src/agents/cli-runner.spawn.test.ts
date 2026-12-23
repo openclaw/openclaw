@@ -39,7 +39,10 @@ import {
   requireRecord,
   requireRegexMatch,
 } from "./cli-runner.test-helpers.js";
-import { createCliLiveSessionCapability } from "./cli-runner/cli-live-session-registry.js";
+import {
+  createCliLiveSessionCapability,
+  prepareCliLiveSessionStart,
+} from "./cli-runner/cli-live-session-registry.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./cli-runner/execute.js";
 import {
   createManagedRun,
@@ -1157,13 +1160,15 @@ describe("runCliAgent spawn path", () => {
           handle.close("restart");
         }
       });
-      const register = (owner: PreparedCliRunContext) => {
+      const register = async (owner: PreparedCliRunContext) => {
+        const signal = new AbortController().signal;
+        await prepareCliLiveSessionStart(owner, signal);
         const capability = createCliLiveSessionCapability({
           context: owner,
           argv: ["claude", "-p"],
           env: {},
           beginCapture: () => {},
-          abortSignal: new AbortController().signal,
+          abortSignal: signal,
         });
         const close = vi.fn(() => capability.remove(handle));
         const handle: CliBackendLiveSessionHandle = {
@@ -1177,8 +1182,8 @@ describe("runCliAgent spawn path", () => {
         registered.push(handle);
         return { capability, close, handle };
       };
-      const warm = register(context);
-      const unrelated = register({
+      const warm = await register(context);
+      const unrelated = await register({
         ...context,
         params: { ...context.params, sessionKey: "agent:other:other-session" },
         preparedBackend: { ...context.preparedBackend, closeLiveSession: undefined },

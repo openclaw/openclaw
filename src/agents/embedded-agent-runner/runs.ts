@@ -742,6 +742,7 @@ export function attachActiveEmbeddedRun(
   agentId?: string,
   admittedOperation?: ReplyOperation,
   lifecycleGeneration = getAgentEventLifecycleGeneration(),
+  options?: { deferExecutionStart: true },
 ) {
   const sessionIdentity = { sessionId, sessionKey, sessionFile };
   let completionTarget = admittedOperation
@@ -905,9 +906,11 @@ export function attachActiveEmbeddedRun(
     if (toolAuthority?.sourceTurnId) {
       getSessionControllerEntryForOperation(operation).sourceTurnId ??= toolAuthority.sourceTurnId;
     }
-    markReplyOperationExecutionStarted(operation);
-    if (operation.phase === "queued") {
-      operation.setPhase("running");
+    if (!options?.deferExecutionStart) {
+      markReplyOperationExecutionStarted(operation);
+      if (operation.phase === "queued") {
+        operation.setPhase("running");
+      }
     }
   }
   const forcedTerminalSettlement = resolveSessionPlacementForcedTerminalSettlement();

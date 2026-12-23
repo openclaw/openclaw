@@ -26,7 +26,7 @@ export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
   ],
   [
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-    "⚠️ All sessions were busy. This turn ended before the model received the message.",
+    "⚠️ No session slot was available for this request in time. The model did not receive your message. Please resend it after another session finishes.",
   ],
 ]);
 

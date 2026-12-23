@@ -16,6 +16,8 @@ import {
   acceptsCliLiveSession,
   closeCliLiveSession,
   createCliLiveSessionCapability,
+  prepareCliLiveSessionStart,
+  finishCliLiveSessionTurn,
   getCliLiveSessionGeneration,
   hasCliLiveSession,
   restartCliLiveSession,
@@ -131,6 +133,7 @@ async function createOwner(
     controller,
     exited,
     grant,
+    reserve: () => prepareCliLiveSessionStart(context, controller.signal),
     register,
     session,
     sessionId,
@@ -141,6 +144,7 @@ async function createOwner(
 
 async function registeredOwner(options: Parameters<typeof createOwner>[0] = {}) {
   const owner = await createOwner(options);
+  await owner.reserve();
   owner.register();
   return owner;
 }
@@ -228,6 +232,7 @@ describe("generic plugin-owned live session registry", () => {
     };
 
     expect(hasCliLiveSession(identity)).toBe(false);
+    await owner.reserve();
     owner.register();
     expect(hasCliLiveSession(identity)).toBe(true);
     expect(getCliLiveSessionGeneration(identity)).toBe("generation-exact");
@@ -240,6 +245,7 @@ describe("generic plugin-owned live session registry", () => {
   it("reports only a process an earlier turn started as reused", async () => {
     const startedReused = vi.fn();
     const original = await createOwner({ onProcessReused: startedReused });
+    await original.reserve();
     original.register();
     original.capability.activate(original.session);
     expect(startedReused).not.toHaveBeenCalled();
@@ -290,6 +296,7 @@ describe("generic plugin-owned live session registry", () => {
       expect(await observed).toEqual(
         revoked === "signal" ? expect.objectContaining({ name: "AbortError" }) : "restarted",
       );
+      finishCliLiveSessionTurn(restarting.controller.signal);
       expect(owner.close).toHaveBeenCalledOnce();
     },
   );
@@ -337,7 +344,7 @@ describe("generic plugin-owned live session registry", () => {
         });
         expect(() => next.register()).toThrow("cleanup has not settled");
         owner.exited.resolve();
-        await restartCliLiveSession(next.context);
+        await next.capability.restart();
         expect(() => next.register()).not.toThrow();
       } finally {
         owner.exited.resolve();
@@ -552,9 +559,11 @@ describe("generic plugin-owned live session registry", () => {
       if (fails) {
         expect(rejected).toHaveBeenCalledWith(failure);
         await restartCliLiveSession(successor.context);
+        await successor.reserve();
         successor.register();
         expect(successor.capability.current()).toBe(successor.session);
       } else {
+        await successor.reserve();
         successor.register();
         await closeCliLiveSession(original.context, "restart");
         expect(successor.capability.current()).toBe(successor.session);
@@ -584,6 +593,7 @@ describe("generic plugin-owned live session registry", () => {
     });
     owner.context.params.oneShotCliRun = true;
     owner.context.params.cleanupCliLiveSessionOnRunEnd = true;
+    await owner.reserve();
     owner.register();
     owner.capability.remove(owner.session);
     owner.exited.resolve();
@@ -645,18 +655,19 @@ describe("generic plugin-owned live session registry", () => {
     expect(original.close).toHaveBeenCalledOnce();
   });
 
-  it("evicts an idle owner at capacity and fails closed when every owner is active", async () => {
-    const owners = [];
-    for (let index = 0; index < 16; index += 1) {
-      owners.push(await registeredOwner({ idle: index === 0 }));
+  it("does not replace an idle process until it has exited and the slot is reserved", async () => {
+    const idle = await registeredOwner({ idle: true, deferExit: true });
+    for (let index = 1; index < 16; index++) {
+      await registeredOwner();
     }
-
     const replacement = await createOwner();
-    expect(() => replacement.register()).not.toThrow();
-    expect(owners[0]?.close).toHaveBeenCalledWith("idle");
-
-    const overflow = await createOwner();
-    expect(() => overflow.register()).toThrow("Too many CLI live sessions are active.");
+    const pending = replacement.reserve();
+    expect(idle.close).toHaveBeenCalledWith("idle");
+    expect(() => replacement.register()).toThrow("requires a reserved slot");
+    idle.exited.resolve();
+    await pending;
+    replacement.register();
+    expect(replacement.capability.current()).toBe(replacement.session);
   });
 
   it("admits only local plugin-owned structured execution to reusable sessions", () => {

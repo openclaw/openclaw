@@ -94,17 +94,29 @@ export async function runWithCliTurn(
             : undefined,
         });
       const ownedDiagnostics = diagnosticOwner !== params.diagnosticOwner;
-      const admittedParams = {
+      const markStarted = () => {
+        if (operation) {
+          markReplyOperationExecutionStarted(operation);
+          if (operation.phase === "queued") {
+            operation.setPhase("running");
+          }
+        }
+      };
+      const admittedParams: RunCliAgentParams = {
         ...params,
         diagnosticOwner,
         replyOperation: operation,
         abortSignal: signal,
       };
-      if (operation) {
-        markReplyOperationExecutionStarted(operation);
-        if (operation.phase === "queued") {
-          operation.setPhase("running");
-        }
+      if (isClaudeCliBackend(params.provider)) {
+        admittedParams.onExecutionPhase = (info) => {
+          if (info.phase === "process_spawned") {
+            markStarted();
+          }
+          params.onExecutionPhase?.(info);
+        };
+      } else {
+        markStarted();
       }
       const caller = getGatewayToolCallerIdentity();
       try {

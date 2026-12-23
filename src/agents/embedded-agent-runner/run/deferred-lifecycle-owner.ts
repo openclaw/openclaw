@@ -251,6 +251,8 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
         params.sessionFile,
         params.agentId,
         operation,
+        undefined,
+        { deferExecutionStart: true },
       );
       replaceOwner();
       return diagnosticOwner;

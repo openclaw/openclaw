@@ -3,6 +3,7 @@ import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
+import { registerAgentRunCapacityWait } from "../../infra/agent-run-capacity-wait.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
@@ -324,6 +325,7 @@ export async function executePluginOwnedProcess(params: {
   liveSession?: {
     requiredGeneration?: string;
     onProcessReused?: () => void;
+    onActivated?: () => void;
   };
 }): Promise<RunExit> {
   const run = params.context.params;
@@ -363,11 +365,15 @@ export async function executePluginOwnedProcess(params: {
   };
   let watchdog: ReturnType<typeof createCliPluginWatchdog> | undefined;
 
+  let releaseCapacityWait: (() => void) | undefined;
   let slotWait: SessionWatchdogWait | undefined;
   let waitingForSlot = false;
   const onSlotWait = (waiting: boolean) => {
     waitingForSlot = waiting;
     if (waiting) {
+      if (run.lifecycleGeneration) {
+        releaseCapacityWait = registerAgentRunCapacityWait(run.runId, run.lifecycleGeneration);
+      }
       slotWait = run.diagnosticOwner?.watchdogAttempt?.beginWait({
         kind: "runtime_owned",
         releaseStartsSemanticWindow: true,
@@ -375,6 +381,8 @@ export async function executePluginOwnedProcess(params: {
       });
       watchdog?.reset();
     } else {
+      releaseCapacityWait?.();
+      releaseCapacityWait = undefined;
       slotWait?.close();
       slotWait = undefined;
       watchdog?.noteOutput();
@@ -651,6 +659,7 @@ export async function executePluginOwnedProcess(params: {
       throw error;
     }
   } finally {
+    releaseCapacityWait?.();
     slotWait?.close();
     turnStatus = undefined;
     params.mcpCapture?.registerTurnInterrupt?.(undefined);
