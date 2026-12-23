@@ -88,16 +88,25 @@ export type StreamBlockState = {
 
 export type CompletedAssistantAnswer = { assistant: AssistantHistoryMessage; messageIndex: number };
 
+type AnswerSegment = {
+  textEnd: number;
+  messageEnd: number;
+  finalMessageStart: number;
+  lastAssistant: AssistantHistoryMessage;
+  keptAnswer?: CompletedAssistantAnswer;
+  sourceReplyDeliveryState?: ReplyDeliveryState;
+};
+
+/** A message steered in during a tool call seals narration, not an answer to the earlier input. */
+export function endsInToolNarration(
+  segment: Pick<AnswerSegment, "keptAnswer" | "lastAssistant">,
+): boolean {
+  return !segment.keptAnswer && segment.lastAssistant.stopReason === "toolUse";
+}
+
 export class EmbeddedAgentSubscribeState {
   assistantTexts: string[] = [];
-  answerSegments: Array<{
-    textEnd: number;
-    messageEnd: number;
-    finalMessageStart: number;
-    lastAssistant: AssistantHistoryMessage;
-    keptAnswer?: CompletedAssistantAnswer;
-    sourceReplyDeliveryState?: ReplyDeliveryState;
-  }> = [];
+  answerSegments: AnswerSegment[] = [];
   declare inputAnswer?: CompletedAssistantAnswer;
   declare keptAnswer?: CompletedAssistantAnswer;
   toolMetas: Array<

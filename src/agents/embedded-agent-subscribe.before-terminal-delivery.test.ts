@@ -345,7 +345,8 @@ it.each(["read", "skipped"] as const)(
     h.message(final);
     h.turn(final);
     await h.finish([progress, first, final]);
-    const expected = [skipped ? "A1" : "A2", "A3"];
+    // A1 only introduced a tool call, so it never answered the first message.
+    const expected = skipped ? ["A3"] : ["A2", "A3"];
     expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
     expect(h.replies().map((payload) => payload.text)).toEqual(expected);
     expect(h.subscription.answerSegments).toHaveLength(1);

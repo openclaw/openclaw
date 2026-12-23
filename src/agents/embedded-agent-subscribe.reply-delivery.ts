@@ -29,6 +29,7 @@ import type {
   AssistantStreamData,
   EmbeddedAgentSubscribeContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
+import { endsInToolNarration } from "./embedded-agent-subscribe.run-state.js";
 import type { EmbeddedAgentEvent } from "./embedded-agent-subscribe.shared-types.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import type { AgentMessage } from "./runtime/index.js";
@@ -509,6 +510,9 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         return false;
       }
       const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+      if (segment && endsInToolNarration(segment)) {
+        return true;
+      }
       return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
     };
     for (const scope of deferredAssistantScopes) {

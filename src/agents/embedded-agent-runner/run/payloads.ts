@@ -45,6 +45,7 @@ import type {
 } from "../../embedded-agent-messaging.types.js";
 import { withAssistantReplySource } from "../../embedded-agent-reply-source.js";
 import type { EmbeddedAgentSubscribeState } from "../../embedded-agent-subscribe.handlers.types.js";
+import { endsInToolNarration } from "../../embedded-agent-subscribe.run-state.js";
 import type { ToolResultFormat } from "../../embedded-agent-subscribe.shared-types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import {
@@ -170,6 +171,7 @@ export function buildEmbeddedRunPayloads(params: {
     keptAnswer,
     sourceReplyDeliveryState,
     rateLimitRetriesExhausted,
+    omitAssistantText,
   }: Pick<
     typeof params,
     | "assistantTexts"
@@ -179,7 +181,7 @@ export function buildEmbeddedRunPayloads(params: {
     | "keptAnswer"
     | "sourceReplyDeliveryState"
     | "rateLimitRetriesExhausted"
-  >) => {
+  > & { omitAssistantText?: boolean }) => {
     const completedSourceReplyViaMessageTool =
       sourceReplyDeliveryState !== undefined
         ? sourceReplyDeliveryState === "delivered"
@@ -210,7 +212,7 @@ export function buildEmbeddedRunPayloads(params: {
       hasUserFacingReply = true;
       return;
     }
-    if (sourceReplyDeliveryState === "pending") {
+    if (sourceReplyDeliveryState === "pending" || omitAssistantText) {
       return;
     }
     const assistantTextSources = assistantTexts
@@ -484,6 +486,7 @@ export function buildEmbeddedRunPayloads(params: {
       assistantMessageIndex: segment.messageEnd,
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
+      omitAssistantText: endsInToolNarration(segment),
     });
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });

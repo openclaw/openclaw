@@ -57,7 +57,8 @@ it.each(["automatic", "message_tool_only", undefined] as const)("keeps replies (
     messagingToolSourceReplyPayloads: [reply],
   });
   expect(payloads.map((payload) => payload.text)).toEqual([
-    EARLIER,
+    // Without a later answer, the earlier segment is narration before a tool call.
+    ...(laterAnswer ? [EARLIER] : []),
     toolAuthoredReply.text,
     ...(laterAnswer ? [LATER] : []),
   ]);

@@ -186,6 +186,29 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
     ).toEqual([true, undefined]);
   });
 
+  it("omits narration that a steered message left before a tool call", () => {
+    const narration = makeAgentAssistantMessage({
+      stopReason: "toolUse",
+      content: [
+        { type: "text", text: "Checking the first file." },
+        { type: "toolCall", id: "read-1", name: "read", arguments: {} },
+      ],
+    });
+    const final = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Both files are fine." }],
+    });
+    const payloads = buildPayloads({
+      assistantTexts: ["Checking the first file.", "Both files are fine."],
+      answerSegments: [
+        { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: narration },
+      ],
+      lastAssistant: final,
+      currentAssistant: final,
+      assistantMessageIndex: 2,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["Both files are fine."]);
+  });
+
   it.each([
     ...["text", "input_text", "output_text"].map(
       (type) =>
