@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { runWithSessionSourceScope } from "../config/sessions/session-source-authority.js";
+import { compareOpenClawVersions } from "../config/version.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   isPrivateNodeInvokeCommand,
+  NODE_UPDATE_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_PRIVATE_COMMANDS,
   NODE_WORKER_SANDBOX_EXEC_COMMAND,
@@ -50,6 +53,7 @@ import {
   type NodeWorkerBundleStatusObservation,
   type NodeWorkerSupervisorNodeProof,
 } from "./node-runner-inventory-runtime.js";
+import type { NodeSession } from "./node-session.types.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 
 export type {
@@ -128,6 +132,7 @@ type NodeRegistryPrivateState = {
   catalogRevision: number;
   runnerInventoryByConn: Map<string, NodeRunnerInventoryRecord>;
   bundleStatusByConn: Map<string, NodeWorkerBundleStatusObservation>;
+  updateStatusByNode: Map<string, NodeUpdateStatus>;
   isEnvironmentOwnedNode?: (nodeId: string) => boolean;
   runnerState: NodeRunnerStatePublisher;
   generationBoundInvokes: WeakMap<
@@ -425,6 +430,7 @@ export function registerNodeRegistryPrivateRuntime(
     catalogRevision: 0,
     runnerInventoryByConn,
     bundleStatusByConn: new Map(),
+    updateStatusByNode: new Map(),
     runnerState,
     generationBoundInvokes: new WeakMap(),
     workerSupervisorTransport: {
@@ -671,6 +677,87 @@ export function reconcileNodeRunnerAvailability(nodeRegistry: object, nodeId: st
 
 export function invokePublicNodeRegistry(nodeRegistry: object, params: NodeInvokeParams) {
   return invokeNodeRegistryCore(requireNodeRegistryPrivateState(nodeRegistry), params, false);
+}
+
+/** The node must offer updates itself, and `gateway.nodes.commands.deny` must not block them. */
+export function canRequestNodeUpdate(
+  nodeRegistry: object,
+  node: Pick<NodeSession, "nodeId" | "sessionCommandsCeiling">,
+): boolean {
+  return (
+    node.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND) === true &&
+    requireNodeRegistryPrivateState(nodeRegistry).context.isCommandAllowed(
+      node.nodeId,
+      NODE_UPDATE_COMMAND,
+    )
+  );
+}
+
+/** The caller owns authority and support checks; every other route refuses this command. */
+export function invokeNodeUpdate(
+  nodeRegistry: object,
+  params: Pick<NodeInvokeParams, "nodeId" | "expectedConnId" | "params" | "timeoutMs">,
+) {
+  return invokeNodeRegistryCore(
+    requireNodeRegistryPrivateState(nodeRegistry),
+    { ...params, command: NODE_UPDATE_COMMAND },
+    true,
+  );
+}
+
+export function readNodeUpdateStatus(
+  nodeRegistry: object,
+  nodeId: string,
+): NodeUpdateStatus | undefined {
+  return NODE_REGISTRY_PRIVATE_STATES.get(nodeRegistry)?.updateStatusByNode.get(nodeId);
+}
+
+export function setNodeUpdateStatus(
+  nodeRegistry: object,
+  nodeId: string,
+  status: NodeUpdateStatus | undefined,
+): void {
+  const state = NODE_REGISTRY_PRIVATE_STATES.get(nodeRegistry);
+  if (!state) {
+    return;
+  }
+  if (status) {
+    state.updateStatusByNode.set(nodeId, status);
+  } else {
+    state.updateStatusByNode.delete(nodeId);
+  }
+  state.catalogRevision++;
+}
+
+/**
+ * A node process with an unfinished request reports it again after connecting. A restart is
+ * judged by version here because an older launcher cannot tell the new process its result.
+ */
+export function settleNodeUpdateOnConnect(
+  nodeRegistry: object,
+  nodeId: string,
+  version: string | undefined,
+): void {
+  const status = readNodeUpdateStatus(nodeRegistry, nodeId);
+  if (!status) {
+    return;
+  }
+  const { requestId, phase, targetVersion } = status;
+  const reached = (compareOpenClawVersions(version, targetVersion) ?? -1) >= 0;
+  if (phase === "restarting") {
+    setNodeUpdateStatus(nodeRegistry, nodeId, {
+      requestId,
+      targetVersion,
+      ...(reached
+        ? { phase: "done" as const }
+        : {
+            phase: "failed" as const,
+            reason: `The node reconnected on ${version ?? "an unknown version"} instead of ${targetVersion ?? "the new version"}.`,
+          }),
+    });
+  } else if (phase === "failed" ? reached : phase !== "done" || version !== targetVersion) {
+    setNodeUpdateStatus(nodeRegistry, nodeId, undefined);
+  }
 }
 
 export function invokeLifecycleNodeRegistry(

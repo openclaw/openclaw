@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { createEmbeddedRunLaneController } from "../../agents/embedded-agent-runner/run/lane-controller.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import {
@@ -120,19 +119,23 @@ describe("worker turn launcher reclaimed placement", () => {
     expectPlacement(null, "reclaimed");
   });
 
-  it("asks for the Doctor fix before redispatching an unmigrated reclaimed placement", async () => {
+  it("redispatches a reclaimed placement from an older version as remote-exec", async () => {
     await seedReclaimedPlacement("worker-turn");
-    const redispatchPlacement = vi.fn(async () => {
-      throw new Error("redispatch should not run");
+    const redispatchPlacement = vi.fn<
+      NonNullable<WorkerTurnLauncherOptions["redispatchPlacement"]>
+    >(async () => {
+      throw new Error("no machine available");
     });
     const provider = createLauncher({ redispatchPlacement });
-    const runId = "run-reclaimed-unmigrated";
+    const runId = "run-reclaimed-old";
 
-    const error = await provider
-      .executeTurn(runIdentity(runId), turn(runId), vi.fn())
-      .catch((caught: unknown) => caught);
-    expect(renderAgentHarnessPreflightUserMessage(error)).toContain("openclaw doctor --fix");
-    expect(redispatchPlacement).not.toHaveBeenCalled();
+    await expect(provider.executeTurn(runIdentity(runId), turn(runId), vi.fn())).rejects.toThrow(
+      "no machine available",
+    );
+    expect(redispatchPlacement.mock.calls[0]?.[0]).toMatchObject({
+      state: "reclaimed",
+      executionMode: "remote-exec",
+    });
     expectPlacement(null, "reclaimed");
   });
 

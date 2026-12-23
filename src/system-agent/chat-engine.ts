@@ -4,6 +4,7 @@ import type {
   WizardAnswer,
 } from "../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   cleanupSystemAgentSession,
@@ -13,6 +14,7 @@ import {
   type SystemAgentTurnRunner,
 } from "./agent-turn.js";
 import type { SystemAgentAssistantTurn } from "./assistant.js";
+import { reviewChannelBotSetting } from "./channel-bot-setting.js";
 import { SystemAgentChatHistory } from "./chat-history.js";
 import {
   ChatWizardHost,
@@ -556,6 +558,15 @@ export class SystemAgentChatEngine {
       this.pendingDescription = undefined;
     }
     await this.requireVerifiedInference();
+    const proposed = this.inferenceRuntime.session.proposalRef.operation;
+    if (!loopReply.directive && proposed?.kind === "channel-bot-setting") {
+      this.clearPendingProposals();
+      try {
+        this.pending = await reviewChannelBotSetting(proposed);
+      } catch (error) {
+        return { text: `No change was made. ${formatErrorMessage(error)}`, action: "none" };
+      }
+    }
     const reply = await applyTurnDirective({
       loopReply,
       runOperation: (operation) => this.runOperation(operation),

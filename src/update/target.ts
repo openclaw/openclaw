@@ -173,7 +173,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
-  npm?: string;
+  npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -235,8 +235,8 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
-    const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
+    const npm = params.npm ? [params.npm.command] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm?.node ?? process.execPath);
     const runCommand: NpmMetadataCommandRunner | undefined =
       params.npm || process.versions.bun || resolveExecutablePath("npm")
         ? (argv, options) =>

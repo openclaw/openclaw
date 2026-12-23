@@ -108,8 +108,9 @@ Plugin problems are warnings, not failed updates. The summary names the recovery
 command, for example `openclaw plugins update <id>` or `openclaw doctor --fix`. A
 plugin that cannot load stays off; `openclaw status` lists it under
 **Plugins not loaded**. If an official runtime such as Codex is reported as
-unavailable, run `openclaw update repair` or `openclaw plugins update codex`, then
-restart the Gateway. You update plugins from `plugins.load.paths` yourself.
+unavailable, run `openclaw update repair`, or stop the Gateway, run
+`openclaw plugins update codex`, and start the Gateway again. You update plugins
+from `plugins.load.paths` yourself.
 
 ### Installs that update elsewhere
 
@@ -138,7 +139,7 @@ A refusal happens before anything changes, unless noted.
 
 | Situation                                                                                                                            | What to do                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node too old, Git or npm missing, or less than 1.4 GB free on the installation filesystem                                            | Install or free what the refusal names. npm must be next to the Node.js executable the updater uses.                                                                                                                                                                         |
+| Node too old, Git or npm missing, or less than 1.4 GB free on the installation filesystem                                            | Install or free what the refusal names. npm must be next to the Node.js executable the updater uses, or on the updater's `PATH`. That is normally the Gateway service's, but your shell's when the update runs in the terminal, such as with `--no-restart` or `--tag`.      |
 | macOS: `/usr/bin/git` with no active developer directory                                                                             | Run `xcode-select --install`, or select an installed Xcode, then retry.                                                                                                                                                                                                      |
 | `preflight-node-runtime-incompatible`                                                                                                | The target needs a newer Node than the Gateway service uses. Upgrade the service's Node, not only the one in your shell.                                                                                                                                                     |
 | A node host service on the same state directory holds `state/openclaw.sqlite`                                                        | Run `openclaw node stop`, rerun `openclaw update`, then `openclaw node start`. Older updaters fail with `database is locked`: run `openclaw node stop`, `openclaw update repair`, then `openclaw node start`.                                                                |
