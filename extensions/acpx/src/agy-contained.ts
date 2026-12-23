@@ -177,11 +177,14 @@ async function buildContainedRoot(root: string): Promise<string> {
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
   ]);
-  const inGit = (await findGitRoot(root)) ?? (await findGitRoot(await fs.realpath(root)));
+  const inGit = await findGitRoot(root);
   const cwd = inGit
     ? path.join(resolvePreferredOpenClawTmpDir(), `agy-contained-${sha256Hex(path.resolve(root))}`)
     : path.join(root, "cwd");
   await fs.mkdir(cwd, { recursive: true, mode: 0o700 });
+  if (inGit && (await fs.lstat(cwd)).isSymbolicLink()) {
+    throw containmentError(`${cwd} must not be a symbolic link.`);
+  }
   const denyScript = path.join(root, "deny.mjs");
   await Promise.all([
     linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
@@ -190,10 +193,6 @@ async function buildContainedRoot(root: string): Promise<string> {
     writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
   ]);
   await assertOutsideWorkspace(cwd);
-  const resolved = await fs.realpath(cwd);
-  if (resolved !== cwd) {
-    await assertOutsideWorkspace(resolved);
-  }
   return cwd;
 }
 

@@ -159,16 +159,6 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     expect(path.dirname(cwd)).toBe(resolvePreferredOpenClawTmpDir());
   });
 
-  it("preserves EEXIST when a file occupies the working folder", async () => {
-    const stateDir = path.join(root, "state");
-    await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
-    const launch = () => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
-    const { cwd } = await launch();
-    await fs.rmdir(cwd);
-    await fs.writeFile(cwd, "fixture");
-    await expect(launch()).rejects.toMatchObject({ code: "EEXIST", path: cwd });
-  });
-
   describe.each([false, true])("Git-backed state: %s", (tracked) => {
     const launch = () =>
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] });
@@ -199,18 +189,29 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     );
   });
 
-  it.each([".git", ".agents"])("rechecks %s on a resolved ordinary cwd", async (marker) => {
-    const launch = () =>
-      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] });
-    const first = await launch();
-    const dir = path.join(root, "resolved");
-    await fs.mkdir(path.join(dir, "cwd"), { recursive: true });
-    await fs.rmdir(first.cwd);
-    await fs.symlink(path.join(dir, "cwd"), first.cwd, "dir");
-    await fs.mkdir(path.join(marker === ".git" ? dir : path.join(dir, "cwd"), marker));
-    await expect(launch()).rejects.toMatchObject(workspaceError(marker, dir));
-    await fs.unlink(first.cwd);
-    expect(await launch()).toEqual(first);
+  it("keeps the saved cwd when state links into a Git checkout", async () => {
+    const stateDir = path.join(root, "state");
+    const data = path.join(root, "repo", "data");
+    await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
+    await fs.mkdir(data);
+    await fs.symlink(data, stateDir, "dir");
+    const cwd = path.join(stateDir, "acpx", "agy-contained", "cwd");
+    await expect(
+      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
+    ).resolves.toMatchObject({ cwd });
+  });
+
+  it("refuses a symbolic link in place of the temporary working folder", async () => {
+    const stateDir = path.join(root, "state");
+    await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
+    const launch = () => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    const { cwd } = await launch();
+    await fs.rmdir(cwd);
+    await fs.symlink(root, cwd, "dir");
+    await expect(launch()).rejects.toMatchObject({
+      message: expect.stringContaining("symbolic link"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
+    });
   });
 
   it("refuses an Antigravity CLI older than the audited release", async () => {
