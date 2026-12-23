@@ -25,10 +25,12 @@ const sessionAccessorMocks = vi.hoisted(() => ({
 }));
 
 const noop = () => {};
-const currentConfig = {
-  agents: { defaults: { subagents: { archiveAfterMinutes: 60 } } },
-};
-const loadConfigMock = vi.fn(() => currentConfig);
+const { currentConfig, loadConfigMock } = vi.hoisted(() => {
+  const config = {
+    agents: { defaults: { subagents: { archiveAfterMinutes: 60 } } },
+  };
+  return { currentConfig: config, loadConfigMock: vi.fn(() => config) };
+});
 const flushSweepMicrotasks = async () => {
   // Archive sweeps schedule follow-up work through microtasks; drain them before
   // asserting registry and context-engine side effects.
