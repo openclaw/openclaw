@@ -2246,6 +2246,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "zsh -fc 'functions=(true ./report); true'",
       "bash -c 'for PATH in ./bin; do report; done'",
     ])("refuses uncertain executable lookup on the node for %j", async (command) => {
+    const bin = fixtureDir("lookup-");
+    for (const name of ["sh", "bash", "zsh", "nice"]) {
+      executable(bin, name);
+    }
+    vi.stubEnv("PATH", bin);
     approvalsStore.saveExecApprovals(allowlistPolicy());
     const invoke = await runLocal({
       security: "allowlist",
