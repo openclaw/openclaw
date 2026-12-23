@@ -403,6 +403,22 @@ describe("sanitizeToolCallInputs legacy block filtering", () => {
 });
 
 describe("sanitizeToolCallInputs allowed-name filtering", () => {
+  it("preserves pre-upgrade plugin fetch calls and their paired results after the tool is removed", () => {
+    const alias = "openclaw_web_fetch";
+    const messages = castAgentMessages([
+      {
+        ...sparseAssistant([toolCall("local", alias)]),
+        provider: "clawrouter",
+        api: "anthropic-messages",
+      },
+      textToolResult("local", alias, "document"),
+    ]);
+    const normalized = sanitizeToolCallInputs(messages, { allowedToolNames: ["read"] });
+    expect(sanitizeToolUseResultPairing(normalized)).toMatchObject([
+      { content: [{ name: alias }] },
+      { toolName: alias },
+    ]);
+  });
   it.each([false, true])("preserves completed removed tools (signed thinking: %s)", (signed) => {
     const assistant = sparseAssistant([
       ...(signed

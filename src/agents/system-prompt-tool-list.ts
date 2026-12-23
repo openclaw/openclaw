@@ -1,3 +1,4 @@
+import { ANTHROPIC_HOSTED_FETCH_GUIDANCE } from "../../packages/ai/src/providers/anthropic-hosted-fetch.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { buildOpenClawToolFallbackText } from "./prompt-surface.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
@@ -9,6 +10,34 @@ type SystemPromptToolListParams = {
   promptSurface: AgentPromptSurfaceKind;
   acpSpawnRuntimeEnabled: boolean;
 };
+
+const TOOLING_FOOTER =
+  "A Tools section in AGENTS.md guides usage. It never makes a tool available.";
+const LOCAL_FETCH_GUIDANCE =
+  "Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.";
+const HOSTED_FETCH_FOOTER = TOOLING_FOOTER + "\n" + ANTHROPIC_HOSTED_FETCH_GUIDANCE;
+
+export function localFetchToolingPrompt(
+  prompt: string | undefined,
+  local: boolean,
+): string | undefined {
+  if (!prompt) {
+    return prompt;
+  }
+  const section = prompt.indexOf(
+    "## Tooling\nTools allowed by policy. Call each by its exact name.",
+  );
+  if (section < 0) {
+    return prompt;
+  }
+  const footer = prompt.indexOf(HOSTED_FETCH_FOOTER, section);
+  const end = prompt.indexOf("\n## ", section);
+  if (footer < 0 || (end >= 0 && footer >= end)) {
+    return prompt;
+  }
+  const replacement = local ? TOOLING_FOOTER + "\n" + LOCAL_FETCH_GUIDANCE : TOOLING_FOOTER;
+  return prompt.slice(0, footer) + replacement + prompt.slice(footer + HOSTED_FETCH_FOOTER.length);
+}
 
 export type McpServerInstruction = {
   server: string;
@@ -90,6 +119,7 @@ export function buildSystemPromptToolingSection(params: {
   promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   webSearchUnconfigured?: boolean;
+  hostedWebFetch?: boolean;
   mcpServerInstructions?: readonly McpServerInstruction[];
 }): string[] {
   const {
@@ -113,12 +143,12 @@ export function buildSystemPromptToolingSection(params: {
           ...(toolSchemaDirectoryPrompt
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),
-          "A Tools section in AGENTS.md guides usage. It never makes a tool available.",
-          ...(availableTools.has("web_fetch")
-            ? [
-                "Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.",
-              ]
-            : []),
+          TOOLING_FOOTER,
+          ...(params.hostedWebFetch
+            ? [ANTHROPIC_HOSTED_FETCH_GUIDANCE]
+            : availableTools.has("web_fetch")
+              ? [LOCAL_FETCH_GUIDANCE]
+              : []),
           ...(mcpServerInstructions.length > 0
             ? [
                 "",

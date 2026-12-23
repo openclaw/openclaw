@@ -307,15 +307,30 @@ describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
     expect(forwardedMessages(baseFn, 2)).toEqual([]);
   });
 
-  it.each(["openai-responses"])(
-    "preserves completed removed-tool history without advertising it to %s",
-    (api) => {
+  it.each([
+    {
+      api: "openai-responses",
+      provider: "openai",
+      name: "removed_plugin",
+      canonical: "removed_plugin",
+    },
+    {
+      api: "anthropic-messages",
+      provider: "anthropic",
+      name: "openclaw_web_fetch",
+      canonical: "openclaw_web_fetch",
+    },
+  ])(
+    "preserves completed removed-tool history without advertising it to $api",
+    ({ api, provider, name, canonical }) => {
       const assistant = {
         role: "assistant",
         stopReason: "toolUse",
-        content: [{ type: "toolCall", id: "call_old", name: "removed_plugin", arguments: {} }],
+        api,
+        provider,
+        content: [{ type: "toolCall", id: "call_old", name, arguments: {} }],
       };
-      const result = textToolResult("call_old", "removed_plugin", "completed-action-id", {
+      const result = textToolResult("call_old", name, "completed-action-id", {
         isError: false,
       });
       const tools = [{ name: "read", parameters: { type: "object", properties: {} } }];
@@ -323,7 +338,10 @@ describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
       const wrapped = wrapStreamFnSanitizeMalformedToolCalls(baseFn as never, new Set(["read"]));
       void wrapped({ api } as never, { messages: [assistant, result], tools } as never);
       const context = baseFn.mock.calls[0]?.[1] as { messages: AgentMessage[]; tools: unknown };
-      expect(context.messages).toEqual([assistant, result]);
+      expect(context.messages).toEqual([
+        { ...assistant, content: [{ ...assistant.content[0], name: canonical }] },
+        { ...result, toolName: canonical },
+      ]);
       expect(context.tools).toBe(tools);
     },
   );

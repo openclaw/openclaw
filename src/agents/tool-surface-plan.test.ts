@@ -707,6 +707,32 @@ describe("applyAgentToolSurfaceCatalog", () => {
     );
   });
 
+  it.each([
+    { provider: "anthropic", direct: true },
+    { provider: "clawrouter", direct: false },
+    { provider: "anthropic", fetchProvider: "firecrawl", direct: false },
+  ])(
+    "keeps the local fallback direct only for hosted fetch routes (%j)",
+    ({ provider, fetchProvider, direct }) => {
+      const harness = createCodeModeHarness();
+      const config = {
+        ...harness.ctx.config,
+        tools: { ...harness.ctx.config?.tools, web: { fetch: { provider: fetchProvider } } },
+      };
+      const result = applyAgentToolSurfaceCatalog({
+        ...harness.ctx,
+        config,
+        model: { provider, api: "anthropic-messages", baseUrl: "https://api.anthropic.com" },
+        tools: [...harness.tools, createStubTool("web_fetch")],
+        toolSearchRuntimeConfig: config,
+        codeModeControlsEnabled: true,
+        toolSearchConfig: resolveAgentToolSurfacePlan(basePlanParams).toolSearchConfig,
+      });
+      onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+      expect(result.tools.some((tool) => tool.name === "web_fetch")).toBe(direct);
+    },
+  );
+
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {
     const harness = createCodeModeHarness();
     const progressCard = createProgressCardTool();

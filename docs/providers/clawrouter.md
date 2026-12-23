@@ -208,6 +208,13 @@ hosted `web_search`. The catalog for your key must advertise both:
 Otherwise, or if you disable web search, deny `web_search`, or select another search
 provider, hosted search is not used.
 
+## Hosted web fetch
+
+First-party Anthropic Messages routes can also use [Claude's hosted web fetch](/tools/web-fetch#native-anthropic-web-fetch).
+The catalog must include `web_fetch` in `nativeCapabilities.endpoints.messages.hostedTools`
+and set `hostedToolAdmission.web_fetch` to `admitted` on the selected offer, using the
+same versioned fields as hosted search. Search and fetch are admitted independently.
+
 ## Image generation
 
 There is no default ClawRouter image model. Select one your key grants:

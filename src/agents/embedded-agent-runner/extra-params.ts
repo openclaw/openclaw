@@ -567,6 +567,7 @@ export function applyExtraParamsToAgent(
     fallbackActive?: boolean;
     auth?: ProviderPrepareExtraParamsContext["auth"];
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
+    isNativeWebFetchAllowed?: () => boolean;
     resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   },
 ): {
@@ -622,6 +623,7 @@ export function applyExtraParamsToAgent(
       agentId,
       auth: options?.auth,
       nativeWebSearchAllowedByToolPolicy,
+      isNativeWebFetchAllowed: options?.isNativeWebFetchAllowed,
       ...selectedModel,
       extraParams: effectiveExtraParams,
       modelParams: { ...modelParams, ...agentModelParams },

@@ -174,6 +174,7 @@ export type AgentSystemPromptParams = {
   toolNames?: string[];
   capabilityToolNames?: string[];
   webSearchUnconfigured?: boolean;
+  hostedWebFetch?: boolean;
   modelAliasLines?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrapMode?: BootstrapMode;
@@ -489,6 +490,10 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         promptSurface,
         availableTools,
         webSearchUnconfigured: params.webSearchUnconfigured,
+        hostedWebFetch:
+          params.hostedWebFetch === true &&
+          visibleTools.has("web_fetch") &&
+          !visibleTools.has("openclaw_web_fetch"),
         mcpServerInstructions: params.mcpServerInstructions,
       }),
     workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,

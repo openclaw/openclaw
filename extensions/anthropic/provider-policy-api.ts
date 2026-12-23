@@ -20,7 +20,7 @@ export { resolveAnthropicProactiveCadenceMs as resolveProactiveCadenceMs } from 
 export const normalizeConfig = normalizeAnthropicProviderConfigForProvider<ModelProviderConfig>;
 
 export { resolveFastModeSupport } from "./fast-mode-policy.js";
-export { resolveNativeWebSearch } from "./native-web-search-policy.js";
+export { resolveNativeWebFetch, resolveNativeWebSearch } from "./native-web-search-policy.js";
 export { resolveModelProfileClasses } from "./model-profile-policy.js";
 
 export function isResponseModelEquivalent({

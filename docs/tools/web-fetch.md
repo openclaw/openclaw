@@ -8,7 +8,7 @@ title: "Web fetch"
 sidebarTitle: "Web Fetch"
 ---
 
-`web_fetch` does a plain HTTP GET and extracts readable content (HTML to
+OpenClaw's built-in `web_fetch` does a plain HTTP GET and extracts readable content (HTML to
 markdown or text). It does **not** execute JavaScript. For JS-heavy sites or
 login-protected pages, use the [Web Browser](/tools/browser) instead.
 
@@ -21,6 +21,8 @@ await web_fetch({ url: "https://example.com/article" });
 ```
 
 ## Tool parameters
+
+These parameters apply to the built-in tool, including its `openclaw_web_fetch` alias.
 
 <ParamField path="url" type="string" required>
 URL to fetch. `http(s)` only.
@@ -51,6 +53,8 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 
 ## How it works
 
+For the built-in tool:
+
 1. OpenClaw sends an HTTP GET with a Chrome-like User-Agent. It blocks private and internal hosts, and checks every redirect.
 2. It extracts the main content with Readability.
 3. If that fails, or the page needs JavaScript, it tries a fetch provider such as Firecrawl when one is available.
@@ -58,6 +62,38 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 
 If a fetch takes more than five seconds, the channel shows
 `Fetching page content...`.
+
+## Native Anthropic web fetch
+
+On the official Anthropic Messages API, Claude uses Anthropic's hosted `web_fetch` first
+for public URLs already in the conversation, including links returned by tools. It can read
+web pages and PDFs without a separate fetch-provider key. [ClawRouter Claude routes](/providers/clawrouter#hosted-web-fetch)
+use it when the catalog for your key admits fetch on the selected Messages route. Bedrock,
+Vertex, compatible proxies, and Claude Code CLI are not included.
+
+On these turns, Claude sees OpenClaw's built-in tool as `openclaw_web_fetch`. It uses
+the built-in tool for a new public URL or when hosted fetch fails. Never send localhost,
+private-network, tailnet, or other internal URLs to hosted fetch. The built-in tool can
+fetch them only when `tools.web.fetch.ssrfPolicy` permits; report a policy denial without
+retrying. Hooks and tool policy still use the name `web_fetch`.
+
+If Claude pauses before answering and a fetched document is too large to retain, its
+continuation receives `content_too_large` and can use the local fallback. Later turns keep
+an omission marker for over-budget documents from completed responses, not a partial PDF.
+
+Set `tools.web.fetch.provider` to select a plugin provider instead. If an older installation
+automatically found a fallback provider from its credentials, select that provider explicitly
+to retain Gateway-first fetching on upgrade. Configured hostname
+blocks also keep fetch local so OpenClaw can check redirects. Custom request headers, a custom
+user agent, or a trusted environment proxy keep fetch local; those settings are not sent to Anthropic.
+Explicit character limits (`maxChars` or `maxCharsCap`) stay local: a token budget cannot enforce a character ceiling.
+Explicit redirect, download-size, timeout, cache, or extraction settings also keep fetch local, as does a tool already named `openclaw_web_fetch`.
+When the Gateway’s [managed outbound proxy](/security/network-proxy) is active, the Gateway fetches the page so the proxy can enforce its destination policy. A prior call or result from a plugin named `openclaw_web_fetch` also reserves that name while it remains in replayed history.
+If a before-call hook or trusted
+tool policy covers `web_fetch`, fetch stays local so the hook can veto the URL or request approval.
+Set `tools.web.fetch.enabled: false`
+or deny `web_fetch` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) to remove
+both options. When hosted fetch is off, the built-in tool keeps its ordinary name.
 
 ## Config
 

@@ -68,6 +68,7 @@ export type ProviderPolicySurface = ProviderModelProfilePolicy & {
     ctx: ProviderDefaultThinkingPolicyContext,
   ) => ProviderThinkingProfile | null | undefined;
   resolveNativeWebSearch?: (ctx: ProviderNativeWebSearchPolicyContext) => boolean;
+  resolveNativeWebFetch?: (ctx: ProviderNativeWebSearchPolicyContext) => boolean;
   resolveToolSearchMode?: (ctx: ProviderToolSearchPolicyContext) => "tools" | false | undefined;
   resolveModelRoutes?: (
     ctx: ProviderResolveModelRoutesContext,

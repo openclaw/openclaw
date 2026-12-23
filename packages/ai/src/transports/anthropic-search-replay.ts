@@ -1,5 +1,7 @@
 import type {
   CitationWebSearchResultLocationParam,
+  MessageParam,
+  WebFetchToolResultBlockParam,
   ServerToolUseBlockParam,
   TextBlockParam,
   WebSearchToolResultBlockParam,
@@ -15,19 +17,36 @@ import type {
 } from "@openclaw/llm-core";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ProviderToolActivity } from "../provider-options.js";
 import { addWebCitationLink } from "../providers/web-citation-link.js";
 import { shortHash } from "../utils/hash.js";
 import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
+import {
+  createFetchDocumentBudget,
+  pausedFetchResult,
+  readFetchHistory,
+  readFetchResultContent,
+} from "./anthropic-fetch-document.js";
 import { ANTHROPIC_MESSAGES_API, resolveAnthropicWireApi } from "./anthropic-messages-api.js";
 import {
   buildProviderReplayContext,
   providerReplayContextMatches,
 } from "./provider-replay-context.js";
 
-type SearchBlock = ServerToolUseBlockParam | WebSearchToolResultBlockParam;
+export type HostedWebTool = "web_search" | "web_fetch";
+type HostedBlock =
+  | ServerToolUseBlockParam
+  | WebSearchToolResultBlockParam
+  | WebFetchToolResultBlockParam;
 type CitedText = TextBlockParam & { citations: CitationWebSearchResultLocationParam[] };
-type Entry = { index: number; block: SearchBlock | CitedText };
-const replayType = "anthropic-web-search";
+type Entry = { index: number; block: HostedBlock | CitedText };
+const searchReplayType = "anthropic-web-search";
+const fetchReplayType = "anthropic-hosted-web";
+function isHostedReplayType(
+  type: unknown,
+): type is typeof searchReplayType | typeof fetchReplayType {
+  return type === searchReplayType || type === fetchReplayType;
+}
 const errors = new Set<string>([
   "invalid_tool_input",
   "unavailable",
@@ -49,7 +68,10 @@ function resultRow(value: unknown): value is WebSearchResultBlockParam {
 function errorCode(value: unknown): value is WebSearchToolResultErrorCode {
   return typeof value === "string" && errors.has(value);
 }
-function readSearchBlock(value: unknown): SearchBlock | undefined {
+function readHostedBlock(
+  value: unknown,
+  budget: ReturnType<typeof createFetchDocumentBudget>,
+): HostedBlock | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -59,18 +81,28 @@ function readSearchBlock(value: unknown): SearchBlock | undefined {
       : {};
   if (
     value.type === "server_tool_use" &&
-    value.name === "web_search" &&
+    (value.name === "web_search" || value.name === "web_fetch") &&
     typeof value.id === "string" &&
     value.id &&
     isRecord(value.input)
   ) {
     return {
       type: "server_tool_use",
-      name: "web_search",
+      name: value.name,
       id: value.id,
       input: value.input,
       ...caller,
     };
+  }
+  if (
+    value.type === "web_fetch_tool_result" &&
+    typeof value.tool_use_id === "string" &&
+    value.tool_use_id
+  ) {
+    const content = readFetchResultContent(value.content, budget);
+    return content
+      ? { type: value.type, tool_use_id: value.tool_use_id, content, ...caller }
+      : undefined;
   }
   if (
     value.type !== "web_search_tool_result" ||
@@ -140,6 +172,7 @@ function parseEntries(data: string): Entry[] | undefined {
     return undefined;
   }
   const entries: Entry[] = [];
+  const budget = createFetchDocumentBudget();
   for (const item of parsed) {
     if (
       !isRecord(item) ||
@@ -163,7 +196,7 @@ function parseEntries(data: string): Entry[] | undefined {
       }
       entries.push({ index, block: { type: "text", text: block.text, citations } });
     } else {
-      const search = readSearchBlock(block);
+      const search = readHostedBlock(block, budget);
       if (!search) {
         return undefined;
       }
@@ -172,12 +205,13 @@ function parseEntries(data: string): Entry[] | undefined {
   }
   return entries;
 }
-export function pendingSearchUses(
+export function pendingHostedWebUses(
   messages: readonly {
     role: string;
     content: string | readonly { type: string; name?: string; id?: string; tool_use_id?: string }[];
   }[],
   from = 0,
+  only?: HostedWebTool,
 ): Map<string, number> {
   const pending = new Map<string, number>();
   for (let i = from; i < messages.length; i++) {
@@ -186,10 +220,19 @@ export function pendingSearchUses(
       continue;
     }
     for (const block of message.content) {
-      if (block.type === "server_tool_use" && block.name === "web_search" && block.id) {
+      if (
+        block.type === "server_tool_use" &&
+        (block.name === "web_search" || block.name === "web_fetch") &&
+        (!only || block.name === only) &&
+        block.id
+      ) {
         pending.set(block.id, i);
       }
-      if (block.type === "web_search_tool_result" && block.tool_use_id) {
+      if (
+        block.tool_use_id &&
+        ((block.type === "web_search_tool_result" && only !== "web_fetch") ||
+          (block.type === "web_fetch_tool_result" && only !== "web_search"))
+      ) {
         pending.delete(block.tool_use_id);
       }
     }
@@ -214,18 +257,27 @@ function scope(model: Model, options?: ReplayOptions) {
     ...(options?.authProfileId ? { authProfileHash: shortHash(options.authProfileId) } : {}),
   };
 }
-export function saveSearchReplay(
+export function saveHostedWebReplay(
   output: AssistantMessage,
   entries: Entry[],
+  includesFetch: boolean,
   model: Model,
   options?: ReplayOptions,
 ) {
   if (entries.length || output.endTurn === false) {
     output.providerReplay = {
       v: 1,
-      type: replayType,
+      type: includesFetch ? fetchReplayType : searchReplayType,
       ...scope(model, options),
-      data: JSON.stringify(entries),
+      data: JSON.stringify(
+        output.endTurn === false && includesFetch
+          ? entries.map((entry) =>
+              entry.block.type === "web_fetch_tool_result"
+                ? { index: entry.index, block: pausedFetchResult(entry.block) }
+                : entry,
+            )
+          : entries,
+      ),
     };
   }
 }
@@ -238,7 +290,7 @@ export function sanitizeAnthropicSearchReplay(
       isRecord(value) &&
       route?.api === ANTHROPIC_MESSAGES_API &&
       value.v === 1 &&
-      value.type === replayType &&
+      isHostedReplayType(value.type) &&
       typeof value.provider === "string" &&
       value.provider === route.provider &&
       typeof value.model === "string" &&
@@ -259,7 +311,7 @@ export function sanitizeAnthropicSearchReplay(
   }
   return {
     v: 1,
-    type: replayType,
+    type: value.type,
     data: JSON.stringify(entries),
     provider: value.provider,
     api: ANTHROPIC_MESSAGES_API,
@@ -279,7 +331,8 @@ export function restoreSearchReplay(
 ) {
   const state = message.providerReplay;
   if (
-    state?.type !== replayType ||
+    !state ||
+    !isHostedReplayType(state.type) ||
     (model.compat && "supportsTools" in model.compat && model.compat.supportsTools === false) ||
     state.v !== 1 ||
     state.api !== ANTHROPIC_MESSAGES_API ||
@@ -302,7 +355,7 @@ export function restoreSearchReplay(
   if (!entries) {
     return undefined;
   }
-  const before = new Map<number, SearchBlock[]>();
+  const before = new Map<number, HostedBlock[]>();
   const text = new Map<number, CitedText>();
   for (const { index, block } of entries) {
     if (index > message.content.length) {
@@ -337,17 +390,48 @@ export function restorePausedSearchReplay(
   return undefined;
 }
 
-export function createSearchCollector(onNetworkResult: (() => void) | undefined) {
+export function createHostedWebCollector(options: {
+  admitted: ReadonlySet<HostedWebTool>;
+  history: MessageParam[];
+  onNetworkResult?: (name: HostedWebTool) => void;
+  onFetchActivity: (id: string, status: ProviderToolActivity["status"]) => void;
+}) {
   const entries: Entry[] = [];
-  const pending = new Map<number, { index: number; block: SearchBlock; json: string }>();
+  const pending = new Map<number, { index: number; block: HostedBlock; json: string }>();
+  const budget = createFetchDocumentBudget();
+  const fetchLinks = new Map<number, Map<string, string>>();
+  const documents: string[] = [];
+  let previous: ReturnType<typeof readFetchHistory> | undefined;
+  const history = () => (previous ??= readFetchHistory(options.history));
   const citations = new Map<number, CitationWebSearchResultLocationParam[]>();
   const reportedResults = new Set<string>();
+  const fetchUses = new Set<string>();
   return {
     entries,
     start(wire: number, index: number, value: unknown) {
-      const block = readSearchBlock(value);
+      if (!isRecord(value)) {
+        return false;
+      }
+      const name =
+        value.type === "server_tool_use"
+          ? value.name
+          : value.type === "web_fetch_tool_result"
+            ? "web_fetch"
+            : value.type === "web_search_tool_result"
+              ? "web_search"
+              : undefined;
+      if ((name !== "web_search" && name !== "web_fetch") || !options.admitted.has(name)) {
+        return false;
+      }
+      const block = readHostedBlock(value, budget);
+      if (!block && name === "web_fetch") {
+        throw new Error("Invalid Anthropic hosted fetch block");
+      }
       if (block) {
         pending.set(wire, { index, block, json: "" });
+        if (block.type === "server_tool_use" && block.name === "web_fetch") {
+          options.onFetchActivity(block.id, "running");
+        }
       }
       return Boolean(block);
     },
@@ -368,18 +452,55 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
         if (item.json) {
           const input = safeParseJsonRecord(item.json);
           if (!input) {
-            throw new Error("Invalid Anthropic web search input");
+            throw new Error(
+              block.name === "web_fetch"
+                ? "Invalid Anthropic web fetch input"
+                : "Invalid Anthropic web search input",
+            );
           }
           block.input = input;
         }
+        if (block.name === "web_fetch") {
+          fetchUses.add(block.id);
+        }
+      } else if (block.type === "web_fetch_tool_result") {
+        const success = block.content.type === "web_fetch_result";
+        if (block.content.type === "web_fetch_result") {
+          documents.push(block.content.url);
+        }
+        if (fetchUses.delete(block.tool_use_id) || history().calls.delete(block.tool_use_id)) {
+          options.onFetchActivity(block.tool_use_id, success ? "completed" : "failed");
+          if (success) {
+            options.onNetworkResult?.("web_fetch");
+          }
+        }
       } else if (Array.isArray(block.content) && !reportedResults.has(block.tool_use_id)) {
         reportedResults.add(block.tool_use_id);
-        onNetworkResult?.();
+        options.onNetworkResult?.("web_search");
       }
       entries.push({ index, block });
     },
     cite(index: number, value: unknown) {
-      const c = readSearchCitation(value);
+      if (
+        isRecord(value) &&
+        (value.type === "char_location" || value.type === "page_location") &&
+        typeof value.document_index === "number" &&
+        Number.isSafeInteger(value.document_index) &&
+        value.document_index >= 0
+      ) {
+        const earlier = history().documents;
+        const url =
+          value.document_index < earlier.length
+            ? earlier[value.document_index]
+            : documents[value.document_index - earlier.length];
+        const links = fetchLinks.get(index) ?? new Map<string, string>();
+        addWebCitationLink(links, url, value.document_title);
+        if (links.size) {
+          fetchLinks.set(index, links);
+        }
+        return;
+      }
+      const c = options.admitted.has("web_search") ? readSearchCitation(value) : undefined;
       if (!c) {
         return;
       }
@@ -388,13 +509,16 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
       citations.set(index, group);
     },
     finishText(index: number, text: string) {
+      const links = fetchLinks.get(index);
+      const fetchSuffix = links ? "\n\n" + [...links.values()].join(" ") : "";
+      fetchLinks.delete(index);
       const group = citations.get(index);
       if (!group) {
-        return "";
+        return fetchSuffix;
       }
       citations.delete(index);
-      entries.push({ index, block: { type: "text", text, citations: group } });
-      return citationSuffix(group);
+      entries.push({ index, block: { type: "text", text: text + fetchSuffix, citations: group } });
+      return fetchSuffix + citationSuffix(group);
     },
   };
 }

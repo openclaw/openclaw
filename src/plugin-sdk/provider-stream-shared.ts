@@ -1,4 +1,10 @@
-import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
+import {
+  ANTHROPIC_HOSTED_FETCH_TYPE,
+  canProjectAnthropicHostedFetch,
+  hasReplayedFetchAlias,
+  restorePausedSearchReplay,
+  withAnthropicHostedFetch,
+} from "@openclaw/ai/internal/anthropic";
 import {
   resolveOpenAIReasoningEffortForModel,
   type OpenAIResponsesOptions,
@@ -20,8 +26,10 @@ import {
   type PlainTextToolCallMessageNormalization,
   type PlainTextToolCallProtectedRangeResolver,
 } from "../../packages/tool-call-repair/src/index.js";
+import { hasGatewayToolPolicyGate } from "../agents/execution-authority.js";
 import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { StreamFn } from "../agents/runtime/index.js";
+import { localFetchToolingPrompt } from "../agents/system-prompt-tool-list.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import {
   sanitizeGoogleThinkingPayload,
@@ -276,6 +284,43 @@ export function createPayloadPatchStreamWrapper(
 type HostedSearchPredicate = NonNullable<
   NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
 >;
+
+export function createAnthropicHostedWebFetchWrapper(
+  baseStreamFn: StreamFn | undefined,
+  isFetchAllowed: (() => boolean) | undefined,
+  shouldPatch: HostedSearchPredicate,
+): StreamFn {
+  const underlying = baseStreamFn ?? streamSimple;
+  return (
+    model,
+    context,
+    options?: Parameters<StreamFn>[2] &
+      Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
+  ) => {
+    const localFetchCallable =
+      supportsModelTools(model) &&
+      isFetchAllowed?.() === true &&
+      context.tools?.some((tool) => tool.name === "web_fetch") === true;
+    if (
+      !localFetchCallable ||
+      !canProjectAnthropicHostedFetch(context.tools) ||
+      !shouldPatch({ model, context, options }) ||
+      hasGatewayToolPolicyGate("web_fetch") ||
+      hasReplayedFetchAlias(context.messages)
+    ) {
+      const systemPrompt = localFetchToolingPrompt(context.systemPrompt, localFetchCallable);
+      return underlying(
+        model,
+        systemPrompt === context.systemPrompt
+          ? context
+          : { ...context, systemPrompt, preparedSystemPrompt: undefined },
+        options,
+      );
+    }
+    options?.openclawCodeModeAllowedHostedToolTypes?.add(ANTHROPIC_HOSTED_FETCH_TYPE);
+    return underlying(model, withAnthropicHostedFetch(context), options);
+  };
+}
 
 export function createAnthropicHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,

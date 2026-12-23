@@ -180,6 +180,17 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   );
 }
 
+function requestHostedWebTools(payload: Record<string, unknown>) {
+  return requestTools(payload).filter(
+    (tool) =>
+      isMessagesWebSearchTool(tool) ||
+      (isRecord(tool) &&
+        tool.name === "web_fetch" &&
+        typeof tool.type === "string" &&
+        tool.type.startsWith("web_fetch_")),
+  );
+}
+
 type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
 
 export type SessionForkPin = {
@@ -367,7 +378,7 @@ export function applySessionForkRequest(
   if (
     prepared &&
     !changedTarget &&
-    sameToolParameters(requestTools(prepared).filter(isMessagesWebSearchTool), admittedSearch) &&
+    sameToolParameters(requestHostedWebTools(prepared), requestHostedWebTools(payload)) &&
     (toolFree || required.every((name) => listed?.has(name)))
   ) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);

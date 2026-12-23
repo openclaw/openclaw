@@ -35,6 +35,7 @@ const PROVIDER_POLICY_HOOK_KEYS = [
   "resolveThinkingProfile",
   "resolveToolSearchMode",
   "resolveNativeWebSearch",
+  "resolveNativeWebFetch",
   "resolveModelRoutes",
   "normalizeModelCatalogId",
   "isResponseModelEquivalent",

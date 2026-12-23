@@ -138,6 +138,7 @@ export type ProviderPrepareExtraParamsContext = ProviderPreferRuntimeResolvedMod
   agentId?: string;
   auth?: { mode: string; authFlow?: string };
   nativeWebSearchAllowedByToolPolicy?: boolean;
+  isNativeWebFetchAllowed?: () => boolean;
   model?: ProviderRuntimeModel;
   extraParams?: Record<string, unknown>;
   thinkingLevel?: Exclude<ThinkLevel, "ultra" | "persistent">;

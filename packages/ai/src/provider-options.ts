@@ -47,6 +47,28 @@ export const measuredRequestPressure = {
   },
 };
 
+export type ProviderToolActivity = {
+  type: "provider_tool_activity";
+  toolName: "web_fetch";
+  toolCallId: string;
+  status: "running" | "completed" | "failed";
+};
+const providerToolActivityKey = Symbol.for("openclaw.providerToolActivityObserver");
+type ProviderToolActivityCallback = (activity: ProviderToolActivity) => void;
+type ActivityCarrier = object & { [providerToolActivityKey]?: ProviderToolActivityCallback };
+export const providerToolActivityObserver = {
+  get(owner: ActivityCarrier | undefined): ProviderToolActivityCallback | undefined {
+    return owner?.[providerToolActivityKey];
+  },
+  set(owner: ActivityCarrier, observer: ProviderToolActivityCallback | undefined): void {
+    if (observer) {
+      owner[providerToolActivityKey] = observer;
+    } else {
+      delete owner[providerToolActivityKey];
+    }
+  },
+};
+
 const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
 export type ProviderToolResultObserver = (result: {
   toolName: string;

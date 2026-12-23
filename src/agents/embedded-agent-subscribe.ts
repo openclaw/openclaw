@@ -13,7 +13,10 @@ import { consumeEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-re
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import { createEmbeddedAgentSessionEventHandler } from "./embedded-agent-subscribe.handlers.js";
 import { readPendingToolMediaReply } from "./embedded-agent-subscribe.handlers.messages.replies.js";
-import { cleanupRunToolStartData } from "./embedded-agent-subscribe.handlers.tools.start.js";
+import {
+  cleanupRunToolStartData,
+  subscribeProviderToolActivity,
+} from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { createEmbeddedModelState } from "./embedded-agent-subscribe.model-state.js";
 import { createReplyDelivery } from "./embedded-agent-subscribe.reply-delivery.js";
@@ -375,12 +378,14 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   });
   const sessionUnsubscribe = params.session.subscribe(createEmbeddedAgentSessionEventHandler(ctx));
   setSessionModelUsageSink(params.session.sessionManager, recordAuxiliaryUsage);
+  const removeProviderToolActivity = subscribeProviderToolActivity(ctx);
 
   const unsubscribe = () => {
     if (state.unsubscribed) {
       return;
     }
     state.unsubscribed = true;
+    removeProviderToolActivity();
     removeSourceReplyTerminalHook();
     clearAssistantStream();
     cleanupRunToolStartData(params.runId);

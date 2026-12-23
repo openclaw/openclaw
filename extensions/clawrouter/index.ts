@@ -538,7 +538,11 @@ export default defineSingleProviderPluginEntry({
       resolveServiceTiers,
       resolveNativeWebSearch,
       wrapSimpleCompletionStreamFn: (ctx) =>
-        wrapClawRouterProviderStream({ ...ctx, nativeWebSearchAllowedByToolPolicy: false }),
+        wrapClawRouterProviderStream({
+          ...ctx,
+          nativeWebSearchAllowedByToolPolicy: false,
+          isNativeWebFetchAllowed: () => false,
+        }),
       wrapStreamFn: wrapClawRouterProviderStream,
       resolveTransportTurnState: (ctx) => {
         if (!ctx.model || ctx.transport !== "stream") {

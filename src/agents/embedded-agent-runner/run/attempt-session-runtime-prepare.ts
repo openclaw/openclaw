@@ -738,6 +738,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     ...(sandbox !== undefined ? { sandbox } : {}),
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     preparedRequesterPolicy: toolBase.runtimeCapabilityProfile.policy,
+    isNativeWebFetchAllowed: () =>
+      input.toolCatalog.toolSearchRunPlan.capabilityToolNames.has("web_fetch"),
     getDeferredToolEntries: () => toolSearchCatalogRef?.current?.entries,
     providerPromptState: {
       state: getProviderPromptState(attempt.runId),

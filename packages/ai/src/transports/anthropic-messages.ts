@@ -25,6 +25,11 @@ import { preparedRequestSuffix } from "../provider-options.js";
 import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-options.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
+  ANTHROPIC_CLIENT_FETCH_NAME,
+  ANTHROPIC_HOSTED_FETCH_GUIDANCE,
+  readAnthropicHostedFetch,
+} from "../providers/anthropic-hosted-fetch.js";
+import {
   applyClaudeRequestContract,
   requiresClaudeAdaptiveThinking,
   requiresClaudeBetweenToolsThinking,
@@ -70,7 +75,7 @@ import {
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
 import {
-  pendingSearchUses,
+  pendingHostedWebUses,
   restorePausedSearchReplay,
   restoreSearchReplay,
 } from "./anthropic-search-replay.js";
@@ -94,12 +99,12 @@ type AnthropicWireMessage = {
   reasoning_content?: string;
 };
 
-function omitAbandonedSearchUses(
+function omitAbandonedHostedWebUses(
   messages: AnthropicWireMessage[],
   from: number,
   cacheOptOut: Set<number>,
 ): void {
-  const pending = pendingSearchUses(messages, from);
+  const pending = pendingHostedWebUses(messages, from);
   if (!pending.size) {
     return;
   }
@@ -114,7 +119,7 @@ function omitAbandonedSearchUses(
       const content = message.content.filter(
         (block) =>
           block.type !== "server_tool_use" ||
-          block.name !== "web_search" ||
+          (block.name !== "web_search" && block.name !== "web_fetch") ||
           pending.get(block.id) !== i,
       );
       if (!content.length) {
@@ -248,13 +253,18 @@ export async function buildAnthropicRequest(
   let toolProjection: AnthropicToolProjection | undefined;
   let eagerToolInputStreaming = false;
   const supportsTools = model.compat?.supportsTools !== false;
+  const hostedFetch = readAnthropicHostedFetch(context);
+  const toWireName = (name: string) =>
+    hostedFetch && name === "web_fetch"
+      ? ANTHROPIC_CLIENT_FETCH_NAME
+      : isOAuthToken
+        ? toClaudeCodeToolName(name)
+        : name;
   if (supportsTools && context.tools) {
     const tools = context.tools;
     eagerToolInputStreaming =
       !managed && (model.compat?.supportsEagerToolInputStreaming ?? model.provider !== "fireworks");
-    toolProjection = projectAnthropicTools(tools, (name) =>
-      isOAuthToken ? toClaudeCodeToolName(name) : name,
-    );
+    toolProjection = projectAnthropicTools(tools, toWireName);
   }
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
@@ -435,7 +445,7 @@ export async function buildAnthropicRequest(
           blocks.push({
             type: "tool_use",
             id: block.id,
-            name: isOAuthToken ? toClaudeCodeToolName(block.name) : block.name,
+            name: toWireName(block.name),
             input: managed
               ? coerceTransportToolCallArguments(block.arguments)
               : (block.arguments ?? {}),
@@ -557,6 +567,7 @@ export async function buildAnthropicRequest(
     model.baseUrl,
     model.input.includes("image"),
     isOAuthToken,
+    Boolean(hostedFetch),
     allowReasoningContentReplay,
     allowEmptySignature,
     replayThinkingEnabled,
@@ -570,7 +581,7 @@ export async function buildAnthropicRequest(
     immutable?.isDeeplyFrozenPlainData(message) &&
     (typeof message.content === "string" ||
       !message.content.some((block) => block.type === "image"));
-  let searchTurnStart: number | undefined;
+  let hostedTurnStart: number | undefined;
   for (let i = 0; i < transformed.length;) {
     const msg = transformed[i];
     if (!msg) {
@@ -622,11 +633,11 @@ export async function buildAnthropicRequest(
       }
     }
     if (output) {
-      if (msg.role === "user" && output.role === "user" && searchTurnStart !== undefined) {
-        omitAbandonedSearchUses(messages, searchTurnStart, cacheBreakpointOptOutMessageIndexes);
-        searchTurnStart = undefined;
+      if (msg.role === "user" && output.role === "user" && hostedTurnStart !== undefined) {
+        omitAbandonedHostedWebUses(messages, hostedTurnStart, cacheBreakpointOptOutMessageIndexes);
+        hostedTurnStart = undefined;
       } else if (msg.role === "assistant" && msg.providerReplay) {
-        searchTurnStart ??= messages.length;
+        hostedTurnStart ??= messages.length;
       }
       appendMessage(output);
       if (msg.role === "user") {
@@ -679,10 +690,16 @@ export async function buildAnthropicRequest(
   if (toolProjection && toolProjection.tools.length > 0) {
     generationParams.tools = toolProjection.tools.map((tool) => ({
       name: tool.wireName,
-      description: tool.description,
+      description:
+        hostedFetch && tool.originalName === "web_fetch"
+          ? ANTHROPIC_HOSTED_FETCH_GUIDANCE
+          : tool.description,
       input_schema: tool.inputSchema,
       ...(eagerToolInputStreaming ? { eager_input_streaming: true } : {}),
     }));
+    if (hostedFetch && toolProjection.tools.some((tool) => tool.originalName === "web_fetch")) {
+      generationParams.tools.push({ ...hostedFetch });
+    }
   }
 
   if (mandatoryAdaptiveThinking || model.reasoning || supportsClaudeAdaptiveThinking(model)) {

@@ -204,19 +204,35 @@ it.each([
   },
 );
 
-it("keeps the fork's own search limits instead of a differently configured prefix", () => {
-  const search = { type: "web_search_20250305", name: "web_search", max_uses: 1 };
-  const note = { name: "note", input_schema: { type: "object" } };
-  const messages = [{ role: "user", content: "Question" }];
-  const preparedRequest = { system: "Parent", messages, tools: [note, { ...search, max_uses: 2 }] };
-  const payload = { system: "Current", messages, tools: [note, search] };
-  applySessionForkRequest(
-    payload,
-    { preparedRequest, ownOutputLimit: false },
-    { api: "anthropic-messages", allowedTools: ["note"], nativeWebSearchAllowedByToolPolicy: true },
-  );
-  expect(payload).toEqual({ system: "Current", messages, tools: [note, search] });
-});
+it.each([
+  ["web_search", "web_search_20250305", true],
+  ["web_fetch", "web_fetch_20250910", true],
+  ["web_fetch", "web_fetch_20250910", false],
+] as const)(
+  "keeps the fork's own %s limits and selection (offered=%s, listed=%s)",
+  (name, type, listed) => {
+    const server = { type, name, max_uses: 1 };
+    const note = { name: "note", input_schema: { type: "object" } };
+    const messages = [{ role: "user", content: "Question" }];
+    const preparedRequest = {
+      system: "Parent",
+      messages,
+      tools: [note, { ...server, max_uses: 2 }],
+    };
+    const tools = listed ? [note, server] : [note];
+    const payload = { system: "Current", messages, tools };
+    applySessionForkRequest(
+      payload,
+      { preparedRequest, ownOutputLimit: false },
+      {
+        api: "anthropic-messages",
+        allowedTools: ["note"],
+        nativeWebSearchAllowedByToolPolicy: true,
+      },
+    );
+    expect(payload).toEqual({ system: "Current", messages, tools });
+  },
+);
 
 it("does not reuse a Messages request after an opaque alias changes upstream", () => {
   const messages = [{ role: "user", content: "Question" }];
