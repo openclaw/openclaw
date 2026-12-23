@@ -13,6 +13,23 @@ const skillsLoggerMock = vi.hoisted(() => ({
   trace: vi.fn(),
 }));
 
+const pathCalls = vi.hoisted(() => ({ sync: [] as string[], async: [] as string[] }));
+
+vi.mock("../../agents/utils/paths.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/utils/paths.js")>();
+  return {
+    ...actual,
+    canonicalizePath: (filePath: string) => {
+      pathCalls.sync.push(filePath);
+      return actual.canonicalizePath(filePath);
+    },
+    canonicalizePathAsync: async (filePath: string) => {
+      pathCalls.async.push(filePath);
+      return await actual.canonicalizePathAsync(filePath);
+    },
+  };
+});
+
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
   return {
@@ -34,12 +51,16 @@ vi.mock("../../plugins/plugin-registry-contributions.js", async (importOriginal)
 
 const tempDirs = createTempDirTracker();
 let buildWorkspaceSkillCommandSpecs: typeof import("./command-specs.js").buildWorkspaceSkillCommandSpecs;
+let prepareWorkspaceSkillCommandSpecs: typeof import("./command-specs.js").prepareWorkspaceSkillCommandSpecs;
 
 beforeEach(async () => {
   vi.resetModules();
   bundleCommandState.plugins = [];
+  pathCalls.sync.length = 0;
+  pathCalls.async.length = 0;
   vi.clearAllMocks();
-  ({ buildWorkspaceSkillCommandSpecs } = await import("./command-specs.js"));
+  ({ buildWorkspaceSkillCommandSpecs, prepareWorkspaceSkillCommandSpecs } =
+    await import("./command-specs.js"));
 });
 
 afterEach(() => tempDirs.cleanup());
@@ -134,5 +155,26 @@ describe("buildWorkspaceSkillCommandSpecs", () => {
 
     buildWorkspaceSkillCommandSpecs("/workspace", { entries: [entries[0]!] });
     expect(skillsLoggerMock.trace).toHaveBeenCalledTimes(1026);
+  });
+});
+
+describe("prepareWorkspaceSkillCommandSpecs", () => {
+  it("resolves skill paths asynchronously instead of blocking on the sync canonicalizer", async () => {
+    const workspaceDir = tempDirs.make("openclaw-command-specs-prepare-");
+    const skillDir = path.join(workspaceDir, "skills", "local");
+    await fs.mkdir(skillDir, { recursive: true });
+    const skillFile = path.join(skillDir, "SKILL.md");
+    await fs.writeFile(
+      skillFile,
+      "---\nname: local\ndescription: Local procedure\n---\nDo the local procedure.\n",
+    );
+
+    const specs = await prepareWorkspaceSkillCommandSpecs(workspaceDir, { eligibility: {} });
+
+    const local = specs.find((spec) => spec.skillName === "local");
+    expect(local).toBeDefined();
+    expect(pathCalls.sync).toEqual([]);
+    expect(pathCalls.async.length).toBeGreaterThan(0);
+    expect(local?.skillFile).toBe(await fs.realpath(skillFile));
   });
 });

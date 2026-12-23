@@ -10,7 +10,7 @@ import {
   parseFrontmatterBlock,
   stripFrontmatterBlock,
 } from "../../../packages/markdown-core/src/frontmatter.js";
-import { canonicalizePath } from "../../agents/utils/paths.js";
+import { canonicalizePath, canonicalizePathAsync } from "../../agents/utils/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -161,7 +161,29 @@ export async function prepareWorkspaceSkillCommandSpecs(
   const loadOptions = resolveCommandSkillLoadOptions(opts);
   const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
   assertCurrent?.();
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
+  const canonicalSkillFiles = await canonicalizeSkillFilePaths(eligible, assertCurrent);
+  assertCurrent?.();
+  return assembleWorkspaceSkillCommandSpecs(
+    workspaceDir,
+    eligible,
+    loadOptions.skillFilter,
+    opts,
+    canonicalSkillFiles,
+  );
+}
+
+async function canonicalizeSkillFilePaths(
+  eligible: SkillEntry[],
+  assertCurrent?: () => void,
+): Promise<ReadonlyMap<string, string>> {
+  const filePaths = [...new Set(eligible.map((entry) => entry.skill.filePath))];
+  const canonical = await Promise.all(
+    filePaths.map(async (filePath) => {
+      assertCurrent?.();
+      return [filePath, await canonicalizePathAsync(filePath)] as const;
+    }),
+  );
+  return new Map(canonical);
 }
 
 function assembleWorkspaceSkillCommandSpecs(
@@ -169,6 +191,7 @@ function assembleWorkspaceSkillCommandSpecs(
   eligible: SkillEntry[],
   skillFilter: readonly string[] | undefined,
   opts?: WorkspaceSkillCommandOptions,
+  canonicalSkillFiles?: ReadonlyMap<string, string>,
 ): SkillCommandSpec[] {
   const used = new Set<string>();
   for (const reserved of opts?.reservedNames ?? []) {
@@ -247,7 +270,8 @@ function assembleWorkspaceSkillCommandSpecs(
     const spec: SkillCommandSpec = {
       name: unique,
       displayName: entry.skill.displayName ?? rawName,
-      skillFile: canonicalizePath(entry.skill.filePath),
+      skillFile:
+        canonicalSkillFiles?.get(entry.skill.filePath) ?? canonicalizePath(entry.skill.filePath),
       skillName: rawName,
       description,
       modelVisible: isSkillPromptVisible(entry),
