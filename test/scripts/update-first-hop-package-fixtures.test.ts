@@ -134,8 +134,11 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
     "first-hop sources are not recorded in the candidate: 2026.9.9",
   );
   const inspect = ({ version, tarball }: ReturnType<typeof makeSource>) =>
-    inspectSource(root, tarball, { version });
+    inspectSource(root, tarball, { version, metadataDir: path.join(root, version) });
   const contracts = [restart, cleanup, empty].map(inspect);
+  expect(readJson(path.join(root, restart.version, "package/dist/build-info.json"))).toEqual({
+    version: restart.version,
+  });
   expect(contracts.map((row) => row.bridgeFreeFirstHop)).toEqual([false, false, true]);
   const missingChunks = contracts.map((row) => row.expectedMissingChunk);
   expect(missingChunks).toEqual(["shared-DFJEouXv.js", null, null]);
@@ -352,9 +355,6 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
     bin,
     {
       tar: `#!/bin/sh
-case "$1:$2:$3" in
-  -xOf:*/source/*:package/dist/build-info.json) echo "redundant source build scan" >&2; exit 1 ;;
-esac
 if [ "$1" = -xOf ] && [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
   echo "redundant candidate metadata scan" >&2
   exit 1
