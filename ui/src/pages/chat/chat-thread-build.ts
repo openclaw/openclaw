@@ -18,7 +18,7 @@ import {
 } from "../../lib/chat/chat-types.ts";
 import { stripHeartbeatTokenForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
-import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import { extractTextCached, extractThinkingCached } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
   normalizeRoleForGrouping,
@@ -225,13 +225,17 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
-  const unansweredInputs = unansweredSessionInputs(
-    history,
-    (message) =>
+  const unansweredInputs = unansweredSessionInputs(history, (message) => {
+    const isAssistant = asRecord(message)?.role === "assistant";
+    return (
       !isHiddenChatCommentary(props, message, activeCommentaryRunId) &&
       (showTool(message) ||
-        (asRecord(message)?.role === "assistant" && Boolean(extractTextCached(message)?.trim()))),
-  );
+        (isAssistant && Boolean(extractTextCached(message)?.trim())) ||
+        (isAssistant && props.showReasoning === true && Boolean(extractThinkingCached(message)))) &&
+      // Grouping drops rows without visible content, such as hidden reasoning.
+      groupChatDisplayItems(props, buildMessageItems([message])).length > 0
+    );
+  });
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;

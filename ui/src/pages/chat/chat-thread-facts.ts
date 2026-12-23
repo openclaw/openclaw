@@ -68,7 +68,11 @@ export function unansweredSessionInputs(
     if (meta?.silentTurnInput === true) {
       const runId = readSessionSendInputRunId(message);
       unanswered.set(runId, [...(unanswered.get(runId) ?? []), message]);
-    } else if (meta?.silentTurnActivity === true && isVisible(message)) {
+    } else if (
+      meta?.silentTurnActivity === true &&
+      unanswered.has(meta.runId) &&
+      isVisible(message)
+    ) {
       unanswered.delete(meta.runId);
     }
   }

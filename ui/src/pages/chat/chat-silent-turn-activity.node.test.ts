@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { projectChatDisplayMessagesWithState } from "../../../../src/gateway/chat-display-projection.ts";
 import { MemoryCliSessionHistoryIndex } from "../../../../src/gateway/cli-session-history-index-memory.ts";
 import { mergeImportedChatHistoryMessages } from "../../../../src/gateway/cli-session-history.test-support.ts";
@@ -182,23 +182,37 @@ it.each([
 });
 
 it.each([
-  { showToolCalls: true, wrote: false, unanswered: ["notice"] },
-  { showToolCalls: false, wrote: true, unanswered: ["notice"] },
-  { showToolCalls: false, wrote: false, unanswered: ["request", "notice"] },
+  { tools: true, reasoning: false, activity: ["toolCall"], unanswered: ["notice"] },
+  { tools: false, reasoning: false, activity: ["text", "toolCall"], unanswered: ["notice"] },
+  { tools: false, reasoning: false, activity: ["toolCall"], unanswered: ["request", "notice"] },
+  { tools: true, reasoning: false, activity: ["thinking"], unanswered: ["request", "notice"] },
+  { tools: true, reasoning: true, activity: ["thinking"], unanswered: ["notice"] },
+  {
+    tools: false,
+    reasoning: false,
+    activity: ["thinking", "toolCall"],
+    unanswered: ["request", "notice"],
+  },
 ])(
-  "notes which session messages show no response (tools $showToolCalls, text $wrote)",
-  ({ showToolCalls, wrote, unanswered }) => {
-    const rows = sessionMessageTurns(1700000000000);
-    const work = rows.find((row) => asOptionalRecord(row["__openclaw"])?.id === "work");
-    if (!wrote && Array.isArray(work?.content)) {
-      work.content = work.content.filter((block) => asOptionalRecord(block)?.type !== "text");
-    }
+  "notes session messages with no visible response ($activity, tools $tools, reasoning $reasoning)",
+  ({ tools, reasoning, activity, unanswered }) => {
+    const idOf = (row: unknown) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.id;
+    const rows = sessionMessageTurns(1700000000000).filter(
+      (row) => activity.includes("toolCall") || idOf(row) !== "work-result",
+    );
+    const work = rows.find((row) => idOf(row) === "work");
+    assert(Array.isArray(work?.content));
+    work.content = [{ type: "thinking", thinking: "Which job is stuck?" }, ...work.content].filter(
+      (block) => activity.includes(String(asOptionalRecord(block)?.type)),
+    );
     const { messages } = projectChatDisplayMessagesWithState(rows);
-    const items = buildChatItems(createProps({ messages, showToolCalls }));
+    const items = buildChatItems(
+      createProps({ messages, showToolCalls: tools, showReasoning: reasoning }),
+    );
     const noted = items.flatMap((item, index) => {
       const previous = items[index - 1];
       return item.kind === "notice" && item.belowMessage && previous?.kind === "group"
-        ? [asOptionalRecord(asOptionalRecord(previous.messages[0]?.message)?.["__openclaw"])?.id]
+        ? [idOf(previous.messages[0]?.message)]
         : [];
     });
     expect(noted).toEqual(unanswered);
