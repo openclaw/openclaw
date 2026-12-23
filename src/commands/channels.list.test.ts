@@ -383,4 +383,74 @@ describe("channels list", () => {
     expect(payload.chat.discord).toMatchObject({ label: "Discord" });
     expect(payload.chat.discord).not.toHaveProperty("docsPath");
   });
+
+  it("keeps saved accounts listed when their channel is disabled", async () => {
+    mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([
+      { ...createCatalogEntry("telegram", "Telegram"), officialDocsPath: "/channels/telegram" },
+    ]);
+    mocks.listPluginContributionIds.mockReturnValue(["telegram"]);
+    mocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        channels: {
+          telegram: {
+            enabled: false,
+            accounts: {
+              work: { botToken: "synthetic-work" },
+              spare: { botToken: "synthetic-spare", name: "Spare bot" },
+            },
+          },
+        },
+      }),
+    );
+
+    const textRuntime = createTestRuntime();
+    await channelsListCommand({}, textRuntime);
+    const textOutput = stripAnsi(loggedText(textRuntime));
+    expect(textOutput).toContain("Telegram spare (Spare bot):");
+    expect(textOutput).toContain("Telegram work:");
+    expect(textOutput).not.toContain("no configured chat channels");
+    const disabledAccountLines = textOutput
+      .split("\n")
+      .filter((line) => line.startsWith("- Telegram "));
+    expect(disabledAccountLines).toHaveLength(2);
+    for (const line of disabledAccountLines) {
+      expect(line).toContain("installed");
+      expect(line).toContain("configured");
+      expect(line).toContain("disabled");
+    }
+
+    const expectedJson = {
+      accounts: ["spare", "work"],
+      label: "Telegram",
+      docsPath: "/channels/telegram",
+      installed: true,
+      origin: "configured",
+    };
+    for (const opts of [{ json: true }, { json: true, all: true }]) {
+      const jsonRuntime = createTestRuntime();
+      await channelsListCommand(opts, jsonRuntime);
+      expect(JSON.parse(loggedText(jsonRuntime))).toEqual({
+        chat: { telegram: expectedJson },
+      });
+    }
+  });
+
+  it("does not restore disabled channels without saved account config from env", async () => {
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "synthetic-env-token");
+    mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([
+      createCatalogEntry("telegram", "Telegram"),
+    ]);
+    mocks.listPluginContributionIds.mockReturnValue(["telegram"]);
+    mocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({ channels: { telegram: { enabled: false } } }),
+    );
+
+    const jsonRuntime = createTestRuntime();
+    await channelsListCommand({ json: true }, jsonRuntime);
+    expect(JSON.parse(loggedText(jsonRuntime))).toEqual({ chat: {} });
+
+    const textRuntime = createTestRuntime();
+    await channelsListCommand({}, textRuntime);
+    expect(stripAnsi(loggedText(textRuntime))).toContain("no configured chat channels");
+  });
 });

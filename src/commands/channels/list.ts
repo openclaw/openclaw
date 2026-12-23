@@ -1,20 +1,31 @@
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { isChannelConfigMetadataKey } from "../../channels/config-metadata.js";
+import type { ChannelPluginCatalogEntry } from "../../channels/plugins/catalog.js";
 import { isChannelVisibleInConfiguredLists } from "../../channels/plugins/exposure.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import { resolveChannelAccountSnapshot } from "../../channels/plugins/status.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelAccountSnapshot } from "../../channels/plugins/types.public.js";
 import { normalizeRuntimeChannelAccountSnapshots } from "../../channels/status/read-model.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
+import { isBlockedObjectKey } from "../../infra/prototype-keys.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
+import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
 import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../plugins/official-external-plugin-repair-hints.js";
 import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import { listPluginContributionIds } from "../../plugins/plugin-registry.js";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { isRecord } from "../../utils.js";
 import { listTrustedChannelPluginCatalogEntries } from "../channel-setup/trusted-catalog.js";
 import {
   formatChannelAccountLabel,
@@ -96,6 +107,118 @@ function formatAccountLine(params: {
   return `- ${label}: ${bits.join(", ")}`;
 }
 
+type DisabledSavedAccount = {
+  accountId: string;
+  name?: string;
+};
+
+type DisabledSavedChannel = {
+  id: string;
+  label: string;
+  docsPath?: string;
+  installed: boolean;
+  accounts: DisabledSavedAccount[];
+};
+
+function listSavedDisabledChannelAccounts(
+  channel: Record<string, unknown>,
+): DisabledSavedAccount[] {
+  const accounts = isRecord(channel.accounts) ? channel.accounts : null;
+  const byId = new Map<string, string | undefined>();
+  if (accounts) {
+    for (const rawAccountId of Object.keys(accounts)) {
+      if (isBlockedObjectKey(rawAccountId)) {
+        continue;
+      }
+      const accountId = normalizeOptionalAccountId(rawAccountId);
+      if (!accountId) {
+        continue;
+      }
+      const rawAccount = accounts[rawAccountId];
+      const name =
+        isRecord(rawAccount) && typeof rawAccount.name === "string"
+          ? normalizeOptionalString(rawAccount.name)
+          : undefined;
+      if (!byId.has(accountId) || (!byId.get(accountId) && name)) {
+        byId.set(accountId, name);
+      }
+    }
+  }
+  if (byId.size > 0) {
+    return [...byId.entries()]
+      .toSorted(([left], [right]) => left.localeCompare(right))
+      .map(([accountId, name]) => (name ? { accountId, name } : { accountId }));
+  }
+  if (!Object.keys(channel).some((key) => key !== "enabled" && key !== "accounts")) {
+    return [];
+  }
+  const name = typeof channel.name === "string" ? normalizeOptionalString(channel.name) : undefined;
+  return [{ accountId: DEFAULT_ACCOUNT_ID, ...(name ? { name } : {}) }];
+}
+
+function listDisabledSavedChannelInventory(params: {
+  cfg: OpenClawConfig;
+  catalogById: ReadonlyMap<string, ChannelPluginCatalogEntry>;
+  manifestRecords: readonly PluginManifestRecord[];
+  isInstalled: (channelId: string) => boolean;
+}): DisabledSavedChannel[] {
+  if (!isRecord(params.cfg.channels)) {
+    return [];
+  }
+  const inventory = new Map<string, DisabledSavedChannel>();
+  for (const [rawChannelId, rawChannel] of Object.entries(params.cfg.channels)) {
+    if (
+      isChannelConfigMetadataKey(rawChannelId) ||
+      !isRecord(rawChannel) ||
+      rawChannel.enabled !== false
+    ) {
+      continue;
+    }
+    const channelId = normalizeOptionalLowercaseString(rawChannelId);
+    if (!channelId) {
+      continue;
+    }
+    const accounts = listSavedDisabledChannelAccounts(rawChannel);
+    if (accounts.length === 0) {
+      continue;
+    }
+    const catalog = params.catalogById.get(channelId);
+    const manifest = params.manifestRecords.find((record) => record.channels.includes(channelId));
+    const label =
+      catalog?.meta.label ??
+      manifest?.channelConfigs?.[channelId]?.label ??
+      manifest?.name ??
+      channelId;
+    inventory.set(channelId, {
+      id: channelId,
+      label,
+      ...(catalog?.officialDocsPath ? { docsPath: catalog.officialDocsPath } : {}),
+      installed: params.isInstalled(channelId),
+      accounts,
+    });
+  }
+  return [...inventory.values()];
+}
+
+function formatDisabledSavedAccountLines(entry: DisabledSavedChannel): string[] {
+  return entry.accounts.map((account) => {
+    const label = formatChannelAccountLabel({
+      channel: entry.id,
+      accountId: account.accountId,
+      ...(account.name ? { name: account.name } : {}),
+      channelLabel: entry.label,
+      channelStyle: theme.accent,
+      accountStyle: theme.heading,
+    });
+    const bits = [
+      formatPresence("installed", entry.installed),
+      formatPresence("configured", true),
+      formatEnabled(false),
+    ];
+    return `- ${label}: ${bits.join(", ")}`;
+  });
+}
+
 export async function channelsListCommand(
   opts: {
     json?: boolean;
@@ -161,6 +284,19 @@ export async function channelsListCommand(
       (showAll && isChannelVisibleInConfiguredLists(plugin.meta)),
   );
   const renderedChannelIds = new Set(renderedPlugins.map((plugin) => plugin.id));
+  const catalogById = new Map(catalogEntries.map((entry) => [entry.id, entry]));
+  const disabledInventory = listDisabledSavedChannelInventory({
+    cfg,
+    catalogById,
+    manifestRecords: metadataSnapshot.plugins,
+    isInstalled,
+  }).filter((entry) => !renderedChannelIds.has(entry.id));
+  for (const entry of disabledInventory) {
+    renderedChannelIds.add(entry.id);
+  }
+  const disabledAccountLines = opts.json
+    ? []
+    : disabledInventory.flatMap((entry) => formatDisabledSavedAccountLines(entry));
 
   for (const plugin of opts.json ? [] : renderedPlugins) {
     const accountIds = accountIdsByPlugin.get(plugin.id) ?? [];
@@ -219,7 +355,6 @@ export async function channelsListCommand(
       origin: "configured" | "available" | "installable";
     };
     const chat: Record<string, JsonChannelEntry> = {};
-    const catalogById = new Map(catalogEntries.map((entry) => [entry.id, entry]));
     for (const plugin of renderedPlugins) {
       const accountIds = accountIdsByPlugin.get(plugin.id) ?? [];
       const installed = isInstalled(plugin.id);
@@ -233,6 +368,15 @@ export async function channelsListCommand(
         ...metadata,
         installed,
         origin: accountIds.length > 0 ? "configured" : "available",
+      };
+    }
+    for (const entry of disabledInventory) {
+      chat[entry.id] = {
+        accounts: entry.accounts.map((account) => account.accountId),
+        label: entry.label,
+        ...(entry.docsPath ? { docsPath: entry.docsPath } : {}),
+        installed: entry.installed,
+        origin: "configured",
       };
     }
     for (const line of catalogOnlyLines) {
@@ -256,13 +400,20 @@ export async function channelsListCommand(
   if (workspace.diagnostic) {
     lines.push(theme.warn(`- ${workspace.diagnostic.message}`));
   }
-  if (accountLines.length === 0 && catalogOnlyLines.length === 0) {
+  if (
+    accountLines.length === 0 &&
+    disabledAccountLines.length === 0 &&
+    catalogOnlyLines.length === 0
+  ) {
     lines.push(
       theme.muted(showAll ? "- no chat channels found" : NO_CONFIGURED_CHAT_CHANNELS_LINE),
     );
   } else {
     for (const line of accountLines) {
       lines.push(formatAccountLine(line));
+    }
+    for (const line of disabledAccountLines) {
+      lines.push(line);
     }
     for (const { entry, installed, configured, repairHint } of catalogOnlyLines) {
       const bits = [
