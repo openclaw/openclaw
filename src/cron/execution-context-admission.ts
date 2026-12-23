@@ -245,18 +245,22 @@ export async function admitScheduledOccurrence(
           requester,
         )
       : undefined;
+  let startAdmission: { admitted: Awaited<ReturnType<typeof admitRequester>> } | undefined;
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
     async admitRequester(run) {
-      await admitRequester(run);
+      startAdmission = undefined;
+      startAdmission = { admitted: await admitRequester(run) };
     },
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
-        const requesterAdmission = await admitRequester(run);
+        const prepared = startAdmission;
+        startAdmission = undefined;
+        const requesterAdmission = prepared ? prepared.admitted : await admitRequester(run);
         if (
           requesterAdmission?.ceiling &&
           (job.payload.kind === "script" || job.trigger !== undefined)
