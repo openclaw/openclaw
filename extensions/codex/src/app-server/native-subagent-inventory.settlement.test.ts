@@ -133,7 +133,6 @@ it("settles delayed close writes without consuming a replacement monitor's resum
   const unregister = first.unregister().then(() => {
     unregistered = true;
   });
-  // The initial drain finishes while native close confirmation is still pending.
   await vi.advanceTimersByTimeAsync(0);
   closeResponse.resolve({ data: [], nextCursor: null });
   await closing;
@@ -210,7 +209,6 @@ it("reads direct and nested native observations only for the registered physical
     { id: "child-thread", label: "/root/child-thread", status: "completed" },
     { id: "nested-thread", label: "/root/nested-thread", status: "interrupted" },
   ]);
-  // Turn completion is observation, not a fabricated result or consumed delivery receipt.
   expect(f.deliver).not.toHaveBeenCalled();
   request.assertCurrent.mockImplementation(() => {
     throw new Error("Synthetic read scope revoked");

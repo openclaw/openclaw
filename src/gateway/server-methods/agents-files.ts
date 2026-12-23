@@ -15,7 +15,7 @@ import {
   loadAgentIdentityFromWorkspaceAsync,
 } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
-import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../../agents/workspace-bootstrap-read.js";
+import { workspaceBootstrapFileMaxBytes } from "../../agents/workspace-bootstrap-read.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
   DEFAULT_IDENTITY_FILENAME,
@@ -29,16 +29,10 @@ import { isMissingPathError } from "../../infra/errors.js";
 import { root, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { respondError } from "./response.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 import { enqueueWorkspaceFileUpdate } from "./workspace-fs.js";
 
-// Derived from the canonical workspace list so retiring a bootstrap file cannot
-// leave the Control UI advertising a file the runtime no longer reads.
-// IDENTITY.md is excluded: it is a parsed record that `agents.update` rewrites via
-// mergeIdentityMarkdownContent, so a second freeform editor would clobber fields
-// (Creature/Vibe, unfilled placeholders) that the identity form round-trips.
-// It stays writable through agents.files.set for clients that want raw access.
 const CORE_FILE_NAMES = WORKSPACE_BOOTSTRAP_FILENAMES.filter(
   (name) => name !== DEFAULT_IDENTITY_FILENAME,
 );
@@ -46,21 +40,19 @@ const CORE_FILE_NAMES_POST_ONBOARDING = CORE_FILE_NAMES.filter(
   (name) => name !== DEFAULT_BOOTSTRAP_FILENAME,
 );
 
-// Writes stay capped to canonical workspace files, and deliberately remain wider
-// than the listed core files: IDENTITY.md is not offered as an editor tab but is
-// still writable for clients that manage it directly.
 const ALLOWED_FILE_NAMES = new Set<string>(WORKSPACE_BOOTSTRAP_FILENAMES);
 
 function resolveAgentWorkspaceFileOrRespondError(
   params: AgentsFilesGetParams,
   respond: RespondFn,
   cfg: OpenClawConfig,
+  client: GatewayClient | null,
 ): {
   agentId: string;
   workspaceDir: string;
   name: string;
 } | null {
-  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
   if (!agentId) {
     return null;
   }
@@ -106,7 +98,7 @@ export async function writeWorkspaceFileOrRespond(params: {
 }): Promise<boolean> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   if (access) {
-    if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+    if (Buffer.byteLength(params.content) > workspaceBootstrapFileMaxBytes(params.name)) {
       throw new Error("Workspace document exceeds its write bound");
     }
     params.assertCurrent?.();
@@ -141,14 +133,12 @@ async function readWorkspaceFileContent(
   try {
     const access = getAgentWorkspaceAccess(workspaceDir);
     if (access) {
-      const data = await access.bridge.readFile({
-        filePath: name,
-        maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
-      });
+      const maxBytes = workspaceBootstrapFileMaxBytes(name);
+      const data = await access.bridge.readFile({ filePath: name, maxBytes });
       if (getAgentWorkspaceAccess(workspaceDir) !== access) {
         throw new Error("Workspace access changed while reading Agent identity");
       }
-      if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+      if (data.length > maxBytes) {
         throw new Error("Workspace document exceeds its read bound");
       }
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
@@ -224,12 +214,12 @@ export const agentFileHandlers: Pick<
   GatewayRequestHandlers,
   "agents.files.list" | "agents.files.get" | "agents.files.set"
 > = {
-  "agents.files.list": async ({ params, respond, context }) => {
+  "agents.files.list": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesListParams, "agents.files.list", respond)) {
       return;
     }
     const cfg = context.getRuntimeConfig();
-    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
     if (!agentId) {
       return;
     }
@@ -237,9 +227,7 @@ export const agentFileHandlers: Pick<
     let hideBootstrap = false;
     try {
       hideBootstrap = await isWorkspaceSetupCompleted(workspaceDir);
-    } catch {
-      // Fall back to showing BOOTSTRAP if workspace state cannot be read.
-    }
+    } catch {}
     const access = getAgentWorkspaceAccess(workspaceDir);
     const workspaceRoot = access ? null : await root(workspaceDir).catch(() => null);
     const names = hideBootstrap ? CORE_FILE_NAMES_POST_ONBOARDING : CORE_FILE_NAMES;
@@ -270,7 +258,7 @@ export const agentFileHandlers: Pick<
     );
     respond(true, { agentId, workspace: workspaceDir, files }, undefined);
   },
-  "agents.files.get": async ({ params, respond, context }) => {
+  "agents.files.get": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesGetParams, "agents.files.get", respond)) {
       return;
     }
@@ -278,6 +266,7 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;
@@ -294,7 +283,6 @@ export const agentFileHandlers: Pick<
             name,
             path: filePath,
             missing: file === undefined,
-            // Missing entries retain the same absence classification as the file list.
             ...(file ?? { expectedAbsent: isExpectedAbsentBootstrapFile(name) }),
           },
         },
@@ -311,14 +299,12 @@ export const agentFileHandlers: Pick<
         respondFile();
         return;
       }
+      const maxBytes = workspaceBootstrapFileMaxBytes(name);
       const data = await access.bridge.readFile({
         filePath: name,
-        maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+        maxBytes,
       });
-      if (
-        getAgentWorkspaceAccess(workspaceDir) !== access ||
-        data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES
-      ) {
+      if (getAgentWorkspaceAccess(workspaceDir) !== access || data.length > maxBytes) {
         throw new Error("Workspace document read is no longer valid");
       }
       file = {
@@ -354,7 +340,7 @@ export const agentFileHandlers: Pick<
     }
     respondFile(file);
   },
-  "agents.files.set": async ({ params, respond, context }) => {
+  "agents.files.set": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesSetParams, "agents.files.set", respond)) {
       return;
     }
@@ -362,12 +348,12 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;
     }
     const { agentId, workspaceDir, name } = resolved;
-    // Admit against the draft's target; the entire write below stays on this captured workspace.
     if (params.expectedWorkspace !== undefined && params.expectedWorkspace !== workspaceDir) {
       respondError(
         respond,
@@ -382,7 +368,7 @@ export const agentFileHandlers: Pick<
     const content = params.content;
     let workspaceRoot: WorkspaceRoot | null = null;
     let conflict: { currentHash: string | undefined } | undefined;
-    if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+    if (Buffer.byteLength(params.content) > workspaceBootstrapFileMaxBytes(name)) {
       throw new Error("Workspace document exceeds its write bound");
     }
     if (access) {
@@ -417,12 +403,13 @@ export const agentFileHandlers: Pick<
           assertCurrent();
           let currentHash: string | undefined;
           if (stat) {
+            const maxBytes = workspaceBootstrapFileMaxBytes(name);
             const data = await access.bridge.readFile({
               filePath: name,
-              maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+              maxBytes,
             });
             assertCurrent();
-            if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+            if (data.length > maxBytes) {
               throw new Error("Workspace document exceeds its read bound");
             }
             currentHash = sha256Hex(data);
@@ -431,8 +418,6 @@ export const agentFileHandlers: Pick<
             return { currentHash };
           }
         }
-        // Preserve the native editor's best-effort conflict contract. Shell
-        // writers remain independent of this Gateway-owned save queue.
         await access.bridge.writeFile({ filePath: name, data: params.content, mkdir: true });
         assertCurrent();
         return undefined;
@@ -480,7 +465,6 @@ export const agentFileHandlers: Pick<
       ? { size: Buffer.byteLength(content) }
       : await statWorkspaceFileSafely(workspaceRoot, name);
     if (name === DEFAULT_IDENTITY_FILENAME) {
-      // Drain reads admitted before the write before clients start their replacement read.
       await loadAgentIdentityFromWorkspaceAsync(workspaceDir);
       context.broadcast("agent.identity.changed", { agentId });
     }

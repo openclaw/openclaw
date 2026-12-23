@@ -1,13 +1,3 @@
-/**
- * Real isolated Gateway RPC/cron proof with a loopback model and a scheduling
- * barrier at native transcript preparation. No production seam or Team data.
- * node --import ./scripts/tsx.mjs scripts/perf/session-event-config-reload-gateway.ts
- *   --output <new-directory> [--expect revoked] [--change mcp|plugin]
- * Run from each pinned checkout; child workers use that same source tree.
- * The model first establishes next_check, then the next attempt is held while
- * config.patch changes an unrelated MCP server, or enables the bundled Advisor plugin
- * as the Labs switch does. Capture the failed baseline too.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -147,8 +137,6 @@ try {
       entries: { main: { workspace: instance.state.workspaceDir } },
     },
     models: { providers: { [provider.providerId]: provider.config } },
-    // The plugin scenario starts with the subsystem on and Advisor off, so the patch
-    // performs the same activation as the Labs switch.
     plugins:
       values.change === "plugin"
         ? { enabled: true, allow: ["advisor"], entries: { advisor: { enabled: false } } }

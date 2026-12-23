@@ -129,7 +129,11 @@ export function createPage(options: PageOptions = {}) {
     }
     if (method === "templates.catalog.detail") {
       const instructions = (options.workspaceFileNames ?? ["AGENTS.md", "SOUL.md", "USER.md"]).map(
-        (name) => ({ name, source: `workspace/${name}` }),
+        (name) => ({
+          name,
+          source: `workspace/${name}`,
+          excerpt: name === "SOUL.md" ? "Keep the owner informed." : undefined,
+        }),
       );
       return {
         detail: {
@@ -175,7 +179,6 @@ export function createPage(options: PageOptions = {}) {
       return { plugins: [], diagnostics: [], mutationAllowed: true };
     }
     if (method === "templates.add.apply") {
-      // The Gateway answers with the id it chose; here the requested one is always free.
       const agentId = "agentId" in args ? String(args.agentId) : "";
       await options.applyWait;
       const acknowledged = "acknowledgeClawHubRisk" in args && args.acknowledgeClawHubRisk === true;
@@ -188,7 +191,6 @@ export function createPage(options: PageOptions = {}) {
             warning: options.clawHubTrustWarning ?? "Review this ClawHub release before adding it.",
           },
         });
-        // A correlated Gateway answer, not a lost request.
         retainGatewayResponsePayload(refusal, undefined);
         throw refusal;
       }
@@ -303,6 +305,16 @@ export function createPage(options: PageOptions = {}) {
     ensureConfigLoaded,
     setPhase: (phase: ApplicationGatewaySnapshot["phase"]) =>
       source.publish({ ...source.gateway.snapshot, phase }),
+    setRecoveryScope: (recoveryScope: string) => {
+      const snapshot = source.gateway.snapshot;
+      if (!snapshot.hello?.auth) {
+        throw new Error("Expected a connected Gateway");
+      }
+      source.publish({
+        ...snapshot,
+        hello: { ...snapshot.hello, auth: { ...snapshot.hello.auth, recoveryScope } },
+      });
+    },
     setTemplatesEnabled: (enabled: boolean) => {
       runtimeConfig.state.configSnapshot.sourceConfig.gateway.controlUi.experimental.templates =
         enabled;

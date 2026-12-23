@@ -56,7 +56,6 @@ function resolveLocalOverrideRuntime(): LocalOverrideRuntime {
   };
 }
 
-/** Resolve while the installed updater still exists; keep its complete dependency scope. */
 export async function prepareLocalOverrideRuntime(params: {
   sourceRoot: string;
   destinationRoot: string;
@@ -70,7 +69,6 @@ export async function prepareLocalOverrideRuntime(params: {
   const relocate = (modulePath: string) =>
     pathToFileURL(relocateRuntimePath(modulePath, [{ sourceRoot, destinationRoot }])).href;
   const dependency = async (url: string) => {
-    // Keep external stores intact and move project dependencies with the retained tree.
     return relocate(await fs.realpath(fileURLToPath(url)));
   };
   const [configUrl, rootUrl, durabilityUrl, errorsUrl] = await Promise.all([
@@ -80,7 +78,6 @@ export async function prepareLocalOverrideRuntime(params: {
     dependency(runtime.errorsUrl),
   ]);
   return {
-    // A standalone entry is an addressable image alias, without a physical JS file.
     entryUrl: relocate(fileURLToPath(runtime.entryUrl)),
     configUrl,
     rootUrl,
@@ -374,6 +371,7 @@ export async function applyLocalPackageOverrides(params: {
   packageRoot: string;
   plan: LocalPackageOverridesPlan | null;
   reapply: boolean;
+  builtWorktree?: boolean;
   runtime?: LocalOverrideRuntime;
 }): Promise<LocalPackageOverridesResult> {
   if (!params.plan) {
@@ -417,6 +415,7 @@ export async function applyLocalPackageOverrides(params: {
     packageRoot: params.packageRoot,
     realPackageRoot: packageRootIdentity.realPath,
     plan: params.plan,
+    builtWorktree: params.builtWorktree,
   }).catch(() => null);
   if (!conflicts) {
     return localOverrideInspectionConflict(params.plan);

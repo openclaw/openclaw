@@ -46,13 +46,11 @@ export function createConfigHealthFingerprint(params: {
 function createConfigFingerprintFromRead(params: {
   raw: string;
   stat: fs.Stats | null;
-}): ConfigHealthFingerprint {
+}): ConfigHealthFingerprint | null {
   const parsed = parseConfigJson5(params.raw);
-  return createConfigHealthFingerprint({
-    raw: params.raw,
-    parsed: parsed.ok ? parsed.parsed : {},
-    stat: params.stat,
-  });
+  return parsed.ok && isRecord(parsed.parsed)
+    ? createConfigHealthFingerprint({ raw: params.raw, parsed: parsed.parsed, stat: params.stat })
+    : null;
 }
 
 export async function readConfigFingerprintForPath(
@@ -77,9 +75,7 @@ export function readConfigFingerprintForPathSync(
     let stat: fs.Stats | null = null;
     try {
       stat = deps.fs.statSync(configPath, { throwIfNoEntry: false }) ?? null;
-    } catch {
-      // Metadata is diagnostic only; readable backup bytes remain authoritative.
-    }
+    } catch {}
     return createConfigFingerprintFromRead({ raw, stat });
   } catch {
     return null;

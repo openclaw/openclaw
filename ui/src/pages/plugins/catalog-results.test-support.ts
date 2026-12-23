@@ -42,6 +42,7 @@ export function baseProps(
     error: null,
     remoteError: null,
     categoriesError: null,
+    continuablePreviews: [],
     onRetryCategories: vi.fn(),
     categories: [
       {
@@ -65,9 +66,11 @@ export function baseProps(
     entryHref: (id) => `/plugins/${id}`,
     onIntentChange: vi.fn(),
     onCategoryChange: vi.fn(),
+    onRemoveCapability: vi.fn(),
     onQueryChange: vi.fn(),
     onOpenEntry: vi.fn(),
     onInstall: vi.fn(),
+    onRetryInstall: vi.fn(),
     onLoadMore: vi.fn(),
     onRetry: vi.fn(),
     ...overrides,

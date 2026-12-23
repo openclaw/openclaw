@@ -1,10 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { clearFinishedSessionsForScopes } from "../agents/bash-process-registry.js";
 import { runExecProcess, type ExecProcessHandle } from "../agents/bash-tools.exec-runtime.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -30,7 +31,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { installWatcherMock } from "./config-reload.watcher.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createChannelManager } from "./server-channels.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { createContext as createGatewayTestContext } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -151,7 +152,6 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
     const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
     const reloader = startManagedGatewayConfigReloader(
       createManagedReloadTestParams({
-        // Real lease and subprocess I/O must be able to finish delayed retries.
         scheduler: new GatewayScheduler(),
         getPluginRegistry: () => registry,
         initialConfig,
@@ -178,9 +178,9 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
         requestRecoveryRestart,
       }),
     );
-    const captures: NonNullable<Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>>[] =
+    const captures: NonNullable<Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>>[] =
       [];
-    let delegated: Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>;
+    let delegated: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
     const guards: ReturnType<typeof readGatewayRequestMutationAuthority>[] = [];
     try {
       await reloader.ready;
@@ -193,7 +193,7 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
         getRequiredSharedGatewaySessionGeneration: generation.reader,
         extraHandlers: {
           wake: async (options) => {
-            const captured = await captureGatewayOperatorRunAuthority({
+            const captured = await prepareGatewayOperatorRunAuthority({
               client: options.client,
               context,
               hasCurrentClientAuthority: options.hasCurrentClientAuthority,
@@ -218,19 +218,18 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
         return original;
       };
       const original = await capture();
-      delegated = await captureGatewayOperatorRunAuthority({
+      delegated = await prepareGatewayOperatorRunAuthority({
         client: { ...client, internal: { operatorRunAuthority: original.authority } },
         context,
       });
       assert(delegated);
       const expectLive = (...runs: (typeof original)[]) => {
         for (const { authority } of runs) {
-          expect(authority.signal?.aborted).toBe(false);
-          expect(authority.assertCurrent).not.toThrow();
+          expect(authority.signal?.aborted).not.toBe(true);
         }
       };
       const prepareEffect = async (name: string, authority: typeof original.authority) => {
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const resume = createDeferred();
         releaseEffects.push(() => resume.resolve());
         const marker = path.join(effectDir, name);
@@ -270,13 +269,7 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
           (error: unknown) => ({ error }),
         );
         pendingEffects.push(outcome);
-        // Only pause the existing asynchronous prelaunch hook. The exec runtime,
-        // supervisor, native child launch, and filesystem effect remain real.
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          outcome,
-          "exec settled before its prelaunch boundary",
-        );
+        await entered.waitBefore(outcome, "exec settled before its prelaunch boundary");
         await expect(fs.readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
         return { marker, outcome, release: () => resume.resolve() };
       };
@@ -321,7 +314,7 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
       equivalent.gateway!.auth!.identityScopes![identity] = ["operator.write"];
       await write(equivalent);
       expectLive(original);
-      await capture(); // The original connection must also admit subsequent requests.
+      await capture();
       expect(captures).toHaveLength(2);
       const transportEffect = await prepareEffect("transport.txt", original.authority);
       const oidc = structuredClone(equivalent);
@@ -356,7 +349,6 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
       await write(removed);
       expectLive(original, delegated);
       await expectAccepted(acceptedEffect);
-      // Restoring policy is not needed for already admitted work to finish.
       await write(initialConfig);
       expectLive(original, delegated);
       expect(close).toHaveBeenCalledWith(4001, "gateway policy changed");

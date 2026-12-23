@@ -1,5 +1,3 @@
-// Numeric/topic target subset for lightweight heartbeat and outbound test plugins.
-// The root Telegram integration suite checks classification against the real plugin.
 export function parseTelegramTargetForTest(raw: string): {
   chatId: string;
   messageThreadId?: number;

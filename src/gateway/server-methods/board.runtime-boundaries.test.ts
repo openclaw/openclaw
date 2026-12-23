@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoardSnapshot } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { SqliteBoardStore } from "../../boards/sqlite-board-store.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.entry.js";
 import { peekSystemEvents, resetSystemEventsForTest } from "../../infra/system-events.js";
@@ -33,10 +34,11 @@ import { makeClient } from "../server-broadcast.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { createBoardHarness as createHarness } from "./board.test-support.js";
+import { createPreparedReadHandler } from "./prepared-read.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const reviewWidgetApproval = vi.hoisted(() => vi.fn());
-const sessionList = vi.hoisted(() => vi.fn());
 const cronRun = vi.hoisted(() => vi.fn());
 const sessionTarget = { sessionKey: "session", agentId: "main" };
 const htmlWidget = (name: string, tools?: string[]) => ({
@@ -48,22 +50,22 @@ const htmlWidget = (name: string, tools?: string[]) => ({
 const widgets = async (store: ReturnType<typeof createHarness>["store"]) =>
   (await store.getSnapshot(sessionTarget)).widgets;
 function pause() {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const enteredGate = createEnteredGate();
   const hold = <T extends unknown[], R>(run: (...args: T) => Promise<R>, afterRead = false) => {
     return async (...args: T) => {
       const result = afterRead ? await run(...args) : undefined;
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return afterRead ? result! : await run(...args);
     };
   };
-  return { entered: entered.promise, release: () => release.resolve(), hold };
+  return { entered: enteredGate.entered, release: () => enteredGate.release(), hold };
 }
 
-vi.mock("./sessions-read.js", () => ({
-  sessionReadHandlers: { "sessions.list": sessionList },
-  sessionsListHandler: sessionList,
+vi.mock(import("./sessions-list.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  sessionsListHandler: createPreparedReadHandler(() => ({
+    run: (respond) => respond(true, { sessions: [] }),
+  })),
 }));
 vi.mock("./cron.js", () => ({ cronHandlers: { "cron.run": cronRun } }));
 
@@ -101,7 +103,6 @@ describe("board gateway runtime boundaries", () => {
     resetGatewayWorkAdmission();
     resetSystemEventsForTest();
     reviewWidgetApproval.mockReset();
-    sessionList.mockReset();
     cronRun.mockReset();
   });
 
@@ -136,7 +137,6 @@ describe("board gateway runtime boundaries", () => {
       ["sessions.list"],
       createHarness(undefined, undefined, store),
     );
-    sessionList.mockImplementation(({ respond }) => respond(true, { sessions: [] }));
     const entered = createDeferred();
     const release = createDeferred();
     const writer = runOpenClawAgentWorkerWrite(
@@ -272,13 +272,9 @@ describe("board gateway runtime boundaries", () => {
       resetGatewayWorkAdmission();
       releaseDocument.resolve({ html: "<p>canvas</p>", cspSandbox: "scripts" });
       await pending.request;
-      expect(pending.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          message: expect.stringContaining("dashboard unavailable"),
-        }),
-      );
+      expectRpcError(pending.respond, {
+        message: expect.stringContaining("dashboard unavailable"),
+      });
       expect(await widgets(harness.store)).toEqual([]);
       expect(socket.events).not.toContain("board.changed");
 
@@ -368,7 +364,6 @@ describe("board gateway runtime boundaries", () => {
     const { invoke } = createHarness();
     await invoke("board.widget.put", { ...htmlWidget("counter"), sessionKey });
     const clippedCodeUnits = 500 - "[dashboard] ".length - " on widget counter".length - 1;
-    // JSON's opening quote places the emoji across the legacy slice boundary.
     const payload = `${"x".repeat(clippedCodeUnits - 2)}😀tail`;
     await invoke("board.event", { sessionKey, widget: "counter", payload });
     const unicodeNotice = peekSystemEvents(`agent:main:${sessionKey}`)[0] ?? "";

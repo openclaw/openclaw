@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { runWithAsyncStore } from "./async-store.js";
 import { createDeferredCore } from "./deferred.js";
 import { runInDetachedAsyncContext } from "./detached-async-context.js";
@@ -16,16 +17,36 @@ type StoreWriterTask = {
   reject: (reason: unknown) => void;
 };
 
-/** Conflicting writes remain FIFO; an unkeyed write excludes the entire store. */
 export type StoreWriterQueue = {
   pending: StoreWriterTask[];
   drainPromise: Promise<void> | null;
+  drainWaiters?: Set<() => void>;
   wake?: () => void;
 };
 
 type StoreWriterQueues = Map<string, StoreWriterQueue>;
 
-/** Request-owned monotonic timestamps; queued work may be rejected without entering. */
+export async function waitForStoreWriterDrain(
+  queue: StoreWriterQueue,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const drained = createDeferredCore();
+  const waiters = (queue.drainWaiters ??= new Set());
+  waiters.add(drained.resolve);
+  try {
+    await raceWithTimeout(drained.promise, timeoutMs, () => undefined, {
+      ref: false,
+      signal,
+      onAbort: (aborted) => {
+        throw aborted.reason;
+      },
+    });
+  } finally {
+    waiters.delete(drained.resolve);
+  }
+}
+
 export type StoreWriterTiming = { startedAt?: number; finishedAt?: number; reentrant?: boolean };
 
 type ActiveStoreWriter = {
@@ -36,19 +57,15 @@ type ActiveStoreWriter = {
   keys?: ReadonlySet<string>;
 };
 
-// Queue maps are often global singletons shared by separately bundled runtime
-// chunks. Their reentrancy context must cross the same module boundary.
 const activeStoreWriters = resolveGlobalSingleton(
   Symbol.for("openclaw.activeStoreWriters"),
   () => new AsyncLocalStorage<ActiveStoreWriter>(),
 );
 
-/** Detached follow-up retains caller authority, but cannot borrow its writer locks. */
 export function runOutsideStoreWriterContext<T>(run: () => T): T {
   return activeStoreWriters.exit(run);
 }
 
-// Independently draining stores share one event loop, including separately bundled callers.
 const writerTurn = resolveGlobalSingleton(
   Symbol.for("openclaw.storeWriterTurn"),
   (): {
@@ -73,14 +90,12 @@ function claimStoreWriterTurn(immediate: boolean): Promise<void> | undefined {
       writerTurn.reset = undefined;
     });
   }
-  // Idle first writers retain synchronous acquisition; their work still consumes the turn.
   if (
     !immediate &&
     (writerTurn.wait ||
       writerTurn.started >= MAX_WRITERS_PER_TURN ||
       now - writerTurn.startedAt >= WRITER_TURN_BUDGET_MS)
   ) {
-    // The reset can precede I/O queued during this turn. Yield from exhaustion, not its start.
     return (writerTurn.wait ??= nextTurn().then(() => {
       writerTurn.wait = undefined;
     }));
@@ -94,7 +109,6 @@ export function isActiveStoreWriter(
   storePath: string,
   keys?: ReadonlySet<string>,
 ): boolean {
-  // A new lane cannot be reentrant; bulk acquisition must not scan every held lock.
   if (!queues.has(storePath)) {
     return false;
   }
@@ -112,7 +126,6 @@ export function isActiveStoreWriter(
   return false;
 }
 
-/** Development-only reader cleanup guards consume the existing writer context. */
 export function assertStoreWriterReleased(queues: StoreWriterQueues, operation: string): void {
   let writer = activeStoreWriters.getStore();
   while (writer) {
@@ -151,8 +164,6 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
     return;
   }
   const drain = createDeferredCore();
-  // Publish ownership before the first writer can enqueue more work, without
-  // yielding its place to a competing lifecycle admission on an idle lane.
   queue.drainPromise = drain.promise;
   const heldKeys = new Set<string>();
   let active = 0;
@@ -175,7 +186,6 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
           task = pending;
           break;
         }
-        // A later task cannot bypass an earlier overlapping waiter, even if its key is idle.
         for (const key of keys) {
           blocked.add(key);
         }
@@ -186,7 +196,6 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         continue;
       }
       let wait: Promise<void> | undefined;
-      // Every resumed drain claims again; sharing only the wakeup would admit the whole herd.
       while ((wait = claimStoreWriterTurn(first))) {
         await wait;
       }
@@ -226,9 +235,11 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
   } finally {
     queue.drainPromise = null;
     queue.wake = undefined;
-    // No enqueue can interleave with this synchronous empty-queue cleanup.
     queues.delete(storePath);
     drain.resolve();
+    for (const notify of queue.drainWaiters ?? []) {
+      notify();
+    }
   }
 }
 
@@ -239,9 +250,7 @@ export async function runQueuedStoreWrite<T>(params: {
   fn: () => Promise<T>;
   reentrant?: boolean;
   timing?: StoreWriterTiming;
-  /** Complete conflict set; omitted or empty keys reserve the whole store. */
   keys?: readonly string[];
-  /** Cancellation removes only a waiting task; admitted work must settle normally. */
   signal?: AbortSignal;
 }): Promise<T> {
   if (!params.storePath || typeof params.storePath !== "string") {
@@ -253,8 +262,6 @@ export async function runQueuedStoreWrite<T>(params: {
   }
   params.signal?.throwIfAborted();
   const keys = params.keys?.length ? new Set(params.keys) : undefined;
-  // Explicit reentrancy keeps one logical read/decide/write section on the
-  // active lane; ordinary async children must queue behind the current writer.
   if (params.reentrant === true && isActiveStoreWriter(params.queues, params.storePath, keys)) {
     if (params.timing) {
       params.timing.reentrant = true;
@@ -268,8 +275,6 @@ export async function runQueuedStoreWrite<T>(params: {
       }
     }
   }
-  // A queued writer retains its caller's authority, never the preceding writer's
-  // async context. The active-writer scope still belongs to actual execution.
   const runInAsyncContext = AsyncLocalStorage.snapshot();
   let existingQueue = params.queues.get(params.storePath);
   if (!existingQueue) {
@@ -310,13 +315,11 @@ export async function runQueuedStoreWrite<T>(params: {
     runInDetachedAsyncContext(() => void drainStoreWriterQueue(params.queues, params.storePath));
   });
   if (params.signal) {
-    // Observe cleanup without adding a settlement hop to the writer's result.
     void completion.then(detach, detach);
   }
   return await completion;
 }
 
-/** Rejects pending queued writes and clears idle queue state for test cleanup. */
 export function clearStoreWriterQueuesForTest(queues: StoreWriterQueues, message: string): void {
   for (const [storePath, queue] of queues) {
     for (const task of queue.pending) {
@@ -324,7 +327,6 @@ export function clearStoreWriterQueuesForTest(queues: StoreWriterQueues, message
     }
     queue.pending.length = 0;
     queue.wake?.();
-    // An active writer keeps its lane; a fresh queue would admit a second writer.
     if (!queue.drainPromise) {
       queues.delete(storePath);
     }

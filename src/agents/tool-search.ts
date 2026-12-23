@@ -2,13 +2,15 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type } from "typebox";
+import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
 import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "./agent-tool-metadata.js";
+import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
+import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
@@ -23,10 +25,7 @@ import {
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { renderToolSearchControlText } from "./tool-search-control-result.js";
-import {
-  applyToolSchemaDirectoryCatalog,
-  buildMcpToolSearchDirectory,
-} from "./tool-search-directory.js";
+import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
   MAX_TOOL_SEARCH_BATCH_QUERY_BYTES,
@@ -37,10 +36,10 @@ import {
   TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
+  type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import {
-  prepareToolSearchDispatcherArguments,
   readToolSearchCallArgs,
   readToolSearchId,
   readToolSearchRequest,
@@ -55,7 +54,6 @@ import type {
   ToolSearchCatalogSession,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
-import { hasToolUsageRanking, type ToolUsageRankingSnapshot } from "./tool-usage-ranking.js";
 import { textResult, ToolInputError, type AnyAgentTool } from "./tools/common.js";
 
 export {
@@ -94,8 +92,6 @@ const MAX_BATCH_CANDIDATE_DESCRIPTION_CHARS = 180;
 const MAX_BATCH_CANDIDATE_DESCRIPTION_SCAN_CHARS = MAX_BATCH_CANDIDATE_DESCRIPTION_CHARS * 4;
 const MAX_BATCH_CANDIDATE_METADATA_CHARS = 2_000;
 function compactBatchCandidateDescription(candidate: ToolSearchCandidate): ToolSearchCandidate {
-  // Remote catalog descriptions are untrusted. Bound the scanned prefix before
-  // normalization so repeated batch matches cannot amplify attacker-sized text.
   const prefix = truncateUtf16Safe(
     candidate.description,
     MAX_BATCH_CANDIDATE_DESCRIPTION_SCAN_CHARS,
@@ -118,8 +114,6 @@ function compactBatchCandidateDescription(candidate: ToolSearchCandidate): ToolS
 }
 
 function compactBatchCandidate(candidate: ToolSearchCandidate): ToolSearchCandidate | undefined {
-  // Callable identity must stay exact. Optional provenance/display metadata is
-  // omitted when it would make a repeated batch candidate attacker-sized.
   const mandatoryChars =
     candidate.id.length + candidate.source.length + candidate.name.length + candidate.input.length;
   if (mandatoryChars > MAX_BATCH_CANDIDATE_METADATA_CHARS) {
@@ -145,8 +139,6 @@ function compactBatchCandidate(candidate: ToolSearchCandidate): ToolSearchCandid
   if (mcp) {
     remaining -= mcpChars;
   }
-  // Keep short guidance in batch discovery. If attacker-sized or budget-limited
-  // text cannot fit, retain an explicit pointer to the complete metadata owner.
   const instructions = mcp ? retain(mcp.instructions) : undefined;
   const omittedInstructions = Boolean(
     (candidate.instructionsHint || candidate.mcp?.instructions) && !instructions,
@@ -196,13 +188,12 @@ function formatToolSearchBatchResponse(
   const render = () => ({ results: bounded, ...(truncated ? { truncated: true as const } : {}) });
   let payload = render();
   let rendered = renderToolSearchControlText(JSON.stringify(payload), networkContent, { budget });
-  while (rendered.truncated || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
+  while (rendered.overBudget || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
       if (group.candidates.length === 0) {
         continue;
       }
-      // Keep the earlier request on exact ties, matching the batch's stable order.
       if (
         !removable ||
         group.candidates.length > removable.candidates.length ||
@@ -227,77 +218,30 @@ function formatToolSearchBatchResponse(
 }
 
 const TOOL_SEARCH_DESCRIPTION =
-  "Search the effective Tool Search catalog. Pass query for one search or queries for several independent searches in one call; a non-empty query joins a non-empty batch first, with its own limit. Batch results stay grouped in request order. Queries must be in English: matching is lexical against tool names and descriptions, which are written in English, so another language will usually match nothing. Pass an exact result id or name to dispatch_action. Use tool_describe when you need its input schema or when a result includes instructionsHint; call it before dispatch_action to load the complete server instructions.";
+  "Search the effective Tool Search catalog. Pass query for one search or queries for several independent searches in one call; a non-empty query joins a non-empty batch first, with its own limit. Batch results stay grouped in request order. Queries must be in English: matching is lexical against tool names and descriptions, which are written in English, so another language will usually match nothing. Pass an exact result id or name to dispatch_action. When a result includes instructionsHint, call tool_describe before dispatch_action to load the complete server instructions.";
 
 function shouldExposeControlTool(name: string, mode: ToolSearchMode): boolean {
   return mode === "tools" && TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES.has(name);
 }
 
-/** Replace visible tools with Tool Search controls and register hidden catalog entries. */
 export function applyToolSearchCatalog(params: {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: HookContext;
   shouldCatalogTool?: (tool: AnyAgentTool) => boolean;
   directToolNames?: Iterable<string>;
 }) {
-  const config = resolveToolSearchConfig(params.config);
+  const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));
-  const result = applyToolCatalogCompaction({
+  return applyToolCatalogCompaction({
     ...params,
     enabled: config.enabled,
     selection: config,
     isVisibleControlTool: (tool) => shouldExposeControlTool(tool.name, config.mode),
     isVisibleCatalogTool: (tool) => isDirectVisibleCatalogTool(tool, directToolNames),
   });
-  const catalog = result.catalogRegistered ? params.catalogRef?.current : undefined;
-  const directory = catalog ? buildMcpToolSearchDirectory(catalog) : "";
-  if (!directory) {
-    return result;
-  }
-  // The directory follows the registered catalog snapshot; an unchanged MCP
-  // inventory keeps identical description bytes across turns.
-  return {
-    ...result,
-    tools: result.tools.map((tool) =>
-      tool.name === TOOL_SEARCH_RAW_TOOL_NAME
-        ? copyAgentToolMetadata(tool, {
-            ...tool,
-            description: `${TOOL_SEARCH_DESCRIPTION}\n\n${directory}`,
-          })
-        : tool,
-    ),
-  };
-}
-
-/**
- * The ranking snapshot depends on the registered catalog, so it reaches the MCP
- * directory after `applyToolSearchCatalog`. Only the unranked directory this
- * catalog produced is replaced; without learned usage the tools are unchanged.
- */
-export function applyUsageRankedMcpToolSearchDirectory(
-  tools: AnyAgentTool[],
-  catalog: ToolSearchCatalogSession | undefined,
-  usageRanking: ToolUsageRankingSnapshot | undefined,
-): AnyAgentTool[] {
-  if (!catalog || !hasToolUsageRanking(usageRanking)) {
-    return tools;
-  }
-  const directory = buildMcpToolSearchDirectory(catalog);
-  const ranked = buildMcpToolSearchDirectory(catalog, usageRanking);
-  if (!directory || ranked === directory) {
-    return tools;
-  }
-  const unrankedDescription = `${TOOL_SEARCH_DESCRIPTION}\n\n${directory}`;
-  return tools.map((tool) =>
-    tool.name === TOOL_SEARCH_RAW_TOOL_NAME && tool.description === unrankedDescription
-      ? copyAgentToolMetadata(tool, {
-          ...tool,
-          description: `${TOOL_SEARCH_DESCRIPTION}\n\n${ranked}`,
-        })
-      : tool,
-  );
 }
 
 export { applyToolSchemaDirectoryCatalog };
@@ -312,8 +256,6 @@ const callParameters = Type.Object({
   id: Type.String({ description: "Tool search result id or tool name." }),
   args: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Tool input." })),
 });
-// The resolved limit is bounded to 1..MAX_TOOL_SEARCH_RESULTS. Stable source schemas
-// let the session descriptor owner reuse its normalized, published parameters.
 const searchParametersByLimit = new Map<number, AnyAgentTool["parameters"]>();
 
 function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["parameters"] {
@@ -337,7 +279,6 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
     queries: Type.Optional(
       Type.Union(
         [
-          // Let the parser handle empty or null batch placeholders beside a scalar.
           Type.Array(
             Type.Object({
               query: Type.String({
@@ -366,8 +307,24 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
   return parameters;
 }
 
+function assertCatalogTargetNotDirectOnly(
+  ctx: ToolSearchToolContext,
+  catalog: ToolSearchCatalogSession,
+  id: string,
+): void {
+  const needle = id.trim();
+  if (
+    ctx.catalogRef?.directOnlyToolNames?.has(needle) &&
+    !catalog.entries.some((entry) => entry.id === needle || entry.name === needle)
+  ) {
+    throw new ToolInputError(
+      "This tool is already available directly, not through the tool catalog. Call it directly by its declared name with its declared parameters.",
+    );
+  }
+}
+
 export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[] {
-  const config = resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
+  const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const runtime = new ToolSearchRuntime(ctx, config, { validateInput: true });
   return [
     {
@@ -377,30 +334,34 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       parameters: resolveSearchParameters(config.searchDefaultLimit),
       execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
         const request = readToolSearchRequest(args, config);
-        if (request.kind === "single") {
-          return formatToolSearchControlResult(
-            await runtime.search(request.search.query, {
-              limit: request.search.limit,
-              parentToolCallId: toolCallId,
-            }),
-            runtime,
-            { parentToolCallId: toolCallId, allowPartial: true },
+        try {
+          if (request.kind === "single") {
+            return formatToolSearchControlResult(
+              await runtime.search(request.search.query, {
+                limit: request.search.limit,
+                parentToolCallId: toolCallId,
+              }),
+              runtime,
+              { parentToolCallId: toolCallId },
+            );
+          }
+          const results = await Promise.all(
+            request.searches.map(async (search) => ({
+              query: search.query,
+              candidates: await runtime.search(search.query, {
+                limit: search.limit,
+                parentToolCallId: toolCallId,
+              }),
+            })),
           );
+          return formatToolSearchBatchResponse(
+            results,
+            runtime.hasNetworkContent(toolCallId),
+            runtime.resultBudget,
+          );
+        } finally {
+          runtime.clearControlInvocation(toolCallId);
         }
-        const results = await Promise.all(
-          request.searches.map(async (search) => ({
-            query: search.query,
-            candidates: await runtime.search(search.query, {
-              limit: search.limit,
-              parentToolCallId: toolCallId,
-            }),
-          })),
-        );
-        return formatToolSearchBatchResponse(
-          results,
-          runtime.hasNetworkContent(toolCallId),
-          runtime.resultBudget,
-        );
       },
     },
     {
@@ -409,27 +370,32 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       description:
         "Load the full input schema and metadata, including complete server instructions, for one tool id or name. Use this when the input is not already clear or when discovery returned instructionsHint.",
       parameters: describeParameters,
-      prepareArguments: prepareToolSearchDispatcherArguments,
+      prepareArguments: prepareDispatchArguments,
       execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
-        const described = await runtime.describe(readToolSearchId(args), {
-          parentToolCallId: toolCallId,
-        });
-        const includeOutputSchema =
-          isRecord(args) && args[TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION] === true;
-        return formatToolSearchControlResult(described, runtime, {
-          parentToolCallId: toolCallId,
-          modelPayload: includeOutputSchema ? described : omitDescribedOutputSchema(described),
-          allowPartial: true,
-        });
+        const id = readToolSearchId(args);
+        try {
+          assertCatalogTargetNotDirectOnly(ctx, resolveCatalog(ctx), id);
+          const described = await runtime.describe(id, {
+            parentToolCallId: toolCallId,
+          });
+          const includeOutputSchema =
+            isRecord(args) && args[TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION] === true;
+          return formatToolSearchControlResult(described, runtime, {
+            parentToolCallId: toolCallId,
+            modelPayload: includeOutputSchema ? described : omitDescribedOutputSchema(described),
+          });
+        } finally {
+          runtime.clearControlInvocation(toolCallId);
+        }
       },
     },
     {
       name: TOOL_CALL_RAW_TOOL_NAME,
       label: "Tool Call",
       description:
-        "Call an exact Tool Search result id or name through OpenClaw. If arguments are not already clear, call tool_describe with the same id for the full description and schema; do not guess omitted fields from compact input hints.",
+        "Call an exact Tool Search result id or name through OpenClaw. Invalid arguments to OpenClaw and MCP tools return the input schema; retry from that error. Use tool_describe for a full description; do not invent values the task does not supply.",
       parameters: callParameters,
-      prepareArguments: prepareToolSearchDispatcherArguments,
+      prepareArguments: prepareDispatchArguments,
       execute: async (
         toolCallId: string,
         args: unknown,
@@ -439,41 +405,29 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
         const catalog = resolveCatalog(ctx);
         const call = readToolSearchCallArgs(args, catalog);
         try {
-          if (
-            ctx.catalogRef?.directOnlyToolNames?.has(call.id) &&
-            !catalog.entries.some((entry) => entry.id === call.id || entry.name === call.id)
-          ) {
-            throw new ToolInputError(
-              "This tool is already available directly, not through the tool catalog. Call it directly by its declared name with its declared parameters.",
-            );
-          }
+          assertCatalogTargetNotDirectOnly(ctx, catalog, call.id);
           const callResult = await runtime.call(call.id, call.input, {
             parentToolCallId: toolCallId,
             signal,
             onUpdate,
           });
-          const { id, name, source } = callResult.tool;
-          const { details: _details, ...modelResult } = callResult.result;
-          const images = callResult.result.content.filter((block) => block.type === "image");
-          if (images.length > 0) {
-            modelResult.content = modelResult.content.filter((block) => block.type !== "image");
-          }
-          // Invocation results need identity, not another copy of the discovery metadata.
-          // Keep the full target result in details; forward its already-projected images as content.
+          const spill = getToolResultSpillDetails(callResult.result);
           const controlResult = formatToolSearchControlResult(
-            { tool: { id, name, source }, result: modelResult },
+            spill ? { ...callResult, spill } : callResult,
             runtime,
-            { parentToolCallId: toolCallId, images },
+            { parentToolCallId: toolCallId, modelContent: callResult.result.content },
           );
           const failureKind = resolveToolResultFailureKind(callResult.result);
-          // Keep the model-visible `{ tool, result }` envelope stable while the
-          // outer lifecycle reads its own canonical failure marker from details.
-          return copyInternalToolResultState(controlResult, {
-            ...controlResult,
-            details: failureKind ? { ...callResult, status: failureKind } : callResult,
-          });
+          return failureKind
+            ? copyInternalToolResultState(controlResult, {
+                ...controlResult,
+                details: { ...controlResult.details, status: failureKind },
+              })
+            : controlResult;
         } catch (error) {
           throw formatToolSearchControlError(error, runtime, toolCallId, signal ?? ctx.abortSignal);
+        } finally {
+          runtime.clearControlInvocation(toolCallId);
         }
       },
     },

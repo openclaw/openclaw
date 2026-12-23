@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -6,13 +7,21 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { toErrorObject } from "../../infra/errors.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
+import {
+  resolveSqliteInspectionSignal,
+  createSqliteReadOnlyWorkerScope,
+} from "../../infra/sqlite-readonly-worker-context.js";
+import * as snapshotSource from "../../infra/sqlite-snapshot-source.js";
 import { inspectDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import * as resources from "../../state/openclaw-agent-db-resources.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { openTrackedStateDatabase } from "../../state/openclaw-state-db-handle.js";
 import * as rootContext from "../../state/openclaw-state-worker-context.js";
 import * as sharedWorker from "../../state/openclaw-state-worker-store.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { authProfileFileChanges } from "./file-state.js";
 import { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
 import { noteRuntimeAuthProfileStorePersistedMutation } from "./runtime-snapshots.js";
@@ -43,6 +52,10 @@ async function prepare(env: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: "/fixture"
   return reader;
 }
 
+function copyInspectionRows() {
+  child.read.mockImplementation(async () => ({ ...structuredClone(rows), cacheable: false }));
+}
+
 async function changeDatabase(write: () => void) {
   const changed = new Promise<void>((resolve) => {
     authProfileFileChanges.onChange = async (change) => {
@@ -69,6 +82,7 @@ beforeEach(() => {
       coordinationKey: "file:root",
       databasePath: "/fixture/state.sqlite",
       identity: { key: "file:root", canonicalPath: "/fixture/state.sqlite" },
+      isCurrent: () => rootCurrent,
       assertCurrent: () => {
         if (!rootCurrent) {
           throw new Error("Shared auth owner was revoked");
@@ -175,6 +189,222 @@ describe("prepared auth profile row reads", () => {
     },
   );
 
+  it.each(["reader", "inspection"] as const)(
+    "cancels inherited canonical inspection through the %s lifetime",
+    async (owner) => {
+      const entered = createDeferredCore();
+      const controller = new AbortController();
+      const scope = createSqliteReadOnlyWorkerScope({
+        signal: controller.signal,
+        deadlineOwnedByCaller: true,
+      });
+      child.read.mockImplementation(
+        async (_pathname: string, options: { signal?: AbortSignal }) => {
+          const cancellation = expectDefined(
+            resolveSqliteInspectionSignal(options.signal),
+            "inspection cancellation",
+          );
+          entered.resolve();
+          return new Promise<never>((_resolve, reject) => {
+            cancellation.addEventListener(
+              "abort",
+              () => reject(toErrorObject(cancellation.reason, "Snapshot inspection cancelled")),
+              { once: true },
+            );
+          });
+        },
+      );
+      try {
+        await scope.run(() =>
+          withArtifactPreservingStateReads(
+            async () => {
+              const reader = await prepare();
+              const reading = reader.read({ reuseInspection: true });
+              await Promise.race([
+                entered.promise,
+                reading.then(() => {
+                  throw new Error("Inherited read skipped canonical inspection");
+                }),
+              ]);
+              if (owner === "reader") {
+                await Promise.all(resources.revokeAgentDatabaseResources({ path: databasePath }));
+              } else {
+                controller.abort(new Error("inspection cancelled"));
+              }
+              await expect(reading).rejects.toThrow(/revoked|cancelled/);
+              expect(child.read).toHaveBeenCalledOnce();
+              expect(runtimeAuthProfileRowsCache.hasSource(databasePath)).toBe(false);
+            },
+            { agentDatabases: true },
+          ),
+        );
+      } finally {
+        controller.abort(new Error("inspection cancelled"));
+        await scope.close();
+      }
+    },
+  );
+
+  it.each(["replacement", "root", "inspection"] as const)(
+    "checks the current reader and original fact on an inspection hit: %s",
+    async (change) => {
+      copyInspectionRows();
+      const controller = new AbortController();
+      const scope = createSqliteReadOnlyWorkerScope({
+        signal: controller.signal,
+        deadlineOwnedByCaller: true,
+      });
+      try {
+        await scope.run(() =>
+          withArtifactPreservingStateReads(
+            async () => {
+              const first = await prepare();
+              await first.read({ reuseInspection: true });
+              await first.dispose();
+              if (change === "replacement") {
+                fs.renameSync(databasePath, `${databasePath}.original`);
+                fs.writeFileSync(databasePath, "replacement database");
+              }
+              const current = await prepare();
+              if (change === "root") {
+                rootCurrent = false;
+              } else if (change === "inspection") {
+                controller.abort(new Error("inspection cancelled"));
+              }
+              await expect(current.read({ reuseInspection: true })).rejects.toThrow(
+                change === "replacement"
+                  ? /identity changed/
+                  : change === "root"
+                    ? /Shared auth owner was revoked/
+                    : /inspection cancelled/,
+              );
+              expect(child.read).toHaveBeenCalledExactlyOnceWith(
+                databasePath,
+                expect.objectContaining({ mode: "auth-profile-rows", source: "canonical" }),
+              );
+              expect(runtimeAuthProfileRowsCache.hasSource(databasePath)).toBe(false);
+            },
+            { agentDatabases: true },
+          ),
+        );
+      } finally {
+        await scope.close();
+      }
+    },
+  );
+
+  it("retries a failed inherited row read without caching the failure", async () => {
+    copyInspectionRows();
+    const failure = new Error("synthetic auth row failure");
+    const read = child.read.getMockImplementation()!;
+    let rejectRows = true;
+    child.read.mockImplementation(async (...args) => {
+      if (args[1].mode === "auth-profile-rows" && rejectRows) {
+        throw failure;
+      }
+      return read(...args);
+    });
+    await withArtifactPreservingStateReads(
+      async () => {
+        await expect((await prepare()).read({ reuseInspection: true })).rejects.toBe(failure);
+        rejectRows = false;
+        await expect((await prepare()).read({ reuseInspection: true })).resolves.toEqual({
+          ...rows,
+          cacheable: false,
+        });
+        expect(child.read).toHaveBeenCalledTimes(2);
+      },
+      { agentDatabases: true },
+    );
+  });
+
+  it("does not mask concurrent cleanup failure with another read's completed fact", async () => {
+    copyInspectionRows();
+    const cleanup = createEnteredGate();
+    const failure = new SqliteSnapshotCleanupError("concurrent cleanup refused");
+    let requests = 0;
+    child.read.mockImplementation(async () => {
+      if (requests++ === 0) {
+        await cleanup.hold();
+        throw failure;
+      }
+      return { ...structuredClone(rows), cacheable: false };
+    });
+    await withArtifactPreservingStateReads(
+      async () => {
+        let settled = false;
+        const reading = (await prepare()).read({ reuseInspection: true }).finally(() => {
+          settled = true;
+        });
+        try {
+          await Promise.race([
+            cleanup.entered,
+            reading.then(() => {
+              throw new Error("Read skipped its cleanup gate");
+            }),
+          ]);
+          expect(settled).toBe(false);
+          const accepted = await (await prepare()).read({ reuseInspection: true });
+          cleanup.release();
+          await expect(reading).rejects.toBe(failure);
+          await expect((await prepare()).read({ reuseInspection: true })).resolves.toBe(accepted);
+          expect(child.read).toHaveBeenCalledTimes(2);
+        } finally {
+          cleanup.release();
+          await Promise.allSettled([reading]);
+        }
+      },
+      { agentDatabases: true },
+    );
+  });
+
+  it("clears the completed fact and rejects a retained call after inspection closes", async () => {
+    copyInspectionRows();
+    const read = await withArtifactPreservingStateReads(
+      async () => {
+        const reader = await prepare();
+        await reader.read({ reuseInspection: true });
+        const run = AsyncLocalStorage.snapshot();
+        return () => run(() => reader.read({ reuseInspection: true }));
+      },
+      { agentDatabases: true },
+    );
+    await expect(read()).rejects.toThrow("inspection scope closed");
+    expect(child.read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["before", "during"] as const)(
+    "rejects source replacement %s a borrowed image read",
+    async (when) => {
+      child.read.mockImplementation(async (source: string, options: { stagingRoot: string }) => {
+        const image = path.join(options.stagingRoot, "database.sqlite");
+        fs.copyFileSync(source, image);
+        return image;
+      });
+      await withArtifactPreservingStateReads(
+        async () => {
+          const reader = await prepare();
+          const replace = () => {
+            fs.renameSync(databasePath, `${databasePath}.original`);
+            fs.writeFileSync(databasePath, "replacement auth database");
+          };
+          if (when === "before") {
+            replace();
+          }
+          await snapshotSource.prepareArtifactPreservingSqliteRead(databasePath);
+          child.read.mockImplementation(async () => {
+            if (when === "during") {
+              replace();
+            }
+            return rows;
+          });
+          await expect(reader.read()).rejects.toThrow(/identity changed/);
+        },
+        { agentDatabases: true },
+      );
+    },
+  );
+
   it("retains revocable read authority even when persisted rows come from a cache", async () => {
     const reader = await prepare();
     reader.assertCurrent();
@@ -184,13 +414,11 @@ describe("prepared auth profile row reads", () => {
     expect(child.read).not.toHaveBeenCalled();
   });
   it("retains revocation while cold identity admission is pending", async () => {
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const stat = fs.promises.stat;
     vi.spyOn(fs.promises, "stat").mockImplementation(async (...args) => {
       if (String(args[0]) === databasePath) {
-        entered.resolve();
-        await release.promise;
+        await enteredGate.hold();
       }
       return Reflect.apply(stat, fs.promises, args);
     });
@@ -198,19 +426,19 @@ describe("prepared auth profile row reads", () => {
     const preparing = prepare();
     try {
       await Promise.race([
-        entered.promise,
+        enteredGate.entered,
         preparing.then(() => {
           throw new Error("Cold identity admission did not enter the filesystem gate");
         }),
       ]);
       const closing = Promise.all(resources.revokeAgentDatabaseResources({ path: databasePath }));
-      release.resolve();
+      enteredGate.release();
       await closing;
       const reader = await preparing;
       await expect(reader.read()).rejects.toThrow(/closed|revoked/);
       expect(child.read).not.toHaveBeenCalled();
     } finally {
-      release.resolve();
+      enteredGate.release();
       await preparing;
     }
   });

@@ -1,4 +1,3 @@
-// OC Path tests cover cross kind properties plugin behavior.
 import { describe, expect, it } from "vitest";
 import { inferKind } from "../../dispatch.js";
 import { parseJsonc } from "../../jsonc/parse.js";

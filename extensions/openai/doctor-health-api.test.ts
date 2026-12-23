@@ -18,7 +18,7 @@ const runtime = {
   },
 };
 
-it("warns about retiring references without rewriting models or account pins", async () => {
+it("warns about deprecated aliases without rewriting models or account pins", async () => {
   const cfg: OpenClawConfig = {
     agents: {
       defaults: {
@@ -48,7 +48,10 @@ it("warns about retiring references without rewriting models or account pins", a
   ]) {
     expect(result[0]?.message).toContain(path);
   }
-  expect(result[0]?.message).toContain("October 28, 2026");
+  expect(result[0]?.message).toContain("aliases are deprecated");
+  expect(result[0]?.message).toContain("specific model ID");
+  expect(result[0]?.message).toContain("--fix --replace-model");
+  expect(result[0]?.message).toContain("accessProgram");
   expect(result[0]?.message).toContain("No automatic replacement");
   expect(
     await daybreakAliasHealthCheck.detect({ cfg, env: state.env, mode: "fix", runtime }),

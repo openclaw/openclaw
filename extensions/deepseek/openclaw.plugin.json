@@ -1,12 +1,18 @@
 {
   "id": "deepseek",
   "categories": ["models"],
+  "homepage": "https://www.deepseek.com/en/",
+  "privacyPolicyUrl": "https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html",
+  "termsOfServiceUrl": "https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providerCatalogEntry": "./provider-discovery.ts",
   "providers": ["deepseek"],
+  "providerNames": {
+    "deepseek": "DeepSeek"
+  },
   "contracts": {
     "usageProviders": ["deepseek"],
     "webSearchProviders": ["deepseek"]

@@ -99,6 +99,47 @@ it("refreshes time-sensitive subagent reads while retaining unchanged ancestor m
   expect(context.current.projectedSubagentActivity).toBe(initial.projectedSubagentActivity);
 });
 
+it("keeps the prepared descendant view across row epochs and keyed reparenting", () => {
+  const branch = { ...subagent("branch"), generation: 1 };
+  const leaf = {
+    ...subagent("leaf"),
+    childSessionKey: "agent:main:subagent:leaf",
+    requesterSessionKey: child,
+  };
+  subagentRuns.set(branch.runId, branch);
+  subagentRuns.set(leaf.runId, leaf);
+  const { context, prepare } = fixture();
+  const latest = context.current.subagentRuns.latestRunsByChildSessionKey;
+  const iterate = Map.prototype[Symbol.iterator];
+  let fullWalks = 0;
+  using _ = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (
+    this: typeof latest,
+  ) {
+    if (this === latest) {
+      fullWalks++;
+    }
+    return iterate.call(this);
+  });
+  const nextParent = "agent:main:cron:next";
+  for (let epoch = 1; epoch <= 8; epoch++) {
+    prepare(epoch);
+    expect(context.current.subagentRuns.countActiveDescendantRuns(parent)).toBe(2);
+  }
+  expect(fullWalks).toBe(1);
+  for (let epoch = 9; epoch <= 16; epoch++) {
+    const requesterSessionKey = epoch % 2 ? nextParent : parent;
+    const moved = { ...branch, generation: epoch, requesterSessionKey };
+    subagentRuns.set(branch.runId, moved);
+    subagentRuns.commitOwnership(moved);
+    prepare(epoch);
+    const view = context.current.subagentRuns;
+    expect(view.countActiveDescendantRuns(requesterSessionKey)).toBe(2);
+    expect(view.countActiveDescendantRuns(epoch % 2 ? parent : nextParent)).toBe(0);
+    expect(view.countActiveDescendantRuns(child)).toBe(1);
+  }
+  expect(fullWalks).toBe(1);
+});
+
 it("patches list facts after keyed publications without rebuilding for progress-only updates", () => {
   let run = subagent("changed");
   subagentRuns.set(run.runId, run);
@@ -130,9 +171,7 @@ it("patches list facts after keyed publications without rebuilding for progress-
   subagentRuns.set(run.runId, run);
   subagentRuns.commitOwnership(run);
   prepare(101);
-  expect(context.current.subagentRuns.getDisplaySubagentRun(child)?.execution.status).toBe(
-    "terminal",
-  );
+  expect(context.current.subagentRuns.getSessionDisplayFacts(child)?.status).toBe("done");
   expect(context.current.subagentRuns.countActiveDescendantRuns(parent)).toBe(0);
   expect(context.materializedRevisions.subagentRevision).toBe(initialRevision);
   expect(builds).toHaveBeenCalledTimes(1);
@@ -140,7 +179,7 @@ it("patches list facts after keyed publications without rebuilding for progress-
   subagentRuns.delete(run.runId);
   subagentRuns.confirmRetirement(run);
   prepare(102);
-  expect(context.current.subagentRuns.getDisplaySubagentRun(child)).toBeNull();
+  expect(context.current.subagentRuns.getSessionDisplayFacts(child)).toBeNull();
   expect(context.current.subagentRuns.runsByControllerSessionKey.has(parent)).toBe(false);
   expect(builds).toHaveBeenCalledTimes(1);
 

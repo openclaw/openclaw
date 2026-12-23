@@ -42,7 +42,7 @@ export function createLiveSessionContext(client: GatewayBrowserClient) {
   return { connection, sessions, context: createContext(connection.gateway, sessions) };
 }
 
-export type TestSessionsPage = HTMLElement &
+type TestSessionsPage = HTMLElement &
   SessionsPageOwner["actions"] &
   ReturnType<SessionsPageOwner["view"]> & {
     readonly context: ApplicationContext;
@@ -254,11 +254,12 @@ export function createManagedSessions(overrides: Partial<SessionCapability> = {}
 export function createContext(
   gateway: ApplicationContext["gateway"],
   sessions: SessionCapability,
+  search = "",
 ): ApplicationContext {
   const subscribe = () => () => undefined;
   return {
     basePath: "",
-    router: { getState: () => ({ matches: [] }) },
+    router: { getState: () => ({ matches: [], location: { pathname: "/sessions", search } }) },
     gateway,
     navigation: createNavigationPreferencesFixture(),
     sessions,
@@ -281,7 +282,7 @@ export async function createRenderedPage(
   context: ApplicationContext,
   result: SessionsListResult,
   statusFilter: "active" | "archived" | "all" = "active",
-  expandedSessionKey: string | null = null,
+  linkedSessionKey: string | null = null,
 ): Promise<TestSessionsPage> {
   const query = buildSessionsListQuery(
     context.agentSelection.state.scopeId,
@@ -291,7 +292,7 @@ export async function createRenderedPage(
       includeUnknown: false,
       statusFilter,
     },
-    expandedSessionKey,
+    linkedSessionKey,
   );
   const publish = managedListPublishers.get(context.sessions);
   if (publish) {
@@ -299,7 +300,7 @@ export async function createRenderedPage(
   } else {
     await context.sessions.refreshList(query);
   }
-  return createPage(context, { expandedSessionKey, statusFilter });
+  return createPage(context, { linkedSessionKey, statusFilter });
 }
 
 export const sessionRow = (

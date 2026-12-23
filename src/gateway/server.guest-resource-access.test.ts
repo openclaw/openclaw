@@ -5,11 +5,7 @@ import type {
   ArtifactsDownloadResult,
   ArtifactsListResult,
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   loadSessionEntry,
   persistSessionTranscriptTurn,
@@ -27,9 +23,7 @@ import { repositoryGitHubPublicationDigest } from "./github-repository-publicati
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as transcript from "./session-transcript-readers.js";
 
-it("rechecks invited membership before artifact bytes and GitHub receipt disclosure", async ({
-  signal,
-}) => {
+it("rechecks artifact membership and retains admitted GitHub receipt reads", async ({ signal }) => {
   await withInvitedGuestGateway(signal, async ({ state, gateway, sender, invited, carol }) => {
     const { key } = await sender.request<{ key: string }>(
       "sessions.create",
@@ -77,7 +71,6 @@ it("rechecks invited membership before artifact bytes and GitHub receipt disclos
       );
     const ticket = await download();
     expect(ticket.url).toBeDefined();
-    // The isolated loopback fixture uses a static self-signed test certificate.
     const dispatcher = new Agent({ connect: { rejectUnauthorized: false } });
     try {
       const bytes = () =>
@@ -85,8 +78,7 @@ it("rechecks invited membership before artifact bytes and GitHub receipt disclos
       const allowed = await bytes();
       expect(allowed.status).toBe(200);
       expect(await allowed.text()).toBe(marker);
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const readArtifacts = transcript.readSessionArtifacts;
       let armed = true;
       using _ = vi
@@ -95,24 +87,16 @@ it("rechecks invited membership before artifact bytes and GitHub receipt disclos
           const result = await readArtifacts(target, query);
           if (armed && target.sessionKey === key && query.kind === "download-response") {
             armed = false;
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           return result;
         });
       const pending = bytes();
       void pending.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "Artifact response skipped its real read",
-          ),
-          signal,
-        );
+        await gate.waitForEntry(pending, "Artifact response skipped its real read", signal);
         await membership("remove");
-        release.resolve();
+        gate.release();
         const withheld = await pending;
         expect(withheld.status).toBe(404);
         expect(await withheld.text()).not.toContain(marker);
@@ -121,7 +105,7 @@ it("rechecks invited membership before artifact bytes and GitHub receipt disclos
         expect(await replay.text()).not.toContain(marker);
         await expect(download()).rejects.toThrow();
       } finally {
-        release.resolve();
+        gate.release();
         await Promise.allSettled([pending]);
       }
     } finally {
@@ -165,17 +149,15 @@ it("rechecks invited membership before artifact bytes and GitHub receipt disclos
     const pendingStatus = status();
     void pendingStatus.catch(() => {});
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          held.ready,
-          pendingStatus,
-          "GitHub status skipped the receipt read",
-        ),
+      await waitForGate(
+        held.ready,
+        pendingStatus,
+        "GitHub status skipped the receipt read",
         signal,
       );
       await membership("remove");
       held.release();
-      await expect(pendingStatus).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(JSON.stringify(await pendingStatus)).toContain(url);
       await expect(status()).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     } finally {
       held.release();

@@ -8,13 +8,13 @@ const VOICE_CALL_PROVIDER_API_TIMEOUT_MS = 30_000;
 const PROVIDER_JSON_RESPONSE_MAX_BYTES = 1 * 1024 * 1024;
 const PROVIDER_ERROR_RESPONSE_MAX_BYTES = 8 * 1024;
 
-/** Send a provider JSON request through the SSRF guard and parse bounded JSON responses. */
 export async function guardedJsonApiRequest<T = unknown>(params: {
   url: string;
   method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH";
   headers: Record<string, string>;
   body?: Record<string, unknown> | URLSearchParams;
   allowNotFound?: boolean;
+  timeoutMs?: number;
   allowedHostnames: string[];
   auditContext: string;
   errorPrefix: string;
@@ -35,7 +35,7 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
     },
     policy: { allowedHostnames: params.allowedHostnames },
     auditContext: params.auditContext,
-    timeoutMs: VOICE_CALL_PROVIDER_API_TIMEOUT_MS,
+    timeoutMs: params.timeoutMs ?? VOICE_CALL_PROVIDER_API_TIMEOUT_MS,
   });
 
   try {
@@ -45,7 +45,6 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
         return undefined as T;
       }
       const prefix = await readResponseTextPrefix(response, PROVIDER_ERROR_RESPONSE_MAX_BYTES);
-      // Provider errors can echo credentials; tools mode keeps redaction on regardless of log config.
       const text = redactSensitiveText(prefix.text, { mode: "tools" });
       const errorText = prefix.truncated ? `${text.trimEnd()}... [truncated]` : text;
       throw params.createError

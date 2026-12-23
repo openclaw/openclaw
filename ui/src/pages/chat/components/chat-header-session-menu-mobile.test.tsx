@@ -5,9 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { openSubmenu } from "../../../test-helpers/session-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createChatMobileHostFixture } from "../chat-mobile-host.test-support.ts";
 import { chatPaneLayoutModel } from "./chat-header-panel-actions.tsx";
-import type { HeaderSessionMenuPage } from "./chat-header-session-menu-mobile.tsx";
 import "./chat-header-session-menu.ts";
+import type { HeaderSessionMenuPage } from "./chat-header-session-menu-mobile.tsx";
+import { chatPaneHeaderSessionMenu, mountChatPaneHeader } from "./chat-pane-header.test-support.ts";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -20,7 +22,11 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   const close = vi.fn<() => void>(() => setCurrentPage(undefined));
   menu.mobile = mobile;
   menu.compact = true;
-  menu.mobileHost = { open, close, isCurrent: (page) => presented() && currentPage() === page };
+  menu.mobileHost = {
+    open: (destination, source) => open(destination.page, source),
+    close,
+    isCurrent: (page) => presented() && currentPage() === page,
+  };
   menu.onAction = onAction;
   menu.copyMarkdownAllowed = true;
   menu.archiveAllowed = true;
@@ -31,6 +37,7 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   expect(menu.openMenu()).toBe(true);
   flush();
   await menu.updateComplete;
+  await import("./chat-header-session-menu-content.tsx");
   await waitForSolid(() =>
     expect(
       menu.querySelector(mobile ? '[value="mobile-copy"]' : '[value="rename"]'),
@@ -310,3 +317,75 @@ it.each(["keyboard", "pointer", "close", "suspend", "newer focus", "dispose"] as
     }
   },
 );
+
+it("retains session actions while pane activity changes and applies current actions", async () => {
+  const sessionMenuAction = chatPaneHeaderSessionMenu();
+  const { container, update } = mountChatPaneHeader([], {
+    narrow: true,
+    mergedChrome: true,
+    detailsControl: {
+      mobile: true,
+      mobileHost: createChatMobileHostFixture("session"),
+      presentation: true,
+      setRef: vi.fn(),
+      elements: {},
+      chat: undefined,
+    },
+    sessionMenuAction,
+  });
+  const menu = container.querySelector("openclaw-chat-header-session-menu")!;
+  await menu.updateComplete;
+  expect(menu.openMenu()).toBe(true);
+  await import("./chat-header-session-menu-content.tsx");
+  await waitForSolid(() => expect(menu.querySelector('[value="mobile-copy"]')).not.toBeNull());
+  const panel = menu.querySelector(".chat-header-session-menu__panel")!;
+  const observer = new MutationObserver(() => {});
+  observer.observe(panel, { childList: true, subtree: true });
+  update({ runningSubagentCount: 1 });
+  const records = observer.takeRecords();
+  observer.disconnect();
+  expect(records).toHaveLength(0);
+  const onActivate = vi.fn();
+  update({
+    sessionMenuAction: {
+      ...sessionMenuAction,
+      sessionActions: [{ id: "example", label: "Example", icon: "plug", onActivate }],
+    },
+  });
+  await menu.updateComplete;
+  menu.querySelector<HTMLButtonElement>('[value="quick:example"]')!.click();
+  expect(onActivate).toHaveBeenCalledOnce();
+});
+
+it("retains noncompact menu graphics on unrelated updates with Speech bubbles enabled", async () => {
+  const { menu } = await menuFixture(false);
+  menu.compact = false;
+  menu.bubbleModeEnabled = true;
+  menu.session = { ...menu.session, target: { key: "agent:main:testing" } };
+  await menu.updateComplete;
+  flush();
+  const panel = menu.querySelector(".chat-header-session-menu__panel")!;
+  const graphics = [...panel.querySelectorAll("svg")];
+  expect(graphics.length).toBeGreaterThan(0);
+  const observed: MutationRecord[] = [];
+  const observer = new MutationObserver((records) => observed.push(...records));
+  observer.observe(panel, { childList: true, subtree: true });
+  const onSettingsChange = vi.fn();
+  menu.onSettingsChange = onSettingsChange;
+  await menu.updateComplete;
+  flush();
+  const records = [...observed, ...observer.takeRecords()];
+  observer.disconnect();
+  expect(records).toHaveLength(0);
+  const current = [...panel.querySelectorAll("svg")];
+  expect(current.length).toBe(graphics.length);
+  for (const [index, graphic] of current.entries()) {
+    expect(graphic).toBe(graphics[index]);
+  }
+  const view = await openSubmenu(panel, "View");
+  view.querySelector<HTMLButtonElement>('[value="view:speech-bubbles"]')!.click();
+  expect(onSettingsChange).toHaveBeenCalledExactlyOnceWith({
+    chatBubbleSessionKeys: ["agent:main:testing"],
+    chatBubbleDisabledSessionKeys: undefined,
+  });
+});

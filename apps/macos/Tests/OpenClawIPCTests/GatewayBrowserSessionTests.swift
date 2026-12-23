@@ -242,7 +242,7 @@ struct GatewayConnectionBrowserSessionTests {
     }
 }
 
-@Suite(.serialized, .testWaitLimit)
+@Suite(.serialized, .gatewayTLSStoreIsolated, .testWaitLimit)
 struct MacGatewayBrowserSessionStoreTests {
     @Test @MainActor
     func `cancelled admission leaves an existing sign in current`() async throws {
@@ -601,6 +601,39 @@ struct MacGatewayBrowserSessionStoreTests {
                 try await removedConnection.request(method: "health", params: nil)
             }
             try result.get()
+        }
+    }
+
+    @Test @MainActor
+    func `tailscale sign-in stops sending the saved secret and survives credential updates`() async throws {
+        try await self.withIsolatedStore { store in
+            let url = try #require(URL(string: "wss://serve-\(UUID().uuidString.lowercased()).tail1.ts.net"))
+            let profile = try await store.saveConnection(
+                name: "Serve", token: "owner", password: nil, attempt: store.beginBrowserSignIn(url: url))
+            // Off is the absent key: the row older apps write and read.
+            let offRow = try JSONEncoder().encode(MacGatewayProfileStore.Credentials(token: "owner"))
+            #expect(!String(decoding: offRow, as: UTF8.self).contains("personalTailscaleAuthentication"))
+            try #require(GatewayTLSStoreFixture.current != nil)
+            let fingerprint = String(repeating: "a", count: 64)
+            GatewayTLSStore.saveFingerprint(fingerprint, stableID: "profile:\(profile.id)")
+            let direct = try await store.endpoint(profileID: profile.id)
+            #expect(direct.config.token == "owner")
+            #expect(direct.tls?.params.expectedFingerprint == fingerprint)
+
+            try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: true)
+            let personal = try await store.endpoint(profileID: profile.id)
+            #expect(personal.config.token == nil)
+            #expect(personal.config.password == nil)
+            // The paired device grant stays available to the operator connection and Dashboard.
+            #expect(personal.deviceAuthGatewayID == profile.id)
+            // Reconnect with a new secret does not own the sign-in choice.
+            _ = try await store.saveConnection(
+                name: "Serve", token: "rotated", password: nil, attempt: store.beginBrowserSignIn(url: url))
+            #expect(try await store.endpoint(profileID: profile.id).config.token == nil)
+
+            try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: false)
+            #expect(try await store.endpoint(profileID: profile.id).config.token == "rotated")
+            try await store.remove(profileID: profile.id)
         }
     }
 

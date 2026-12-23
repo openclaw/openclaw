@@ -145,7 +145,6 @@ describe("fork boundaries from imported Codex history", () => {
       const namedResponse = { ...response, thread: { ...response.thread, name } };
       const nativeThreads = new Map<string, CodexThread>([
         [history.thread.id, history.thread],
-        // Injected history is absent from the canonical thread's native projection.
         ["thread-canonical", { id: "thread-canonical", projectId: null, turns: [] }],
         [response.thread.id, { ...namedResponse.thread, turns: turns.slice(0, 1) }],
       ]);
@@ -233,7 +232,6 @@ describe("fork boundaries from imported Codex history", () => {
   ] as const)(
     "selects the original turn after the %s cap drops an identical-text prefix",
     async (_label, count, text, omittedImage) => {
-      // Repeated text makes ordinal misalignment select the wrong valid turn rather than reject.
       const turns = Array.from({ length: count }, (_, index) => turn(`turn-${index}`, [text]));
       if (omittedImage) {
         turns[0]!.items[0]!.content = [

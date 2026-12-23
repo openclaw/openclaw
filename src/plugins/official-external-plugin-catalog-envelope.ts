@@ -142,8 +142,6 @@ function parseOfficialExternalPluginCatalogSignedEnvelope(
   if (signatures.length > OFFICIAL_EXTERNAL_PLUGIN_CATALOG_MAX_SIGNATURES) {
     return null;
   }
-  // Hosted Feed v1 requires keyid even though generic DSSE makes it optional:
-  // trust thresholds and rotation are resolved against configured key ids.
   const standardSignatures = signatures.filter(
     (signature): signature is Required<OfficialExternalPluginCatalogEnvelopeSignature> =>
       isRecord(signature) &&
@@ -152,8 +150,6 @@ function parseOfficialExternalPluginCatalogSignedEnvelope(
       typeof signature.sig === "string" &&
       signature.sig.trim().length > 0,
   );
-  // Beta releases briefly persisted this pre-DSSE field shape. It remains an
-  // all-or-nothing snapshot read path only; live publishers must use DSSE.
   const legacySignatures =
     raw.schemaVersion === 1
       ? signatures

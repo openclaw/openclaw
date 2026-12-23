@@ -12,9 +12,6 @@ import {
 import { resolveBootstrapContextForRun } from "./bootstrap-files.js";
 import * as workspaceFiles from "./workspace-file-read.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
-vi.mock("../plugins/memory-runtime.js", () => ({
-  classifyActiveMemoryWorkspacePaths: vi.fn(async () => ({ status: "unavailable" })),
-}));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let state: OpenClawTestState;
 beforeEach(async () => {

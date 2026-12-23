@@ -60,9 +60,7 @@ const log = createSubsystemLogger("state/agent-db");
 function reportCompletedPublicationCleanupFailure(error: unknown): void {
   try {
     log.warn(`Agent publication completed before cleanup failed: ${formatErrorMessage(error)}`);
-  } catch {
-    // Diagnostics cannot turn a completed publication into a replayable failure.
-  }
+  } catch {}
 }
 
 export type OpenClawAgentSqliteWorkerStore<Operations extends SqliteWorkerOperations> = {
@@ -71,7 +69,6 @@ export type OpenClawAgentSqliteWorkerStore<Operations extends SqliteWorkerOperat
     assertCurrent: () => void,
     options?: { signal?: AbortSignal },
   ): Promise<Operations[Key]["output"]>;
-  /** Absence has no receipt; a present command can legitimately return undefined. */
   executeExisting<Key extends keyof Operations>(
     command: { type: Key; input: Operations[Key]["input"] },
     assertCurrent: () => void,
@@ -91,13 +88,10 @@ export type OpenClawAgentSqliteWorkerAuthorityV2 = {
 
 export type OpenClawAgentSqliteWorkerStoreV2<Operations extends SqliteWorkerOperations> =
   OpenClawAgentSqliteWorkerStore<Operations> & {
-    /** Terminal loss after accepted publications settle; normal close/idle retirement does not abort. */
     readonly terminalSignal: AbortSignal;
-    /** Explicitly admit/create storage in the worker; ordinary commands preserve absence. */
     prepare(options?: { signal?: AbortSignal }): Promise<void>;
   };
 
-/** Send a paired module's command through the caller's already-admitted executor. */
 export function executeOpenClawAgentWorkerPublication<
   Operations extends SqliteWorkerOperations,
   Key extends keyof Operations,
@@ -126,7 +120,6 @@ export function executeOpenClawAgentWorkerPublication<
   return result as Promise<Operations[Key]["output"]>;
 }
 
-// Published plugins provide the released execution shape, not private host capabilities.
 type AgentWorkerPublicationExecution = Pick<
   OpenClawAgentDatabaseExecution,
   | "agentId"
@@ -144,7 +137,6 @@ type AgentWorkerPublicationOptions = {
   input: unknown;
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"];
   priority?: "background";
-  /** Admitted publication execution, including preparation and reply, excluding FIFO wait. */
   observeWriteExecution?: (elapsedMs: number) => void;
   assertAdmission?: (request: SqliteWorkerAdmissionRequest) => SqliteWorkerAdmissionRequest;
   observeAdmission?: (
@@ -165,7 +157,6 @@ export function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWork
   publicationSource: EngineConnection | { execution: AgentWorkerPublicationExecution },
   worker: AgentWorkerPublicationOptions,
 ): Promise<OpenClawAgentSqliteWorkerStore<Operations>>;
-// Keep the latest released shape last for consumers deriving parameters from this function.
 export function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   inputOptions: OpenClawAgentDatabaseOptions,
   publicationSource:
@@ -176,7 +167,6 @@ export function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWork
       },
   worker: AgentWorkerPublicationOptions,
 ): Promise<OpenClawAgentSqliteWorkerStore<Operations>>;
-/** Retains a native borrow or checks a caller-held executor; each operation borrows the canonical executor. */
 export async function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   inputOptions: OpenClawAgentDatabaseOptions,
   publicationSource: EngineConnection | { execution: AgentWorkerPublicationExecution },
@@ -192,7 +182,6 @@ export async function openOpenClawAgentSqliteWorkerStore<Operations extends Sqli
   return createOpenClawAgentSqliteWorkerStore(inputOptions, publicationSource, worker);
 }
 
-/** A retained worker capability; no writable native handle leaves the storage owner. */
 export async function openOpenClawAgentSqliteWorkerStoreV2<
   Operations extends SqliteWorkerOperations,
 >(
@@ -225,7 +214,6 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
   const ownedAuthority = "authority" in publicationSource ? publicationSource.authority : undefined;
   ownedAuthority?.assertCurrent();
   if (ownedAuthority) {
-    // Background consumers must join startup before capturing their execution owner.
     const preparation = waitForAgentDatabasePreparation(options.agentId, { env });
     if (preparation) {
       await preparation;
@@ -276,7 +264,6 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
     materializeErrorStack(reason);
     terminalReason = reason;
     revoked = true;
-    // Publications include result delivery and executor release, beyond native settlement.
     void Promise.resolve().then(async () => {
       await Promise.allSettled(pending);
       terminal.abort(reason);
@@ -484,7 +471,6 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
         try {
           worker.observeWriteExecution?.(performance.now() - writeStartedAt);
         } catch (error) {
-          // Observation cannot turn a committed publication into a replayable failure.
           reportCompletedPublicationCleanupFailure(error);
         }
       }
@@ -495,7 +481,6 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
         getGatewayRestartDrainSignal().aborted &&
         !cleanupSignal.aborted
       ) {
-        // Keep one lease through marker persistence; shutdown cleanup releases retention.
         const previous = drainExecution;
         drainExecution = execution;
         releasing = previous;
@@ -687,19 +672,18 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
         }
         if (bound) {
           try {
-            // This fresh scope exposes only exact-binding TEMP cleanup, never durable work.
             await execution.runExisting(
               cleanupSource,
               (scope) => scope.execute({ type: "database.domain.close", input: { id } }),
               { retireNativeOnFailure: true },
             );
           } catch (error) {
-            if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
-              // Refused cleanup retired its captured native generation, including TEMP bindings.
-            } else if (outcome.ok && failures.length === 0) {
-              reportCompletedPublicationCleanupFailure(error);
-            } else {
-              failures.push(error);
+            if (!(error instanceof AgentDatabaseExecutionAdmissionClosedError)) {
+              if (outcome.ok && failures.length === 0) {
+                reportCompletedPublicationCleanupFailure(error);
+              } else {
+                failures.push(error);
+              }
             }
           }
         }

@@ -22,7 +22,11 @@ import { assertPreparedSkillLibrarySelection } from "../../skills/library/select
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
-import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
+import {
+  resolveOperatorRolePolicyForProfile,
+  authorizeGatewaySessionCreation,
+  resolveCreatorSandbox,
+} from "../operator-role-policy.js";
 import {
   assertExpectedExistingSession,
   ExpectedExistingSessionChangedError,
@@ -124,8 +128,6 @@ export async function persistAgentSessionPhase(
     return undefined;
   };
   if (params.freshChild) {
-    // Creation committed the final metadata. The acquired work lease supplies the
-    // current entry and still rejects reset/replacement before launch.
     params.assertGatewayWorkAdmissionAllowed();
     if (params.respondToGatewayAdmissionOutcome()) {
       return undefined;
@@ -200,13 +202,13 @@ export async function persistAgentSessionPhase(
           ? { previousSessionId }
           : {};
       const operatorRoleActor = params.operatorRoleActor;
-      // Host-owned synthetic runs retain their verified operator only in the
-      // private role actor; recover it solely for a newly required sandbox.
       const delegatedCreation =
         !freshEntry &&
         !params.creation.actor &&
-        isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
-        operatorRoleActor?.kind === "operator"
+        operatorRoleActor?.kind === "operator" &&
+        (isNamedOperatorRoleEnforcementEnabled(params.cfg) ||
+          resolveOperatorRolePolicyForProfile(operatorRoleActor.profileId, params.cfg) !==
+            undefined)
           ? {
               ...params.creation,
               actor: {
@@ -427,7 +429,6 @@ export async function persistAgentSessionPhase(
     resolvedSessionId,
     sessionPersistedBeforeGatewayAdmission,
     supersededSessionId,
-    // Admission revalidation can observe a newer session id after persistence.
     admittedSessionId: params.state.admittedSessionId,
     skipAgentInitialSessionTouch,
     isNewSession,

@@ -52,6 +52,10 @@ export function materializeTemplateToolProfile(
   if (!tools) {
     return settings;
   }
+  const options = {
+    ...(tools.fs ? { fs: tools.fs } : {}),
+    ...(tools.toolSearch !== undefined ? { toolSearch: tools.toolSearch } : {}),
+  };
   if (!tools.profile) {
     const allow = expandToolGroups(tools.allow);
     const deny = expandToolGroups(tools.deny);
@@ -61,7 +65,7 @@ export function materializeTemplateToolProfile(
         ...(allow.length > 0 ? { profile: "full" as const, allow } : {}),
         ...(tools.alsoAllow ? { alsoAllow: expandToolGroups(tools.alsoAllow) } : {}),
         ...(deny.length > 0 ? { deny } : {}),
-        ...(tools.fs ? { fs: tools.fs } : {}),
+        ...options,
       },
     };
   }
@@ -90,7 +94,7 @@ export function materializeTemplateToolProfile(
       profile: "full",
       allow,
       ...(snapshot.deny.length > 0 ? { deny: snapshot.deny } : {}),
-      ...(tools.fs ? { fs: tools.fs } : {}),
+      ...options,
     },
   };
 }

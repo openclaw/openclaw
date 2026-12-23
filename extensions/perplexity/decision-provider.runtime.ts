@@ -37,7 +37,6 @@ export async function evaluatePerplexityDecision(
     endpointPath: "decisions",
     body: JSON.stringify({
       model: context.model.id,
-      // Serialize JSON as evidence; do not interpret nested objects as native image parts.
       state: batch.state.type === "text" ? batch.state.text : JSON.stringify(batch.state.value),
       questions: encodeSystemOneQuestions(batch),
     }),

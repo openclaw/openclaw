@@ -159,7 +159,6 @@ async function changePreference(
     entries: { "ui.background": preference },
     expectedEntries: { "ui.background": expectedPreference },
   };
-  // The fixture only commits an exact CAS match, as the real preference owner does.
   await gateway.setMethodResponse("users.prefs.set", {
     cases: [{ match: params, response: { status: "ok" } }, { response: { status: "conflict" } }],
   });
@@ -168,7 +167,6 @@ async function changePreference(
   const request = await gateway.waitForRequest("users.prefs.set", { after });
   expect(request.params).toEqual(params);
   await updateSnapshot(gateway, preference, asset, mode);
-  // Successful writes are readable before the Gateway acknowledges the commit.
   await gateway.resolveDeferred("users.prefs.set");
   await expect.poll(() => page.locator(uploadSelector).isEnabled()).toBe(true);
 }
@@ -214,7 +212,6 @@ suite.define(() => {
       let reads = 0;
       await page.route("**/__openclaw__/users/background/*", (route) => {
         reads++;
-        // A warm session switch must not depend on another network response.
         return route.fulfill(
           reads === 1 ? { contentType: "image/jpeg", body: jpeg } : { status: 503 },
         );
@@ -283,7 +280,7 @@ suite.define(() => {
         const section = await visitAppearance(page, true);
         await gateway.waitForRequest("users.background.get");
         expect(await section.locator("[data-background-source]").count()).toBe(3);
-        await expectSelected(section, "theme");
+        await expectSelected(section, "none");
 
         const image = await imageFixture(page);
         const asset = imageAsset(image.jpeg);
@@ -372,7 +369,6 @@ suite.define(() => {
         await expectSelected(section, "none");
         for (const [label, mode] of [
           ["Dark", "dark"],
-          // Selecting the inherited Light mode clears its profile override.
           ["Light", null],
         ] as const) {
           const match = { mode };
@@ -396,17 +392,34 @@ suite.define(() => {
       },
     ));
 
-  it("saves an initial explicit None only with the absent-value CAS", () =>
+  it("starts with None and paints theme artwork only after opting in", () =>
     suite.withPage({ viewport: desktop }, async ({ page }) => {
       const gateway = await installBackground(page, null, {
         methodResponses: { "users.prefs.set": { status: "conflict" } },
       });
       await visitAppearance(page, true);
       await gateway.waitForRequest("users.background.get");
-      const preference = preferenceFor("none");
-      await changePreference(page, gateway, () => source(page, "none").click(), preference);
-      await page.reload();
       await expectSelected(page, "none");
+      const theme = preferenceFor("theme");
+      await changePreference(page, gateway, () => source(page, "theme").click(), theme);
+      await page.reload();
+      await expectSelected(page, "theme");
+      await openRoute(page, "new", "new-session");
+      const artwork = page.locator(".session-background__image--theme");
+      await artwork.waitFor({ state: "visible" });
+      expect(await artwork.evaluate((node) => getComputedStyle(node).backgroundImage)).toMatch(
+        /claw-light[^/]*.webp/u,
+      );
+      await visitAppearance(page);
+      await changePreference(
+        page,
+        gateway,
+        () => source(page, "none").click(),
+        preferenceFor("none"),
+        theme,
+      );
+      await openRoute(page, "new", "new-session");
+      await expectCount(page, backgroundImage, 0);
     }));
 
   it.each(["none", "theme"] as const)(
@@ -459,10 +472,15 @@ suite.define(() => {
       const image = await imageFixture(page);
       await uploadImage(page, section, "replacement.png", image.png);
       await gateway.waitForRequest("users.background.upload");
-      await section
-        .getByRole("alert")
-        .filter({ hasText: "Your background changed elsewhere." })
-        .waitFor();
+      await page
+        .locator(".app-toast--error[data-active=true]")
+        .getByText(
+          "Your background changed elsewhere. Check the current selection and try again.",
+          {
+            exact: true,
+          },
+        )
+        .waitFor({ state: "visible" });
       expect(await source(section, "none").getAttribute("aria-pressed")).toBe("true");
       expect(await section.locator(uploadSelector).isEnabled()).toBe(true);
       await expectNoWrites(gateway, ["users.prefs.set"]);

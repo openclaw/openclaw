@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { DuplicateAgentError } from "../agents/agent-create-error.js";
+import { isTransientSqliteBackupPath } from "../infra/backup-volatile-filter.js";
 import { readLegacyMigrationReceiptFromDatabase } from "../infra/state-migrations.receipts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { HeldAgentDatabase } from "./agent-deletion-journal.types.js";
@@ -56,7 +57,6 @@ export function readReport(database: RecoveryDatabase): RecoveryReport | undefin
       "Invalid missing-journal provenance in deletion journal reconstruction receipt.",
     );
   }
-  // Older reconstruction receipts recorded table absence only in this exact description.
   const missingJournal = Array.isArray(report.missingJournal)
     ? parseHolds(report.missingJournal)
     : report.description === AGENT_DELETION_RECONSTRUCTION_DESCRIPTION
@@ -74,18 +74,18 @@ export function readReport(database: RecoveryDatabase): RecoveryReport | undefin
 }
 
 export function decodeHolds(database: RecoveryDatabase, held: readonly HeldAgentDatabase[]) {
-  return held.map((entry) => ({
-    agentId: entry.agentId,
-    path: resolveOpenClawRegisteredAgentDatabasePath(database.path, entry.path),
-  }));
+  return held
+    .map((entry) => ({
+      agentId: entry.agentId,
+      path: resolveOpenClawRegisteredAgentDatabasePath(database.path, entry.path),
+    }))
+    .filter((entry) => !isTransientSqliteBackupPath(entry.path));
 }
 
-/** Read recovery facts from this exact shared-state generation without opening another database. */
 export function readAgentDeletionRecoveryHolds(database: RecoveryDatabase): HeldAgentDatabase[] {
   return decodeHolds(database, readReport(database)?.held ?? []);
 }
 
-/** Only table-absence reconstruction can grant this provenance; quarantine cannot. */
 export function readAgentDeletionMissingJournalHolds(
   database: RecoveryDatabase,
 ): HeldAgentDatabase[] {

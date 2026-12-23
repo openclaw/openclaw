@@ -1,6 +1,8 @@
 import { onCleanup } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import {
   chatPaneProperties,
@@ -15,12 +17,14 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 export type { ChatPaneProps } from "./chat-pane-inputs.ts";
 type PaneMethods = Pick<
   ChatPaneRuntime,
+  | "adoptPrefetchedHistory"
   | "prepareForEviction"
   | "discardStagedAttachments"
   | "resumeStagedAttachments"
   | "captureNavigationFace"
   | "focusComposerInput"
->;
+  | "stageSelectionComment"
+> & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
   Pick<
     ChatPaneRuntime,
@@ -33,15 +37,18 @@ export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
     | "composerReady"
   > & {
     readonly composerElement: HTMLTextAreaElement | null;
+    readonly composerRestored: Promise<void>;
     readonly headerElement: HTMLElement | null;
   };
 const runtimes = new WeakMap<HTMLElement, ChatPaneRuntime>();
 const pendingInputs = new WeakSet<ChatPaneRuntime>();
 
 function synchronizeInputs(runtime: ChatPaneRuntime, host: ChatPaneProps) {
-  // Publish a queued stream before the input change admits its next pane frame.
   runtime.chatState.publishPendingRunState();
   const changes: ChatPaneInputChanges = {
+    catalogProfileRelation:
+      JSON.stringify(runtime.catalogProfileRelation) !==
+      JSON.stringify(host.catalogProfileRelation),
     sessionKey: !Object.is(runtime.sessionKey, host.sessionKey),
     inputRegion: !Object.is(runtime.inputRegion, host.inputRegion),
     draft: !Object.is(runtime.draft, host.draft),
@@ -86,15 +93,24 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       Object.defineProperty(element, key, { configurable: true, get: () => runtime[key] });
     }
     Object.defineProperties(element, {
+      composerRestored: {
+        configurable: true,
+        get: async () => {
+          const load = runtime.state && getChatHistoryLoadState(runtime.state);
+          if (load?.phase === "in-flight" && load.startup) {
+            await load.promise;
+            await runtime.awaitDomCommit();
+          }
+          await runtime.chatState.composerPersistence.restoring;
+        },
+      },
       composerElement: {
         configurable: true,
         get: () => getChatComposerState(runtime.presentationId).composerTextarea,
       },
       headerElement: { configurable: true, get: () => runtime.headerElement },
     });
-    // The bridge owns input publication, including while this pane's frame is parked.
     synchronizeInputs(runtime, element);
-    // Parent commit work discovers pane membership before child settled callbacks run.
     const unregister = registerChatPane(element);
     onCleanup(() => {
       unregister();
@@ -119,11 +135,27 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       void runtime.awaitDomCommit();
     },
     methods: {
+      adoptPrefetchedHistory: (host, history, requestedCursor) =>
+        runtimes.get(host)?.adoptPrefetchedHistory(history, requestedCursor),
       prepareForEviction: (host) => runtimes.get(host)?.prepareForEviction(),
       discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
       captureNavigationFace: (host) => runtimes.get(host)?.captureNavigationFace(),
+      stageSelectionComment: (host, annotation) =>
+        runtimes.get(host)?.stageSelectionComment(annotation) ?? false,
       focusComposerInput: (host) => runtimes.get(host)?.focusComposerInput() ?? false,
+      startRealtimeTalk: (host, playback) => {
+        const pane = runtimes.get(host);
+        const state = pane?.state;
+        if (
+          pane?.active &&
+          pane.conversationPresented &&
+          state?.connected &&
+          !state.realtimeTalk.snapshot.realtimeTalkActive
+        ) {
+          void state.toggleRealtimeTalk(playback);
+        }
+      },
     },
   },
 );

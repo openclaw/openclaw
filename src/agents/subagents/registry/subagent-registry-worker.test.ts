@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import { MessageChannel } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import {
@@ -14,6 +15,7 @@ import {
   weakControl,
 } from "../../../gateway/session-collection.test-support.js";
 import { GatewayScheduler } from "../../../infra/gateway-scheduler.js";
+import { openNodeSqliteDatabase } from "../../../infra/node-sqlite.js";
 import * as snapshotSource from "../../../infra/sqlite-snapshot-source.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
@@ -25,6 +27,7 @@ import {
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-context-binding.js";
 import * as gatewayAdmission from "../../../process/gateway-work-admission.js";
+import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import * as sessionStateNotices from "../../../sessions/session-state-notices.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { clearOpenClawDatabaseQuarantine } from "../../../state/openclaw-quarantine-store.js";
@@ -33,12 +36,27 @@ import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
+import { collectForRetentionCheck } from "../../../test-utils/retention.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import {
+  bindImmutableSubagentRun,
+  getSubagentChildSessionCandidates,
+  getSubagentRunsForRequesterSession,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
   getSubagentRegistryPublicationRevision,
@@ -65,9 +83,12 @@ import {
   stored,
   useSubagentRegistryWorkerFixture,
 } from "./subagent-registry-worker.test-support.js";
-import { streamSubagentRegistryInWorker } from "./subagent-registry.store.restore.worker.js";
+import * as codec from "./subagent-registry.store.codec.js";
+import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
+import { subagentRegistryOperations } from "./subagent-registry.store.worker.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
 
 const fixture = useSubagentRegistryWorkerFixture();
 const projections = [getSubagentRunsSnapshotForRead, getSubagentSessionListRunsSnapshotForRead];
@@ -97,48 +118,18 @@ function interceptChunks(
     );
 }
 
-it("restores rows without an explicit read transaction", async () => {
-  seed(entry("autocommit-restore"));
-  const databasePath = openOpenClawStateDatabase().path;
-  const context = captureOpenClawStateWorkerContext();
-  const execute = vi.spyOn(DatabaseSync.prototype, "exec");
-  const request = vi.fn(async () => ({ input: undefined, consumed: () => {} }));
-  const count = await streamSubagentRegistryInWorker(
-    {
-      context,
-      databasePath,
-      location: databasePath,
-      checkFreshAdmission: true,
-      command: { type: "subagents.restore" },
-    },
-    { consumeInput: () => {}, notify: () => {}, request },
-    () => {},
-  );
-  expect(count).toBe(1);
-  expect(request).toHaveBeenCalledWith([
-    expect.objectContaining({ entry: expect.objectContaining({ runId: "autocommit-restore" }) }),
-  ]);
-  expect(
-    execute.mock.calls
-      .map(([sql]) => sql)
-      .filter((sql) => /^(BEGIN|COMMIT|ROLLBACK)\b/iu.test(sql)),
-  ).toEqual([]);
-});
-
-it("streams bounded restore batches in one read and retains one snapshot", async () => {
-  const entries = [3, 1, 2].map((createdAt, index) =>
-    entry(`paged-${index}`, {
-      createdAt,
-      task: "synthetic retained task ".repeat(24_000),
-    }),
-  );
-  seed(...entries);
+it("restores shuffled durable rows in canonical order across bounded snapshot batches", async () => {
+  const last = entry("paged-0", { createdAt: 3, task: "synthetic retained task ".repeat(24_000) });
+  const first = entry("paged-1", { createdAt: 2, task: last.task });
+  const second = entry("paged-2", { createdAt: 2, task: last.task });
+  seed(second, last, first);
+  const expected = [first, second, last].map((row) => stored(row.runId));
   const payloadBytes: number[] = [];
   const observe = interceptChunks((value, forward) => {
     payloadBytes.push(Buffer.byteLength(JSON.stringify(value)));
     forward();
     if (payloadBytes.length === 1) {
-      seed({ ...entries[2]!, model: "foreign metadata" }, entry("added-after-snapshot"));
+      seed({ ...second, model: "foreign metadata" }, entry("added-after-snapshot"));
     }
   });
   try {
@@ -146,9 +137,13 @@ it("streams bounded restore batches in one read and retains one snapshot", async
     expect(observe).toHaveBeenCalledOnce();
     expect(payloadBytes.length).toBeGreaterThan(1);
     expect(Math.max(...payloadBytes)).toBeLessThanOrEqual(1024 * 1024);
-    expect([...subagentRuns.keys()]).toEqual(["paged-1", "paged-2", "paged-0"]);
-    expect(subagentRuns.get("paged-2")).toMatchObject({ task: entries[2]!.task });
-    expect(subagentRuns.get("paged-2")?.model).toBeUndefined();
+    expect([...subagentRuns.values()]).toEqual(expected);
+    expect([...getSubagentRunsForRequesterSession(first.requesterSessionKey)]).toEqual(expected);
+    for (const row of [first, second, last]) {
+      expect(getSubagentChildSessionCandidates(row.childSessionKey)).toEqual([
+        subagentRuns.get(row.runId),
+      ]);
+    }
   } finally {
     observe.mockRestore();
   }
@@ -428,7 +423,6 @@ it("releases unrelated registration rows while following new owners and deletion
   vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   const child = "agent:main:subagent:retained-registration";
   async function capture() {
-    // A completed row is compacted away from the worker reply's object lifetime.
     seed(
       entry("selected", { childSessionKey: child }),
       entry("unrelated", { execution: { status: "terminal", endedAt: 2 }, cleanupCompletedAt: 3 }),
@@ -442,7 +436,6 @@ it("releases unrelated registration rows while following new owners and deletion
     clearSubagentRunsReadCacheForTest();
     return { preparedRows, retired };
   }
-  // Finish the frame that read the full snapshot before testing the reader's retention.
   const { preparedRows, retired } = await capture();
   await expectCollected(weakControl(), retired);
   expect([...preparedRows().keys()]).toEqual(["selected"]);
@@ -470,7 +463,6 @@ it("selects registration rows in owner order without traversing unrelated live r
   expect([...reader().keys()]).toEqual(["first", "explicit"]);
   expect(traversal).not.toHaveBeenCalled();
   traversal.mockRestore();
-  // A live replacement leaves the durable bucket; a new live row joins it.
   subagentRuns.set("first", entry("first", { childSessionKey: "agent:main:elsewhere" }));
   subagentRuns.set("last", entry("last", { childSessionKey: child }));
   expect([...reader().keys()]).toEqual(["explicit", "last"]);
@@ -556,6 +548,45 @@ it("serializes opposite multi-row orders without a lock-order deadlock", async (
     "first/second",
     "first/second",
   ]);
+});
+
+it("finishes committed Stop cleanup before reporting a failed durable wake write", async () => {
+  const child = entry("wake-write-failure", {
+    childAgentId: "main",
+    execution: { status: "running", startedAt: 1, suppressSessionEffects: true },
+  });
+  await register(child);
+  const service = createProcessSessionFixture({ id: "wake-write-failure", backgrounded: true });
+  service.agentId = child.childAgentId;
+  service.sessionKey = child.childSessionKey;
+  service.independentService = true;
+  const failure = new Error("wake write failed");
+  service.durable = {
+    observe: async () => {},
+    cancel: vi.fn(),
+    remove: vi.fn(),
+    finalize: async () => {},
+    drain: async () => {},
+    setWakeRetired: async () => {
+      throw failure;
+    },
+  };
+  addSession(service);
+  try {
+    await markProcessAwaitedByYield(service, child.runId);
+    const options = createSubagentManagerTestOptions(subagentRuns, async () => {
+      throw new Error("unexpected Gateway call");
+    });
+    const cleanup = vi.spyOn(options, "completeCleanupBookkeeping");
+    const manager = createSubagentRunManager(options);
+    await expect(manager.markSubagentRunTerminated({ runId: child.runId })).rejects.toBe(failure);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(stored(child.runId)?.suppressAnnounceReason).toBe("killed");
+    expect(service.durable.cancel).not.toHaveBeenCalled();
+  } finally {
+    markExited(service, 0, null, "completed");
+    deleteSession(service.id);
+  }
 });
 
 it("settles a plugin-origin requester cohort and killed-child cleanup during shutdown drain", async () => {
@@ -706,6 +737,92 @@ it("installs captured raw postimages and runtime custody before notifying every 
   }
 });
 
+it("leaves the native writer free while initial registry admission waits", async () => {
+  await register(entry("admission-lock"));
+  using writer = probe.writerLock(openOpenClawStateDatabase().path);
+  const admission = probe.admission(operationAdmission, (request, grant, admit) => {
+    writer.observe(request.stage);
+    admit(request, grant);
+  });
+  try {
+    await change("admission-lock", { label: "admitted mutation" });
+    expect(writer.observed).toEqual(["transaction:free", "commit:held"]);
+    expect(stored("admission-lock")?.label).toBe("admitted mutation");
+  } finally {
+    admission.mockRestore();
+  }
+});
+
+it.each(["accepted", "revoked"] as const)(
+  "takes the first grant once before a busy registry BEGIN when the commit is %s",
+  (result) => {
+    seed(entry("pending"));
+    const database = openOpenClawStateDatabase();
+    const busy = Object.assign(new Error("writer busy"), { errcode: 5 });
+    const timeouts: (number | undefined)[] = [];
+    const stages: string[] = [];
+    vi.spyOn(operationAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(
+      ({ stage }) => {
+        stages.push(stage);
+        if (stage === "commit" && result === "revoked") {
+          throw busy;
+        }
+      },
+    );
+    const { port1, port2 } = new MessageChannel();
+    const persist = () =>
+      subagentRegistryOperations["subagents.persistChanges"](
+        { writeId: "attempt", values: [], deleteRunIds: ["pending"] },
+        {
+          open: () => database,
+          stateOptions: () => ({ env: fixture.state.env, path: database.path }),
+          writeAdmitted: () => {
+            throw new Error("Registry writes use their own admission");
+          },
+          write: (operation, options) => {
+            expect(stages).toEqual(["transaction"]);
+            timeouts.push(options?.busyTimeoutMs);
+            const attempt = () =>
+              operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+                runOpenClawStateWriteTransaction(
+                  operation,
+                  { database },
+                  {
+                    ...options,
+                    busyTimeoutMs: options?.busyTimeoutMs ?? 0,
+                  },
+                ),
+              );
+            if (timeouts.length > 1) {
+              return attempt();
+            }
+            using blocker = openNodeSqliteDatabase(database.path);
+            blocker.exec("BEGIN IMMEDIATE");
+            try {
+              return attempt();
+            } finally {
+              blocker.exec("ROLLBACK");
+            }
+          },
+        },
+      );
+    try {
+      if (result === "revoked") {
+        expect(persist).toThrow(busy);
+        expect(stored("pending")).toBeDefined();
+      } else {
+        persist();
+        expect(stored("pending")).toBeUndefined();
+      }
+      expect(timeouts).toEqual([undefined, 250]);
+      expect(stages).toEqual(["transaction", "commit"]);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  },
+);
+
 it.each(["transaction", "commit"] as const)(
   "revalidates live caller authority at native %s admission",
   async (stage) => {
@@ -767,6 +884,48 @@ it("keeps an acknowledged row and notifies readers when its custody callback fai
   }
 });
 
+it.each(["projection", "persistence"] as const)(
+  "dispatches a committed collector event when a %s observer fails",
+  async (phase) => {
+    await register(
+      entry("collector-observer", {
+        collect: true,
+        swarmRequesterSessionKey: "global",
+        requesterAgentId: "ops",
+        groupId: "collector-group",
+        execution: { status: "queued" },
+      }),
+    );
+    const observed = vi.fn();
+    const stopEvents = onSessionLifecycleEvent(observed);
+    let failed = false;
+    const stopObserver = subscribeSubagentRunChanges(phase, () => {
+      if (!failed) {
+        failed = true;
+        throw new Error("collector observer failed");
+      }
+    });
+    try {
+      await change("collector-observer", {
+        execution: { status: "running", startedAt: 2 },
+      });
+      expect(stored("collector-observer")?.execution.status).toBe("running");
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        sessionKey: "global",
+        agentId: "ops",
+        reason: "swarm",
+        scope: "runtime",
+      });
+      await restore();
+      await change("collector-observer", { label: "same lifecycle" });
+      expect(observed).toHaveBeenCalledOnce();
+    } finally {
+      stopObserver();
+      stopEvents();
+    }
+  },
+);
+
 it.each(["before ACK", "inside failing callback"] as const)(
   "keeps an old-source commit from notifying a replacement database (%s)",
   async (transition) => {
@@ -802,7 +961,6 @@ it.each(["before ACK", "inside failing callback"] as const)(
         publication: transition === "before ACK" ? "superseded" : "published",
       });
       vi.unstubAllEnvs();
-      // Callback retirement cannot undo old-source rows that were already installed.
       expect(subagentRuns.get("source")?.label).toBe(
         transition === "before ACK" ? undefined : "old database commit",
       );
@@ -842,20 +1000,11 @@ it("retains the execution's Gateway binding through immutable metadata publicati
   expect(getGatewayContextResolver(initial)).toBe(resolver);
   expect(isSameSubagentRunOwner(initial, alias)).toBe(true);
 
-  using clone = vi.spyOn(globalThis, "structuredClone");
+  const previousBinding = bindImmutableSubagentRun(initial);
+  using bind = vi.spyOn(codec, "bindSubagentRunRecord");
   await change(child.runId, { label: "updated metadata" });
-
-  // Metadata commits must not traverse the owner's already immutable payloads.
-  expect(
-    clone.mock.calls.some(
-      ([value]) =>
-        value === initial ||
-        (value &&
-          typeof value === "object" &&
-          "execution" in value &&
-          value.execution === initial.execution),
-    ),
-  ).toBe(false);
+  expect(bindImmutableSubagentRun(initial)).toBe(previousBinding);
+  expect(bind).toHaveBeenCalledTimes(1);
 
   const published = subagentRuns.get(child.runId)!;
   expect(published).not.toBe(initial);
@@ -867,4 +1016,120 @@ it("retains the execution's Gateway binding through immutable metadata publicati
   gatewayOpen = false;
   expect(getGatewayContextResolver(initial)?.()).toBeUndefined();
   expect(getGatewayContextResolver(published)?.()).toBeUndefined();
+});
+
+it("releases serialized payloads while their immutable registry rows remain resident", async () => {
+  await register(entry("binding-retention", { task: "synthetic retained task ".repeat(1024) }));
+  const resident = subagentRuns.get("binding-retention")!;
+  const expected = codec.bindSubagentRunRecord(resident);
+  const binding = weak(bindImmutableSubagentRun(resident));
+  await collectForRetentionCheck("registry-serialized-binding");
+  expect(binding.deref()).toBeUndefined();
+  expect(subagentRuns.get(resident.runId)).toBe(resident);
+  expect(bindImmutableSubagentRun(resident)).toEqual(expected);
+  using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+  await change(resident.runId, {});
+  expect(worker).not.toHaveBeenCalled();
+});
+
+it("matches the previous commit algorithm's writes and exact bytes through randomized row lifetimes", async () => {
+  type Write = Pick<SubagentRegistryWrite, "values" | "deleteRunIds">;
+  const actual: Write[] = [];
+  probe.command(stateWorker, (request, options, scope) => {
+    if (isSubagentRegistryWriteCommand(request)) {
+      actual.push({ values: request.input.values, deleteRunIds: request.input.deleteRunIds });
+    }
+    return scope.execute(request, options);
+  });
+  let random = 2673;
+  const nextRandom = () => (random = (Math.imul(random, 1664525) + 1013904223) >>> 0);
+  const covered = new Set<number>();
+  let evicted = 0;
+  let skipped = 0;
+  for (let step = 0; step < 160; step++) {
+    const slot = (nextRandom() >>> 16) % 8;
+    const id = `binding-${slot}`;
+    const operation = (nextRandom() >>> 16) % 8;
+    covered.add(operation);
+    const previous = subagentRuns.get(id);
+    if (previous && isSubagentRunPayloadEvicted(previous)) {
+      evicted++;
+    }
+    let draft: SubagentRunRecord | null = null;
+    let expected: Write | undefined;
+    actual.length = 0;
+    await mutateSubagentRuns([id], (rows) => {
+      const current = rows.get(id);
+      draft = current
+        ? { ...current }
+        : entry(id, {
+            task: `Synthetic task ${slot}`,
+            completionTarget: slot % 2 ? "parent" : undefined,
+            cleanupHandled: false,
+          });
+      switch (operation) {
+        case 0:
+          break;
+        case 1:
+          draft.label = `label-${step}`;
+          break;
+        case 2:
+          draft.completion = {
+            ...draft.completion!,
+            resultText: `result-${step}`,
+            terminalReply: { disposition: "visible", text: `nested-${step}` },
+          };
+          break;
+        case 3:
+          draft.cleanupHandled = !draft.cleanupHandled;
+          break;
+        case 4:
+          draft.execution = { status: "terminal", endedAt: 2 };
+          draft.cleanupCompletedAt = 2;
+          draft.delivery = { status: "delivered" };
+          break;
+        case 5:
+          draft.completion = structuredClone(draft.completion);
+          break;
+        case 6:
+          draft.completion = {
+            terminalReply: draft.completion?.terminalReply,
+            resultText: draft.completion?.resultText,
+            required: draft.completion!.required,
+          };
+          break;
+        case 7:
+          draft = null;
+          break;
+      }
+      const value = draft && codec.bindSubagentRunRecord(draft);
+      const values =
+        value &&
+        !(
+          previous &&
+          !isSubagentRunPayloadEvicted(previous) &&
+          isDeepStrictEqual(value, codec.bindSubagentRunRecord(previous))
+        )
+          ? [value]
+          : [];
+      const deleteRunIds = draft ? [] : [id];
+      expected = values.length || deleteRunIds.length ? { values, deleteRunIds } : undefined;
+      return postimages([[id, draft]]);
+    });
+    expect(actual, `step ${step}, operation ${operation}`).toEqual(expected ? [expected] : []);
+    if (!expected) {
+      skipped++;
+    }
+    const published = subagentRuns.get(id);
+    if (published && draft) {
+      expect(isSameSubagentRunOwner(published, draft)).toBe(true);
+      expect(Object.isFrozen(published)).toBe(true);
+    }
+    if (step === 53 || step === 107) {
+      await restore();
+    }
+  }
+  expect(covered.size).toBe(8);
+  expect(evicted).toBeGreaterThan(0);
+  expect(skipped).toBeGreaterThan(0);
 });

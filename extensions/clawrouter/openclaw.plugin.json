@@ -4,6 +4,7 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://docs.openclaw.ai/providers/clawrouter",
   "activation": {
     "onStartup": false,
     "onConfigPaths": [
@@ -11,9 +12,13 @@
     ]
   },
   "enabledByDefault": true,
+  "managesOwnAvailability": true,
   "providers": [
     "clawrouter"
   ],
+  "providerNames": {
+    "clawrouter": "ClawRouter"
+  },
   "mediaUnderstandingProviderMetadata": {
     "clawrouter": {
       "capabilities": ["audio"],
@@ -92,7 +97,7 @@
         "models": [
           {
             "id": "openai/gpt-6-luna",
-            "name": "GPT-6 Luna via ClawRouter",
+            "name": "GPT-6 Luna",
             "compat": {
               "codeMode": "capable"
             },

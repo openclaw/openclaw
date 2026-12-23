@@ -7,9 +7,7 @@ read_when:
   - You are handling cli-metadata, discovery, or setup-runtime loads
 ---
 
-How `api.registrationMode` reports the way a plugin was loaded, and what each
-mode expects a plugin to register. Part of the
-[Plugin entry points](/plugins/sdk-entrypoints) reference.
+Part of the [Plugin entry points](/plugins/sdk-entrypoints) reference.
 
 ## Registration mode
 
@@ -23,19 +21,26 @@ mode expects a plugin to register. Part of the
 | `"setup-only"`     | Disabled/unconfigured channel                      | Unavailable | Channel registration only                                                                                       |
 | `"setup-runtime"`  | Setup flow with runtime available                  | Live        | Channel registration plus only the lightweight runtime needed during setup                                      |
 | `"cli-metadata"`   | Root help / CLI metadata capture                   | Unavailable | CLI descriptors only                                                                                            |
+| `"memory-backend"` | Opted-in memory plugin that does not own the slot  | Live        | `registerMemoryCapability({ providerRuntime })` only; every other registration is ignored                       |
 
-In `"cli-metadata"` and `"setup-only"` modes, accessing a runtime capability throws an error naming the plugin and mode. Defer runtime access out of `register()` or declare root commands in the manifest's `cliCommands` so CLI metadata can be collected without executing the plugin.
+`"memory-backend"` loads a memory plugin as a passive
+[memory backend](/plugins/sdk-overview/memory-and-context#memory-backends) for
+the selected slot owner. Its services never start, so the provider runtime must
+initialize lazily.
 
-A pending plugin state migration withholds both normal and `"cli-metadata"`
-entrypoints. Explicit recovery commands can use a separately declared
+In `"cli-metadata"` and `"setup-only"` modes, using a runtime capability throws an
+error that names the plugin and mode. Move runtime access out of `register()`, or
+declare root commands in the manifest's `cliCommands`.
+
+While a plugin state migration is pending, OpenClaw loads neither the normal nor
+the `"cli-metadata"` entry. To offer recovery commands then, declare a
 [Doctor recovery CLI subtree](/plugins/manifest/surfaces#explicit-recovery-cli-subtrees).
 Its `registerRecoveryCli` export receives a mounted Commander subtree and narrow
-Doctor state context, without runtime activation. Registration only installs
-handlers; recovery requires its explicit command action and plugin-owned consent.
+Doctor state context. Only register handlers there, and recover on an explicit
+command with user consent.
 
 `defineChannelPluginEntry` handles this split automatically. If you use
-`definePluginEntry` directly for a channel, check mode yourself and remember
-`"tool-discovery"` skips channel registration:
+`definePluginEntry` for a channel, check the mode yourself:
 
 ```typescript
 register(api) {
@@ -73,22 +78,16 @@ api.registerService({
 });
 ```
 
-OpenClaw namespaces this as `plugin.<plugin-id>.changed`. Event names are one
+Clients receive this as `plugin.<plugin-id>.changed`. Event names are one
 lowercase segment, payloads must be bounded JSON, and the scope must be
-`operator.read`, `operator.write`, or `operator.admin`. The emitter exists only
-for the service lifetime and is revoked after stop or failed start. Prefer
-version or invalidation payloads over full records so authorized clients reread
-stored state through the plugin's scoped Gateway methods.
+`operator.read`, `operator.write`, or `operator.admin`. The emitter works only
+while the service runs. Send a version or invalidation notice, not full records,
+and let clients reread state through your scoped Gateway methods.
 
-Discovery mode builds a non-activating registry snapshot. It may still
-evaluate the plugin entry and the channel plugin object so OpenClaw can
-register channel capabilities and static CLI descriptors. Treat module
-evaluation in discovery as trusted but lightweight: no network clients,
-subprocesses, listeners, database connections, background workers,
-credential reads, or other live runtime side effects at top level.
+Discovery can evaluate your plugin entry and channel module. At top level, do not
+open network clients, listeners, or databases, start subprocesses or workers, or
+read credentials.
 
-Treat `"setup-runtime"` as the window where setup-only startup surfaces must
-exist without re-entering the full bundled channel runtime. Good fits are
-channel registration, setup-safe HTTP routes, setup-safe gateway methods,
-and delegated setup helpers. Heavy background services, CLI registrars, and
-provider/client SDK bootstraps still belong in `"full"`.
+`"setup-runtime"` suits channel registration, setup-safe HTTP routes and gateway
+methods, and delegated setup helpers. Keep background services, CLI registrars,
+and provider or client SDK startup in `"full"`.

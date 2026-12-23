@@ -6,6 +6,7 @@ import {
   normalizeLegacyInteractiveReply,
   renderMessagePresentationFallbackText,
   resolveLegacyInteractiveTextFallback,
+  stampAgentControls,
   type MessagePresentation,
   type MessagePresentationInteractiveBlock,
   type MessagePresentationTableBlock,
@@ -22,10 +23,11 @@ import {
   type TelegramButtonBuildOptions,
   type TelegramDroppedControl,
 } from "./button-types.js";
-import { escapeTelegramHtml } from "./format-html.js";
+import { escapeTelegramHtml, escapeTelegramHtmlAttr } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
+const MARKDOWN_PUNCTUATION = /[!-/:-@[-`{-~]/gu;
 
 const TELEGRAM_PRESENTATION_CAPABILITIES = {
   supported: true,
@@ -33,16 +35,13 @@ const TELEGRAM_PRESENTATION_CAPABILITIES = {
   selects: true,
   context: true,
   divider: false,
-  // Native table blocks require the account's Bot API 10.3 rich-message path;
-  // per-account capability resolution flips this on when richMessages is enabled.
   tables: false,
+  titleLinks: true,
   limits: {
     actions: {
       maxActions: 100,
       maxActionsPerRow: 3,
       supportsStyles: false,
-      // Older clients show a message with a disabled button as unsupported, so
-      // native disabled buttons follow the same richMessages opt-in as tables.
       supportsDisabled: false,
     },
     selects: {
@@ -71,10 +70,6 @@ function escapeTelegramTableCellText(value: string | number): string {
   return escapeTelegramHtml(String(value)).replace(/\s+/g, " ").trim();
 }
 
-// The `<table>` HTML island feeds the existing island -> rich-block converter,
-// which emits native Bot API 10.3 table blocks (bordered, striped, native
-// caption, header cells) on rich accounts. Markdown pipe tables cannot express
-// row-header columns or native captions, so the island form is canonical here.
 function renderTelegramTableIsland(block: MessagePresentationTableBlock): string {
   const caption = block.caption.trim()
     ? `<caption>${escapeTelegramTableCellText(block.caption)}</caption>`
@@ -91,9 +86,6 @@ function renderTelegramTableIsland(block: MessagePresentationTableBlock): string
   return `<table>${caption}<thead>${headerRow}</thead><tbody>${bodyRows}</tbody></table>`;
 }
 
-// Context blocks are low-emphasis by contract; italics is Telegram's closest
-// native register. Lines already containing markdown emphasis markers stay
-// plain so wrapping cannot mis-parse them.
 function renderTelegramContextText(text: string): string {
   return text
     .split("\n")
@@ -152,24 +144,26 @@ export const applyTextToPayload = (payload: ReplyPayload, text: string): ReplyPa
         copyReplyPayloadMetadata(payload, { ...payload, text }),
       );
 
-/** Convert portable presentation into the one Telegram payload shape used by every send funnel. */
 export function canonicalizeTelegramPresentationPayload(
   payload: ReplyPayload,
-  options?: { allowWebAppButtons?: boolean; richTables?: boolean },
+  options?: { allowWebAppButtons?: boolean; richTables?: boolean; htmlText?: boolean },
 ): ReplyPayload {
-  const normalizedPresentation = normalizeMessagePresentation(payload.presentation);
   const telegramData = payload.channelData?.telegram as
     | (Record<string, unknown> & {
         buttons?: Parameters<typeof resolveTelegramInlineButtons>[0]["buttons"];
         typedCallbackOwner?: unknown;
       })
     | undefined;
+  const owned =
+    telegramData?.typedCallbackOwner === "agent"
+      ? stampAgentControls({ presentation: payload.presentation, interactive: payload.interactive })
+      : payload;
+  const normalizedPresentation = normalizeMessagePresentation(owned.presentation);
   if (!normalizedPresentation) {
     const nativeButtons = resolveTelegramInlineButtons({ buttons: telegramData?.buttons });
     if (!buildInlineKeyboard(nativeButtons) || payload.text?.trim()) {
       return payload;
     }
-    // Native-only controls need the same visible message anchor as portable controls.
     return copyReplyPayloadMetadata(payload, { ...payload, text: TELEGRAM_CONTROL_ONLY_FALLBACK });
   }
   const richTables = options?.richTables === true;
@@ -178,13 +172,11 @@ export function canonicalizeTelegramPresentationPayload(
     capabilities: resolveTelegramPresentationCapabilities({ richMessages: richTables }),
   });
 
-  const interactive = normalizeLegacyInteractiveReply(payload.interactive);
+  const interactive = normalizeLegacyInteractiveReply(owned.interactive);
   const buttonOptions: TelegramButtonBuildOptions = {
     allowWebAppButtons: options?.allowWebAppButtons === true,
     supportsDisabled: richTables,
     questionOptionIndices: resolveAskUserQuestionOptionIndices(payload),
-    // Set by prepareSendPayload, so it persists with queued deliveries.
-    ...(telegramData?.typedCallbackOwner === "agent" ? { typedCallbackOwner: "agent" } : {}),
   };
   const existingButtons = resolveTelegramInlineButtons(
     {
@@ -228,11 +220,9 @@ export function canonicalizeTelegramPresentationPayload(
       !partitionControls(block.options, (blockOptions) => ({ ...block, options: blockOptions })) &&
       block.placeholder
     ) {
-      // Telegram maps selects to buttons, so retain the select prompt in message text.
       fallbackBlocks.push({ type: "text", text: block.placeholder });
     }
   }
-  // Only native labels are clipped; unavailable controls retain their full text.
   const presentationButtons = buildTelegramPresentationButtons(
     adaptMessagePresentationForChannel({
       presentation: { blocks: nativeControlBlocks },
@@ -247,18 +237,30 @@ export function canonicalizeTelegramPresentationPayload(
   );
   const buttons = existingButtons ?? presentationButtons;
 
-  const fallbackPresentation = { ...presentation, blocks: fallbackBlocks };
-  const fallbackText = richTables
-    ? renderTelegramRichFallbackText(fallbackPresentation)
-    : renderMessagePresentationFallbackText({ presentation: fallbackPresentation });
+  const { title, titleUrl, ...untitled } = presentation;
+  const linkedTitle =
+    title && titleUrl
+      ? options?.htmlText === true
+        ? `<b><a href="${escapeTelegramHtmlAttr(titleUrl)}">${escapeTelegramHtml(title)}</a></b>`
+        : `**[${title.replace(MARKDOWN_PUNCTUATION, "\\$&")}](<${titleUrl.replace(/[<>\s]/gu, encodeURIComponent)}>)**`
+      : undefined;
+  const fallbackPresentation = linkedTitle
+    ? { ...untitled, blocks: fallbackBlocks }
+    : { ...presentation, blocks: fallbackBlocks };
+  const fallbackText = [
+    linkedTitle,
+    richTables
+      ? renderTelegramRichFallbackText(fallbackPresentation)
+      : renderMessagePresentationFallbackText({ presentation: fallbackPresentation }),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const currentText =
     resolveLegacyInteractiveTextFallback({ text: payload.text, interactive })?.trim() ?? "";
   const textIsFallback = payload.presentationTextMode === "fallback";
   const hasFallback =
     fallbackText.length > 0 &&
     (currentText === fallbackText || currentText.endsWith(`\n\n${fallbackText}`));
-  // Native controls replace their choice text, including control-only replies.
-  // Text-only delivery keeps the producer's complete authored fallback.
   const text = textIsFallback
     ? nativeControlBlocks.length > 0
       ? fallbackText
@@ -328,8 +330,6 @@ export function resolveFinalTelegramPresentationText(params: {
   richMessages: boolean;
   allowWebAppButtons?: boolean;
 }): string | undefined {
-  // Rich rendering is opt-in. Preserve the authored plain fallback when the
-  // account cannot encode native presentation blocks.
   if (!params.richMessages) {
     return undefined;
   }

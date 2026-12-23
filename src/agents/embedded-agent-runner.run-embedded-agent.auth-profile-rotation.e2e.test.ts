@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
-// End-to-end auth-profile rotation coverage for embedded runner retries.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -18,6 +17,7 @@ import { model as modelDefinition } from "./model-catalog-fixtures.test-support.
 import {
   buildEmbeddedRunnerAssistant as buildAssistant,
   makeEmbeddedRunnerAttempt as makeAttempt,
+  reasoningRetryCapabilities,
 } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 
 const runEmbeddedAttemptMock = vi.fn<(params: unknown) => Promise<EmbeddedRunAttemptResult>>();
@@ -83,7 +83,6 @@ async function loadRuntime() {
     run: wrapRunWithTestPreparedAdmission(
       (await import("./embedded-agent-runner/run.js")).runEmbeddedAgent,
     ),
-    // Fixture reads and runner writes share the post-reset auth snapshot owner.
     auth: await import("./auth-profiles/store-runtime.js"),
     maintenance: (await import("../state/openclaw-state-db-async-lifecycle.js"))
       .createOpenClawDatabaseMaintenanceScope,
@@ -119,7 +118,6 @@ async function runTurn(
       }),
     );
   } finally {
-    // Success bookkeeping outlives the runner result; join it before reads or cleanup.
     await maintenance.close();
   }
 }
@@ -156,10 +154,15 @@ afterEach(async () => {
   }
 });
 
+const copilotModelId = "mock-reasoning";
 const makeModel = (id: string, name: string) =>
-  modelDefinition(id, name, { contextWindow: 16_000, maxTokens: 2048 });
+  modelDefinition(id, name, {
+    contextWindow: 16_000,
+    maxTokens: 2048,
+    // Both the configured and resolved model must allow the settings retry.
+    ...(id === copilotModelId && reasoningRetryCapabilities("low")),
+  });
 
-const copilotModelId = "gpt-4o";
 const makeConfig = (opts?: {
   fallbacks?: string[];
   apiKey?: string;
@@ -179,7 +182,7 @@ const makeConfig = (opts?: {
           baseUrl: opts?.copilot ? "https://api.copilot.example" : "https://example.com",
           models: [
             opts?.copilot
-              ? makeModel(copilotModelId, "Copilot GPT-4o")
+              ? makeModel(copilotModelId, "Copilot reasoning fixture")
               : makeModel("mock-1", "Mock 1"),
           ],
         },
@@ -202,8 +205,6 @@ const writeAuthStore = async (
     profiles?: Parameters<typeof runtime.auth.saveAuthProfileStore>[0]["profiles"];
   },
 ) => {
-  // Store order and usageStats are the persisted inputs the rotation picker
-  // uses to decide which profile should be cooled down or retried.
   runtime.auth.saveAuthProfileStore(
     {
       version: 1,
@@ -251,7 +252,6 @@ const makeErrorAttempt = (
 ) => {
   const assistant = buildAssistant({ stopReason: "error", ...overrides });
   return makeAttempt({
-    // Rotation-only fixtures disable retries; retry-budget cases override this.
     providerRetryMaxRetries: 0,
     assistantTexts: [],
     lastAssistant: assistant,
@@ -303,7 +303,6 @@ async function runAutoPinnedRotationCase(params: {
 }) {
   runEmbeddedAttemptMock.mockReset();
   await writeAuthStore(agentDir);
-  // Exhaust this provider's three-retry cap before rotating on transient failures.
   for (let attempt = 0; attempt < 4; attempt += 1) {
     runEmbeddedAttemptMock.mockResolvedValueOnce({
       ...(params.failureStage === "prompt"
@@ -367,6 +366,9 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     await runTurn({
       authProfileId: "openai:p1",
       authProfileStateMode: "read-only",
+      sessionPersistence: "detached",
+      disableTools: true,
+      modelRun: true,
       runId: "run:read-only-auth-profile-state",
     });
 
@@ -375,19 +377,14 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect({ lastGood: after.lastGood, usageStats: after.usageStats }).toEqual(expectedBookkeeping);
   });
 
-  it("allows another auth refresh after a successful retry", async () => {
+  it("exhausts reactive auth refresh for the same account after a settings retry", async () => {
     await writeCopilotAuthStore(agentDir);
-    const now = Date.now();
+    const expiresAt = Date.now() + 10 * 60_000;
 
-    // Avoid an immediate scheduled refresh racing the explicit auth retry.
-    for (const [token, minutes] of [
-      ["copilot-initial", 10],
-      ["copilot-refresh-1", 10],
-      ["copilot-refresh-2", 40],
-    ] as const) {
+    for (const token of ["copilot-initial", "copilot-refreshed"]) {
       resolveCopilotApiTokenMock.mockResolvedValueOnce({
         token,
-        expiresAt: now + minutes * 60 * 1000,
+        expiresAt,
         source: "mock",
         baseUrl: "https://api.copilot.example",
       });
@@ -414,19 +411,24 @@ describe("runEmbeddedAgent auth profile rotation", () => {
           },
         }),
       )
-      .mockResolvedValueOnce(copilotError("token has expired"))
-      .mockResolvedValueOnce(
-        makeSuccessfulAttempt({ provider: "github-copilot", model: copilotModelId }),
-      );
+      .mockResolvedValueOnce(copilotError("token has expired"));
 
-    await runTurn({
-      config: makeConfig({ copilot: true }),
-      provider: "github-copilot",
-      model: copilotModelId,
-      runId: "run:copilot-auth-repeat",
-    });
-    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(4);
-    expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(3);
+    await expectFailoverError(
+      runTurn({
+        config: makeConfig({ copilot: true }),
+        provider: "github-copilot",
+        model: copilotModelId,
+        thinkLevel: "high",
+        runId: "run:copilot-auth-exhausted",
+      }),
+      { reason: "auth", status: 401 },
+    );
+    expect(
+      runEmbeddedAttemptMock.mock.calls.map(
+        ([attempt]) => requireRecord(attempt, "embedded attempt params").thinkLevel,
+      ),
+    ).toEqual(["high", "high", "low"]);
+    expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(2);
   });
 
   it("rotates for overloaded prompt failures across auto-pinned profiles", async () => {
@@ -667,7 +669,7 @@ describe("runEmbeddedAgent auth profile rotation", () => {
       }),
       { reason: "billing", provider: "openai", model: "mock-rotated" },
     );
-    expect(errorRecord.message).toContain("openai (mock-rotated) returned a billing error");
+    expect(errorRecord.message).toContain("OpenAI (mock-rotated) returned a billing error");
     expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(2);
   });
 

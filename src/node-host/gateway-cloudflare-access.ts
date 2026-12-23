@@ -45,7 +45,6 @@ export function normalizeNodeHostCloudflareAccessConfig(
   };
 }
 
-/** Persist conventional environment fallback as refs, never as copied plaintext. */
 export function nodeHostCloudflareAccessConfigFromEnv(
   env: NodeJS.ProcessEnv,
 ): NodeHostCloudflareAccessConfig | undefined {

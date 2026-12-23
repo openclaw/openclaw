@@ -1,11 +1,3 @@
-// Synthetic discovery + history-page reads through real workers. No operator state.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-candidate-settlement-measure.mjs \
-//   --state /absolute/new-fixture --seed --output /absolute/result.json
-// Repeat without --seed, alternating --owner-file frozen-baseline.ts and current source.
-// Add --gateway for older chat.history pages over an isolated loopback WebSocket.
-// Stable page-only reads can skip discovery; report that boundary, not a transport win.
-// Timing acceptance: fewer cleanup requests/allocations, equal pages and admission charges,
-// no >=20% median/p95 CPU or latency regression; five pairs plus baseline A/A controls.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -297,7 +289,6 @@ try {
       assert.equal(hash, expected);
     };
   }
-  // Keep the post-ready idle interval and join paced facts backfill on every store.
   if (values.gateway) {
     const settling = performance.now();
     while (true) {
@@ -321,13 +312,11 @@ try {
     }
     settleMs = performance.now() - settling;
   }
-  // Cold history-worker latency after store startup settles, not immediate-ready availability.
   const cold = performance.now();
   await read();
   const coldMs = performance.now() - cold;
   if (values.gateway) {
     const settling = performance.now();
-    // Recovery awaits filesystem checks after its 30-second tick; join the real notification.
     const { observeOwnedDirectory } =
       await import("../../src/infra/owned-directory-observation.ts");
     await new Promise((resolve, reject) => {

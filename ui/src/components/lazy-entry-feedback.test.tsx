@@ -16,7 +16,7 @@ import {
   handleMarkdownTableInteraction,
   releaseMarkdownTables,
 } from "./markdown-tables.ts";
-import { moveSessionFromMenu } from "./session-placement-action.ts";
+import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SidebarMenusRenderer } from "./sidebar-menus-render.tsx";
 import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
@@ -73,7 +73,6 @@ it("reports an agent creation import failure after closing the picker", async ()
   const view = mountSolid(() => {
     const menus = createSidebarMenus({
       host,
-      element: document.createElement("div"),
       commit: () => Promise.resolve(true),
     });
     onCleanup(() => menus.dispose());

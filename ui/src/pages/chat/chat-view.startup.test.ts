@@ -1,19 +1,12 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createTestTranscript, renderChatView } from "./chat-view.test-helpers.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 type Startup = NonNullable<NonNullable<Parameters<typeof renderChatView>[0]>["placementStartup"]>;
 function startup(phase: Startup["phase"], overrides: Partial<Startup> = {}): Startup {
@@ -84,7 +77,7 @@ it("keeps Retry and Discard reachable when exact history deduplicates the reject
     onRetrySessionPlacementStartup,
     onDiscardSessionPlacementStartup,
   });
-  expect(container.querySelectorAll(".chat-group.user")).toHaveLength(1);
+  await waitForSolid(() => expect(container.querySelectorAll(".chat-group.user")).toHaveLength(1));
   expect(container.querySelector(".chat-send-status__retry")).toBeNull();
   const errorAction = (label: string) =>
     Array.from(container.querySelectorAll<HTMLButtonElement>(".chat-error button")).find(
