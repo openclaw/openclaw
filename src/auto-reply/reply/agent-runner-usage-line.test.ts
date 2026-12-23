@@ -134,6 +134,32 @@ it.each([
   expect(line?.split(" out")[1]).toBe(suffix);
 });
 
+it.each([
+  { name: "some", unpriced: ["cacheWrite" as const], cost: " · est ≥$1.50" },
+  { name: "all", unpriced: ["input" as const, "cacheWrite" as const], cost: "" },
+])("prices raw usage when $name of its rates are unknown", async ({ unpriced, cost }) => {
+  const rates = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, unpriced };
+  const config: OpenClawConfig = {
+    messages: { responseUsage: "full" },
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://fixture.example/v1",
+          models: [modelDefinition("raw", { cost: rates })],
+        },
+      },
+    },
+  };
+  const line = await resolveResponseUsageLine({
+    config,
+    provider: "fixture",
+    model: "raw",
+    usage: { input: 1_508_000, output: 0, cacheWrite: 3 },
+    preparePricing: () => captureModelCostPricing(config, "/synthetic/usage-raw-agent"),
+  });
+  expect(line).toBe(`Usage: 1.5m in / 0 out · cache 0 cached / 3 new${cost}`);
+});
+
 it("shows a lower bound when one call in a completed turn has an unpriced search", async () => {
   const search = normalizeUsage({ input: 10, output: 2, cost: { total: 0.25, status: "partial" } });
   const priced = normalizeUsage({

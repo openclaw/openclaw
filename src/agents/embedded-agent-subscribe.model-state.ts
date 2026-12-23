@@ -77,7 +77,11 @@ function preserveAssistantUsage(
     ...(pending.reasoningTokens !== undefined ? { reasoningTokens: pending.reasoningTokens } : {}),
   };
   message.usage = usage;
-  Object.assign(usage.cost, pending.cost);
+  Object.assign(
+    usage.cost,
+    pending.cost,
+    pending.costStatus ? { status: pending.costStatus } : undefined,
+  );
 }
 
 export function createEmbeddedModelState(

@@ -6,10 +6,10 @@ import type { PluginHookReplyUsageState } from "../../plugins/hook-types.js";
 import { promptCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import {
-  estimateAggregateUsageCostAsync,
   floorUsd,
   formatUsd,
   formatUsdLowerBound,
+  priceAggregateUsage,
 } from "../../utils/usage-format.js";
 import {
   copyReplyPayloadMetadata,
@@ -189,16 +189,16 @@ export const resolveResponseUsageLine = async (params: {
   const usage = params.usage;
   const canPriceUsage =
     usage?.cost !== undefined || (usage?.input !== undefined && usage.output !== undefined);
-  const costUsd =
+  const priced =
     showCost && canPriceUsage
-      ? await estimateAggregateUsageCostAsync({
+      ? await priceAggregateUsage({
           usage,
-          includePartial: true,
           prepareCost: async () =>
             (await params.preparePricing()).resolve(params.provider, params.model, false),
         })
       : undefined;
-  const formatted = formatResponseUsageLine({ usage, showCost, costUsd });
+  const costUsd = priced?.cost?.total;
+  const formatted = formatResponseUsageLine({ usage: priced ?? usage, showCost, costUsd });
   const usageTemplate =
     responseUsageMode === "full" && params.replyUsageState
       ? loadUsageBarTemplate(params.config.messages?.usageTemplate)
@@ -210,7 +210,7 @@ export const resolveResponseUsageLine = async (params: {
           buildUsageContract(
             params.replyUsageState,
             params.channel,
-            usage?.costStatus === "partial" && costUsd !== undefined
+            priced?.costStatus === "partial" && costUsd !== undefined
               ? floorUsd(costUsd, 4)
               : undefined,
           ),

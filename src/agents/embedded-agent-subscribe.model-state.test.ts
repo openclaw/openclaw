@@ -575,6 +575,23 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
   expect(agentEvents.readAgentAssistantSource(kept)).toBe(sourceReceipt);
 });
 
+it.each([
+  { status: "partial", cost: 0.1 },
+  { status: "unavailable", cost: 0 },
+] as const)("keeps a streamed $status cost when the final usage is empty", async (streamed) => {
+  const harness = createSubscribedSessionHarness({ runId: `run-streamed-${streamed.status}` });
+  const streamedUsage = makeUsage({ input: 7, output: 5, cost: streamed.cost });
+  streamedUsage.cost.status = streamed.status;
+  const completed = await runUsageCalls(harness, [{ usage: makeUsage(), streamedUsage }]);
+  expect(completed[0]?.usage).toMatchObject({
+    input: 7,
+    output: 5,
+    cost: { total: streamed.cost, status: streamed.status },
+  });
+  expect(harness.subscription.getUsageTotals()?.costStatus).toBe(streamed.status);
+  harness.subscription.unsubscribe();
+});
+
 it("keeps a streamed billed total when the final estimate has missing prices", async () => {
   const harness = createSubscribedSessionHarness({
     runId: "run-billed-stream",

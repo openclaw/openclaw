@@ -49,11 +49,20 @@ export function formatCostUsageCachePrefix(cacheStatus?: UsageCacheStatus): stri
     : "";
 }
 
-export function estimateUsageCost(params: {
+type UsageCostParams = {
   usage?: NormalizedUsage | null;
   cost?: ModelCostConfig;
   declaredCost?: Partial<Pick<ModelCostConfig, "input" | "output" | "cacheRead" | "cacheWrite">>;
-}): number | undefined {
+};
+
+/** The whole cost, or undefined when some of the usage has no known price. */
+export function estimateUsageCost(params: UsageCostParams): number | undefined {
+  return completeCost(calculateKnownUsageCost(params));
+}
+
+function calculateKnownUsageCost(
+  params: UsageCostParams,
+): ReturnType<typeof calculateUsageCost> | undefined {
   const usage = params.usage;
   let cost = params.cost;
   if (params.declaredCost) {
@@ -83,7 +92,7 @@ export function estimateUsageCost(params: {
     return undefined;
   }
   const estimated = calculateUsageCost(usage, cost);
-  return !estimated.status && Number.isFinite(estimated.total) ? estimated.total : undefined;
+  return Number.isFinite(estimated.total) ? estimated : undefined;
 }
 
 export function estimateAggregateUsageCost(params: {
@@ -91,25 +100,43 @@ export function estimateAggregateUsageCost(params: {
   cost?: ModelCostConfig;
 }): number | undefined {
   return resolveAggregateUsageCost(params.usage, (usage) =>
-    estimateUnpricedAggregateUsageCost(usage, params.cost),
+    completeCost(calculateAggregateUsageCost(usage, params.cost)),
   );
 }
 
 export async function estimateAggregateUsageCostAsync(params: {
   usage?: NormalizedUsage | null;
   prepareCost: () => Promise<ModelCostConfig | undefined>;
-  includePartial?: true;
 }): Promise<number | undefined> {
-  if (
-    params.includePartial &&
-    params.usage?.costStatus === "partial" &&
-    params.usage.usageReport?.state !== "unavailable"
-  ) {
-    return params.usage.cost?.total;
-  }
   return resolveAggregateUsageCost(params.usage, async (usage) =>
-    estimateUnpricedAggregateUsageCost(usage, await params.prepareCost()),
+    completeCost(calculateAggregateUsageCost(usage, await params.prepareCost())),
   );
+}
+
+/** Adds a cost to usage and records whether that cost is complete, partial or unavailable. */
+export async function priceAggregateUsage(params: {
+  usage: NormalizedUsage | undefined;
+  prepareCost: () => Promise<ModelCostConfig | undefined>;
+}): Promise<NormalizedUsage> {
+  const { usage } = params;
+  let costStatus = usage?.costStatus;
+  const total =
+    costStatus === "partial" && usage?.usageReport?.state !== "unavailable"
+      ? usage?.cost?.total
+      : await resolveAggregateUsageCost(usage, async (unpriced) => {
+          const estimated = calculateAggregateUsageCost(unpriced, await params.prepareCost());
+          costStatus = estimated?.status;
+          return costStatus === "unavailable" ? undefined : estimated?.total;
+        });
+  return {
+    ...usage,
+    cost: total === undefined ? undefined : { ...usage?.cost, total },
+    costStatus: total === undefined ? "unavailable" : (costStatus ?? "complete"),
+  };
+}
+
+function completeCost(cost: ReturnType<typeof calculateKnownUsageCost>): number | undefined {
+  return cost?.status ? undefined : cost?.total;
 }
 
 function resolveAggregateUsageCost<T>(
@@ -136,15 +163,15 @@ function resolveAggregateUsageCost<T>(
   return estimate(usage);
 }
 
-function estimateUnpricedAggregateUsageCost(
+function calculateAggregateUsageCost(
   usage: NormalizedUsage,
   cost: ModelCostConfig | undefined,
-): number | undefined {
+): ReturnType<typeof calculateKnownUsageCost> {
   const secondTierStart = cost?.tieredPricing
     ?.map((tier) => tier.range[0])
     .toSorted((a, b) => a - b)[1];
   const promptTokens = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
   return secondTierStart !== undefined && promptTokens >= secondTierStart
     ? undefined
-    : estimateUsageCost({ usage, cost });
+    : calculateKnownUsageCost({ usage, cost });
 }
