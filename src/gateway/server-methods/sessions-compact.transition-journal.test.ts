@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { runGatewayAgentContinuationCustodyBoot } from "../../auto-reply/continuation/custody-boot.js";
@@ -19,7 +20,11 @@ import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -165,6 +170,32 @@ it.each(["delete", "change the owner of", "deliver to"] as const)(
       }
     }),
 );
+
+it("recovers an interrupted compaction when the state database is missing", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const scope = await seedSession(state, "journal-no-state-db");
+    beginSessionTransitionJournal(openAgentDb(), {
+      intentId: "interrupted-compaction",
+      agentId: "main",
+      sessionKey: scope.sessionKey,
+      kind: "compaction",
+      predecessorSessionId: scope.sessionId,
+      predecessorLifecycleRevision: "v0",
+      predecessorRecipientEpoch: null,
+      now: Date.now(),
+    });
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawStateDatabaseForTest();
+    const stateDbPath = resolveOpenClawStateSqlitePath(state.env);
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${stateDbPath}${suffix}`, { force: true });
+    }
+
+    expect(runGatewayAgentContinuationCustodyBoot(state.env).bootEpoch).toBeNull();
+
+    expect(readJournal(scope.sessionKey)).toEqual([{ kind: "compaction", status: "aborted" }]);
+    expect(adoptDelivery(scope, "after")).toEqual({ adopted: true });
+  }));
 
 it("keeps a running compaction fenced when startup recovery overlaps it", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
