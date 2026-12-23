@@ -40,7 +40,7 @@ export type ResolvePluginWebProvidersParams = {
   onlyPluginIds?: readonly string[];
   includeUnloadedCandidates?: boolean;
   providerId?: string;
-  mode?: "runtime" | "setup";
+  mode?: "runtime" | "setup" | "inspection";
   origin?: WebProviderOrigin;
   manifestRecords?: readonly PluginManifestRecord[];
   installRecords?: PluginLoadOptions["installRecords"];
@@ -125,7 +125,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
 ): TEntry[] | TResult {
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
-  if (params.mode === "setup") {
+  if (params.mode === "setup" || params.mode === "inspection") {
     const activation = deps.resolveBundledResolutionConfig({
       config: params.config,
       workspaceDir,
@@ -134,18 +134,19 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     });
     const config = activation.config ?? params.config;
     const activationSourceConfig = activation.activationSourceConfig ?? params.config;
+    const candidateConfig = params.mode === "setup" ? params.config : config;
+    const candidateManifestRecords =
+      params.mode === "setup"
+        ? params.manifestRecords
+        : (activation.manifestRecords ?? params.manifestRecords);
     const discoveredPluginIds =
       deps.resolveCandidatePluginIds({
-        config,
+        config: candidateConfig,
         workspaceDir,
         env,
         onlyPluginIds: params.onlyPluginIds,
         origin: params.origin,
-        ...(activation.manifestRecords
-          ? { manifestRecords: activation.manifestRecords }
-          : params.manifestRecords
-            ? { manifestRecords: params.manifestRecords }
-            : {}),
+        ...(candidateManifestRecords ? { manifestRecords: candidateManifestRecords } : {}),
       }) ?? [];
     const manifestRecords =
       activation.manifestRecords ??
@@ -160,34 +161,49 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     const normalizedConfig = normalizePluginsConfig(config?.plugins);
     const manifests =
       manifestRecords && new Map(manifestRecords.map((manifest) => [manifest.id, manifest]));
-    const pluginIds = discoveredPluginIds.filter((pluginId) => {
-      const manifest = manifests?.get(pluginId);
-      if (!manifest) {
-        return true;
+    const pluginIds =
+      params.mode === "setup"
+        ? discoveredPluginIds
+        : discoveredPluginIds.filter((pluginId) => {
+            const manifest = manifests?.get(pluginId);
+            if (!manifest) {
+              return true;
+            }
+            return resolveEffectivePluginActivationState({
+              id: manifest.id,
+              origin: manifest.origin,
+              channelIds: manifest.channels,
+              config: normalizedConfig,
+              rootConfig: activationSourceConfig,
+              activationSource,
+              autoEnabledReason: activation.autoEnabledReasons[manifest.id]?.[0],
+              enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+            }).enabled;
+          });
+    if (params.mode === "setup") {
+      const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
+        config: params.config,
+        workspaceDir,
+        env,
+        onlyPluginIds: pluginIds,
+        ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+      });
+      if (bundledArtifactProviders && bundledArtifactProviders.length > 0) {
+        return bundledArtifactProviders;
       }
-      return resolveEffectivePluginActivationState({
-        id: manifest.id,
-        origin: manifest.origin,
-        channelIds: manifest.channels,
-        config: normalizedConfig,
-        rootConfig: activationSourceConfig,
-        activationSource,
-        autoEnabledReason: activation.autoEnabledReasons[manifest.id]?.[0],
-        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
-      }).enabled;
-    });
+    }
     const loaded = loadRegistry(
       buildPluginRuntimeLoadOptions(
         {
-          config: withActivatedPluginIds({ config: params.config, pluginIds }),
-          activationSourceConfig: params.config,
-          autoEnabledReasons: {},
+          config: withActivatedPluginIds({ config, pluginIds }),
+          activationSourceConfig,
+          autoEnabledReasons: activation.autoEnabledReasons,
           workspaceDir,
           env,
           logger: pluginRuntimeLoaderLogger,
           installRecords: params.installRecords,
-          ...(params.manifestRecords
-            ? { manifestRegistry: { plugins: [...params.manifestRecords], diagnostics: [] } }
+          ...(manifestRecords
+            ? { manifestRegistry: { plugins: [...manifestRecords], diagnostics: [] } }
             : {}),
         },
         {

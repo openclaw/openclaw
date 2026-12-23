@@ -313,7 +313,7 @@ describe("runtime web tools resolution", () => {
       inspectPluginContracts: true,
     });
 
-    expect(fallbackFetch).toHaveBeenCalledWith(expect.objectContaining({ mode: "setup" }));
+    expect(fallbackFetch).toHaveBeenCalledWith(expect.objectContaining({ mode: "inspection" }));
   });
 
   it("does not auto-select a keyless provider when no credentials are configured", async () => {

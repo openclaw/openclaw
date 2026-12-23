@@ -1079,13 +1079,28 @@ describe("web-provider-runtime-shared", () => {
     });
   });
 
-  it("loads setup reads in an independent plugin scope", () => {
+  it("serves ordinary setup reads from bundled public artifacts", () => {
+    const resolveBundledPublicArtifactProviders = vi.fn(() => ["artifact"]);
+    const mapRegistryProviders = vi.fn(() => []);
+    const providers = resolvePluginWebProviders(
+      { config: {}, mode: "setup" },
+      resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders }),
+    );
+
+    expect(providers).toEqual(["artifact"]);
+    expect(resolveBundledPublicArtifactProviders).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyPluginIds: ["brave"] }),
+    );
+    expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
+  });
+
+  it("loads restart inspection reads in an independent plugin scope", () => {
     const mapRegistryProviders = vi.fn(() => ["provider"]);
     const loadedRegistry = createEmptyPluginRegistry();
     mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
 
     const providers = resolvePluginWebProviders(
-      { config: {}, mode: "setup" },
+      { config: {}, mode: "inspection" },
       resolution({ mapRegistryProviders }),
     );
 
@@ -1099,7 +1114,7 @@ describe("web-provider-runtime-shared", () => {
     });
   });
 
-  it("does not synthesize trust for an unapproved workspace provider during setup inspection", () => {
+  it("does not synthesize trust for an unapproved workspace provider during restart inspection", () => {
     const loadedRegistry = createEmptyPluginRegistry();
     const manifestRecords = [
       createPluginManifestRecordFixture({
@@ -1113,7 +1128,7 @@ describe("web-provider-runtime-shared", () => {
     mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
 
     const providers = resolvePluginWebProviders(
-      { config: {}, mode: "setup", manifestRecords },
+      { config: {}, mode: "inspection", manifestRecords },
       resolution({
         resolveCandidatePluginIds,
         mapRegistryProviders,
