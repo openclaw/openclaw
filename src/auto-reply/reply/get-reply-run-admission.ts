@@ -530,7 +530,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   };
   const { activeSessionId, activeOperation, isActive, nativeAttachment } = resolveQueueBusyState();
   const hasQueuedFollowups =
-    sourceInput?.claim?.operation === providedReplyOperation && providedReplyOperation
+    sourceInput?.claim && sourceInput.claim.operation === providedReplyOperation
       ? false
       : sourceInput
         ? sourceInput.mailbox.entries.some(
