@@ -33,7 +33,7 @@ const run = {
   pull_requests: [{ number: 42 }],
 };
 const scheduledRunsPath = `${prefix}/actions/workflows/security-review.yml/runs?event=schedule&status=success&per_page=1`;
-const ciRunsPath = `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&status=completed&created=2026-01-01T20%3A00%3A00.000Z..2026-01-02T00%3A00%3A00.000Z&per_page=100&page=1`;
+const ciRunsPath = `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&created=2026-01-01T20%3A00%3A00.000Z..2026-01-01T23%3A55%3A00.000Z&per_page=100&page=1`;
 const completedRun = {
   ...run,
   updated_at: at("23:40"),
@@ -653,15 +653,15 @@ describe("automatic security review event resolution", () => {
 describe("scheduled reconciliation", () => {
   it("reselects pending completion after failed passes retain the successful-pass anchor until settlement", () => {
     let statuses = [gateStatus("pending", at("23:30"))];
-    for (const [time, settled] of [
-      ["00:00", false],
-      ["00:10", false],
-      ["00:20", true],
+    for (const [time, rangeEnd, settled] of [
+      ["00:00", "2026-01-01T23:55", false],
+      ["00:10", "2026-01-02T00:05", false],
+      ["00:20", "2026-01-02T00:15", true],
     ] as const) {
       const now = `2026-01-02T${time}:00Z`;
       const listingPath = ciRunsPath
         .replace("20%3A00", "20%3A40")
-        .replace("2026-01-02T00%3A00", `2026-01-02T${time.replace(":", "%3A")}`);
+        .replace("2026-01-01T23%3A55", encodeURIComponent(rangeEnd));
       const result = evaluate({
         eventName: "schedule",
         now,
@@ -757,9 +757,40 @@ describe("scheduled reconciliation", () => {
     );
   });
 
+  it("reconciles completed runs while another run in the range is being rerun", () => {
+    const count = 150;
+    const rerunIndex = 40;
+    const makeRun = (index: number) =>
+      completed({
+        id: index + 1,
+        run_number: index + 1,
+        ...(index === rerunIndex
+          ? { head_sha: otherHead, run_attempt: 2, status: "in_progress", conclusion: null }
+          : {}),
+      });
+    // A rerun leaves the status index late: totals still count it, rows do not.
+    const filteredPath = ciRunsPath.replace("&created=", "&status=completed&created=");
+    const filteredPages = Object.fromEntries(
+      ["2026-01-01T23%3A55", "2026-01-02T00%3A00"].flatMap((end) =>
+        Object.entries(
+          listingPages([99, 50], count, filteredPath.replace("2026-01-01T23%3A55", end), (index) =>
+            makeRun(index < rerunIndex || index >= 100 ? index : index + 1),
+          ),
+        ),
+      ),
+    );
+    const listing = listingPages(pageSizes(count), count, ciRunsPath, makeRun);
+    const result = scheduled(
+      { ...filteredPages, ...listing },
+      { include: [completionEntry(42, head, count, 1, count)] },
+    );
+    expect(result.listingRequests).toEqual(Object.keys(listing).map(get));
+    expect(result.statusRequests).toEqual([get(statusesPath())]);
+  });
+
   it("retries only an incomplete slice with fresh pages and candidates", () => {
-    const firstSlice = ciRunsPath.replace("2026-01-02T00%3A00", "2026-01-01T22%3A00");
-    const secondSlice = ciRunsPath.replace("2026-01-01T20%3A00%3A00", "2026-01-01T22%3A00%3A01");
+    const firstSlice = ciRunsPath.replace("T23%3A55%3A00", "T21%3A57%3A30");
+    const secondSlice = ciRunsPath.replace("T20%3A00%3A00", "T21%3A57%3A31");
     const responses: Record<string, Reply> = {
       [ciRunsPath]: runListing([completedRun], 1500),
     };
@@ -808,12 +839,12 @@ describe("scheduled reconciliation", () => {
   });
 
   it("fails an overfull sub-ten-minute slice before status publication or matrix output", () => {
-    const ends = ["00:00:00", "22:00:00", "21:00:00", "20:30:00", "20:15:00", "20:07:30"].map(
-      (time, index) => `2026-01-${index === 0 ? "02" : "01"}T${time}.000Z`,
+    const ends = ["23:55:00", "21:57:30", "20:58:45", "20:29:22", "20:14:41", "20:07:20"].map(
+      (time) => `2026-01-01T${time}.000Z`,
     );
     const listingPaths = ends.map(
       (end) =>
-        `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&status=completed&created=${encodeURIComponent(`2026-01-01T20:00:00.000Z..${end}`)}&per_page=100&page=1`,
+        `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&created=${encodeURIComponent(`2026-01-01T20:00:00.000Z..${end}`)}&per_page=100&page=1`,
     );
     const result = scheduled(
       Object.fromEntries(listingPaths.map((path) => [path, runListing([completedRun], 1001)])),

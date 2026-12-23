@@ -123,11 +123,13 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
   const upperBound = now - GRACE_MS;
   const createdSince = lowerBound - CREATION_MARGIN_MS;
   const runsById = new Map();
+  // GitHub's status filter omits rerunning rows its totals still count. List by
+  // creation time, which reruns keep, and check completion on the returned rows.
   async function readRange(start, end, retryIncomplete = true) {
     const created = encodeURIComponent(
       `${new Date(start).toISOString()}..${new Date(end).toISOString()}`,
     );
-    const path = `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&status=completed&created=${created}&per_page=${PAGE_SIZE}`;
+    const path = `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&created=${created}&per_page=${PAGE_SIZE}`;
     const first = await api.request(`${path}&page=1`);
     if (!Number.isSafeInteger(first.total_count) || first.total_count < 0) {
       throw new Error("CI workflow response has an invalid total_count.");
@@ -187,7 +189,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
       runsById.set(id, run);
     }
   }
-  await readRange(createdSince, now);
+  await readRange(createdSince, upperBound);
   const runsByHead = new Map();
   for (const run of runsById.values()) {
     const updatedAt = timestamp(run.updated_at);
