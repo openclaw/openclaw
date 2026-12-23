@@ -788,6 +788,35 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
   });
 
+  it.each(["maintenance", "observed turn"])(
+    "restarts a failed gap reset on recovery through %s",
+    async (recovery) => {
+      await createNamed("stale");
+      const codex = agentConfig("codex");
+      const gapMs = Date.now() + 60 * DAY_MS;
+      const recoveredMs = gapMs + 45 * DAY_MS;
+      const runtime = run(() => getWorkshopRuntime());
+      const outage = vi.spyOn(runtime.state, "openKeyedStoreV2").mockImplementation(() => {
+        throw new Error("baseline unavailable");
+      });
+      try {
+        await expect(
+          noteUnusedArchiveTurn("main", { agentHarnessId: "claude-cli" }, gapMs),
+        ).rejects.toThrow("baseline unavailable");
+        expect(await archiveUnused(codex, gapMs)).toEqual([]);
+      } finally {
+        outage.mockRestore();
+      }
+      if (recovery === "observed turn") {
+        await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, recoveredMs);
+      }
+      expect(await archiveUnused(codex, recoveredMs)).toEqual([]);
+      expect(await archiveUnused(codex, recoveredMs + 29 * DAY_MS)).toEqual([]);
+      const archived = await archiveUnused(codex, recoveredMs + 31 * DAY_MS);
+      expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    },
+  );
+
   it("archives nothing when the cleanup baseline cannot be stored", async () => {
     await createNamed("stale");
     const runtime = run(() => getWorkshopRuntime());
