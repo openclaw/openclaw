@@ -45,8 +45,8 @@ function step(job: string, name: string) {
   return match;
 }
 
-it("binds both release callers to the admitted managed Boat watcher", () => {
-  const revision = "ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b";
+it("binds both release callers to the admitted GitHub-hosted watcher", () => {
+  const revision = "7c2b81b8648c4e02ec43948874c645330c112c9e";
   expect(workflow.jobs).not.toHaveProperty("boat_release_runners");
   expect(workflow.jobs).not.toHaveProperty("cleanup_boat_release_runners");
   for (const name of ["release_decision", "diagnostic_drain"]) {
@@ -61,11 +61,8 @@ it("binds both release callers to the admitted managed Boat watcher", () => {
       "release_execution_plan",
     ]);
     expect(caller.if).toBe("always()");
-    expect(caller.with?.runner_label).toBe("boat");
-    expect(caller.secrets).toEqual({
-      BOAT_API_KEY: "${{ secrets.BOAT_API_KEY }}",
-      BOAT_RUNNER_APP_PRIVATE_KEY: "${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}",
-    });
+    expect(caller.with?.runner_label).toBe("ubuntu-24.04");
+    expect(caller.secrets).toBeUndefined();
     const admission = caller.with?.source_admitted;
     assert(typeof admission === "string");
     for (const result of ["success", "failure", "cancelled", "skipped"]) {
@@ -80,15 +77,15 @@ it("binds both release callers to the admitted managed Boat watcher", () => {
     );
   }
   const selectedSource = readFileSync(
-    "test/scripts/fixtures/full-release-state-watcher-ec3f029.yml",
+    "test/scripts/fixtures/full-release-state-watcher-7c2b81b.yml",
     "utf8",
   );
   expect(createHash("sha256").update(selectedSource).digest("hex")).toBe(
-    "e426959d9b6958f066acbe05c7cd76d6689dfbc3d052d9252caceb481f83cb24",
+    "19fcfe65a663cf9868617709901862a2cb5552b446ccbc6a18db60476eef0782",
   );
   const selected = parse(selectedSource);
   expect(Object.keys(selected.jobs)).toEqual(["provision", "watch", "startup", "cleanup"]);
-  expect(selected.jobs.watch["runs-on"]).toContain("vars.BOAT_RELEASE_RUNNER_GROUP");
+  expect(selected.jobs.watch["runs-on"]).toContain("inputs.runner_label == 'ubuntu-24.04'");
   expect(selected.jobs.watch["runs-on"]).toContain("needs.provision.outputs.label");
   expect(selected.jobs.watch.needs).toEqual(["provision"]);
   expect(selected.jobs.cleanup.needs).toEqual(["provision", "watch"]);
