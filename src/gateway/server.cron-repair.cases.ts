@@ -104,9 +104,10 @@ export function registerCronRepairCases(
       });
       expect(forged.ok).toBe(true);
       const control = await withinTest(publicOutcome.promise, signal);
-      expect(control.result?.meta).toMatchObject({
-        error: { kind: "incomplete_turn", fallbackSafe: false },
-        terminalReply: { disposition: "empty" },
+      expect(control.error).toMatchObject({
+        name: "FailoverError",
+        reason: "empty_response",
+        message: "CLI backend returned an empty response.",
       });
 
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "temporary upstream outage" });
