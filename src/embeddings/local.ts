@@ -218,7 +218,7 @@ export const localEmbeddings = {
       !Number.isInteger(limit) ||
       limit < 1
     ) {
-      return { hits: [] };
+      return localEmbeddingsEnabled() && !admission.signal?.aborted ? { hits: [] } : null;
     }
     const result = await requestEmbeddings(
       async () => ({

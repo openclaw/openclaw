@@ -351,45 +351,51 @@ export function readSearchOpenings(
         "session_windows" | "session_transcript_index_state" | "session_transcript_cold_archives"
       >
   >(db);
-  const read = prepareSqliteQuerySync<
-    { sessionId: string; sessionKey: string },
-    { text: string | null; role: string | null }
-  >(db, (parameter) =>
-    kysely
-      .selectFrom("session_transcript_fts")
-      .select(["role", "text"])
-      .where(
-        "rowid",
-        "in",
-        kysely
-          .selectFrom("session_transcript_fts_rows as f")
-          .innerJoin("session_windows as w", "w.session_id", "f.session_id")
-          .leftJoin("session_transcript_index_state as s", "s.session_id", "w.session_id")
-          .leftJoin("session_transcript_cold_archives as c", "c.session_id", "w.session_id")
-          .where(
-            "w.session_key",
-            "=",
-            parameter((row) => row.sessionKey),
-          )
-          .where(
-            "w.session_id",
-            "=",
-            parameter((row) => row.sessionId),
-          )
-          .where("c.session_id", "is", null)
-          .where("s.needs_rebuild", "=", 0)
-          .select("f.id")
-          .orderBy("f.id")
-          .limit(2),
+  const openings = new Map<string, string>();
+  for (let offset = 0; offset < sessions.length; offset += TRANSCRIPT_INSERT_BATCH_SIZE) {
+    const batch = sessions.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE);
+    const query = kysely
+      .selectFrom("session_windows as w")
+      .innerJoin("session_transcript_index_state as s", "s.session_id", "w.session_id")
+      .leftJoin("session_transcript_cold_archives as c", "c.session_id", "w.session_id")
+      .where("c.session_id", "is", null)
+      .where("s.needs_rebuild", "=", 0)
+      .where((eb) =>
+        eb(
+          eb.refTuple("w.session_id", "w.session_key"),
+          "in",
+          batch.map(({ sessionId, sessionKey }) => eb.tuple(sessionId, sessionKey)),
+        ),
       )
-      .orderBy("rowid"),
-  );
-  return sessions.map((session) => {
-    const { rows } = read(session);
-    return rows
-      .filter((row) => row.role === "user" || row.role === "assistant")
-      .map((row) => row.text?.slice(0, 1024))
-      .filter(Boolean)
-      .join("\n");
-  });
+      .select((eb) => {
+        const message = (position: number) =>
+          eb
+            .selectFrom("session_transcript_fts_rows as f")
+            .crossJoin("session_transcript_fts as t")
+            .whereRef("f.session_id", "=", "w.session_id")
+            .whereRef("t.rowid", "=", "f.id")
+            .orderBy("f.id")
+            .limit(1)
+            .offset(position)
+            .select((row) =>
+              row
+                .case()
+                .when("t.role", "in", ["user", "assistant"])
+                .then(row.ref("t.text"))
+                .end()
+                .as("text"),
+            );
+        return ["w.session_id", message(0).as("first"), message(1).as("second")];
+      });
+    for (const row of executeSqliteQuerySync(db, query).rows) {
+      openings.set(
+        row.session_id,
+        [row.first, row.second]
+          .map((text) => text?.slice(0, 1024))
+          .filter(Boolean)
+          .join("\n"),
+      );
+    }
+  }
+  return sessions.map(({ sessionId }) => openings.get(sessionId) ?? "");
 }
