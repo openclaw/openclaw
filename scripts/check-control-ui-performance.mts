@@ -49,8 +49,8 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  // Keep chat timers with their turns across reloads, queued sends, and interrupts: +560 B gzip (+1,354 B raw), measured on the PR head over base e841ea5a.
-  chatBootJsGzipBytes: 1_363_318,
+  // Keep chat timers with their turns across reloads, queued sends, and interrupts: +1,214 B gzip (+1,354 B raw), measured on the PR head over base b2df4fa1.
+  chatBootJsGzipBytes: 1_363_453,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
