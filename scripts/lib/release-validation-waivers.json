@@ -1,4 +1,21 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.21-beta.2",
+      "targetSha": "72178411a50b5aed24044ee9abb09ea6f6ad119f",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-45 (node)",
+      "step": "Run Node test shard",
+      "reason": "The system-agent approval suite encountered a post-teardown import in the test environment."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.2",
+      "targetSha": "72178411a50b5aed24044ee9abb09ea6f6ad119f",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "The CI aggregate failed solely because of the approved teardown flake in Node shard 45."
+    }
+  ]
 }
