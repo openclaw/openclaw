@@ -76,7 +76,7 @@ export async function handleReefCommand({
     let decided;
     const approve = words[1] === "approve";
     try {
-      decided = await active.reviews.decide(words[2], approve, assertOwnerCurrent);
+      decided = await active.flow.decideReview(words[2], approve, assertOwnerCurrent);
     } catch (error) {
       if (error instanceof ReefReviewSendError) {
         return { text: error.message };

@@ -59,9 +59,9 @@ it("keeps config mutation off the agent message surface and gates owner commands
   const decide = vi.fn().mockResolvedValue(true);
   const listFriends = vi.fn().mockResolvedValue([]);
   createReefRuntimeAuthority().activate({
-    flow: { send: flowSend },
+    flow: { send: flowSend, decideReview: decide },
     friends: { ...friends, list: listFriends },
-    reviews: { list: vi.fn(), decide },
+    reviews: { list: vi.fn() },
   } as never);
   const ownerRequired = {
     text: "Only an authorized owner can change Reef friends or decide reviews. Ask an owner; friendship changes can also use openclaw reef locally.",

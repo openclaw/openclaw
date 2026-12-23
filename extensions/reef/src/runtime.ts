@@ -7,7 +7,7 @@ import type { ReviewApprovalStore } from "./state.js";
 type ActiveReef = {
   flow: ReefMessageFlow;
   friends: ReefFriendManager;
-  reviews: Pick<ReviewApprovalStore, "list" | "observeDecision" | "decide">;
+  reviews: ReviewApprovalStore;
 };
 
 const {
