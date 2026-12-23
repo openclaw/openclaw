@@ -347,6 +347,10 @@ assert.equal(code, 0);
 assert.deepEqual(fs.readdirSync('.artifacts/vitest-workers'), []);
 `,
     );
-    await runProbe(root, probe, { CI: "1" });
+    await runProbe(root, probe, {
+      CI: "1",
+      OPENCLAW_VITEST_WORKER_CACHE: "",
+      OPENCLAW_VITEST_OBSERVATION_DIR: "",
+    });
   },
 );

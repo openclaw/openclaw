@@ -381,6 +381,13 @@ dynamically. Selection uses the existing database-worker inventory and honors CL
 filters, exclusions, and include files. Other tests retain lazy preparation across
 projects and shards. Config imports, listing tests, watch runs, custom selections,
 and tiny tests that do not import these declarations do not eagerly compile workers.
+
+A focused run compiles only the production workers when every selected test file
+exists and names no fixture declaration. If a fixture is requested later anyway, for
+example through a helper, the runner compiles the complete generation in a second
+directory. Selections that span several Vitest configs, dependency capture, hosted
+shards, and CI with the worker cache keep the single complete generation.
+
 A shard that imports a declaration requests the outer runner's single build through
 its existing Node IPC channel; eager consumers reuse the completed generation.
 Static imports acquire it during module collection, before fixture hooks and readiness

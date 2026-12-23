@@ -35,10 +35,15 @@ const fixtureNames = Object.values(vitestWorkerDeclarationEntries)
 
 export const isRuntimeWorkerDeclaration = (id: string) => runtimeNames.has(declarationName(id));
 
-/** Unknown selections and tests that name a fixture declaration need the full generation. */
+const capturesSourceDependencies = () =>
+  Boolean(process.env.OPENCLAW_VITEST_OBSERVATION_DIR) &&
+  process.env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY !== "1";
+
+/** Unknown selections, dependency capture, and tests naming a fixture need the full generation. */
 export function canUseRuntimeWorkers(testFiles: readonly string[]): boolean {
   return (
     testFiles.length > 0 &&
+    !capturesSourceDependencies() &&
     testFiles.every((file) => {
       const filename = path.resolve(root, file);
       if (!fs.statSync(filename, { throwIfNoEntry: false })?.isFile()) {
@@ -223,13 +228,11 @@ export function requestVitestWorkerArtifacts(
       return;
     }
     process.channel?.ref();
-    const request =
-      process.env.OPENCLAW_VITEST_OBSERVATION_DIR &&
-      process.env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY !== "1"
-        ? { type: VITEST_WORKER_PREPARE_REQUEST, sourceDependencies: true }
-        : runtimeOnly
-          ? { type: VITEST_WORKER_PREPARE_REQUEST, runtimeOnly }
-          : VITEST_WORKER_PREPARE_REQUEST;
+    const request = capturesSourceDependencies()
+      ? { type: VITEST_WORKER_PREPARE_REQUEST, sourceDependencies: true }
+      : runtimeOnly
+        ? { type: VITEST_WORKER_PREPARE_REQUEST, runtimeOnly }
+        : VITEST_WORKER_PREPARE_REQUEST;
     process.send(request, (error) => {
       if (error) {
         finish(error);
