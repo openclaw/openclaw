@@ -9,7 +9,11 @@ import {
   voiceTranscriptEventId,
 } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { RealtimeTalkTranscript, RealtimeTalkTranscriptItem } from "./shared.ts";
+import type {
+  RealtimeTalkTranscript,
+  RealtimeTalkTranscriptItem,
+  RealtimeTalkTranscriptOrder,
+} from "./shared.ts";
 
 type ReservedTranscript = {
   previousItemId: string | null | undefined;
@@ -41,7 +45,7 @@ export class ClientVoiceTranscriptQueue {
     private readonly onFailure: (error: unknown) => void,
   ) {}
 
-  observe(item: RealtimeTalkTranscriptItem): Array<{ itemId: string; order: number }> {
+  observe(item: RealtimeTalkTranscriptItem): RealtimeTalkTranscriptOrder[] {
     if (item.type === "settled") {
       this.settle(this.requireItem(item.itemId));
       return [];
@@ -121,8 +125,8 @@ export class ClientVoiceTranscriptQueue {
     return [...missing];
   }
 
-  private assignOrders(closing = false): Array<{ itemId: string; order: number }> {
-    const orders: Array<{ itemId: string; order: number }> = [];
+  private assignOrders(closing = false): RealtimeTalkTranscriptOrder[] {
+    const orders: RealtimeTalkTranscriptOrder[] = [];
     while (true) {
       const pending = [...this.items].filter(([, item]) => item.order === undefined);
       const next =
@@ -146,7 +150,15 @@ export class ClientVoiceTranscriptQueue {
       item.order = item.role === null ? this.sequence : ++this.sequence;
       this.lastItemId = itemId;
       if (item.role !== null) {
-        orders.push({ itemId, order: item.order });
+        // A final that arrived before its order is saved under that order, so its
+        // caption learns the saved message ID here.
+        orders.push({
+          itemId,
+          order: item.order,
+          ...(item.text !== undefined
+            ? { transcriptId: voiceTranscriptEventId(this.voiceSessionId, String(item.order)) }
+            : {}),
+        });
       }
     }
     this.notify();

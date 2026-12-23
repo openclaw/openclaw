@@ -5,7 +5,7 @@ import type {
   RealtimeTalkConversationRole,
   RealtimeTalkConversationState,
 } from "./conversation-state.ts";
-import type { RealtimeTalkTranscript } from "./shared.ts";
+import type { RealtimeTalkTranscript, RealtimeTalkTranscriptOrder } from "./shared.ts";
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   nowMs?: number;
@@ -133,13 +133,16 @@ function applyRealtimeTalkTranscript(
 
 export function orderRealtimeTalkConversation(
   state: RealtimeTalkConversationState,
-  orders: ReadonlyArray<{ itemId: string; order: number }> = [],
+  orders: ReadonlyArray<RealtimeTalkTranscriptOrder> = [],
 ): RealtimeTalkConversationState {
-  const byId = new Map(orders.map(({ itemId, order }) => [`item-${itemId}`, order]));
+  const byId = new Map(orders.map(({ itemId, ...update }) => [`item-${itemId}`, update]));
   return {
     ...state,
     entries: state.entries
-      .map((entry) => (byId.has(entry.id) ? { ...entry, order: byId.get(entry.id) } : entry))
+      .map((entry) => {
+        const update = byId.get(entry.id);
+        return update ? { ...entry, ...update } : entry;
+      })
       .toSorted((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))
       .slice(-MAX_CONVERSATION_ENTRIES),
   };
