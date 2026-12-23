@@ -74,7 +74,12 @@ export async function handleUsersSetRole(
       if (roleChangeLosesAccess(context.getRuntimeConfig(), change, target)) {
         recorded = Promise.all([
           recorded,
-          stopWorkStartedBy(context, { profileId: change.profileId, stopReason: "access-reduced" }),
+          stopWorkStartedBy(context, {
+            profileId: change.profileId,
+            stopReason: "access-reduced",
+            automationLosesAccess: (started) =>
+              roleChangeLosesAccess(context.getRuntimeConfig(), change, target, undefined, started),
+          }),
         ]).then(() => undefined);
       }
     },

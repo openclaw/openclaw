@@ -12,7 +12,10 @@ import {
   matchesSessionTranscriptAddress,
   sameSessionTranscriptStorePath,
 } from "../config/sessions/transcript-store-identity.js";
-import { requestActiveCronJobCancellation } from "../cron/active-jobs.js";
+import {
+  requestActiveCronJobCancellation,
+  requestActiveCronJobCancellationsStartedBy,
+} from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
@@ -42,7 +45,7 @@ import {
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
 import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
-import { accessLossStopText } from "./operator-refusal.js";
+import { accessLossStopText, AUTOMATION_ROLE_LOWERED_TEXT } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
@@ -73,6 +76,7 @@ type OperatorStopParams = AccessLossSelector & {
   session?: ChatRef & { sessionId: string };
   stopReason: AccessLossStopReason;
   lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
+  automationLosesAccess?: (authority: AdmittedRunOperatorAuthority) => boolean;
   lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
 };
 
@@ -113,6 +117,8 @@ async function stopOperatorWork(
         )
       : matchesOperatorStartedWork(params, initiator)) &&
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
+    (initiator?.originStartGrant !== "operator.cron" ||
+      params.automationLosesAccess?.(initiator) !== false) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
@@ -141,6 +147,12 @@ async function stopOperatorWork(
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
+  if (params.automationLosesAccess) {
+    requestActiveCronJobCancellationsStartedBy(
+      (authority) => startedBy({}, authority),
+      AUTOMATION_ROLE_LOWERED_TEXT,
+    );
+  }
   commands.cancel();
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(

@@ -94,6 +94,7 @@ export function roleChangeLosesAccess(
   change: UserProfileRoleChange,
   identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
   membership?: { before: boolean; after: boolean },
+  started?: AdmittedRunOperatorAuthority,
 ): boolean {
   const subject = operatorRoleSubject({ ...identity, profileId: change.profileId });
   const definition = (role: string | null, openclawIdMember: boolean) =>
@@ -104,7 +105,12 @@ export function roleChangeLosesAccess(
       identity?.githubLogin ?? null,
       { ...subject, openclawIdMember },
     ) ?? unrestrictedOperatorRole;
-  const before = definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
+  const before = started
+    ? {
+        ...(started.readCurrentRoleFacts?.().policy ?? unrestrictedOperatorRole),
+        scopes: started.scopes,
+      }
+    : definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
   const after = definition(change.role, membership?.after ?? subject.openclawIdMember);
   return (
     !roleScopesAllow({

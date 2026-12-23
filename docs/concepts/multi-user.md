@@ -155,7 +155,7 @@ In a normal Control UI chat, type `@`, search by name or verified GitHub handle,
 
 With some roles, the creator or an administrator can also mention people who are not in the session yet. Sending the mention adds them. This applies to roles with `sessions.others: "invited"`, or `"view"` and `"suggest"` roles with `sessions.maxInvitedAccess`. It does not give broader permissions. See [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 
-If you remove a member, or change their access from send to read, the work they started in that session stops. Its child agents and commands stop too, and partial replies are kept. The session shows, for example, "Stopped 1 run started by Carol: their access to this session changed." Lowering a person's role with `users.setRole` stops their work in every session. Changes to configuration or role definitions apply from the next message. Making a session a draft does not stop a running reply.
+If you remove a member, or change their access from send to read, the work they started in that session stops. Its child agents and commands stop too, and partial replies are kept. The session shows, for example, "Stopped 1 run started by Carol: their access to this session changed." Making a session a draft does not stop a running reply.
 
 If the notification fails, you are told that the message was posted. The person is still added.
 
@@ -169,6 +169,23 @@ When OpenClaw ID is on and you administer the claw, the `@` picker ends with
 3. Choose **Mention them** to put `@<email>` in the composer with **Can send** access, or the most access the role allows.
 
 The picker shows the person as **Invited · pending**. When you approve their request on the Access page, they see the session and the mention. If the last open invite is denied, revoked, or expires, the pending person is removed.
+
+## Lowering someone's role
+
+Lowering a person's role with `users.setRole` or in **Settings → Team → Roles** stops the work that is running with their access, once, at that moment:
+
+- Replies to their messages, in every session.
+- Worker sessions and chats that run as them, including ones an agent messaged or an event woke.
+- Their child agents and background commands.
+- Their running automations, if the run has access they lost, even if it has not used it. The run history says why it stopped. A repeating automation stays scheduled, and each later run uses the new role.
+
+These keep running:
+
+- Other people's work.
+- An automation that was saved without the access the person lost.
+- Everything, when you change the configuration or a role definition instead. That applies from the next message or run.
+
+Messages that are still waiting are checked against the new role when they start.
 
 <a id="temporary-mentions-inbox" />
 

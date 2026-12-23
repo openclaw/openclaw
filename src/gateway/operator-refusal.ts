@@ -275,6 +275,9 @@ export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
+export const AUTOMATION_ROLE_LOWERED_TEXT =
+  "Stopped because the role of the person this automation runs as was lowered.";
+
 export class OperatorRefusalError extends Error {
   constructor(
     readonly refusal: OperatorRefusalCause,
