@@ -91,11 +91,12 @@ export function showChatSelectionToolbar(
             <button type="button" onClick={() => activate(actions.onAddToHomeAgent)}>
               {t("chat.messages.addToHomeAgent")}
             </button>
-          ) : (
+          ) : undefined}
+          {actions.onAskSideChat ? (
             <button type="button" onClick={() => activate(actions.onAskSideChat)}>
               {t("chat.messages.askInSideChat")}
             </button>
-          )}
+          ) : undefined}
           <button
             type="button"
             aria-label={t("chat.messages.askInNewSession")}

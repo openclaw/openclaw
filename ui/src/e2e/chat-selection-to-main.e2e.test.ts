@@ -6,6 +6,7 @@ import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
@@ -471,7 +472,7 @@ suite.define(() => {
     });
   });
 
-  it("offers Add to Home agent instead of Ask in side chat only while the Home sidebar is open", async () => {
+  it("adds a selection to docked or full-page Home and keeps the source draft", async () => {
     await withPage(async ({ page, toolbar }) => {
       const workKey = "agent:main:work-selection";
       const homeKey = "agent:main:main";
@@ -484,7 +485,14 @@ suite.define(() => {
         ],
         sessions: [
           { key: workKey, label: "Deploy review", kind: "direct", updatedAt: 1_700_000_000_000 },
-          { key: homeKey, label: "Home", kind: "direct", updatedAt: 1_700_000_000_000 },
+          {
+            key: homeKey,
+            label: "Home",
+            kind: "direct",
+            updatedAt: 1_700_000_000_000,
+            visibility: "shared",
+            sharingRole: "viewer",
+          },
         ],
         historyMessages: [{ role: "assistant", content: selectedText }],
       });
@@ -555,11 +563,27 @@ suite.define(() => {
       expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
       await page.keyboard.press("Escape");
 
+      await homeComposer.fill("Home draft");
       await panel.getByRole("button", { name: "Close assistant sidebar", exact: true }).click();
       await selectText(source);
       await toolbar.waitFor({ state: "visible" });
       expect(await button(toolbar, "Ask in side chat").count()).toBe(1);
       expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
+      await page.keyboard.press("Escape");
+
+      await page.setViewportSize({ width: 820, height: 1090 });
+      await selectText(source);
+      await button(toolbar, "Ask in side chat").waitFor();
+      await button(toolbar, "Add to Home agent").click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      const active = main.locator(".chat-pane-cache__pane--active");
+      const composer = active.getByRole("textbox", { name: "Chat composer" });
+      await active.locator(".chat-selection-annotations__chip").click();
+      expect(await composer.inputValue()).toBe("Home draft");
+      await active.getByRole("region", { name: "Comments" }).getByText(selectedText).waitFor();
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work-selection" });
+      expect(await composer.inputValue()).toBe(draft);
     });
   });
 

@@ -80,10 +80,10 @@ full screen. Select another chat to see it at full width.
 - Pills above the composer show running subagents, task progress, a goal, or pull
   requests. Select one to open it.
 
-**Add context from another chat.** With the dock open, highlight text in the chat and
-choose **Add to Home agent**. You can add a comment. Home sends the quote with your
-next message. To see what was sent, open Home as a full page and expand **Context
-attached** below the message. The dock never attaches the current page by itself.
+**Quote another chat.** Highlight text and choose **Add to Home agent**. With
+Home docked, you can add a comment before saving. In a narrow tablet window,
+Home opens with the quote attached. Your original draft stays in the other chat.
+Home sends the quote with your next message.
 
 ## Plugin conversation docks
 
