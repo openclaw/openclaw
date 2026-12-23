@@ -290,10 +290,6 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         self.continuation.yield(event)
     }
 
-    func withdrawPendingInput(sessionKey _: String, agentID _: String?, runId: String) async throws -> Bool {
-        await self.state.withdraw(runId)
-    }
-
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
         try await self.requestHistory(sessionKey: sessionKey, agentID: nil, expectedRoute: nil)
     }
@@ -601,7 +597,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             },
             sessionRoutingContract: routingContract,
             supportsSessionSettingsCAS: self.supportsSessionSettingsCAS,
-            supportsInputCustody: self.state.supportsInputCustody))
+            supportsInputCustody: self.state.supportsInputCustody,
+            withdrawPendingInput: { _, _, runID in await transport.state.withdraw(runID) }))
     }
 
     /// Gated model patch: `setSessionModel` blocks until `releaseModelPatch`

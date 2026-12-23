@@ -133,7 +133,8 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.isEmpty)
         let payload = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
         {"sessionKey":"agent:main:main","messages":[],
-         "inputReceipts":[{"runId":"b","state":"pending"},{"runId":"c","state":"pending","cancelled":true}]}
+         "inputReceipts":[{"runId":"b","state":"pending","queued":true},{"runId":"s","state":"pending"},
+           {"runId":"c","state":"pending","cancelled":true}]}
         """#.utf8))
         #expect(payload.heldInputRunIDs == ["b"])
         model.gatewayHeldInputRunIDs = payload.heldInputRunIDs

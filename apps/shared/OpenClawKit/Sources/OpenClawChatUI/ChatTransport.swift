@@ -362,8 +362,14 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         return result
     }
 
+    public typealias WithdrawPendingInput = @Sendable (
+        _ sessionKey: String,
+        _ agentID: String?,
+        _ runID: String) async throws -> Bool
+
     private let sendTargetedMessageImpl: SendTargetedMessage
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
+    private let withdrawPendingInputImpl: WithdrawPendingInput?
     public let sessionRoutingContract: String?
     public let supportsSessionSettingsCAS: Bool
     public let supportsInputCustody: Bool
@@ -375,15 +381,23 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         supportsSessionSettingsCAS: Bool = false,
         supportsInputCustody: Bool = false,
         inlineLimit: Int? = nil,
-        prepareVideo: PrepareVideo? = nil)
+        prepareVideo: PrepareVideo? = nil,
+        withdrawPendingInput: WithdrawPendingInput? = nil)
     {
         self.sendTargetedMessageImpl = sendTargetedMessage
         self.requestTargetedHistoryImpl = requestHistoryWithReceipts
+        self.withdrawPendingInputImpl = withdrawPendingInput
         self.inlineLimit = inlineLimit
         self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
+    }
+
+    /// Withdraws a queued input on this route's Gateway only. Nil when the route can't.
+    public func withdrawPendingInput(sessionKey: String, agentID: String?, runID: String) async throws -> Bool? {
+        guard let withdraw = self.withdrawPendingInputImpl else { return nil }
+        return try await withdraw(sessionKey, agentID, runID)
     }
 
     public func sendMessage(
@@ -968,9 +982,6 @@ public protocol OpenClawChatTransport: Sendable {
     var outboxRequiresSessionRoutingContract: Bool { get }
 
     func abortRun(sessionKey: String, runId: String) async throws
-    /// Withdraws a waiting input that has not started, and never stops one that has. True when the Gateway
-    /// dropped it.
-    func withdrawPendingInput(sessionKey: String, agentID: String?, runId: String) async throws -> Bool
     func listSessions(
         limit: Int?,
         search: String?,
@@ -1073,10 +1084,6 @@ public protocol OpenClawChatTransport: Sendable {
 }
 
 extension OpenClawChatTransport {
-    public func withdrawPendingInput(sessionKey _: String, agentID _: String?, runId _: String) async throws -> Bool {
-        false
-    }
-
     public func requestHistory(sessionKey: String, cursor: String?, inputRunIDs _: [String]) async throws
         -> OpenClawChatHistoryPayload
     {

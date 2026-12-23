@@ -395,10 +395,16 @@ extension OpenClawChatViewModel {
         self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
             guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }),
                   let self else { return .unavailable }
+            guard case let .available(route) = await self.transport.acquireOutboxRouteLease() else {
+                if self.sessionKey == origin {
+                    self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                }
+                return .unavailable
+            }
             let withdrawn: Bool
             do {
-                withdrawn = try await self.transport.withdrawPendingInput(
-                    sessionKey: command.deliverySessionKey, agentID: command.agentID, runId: commandID)
+                withdrawn = try await route.withdrawPendingInput(
+                    sessionKey: command.deliverySessionKey, agentID: command.agentID, runID: commandID) ?? false
             } catch {
                 if self.sessionKey == origin {
                     self.errorText = String(localized: "Couldn’t delete the message. Try again.")

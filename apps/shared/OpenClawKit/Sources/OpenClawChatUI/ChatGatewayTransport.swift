@@ -59,16 +59,6 @@ extension OpenClawChatGatewayTransport {
         _ = try await self.requestChatGateway(request)
     }
 
-    public func withdrawPendingInput(sessionKey: String, agentID: String?, runId: String) async throws -> Bool {
-        let request = OpenClawChatGatewayRequests.abortRun(
-            sessionKey: sessionKey,
-            agentID: agentID ?? self.sessionTarget(for: sessionKey, overrideAgentID: nil).agentID,
-            runID: runId,
-            discardPendingInput: true)
-        let data = try await self.requestChatGateway(request)
-        return try JSONDecoder().decode(ChatPendingInputWithdrawal.self, from: data).aborted == true
-    }
-
     public func deleteSession(key: String) async throws {
         let target = self.sessionTarget(for: key, overrideAgentID: nil)
         let request = OpenClawChatGatewayRequests.deleteSession(
@@ -240,8 +230,4 @@ extension OpenClawChatGatewayTransport {
             leafEntryId: leafEntryId)
         _ = try await self.requestChatSessionAction(request)
     }
-}
-
-private struct ChatPendingInputWithdrawal: Decodable {
-    let aborted: Bool?
 }

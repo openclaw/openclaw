@@ -307,6 +307,15 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: self.mutationTimeoutMs)
     }
 
+    /// True when a `chat.abort` with `discardPendingInput` dropped the input.
+    public static func pendingInputWasWithdrawn(_ data: Data) throws -> Bool {
+        try JSONDecoder().decode(PendingInputWithdrawal.self, from: data).aborted == true
+    }
+
+    private struct PendingInputWithdrawal: Decodable {
+        let aborted: Bool?
+    }
+
     public static func abortRun(
         sessionKey: String,
         agentID: String?,
