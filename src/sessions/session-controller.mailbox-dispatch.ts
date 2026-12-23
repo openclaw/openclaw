@@ -352,7 +352,7 @@ async function prepareSessionControllerMailboxSelection(
     retry = !(error instanceof AgentDatabaseExecutionAdmissionClosedError);
     if (!(error instanceof FollowupRunDeferredError)) {
       if (isGatewayRestartDrainError(error)) {
-        wakeMailboxAfterRestartFence(mailbox);
+        mailbox.dispatchEnabled = false;
         retry = false;
       } else {
         defaultRuntime.error?.(

@@ -345,6 +345,7 @@ export function rememberFollowupDrainCallback(
         !getGatewayRestartDrainSignal().aborted &&
         deferSessionControllerClaimBeforeExecution(claim)
       ) {
+        mailbox.dispatchEnabled = false;
         releaseSessionControllerClaim(claim);
         return;
       }

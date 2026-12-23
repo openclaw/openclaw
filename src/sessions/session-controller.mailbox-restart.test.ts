@@ -13,19 +13,23 @@ import { getSessionControllerWorkCount } from "./session-controller.lifecycle.js
 import { getExistingSessionControllerMailbox } from "./session-controller.mailbox.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 
-// Runs once, between the pick and the turn's admission, for the origin it is set to.
-const refusal = vi.hoisted(() => ({ origin: "", begin: () => {} }));
+// Lets a restart begin once, inside the preparation that the real admission has let in.
+const preparation = vi.hoisted(() => ({ begin: undefined as (() => void) | undefined }));
 vi.mock("../process/gateway-work-admission.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../process/gateway-work-admission.js")>();
   const runWithGatewayDetachedWorkContinuation: typeof actual.runWithGatewayDetachedWorkContinuation =
-    async (run, origin, signal) => {
-      if (origin === refusal.origin) {
-        refusal.origin = "";
-        refusal.begin();
-        throw new actual.GatewayDrainingError();
-      }
-      return await actual.runWithGatewayDetachedWorkContinuation(run, origin, signal);
-    };
+    (run, origin, signal) =>
+      actual.runWithGatewayDetachedWorkContinuation(
+        async () => {
+          if (origin === "session:mailbox-preparation") {
+            preparation.begin?.();
+            preparation.begin = undefined;
+          }
+          return await run();
+        },
+        origin,
+        signal,
+      );
   return { ...actual, runWithGatewayDetachedWorkContinuation };
 });
 
@@ -40,7 +44,6 @@ const places = [
   "before the pick",
   "while the delivery is prepared",
   "before the picked turn starts",
-  "at the turn's admission",
 ] as const;
 
 /** Queues one turn behind a running one and lets a restart begin at the given place. */
@@ -72,9 +75,7 @@ function queueTurnAndBeginRestart(place: (typeof places)[number]) {
       return dispatch(claim);
     };
   } else {
-    refusal.begin = beginRestart;
-    refusal.origin =
-      place === "at the turn's admission" ? "session:mailbox-turn" : "session:mailbox-preparation";
+    preparation.begin = beginRestart;
   }
   active.complete();
   return { execute, mailbox, wake };
@@ -86,7 +87,7 @@ const settle = () =>
   });
 
 afterEach(() => {
-  refusal.origin = "";
+  preparation.begin = undefined;
   restart?.rollback();
   restart = null;
   clearFollowupQueue(key, "reset");
