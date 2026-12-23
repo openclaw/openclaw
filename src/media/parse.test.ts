@@ -564,6 +564,12 @@ describe("splitMediaFromOutput", () => {
     ],
     ['MEDIA:"/tmp/ends" "/tmp/second.png"', ["/tmp/ends", "/tmp/second.png"]],
     ["MEDIA:media/a.png media/b.png", ["media/a.png", "media/b.png"]],
+    ['MEDIA:"media/cover" media/detail.png', ["media/cover", "media/detail.png"]],
+    ['MEDIA:media/cover "album/detail.png"', ["media/cover", "album/detail.png"]],
+    ['MEDIA:"media/cover" album/detail.png', ["media/cover", "album/detail.png"]],
+    ["MEDIA:media/cover album/detail", ["media/cover", "album/detail"]],
+    ["MEDIA:media/cover media/detail", ["media/cover", "media/detail"]],
+    ["MEDIA:media/cover media/detail.png", ["media/cover", "media/detail.png"]],
     [
       "MEDIA:media/First Album/one.png media/Second Album/two.png",
       ["media/First Album/one.png", "media/Second Album/two.png"],

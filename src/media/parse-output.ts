@@ -407,18 +407,35 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
 
 function splitMediaDirectiveParts(payload: string): string[] {
   const parts: string[] = [];
+  let pending: { start: number; index: number; directory: string } | undefined;
   let previousEnd = 0;
   for (const match of payload.matchAll(/\S+/g)) {
     const candidate = normalizeMediaSource(cleanCandidate(match[0]));
     const previous = parts.at(-1);
     const previousCandidate = previous ? normalizeMediaSource(cleanCandidate(previous)) : "";
+    const independent = beginsIndependentMediaSource(candidate);
+    const boundary = independent || QUOTE_CHARS.has(match[0].charAt(0));
+    if (boundary || (pending && candidate.startsWith(pending.directory))) {
+      pending = undefined;
+    }
     if (
-      looksLikeLocalFilePath(previousCandidate) &&
-      !beginsIndependentMediaSource(candidate) &&
+      MEDIA_SOURCE_ROOT_RE.test(previousCandidate) &&
+      !independent &&
       (!HAS_FILE_EXT.test(previousCandidate) || !isValidMedia(candidate))
     ) {
       parts[parts.length - 1] = `${previous}${payload.slice(previousEnd, match.index)}${match[0]}`;
+    } else if (pending && HAS_FILE_EXT.test(candidate)) {
+      parts.length = pending.index;
+      parts.push(payload.slice(pending.start, match.index + match[0].length));
+      pending = undefined;
     } else {
+      if (!pending && !boundary && !HAS_FILE_EXT.test(candidate) && isValidMedia(candidate)) {
+        pending = {
+          start: match.index,
+          index: parts.length,
+          directory: candidate.slice(0, candidate.search(/[/\\]/) + 1),
+        };
+      }
       parts.push(match[0]);
     }
     previousEnd = match.index + match[0].length;
