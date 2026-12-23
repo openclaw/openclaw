@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { describeRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { resolveRealpathOrAbsolute } from "../infra/boundary-path.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -12,6 +13,7 @@ import {
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
 import { capabilityCatalogFamilies, resolvePluginCapabilityCatalog } from "./capability-catalog.js";
+import { resolveMemorySlotDecision } from "./config-state.js";
 import {
   PluginDashboardDeclarationError,
   registerPluginDashboardCapabilities,
@@ -20,10 +22,7 @@ import type { PluginCandidate } from "./discovery.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { loadSetupRuntimeChannelCandidate } from "./loader-channel-runtime.js";
 import type { PluginLoadCacheContext } from "./loader-load-context.js";
-import {
-  type PluginLoadLoopState,
-  resolveLoopMemorySlotDecision,
-} from "./loader-load-loop-state.js";
+import type { PluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
   formatBundledChannelWrongLoaderError,
   type PluginModuleLoader,
@@ -38,7 +37,6 @@ import {
 } from "./loader-records.js";
 import { memoryBackendPlan, resolvePluginRegistrationPlan } from "./loader-registration-plan.js";
 import {
-  type AuthorizedDreamingSidecar,
   recordPluginStartupDiagnostics,
   preparePluginLoadRecord,
   prepareRuntimePluginConfig,
@@ -54,7 +52,9 @@ import { isMemoryBackendRequested } from "./memory-backend.js";
 import { resolvePluginModuleExport } from "./module-export.js";
 import { resolveExternalPluginRuntimeDependencyRepairHint } from "./official-external-plugin-repair-hints.js";
 import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runtime-plugins.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import { openPluginRootFileSync } from "./path-safety.js";
+import { pluginCacheExistsSync } from "./plugin-cache-files.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { withProfile } from "./plugin-load-profile.js";
@@ -65,7 +65,10 @@ import {
   resolvePluginRuntimeExecutionArtifact,
   prefersBuiltPluginArtifacts,
 } from "./plugin-runtime-artifact-selection.js";
-import { getPluginSetupModuleLoader } from "./plugin-setup-module.js";
+import {
+  getPluginSetupModuleLoader,
+  preparePluginSetupModuleLoader,
+} from "./plugin-setup-module.js";
 import type { createPluginRegistry, PluginRecord } from "./registry.js";
 import {
   clearActiveDegradedPlugin,
@@ -86,7 +89,6 @@ export function* loadRuntimePluginCandidate(params: {
   context: PluginLoadCacheContext;
   options: PluginLoadOptions;
   onlyPluginIdSet: ReadonlySet<string> | null;
-  dreamingSidecar: AuthorizedDreamingSidecar | null;
   validateOnly: boolean;
   registryBuilder: PluginRegistryBuilder;
   loadPluginModule: PluginModuleLoader;
@@ -102,14 +104,13 @@ export function* loadRuntimePluginCandidate(params: {
     manifestRecord,
     context,
     onlyPluginIdSet: params.onlyPluginIdSet,
-    dreamingSidecar: params.dreamingSidecar,
     registry,
     seenIds: state.seenIds,
   });
   if (!prepared) {
     return;
   }
-  const { pluginId, isDreamingSidecar, activationState, enableState, entry, record } = prepared;
+  const { pluginId, activationState, enableState, entry, record } = prepared;
   const finish = () => {
     registry.plugins.push(record);
     state.seenIds.set(pluginId, candidate.origin);
@@ -248,7 +249,7 @@ export function* loadRuntimePluginCandidate(params: {
     pushPluginLoadError(
       `Official runtime plugin ${pluginId} ${packageVersion} is incompatible with OpenClaw ${hostVersion} ` +
         `(minimum compatible plugin version is ${minimumCompatibleVersion}); it is unavailable until repaired. ` +
-        `Run \`openclaw update repair\` or \`openclaw plugins update ${pluginId}\`, then restart the Gateway. ` +
+        `${formatOfflinePluginUpdateHint([pluginId])} Or run \`${formatCliCommand("openclaw update repair")}\`. ` +
         "For a linked plugin, update the linked source or remove its load-path override before retrying.",
     );
     return;
@@ -273,12 +274,17 @@ export function* loadRuntimePluginCandidate(params: {
     state.memoryBackendsRequested,
   );
   const memoryDecisionFor = (kind: PluginRecord["kind"]) =>
-    resolveLoopMemorySlotDecision(state, record.id, memorySlot, kind);
+    resolveMemorySlotDecision({
+      origin: candidate.origin,
+      id: record.id,
+      slot: memorySlot,
+      kind,
+      selectedId: state.selectedMemoryPluginId,
+    });
   if (
     registrationPlan.runRuntimeCapabilityPolicy &&
     candidate.origin === "bundled" &&
-    hasKind(manifestRecord.kind, "memory") &&
-    !isDreamingSidecar
+    hasKind(manifestRecord.kind, "memory")
   ) {
     yield;
     const earlyMemoryDecision = memoryDecisionFor(manifestRecord.kind);
@@ -295,7 +301,7 @@ export function* loadRuntimePluginCandidate(params: {
   if (!context.shouldLoadModules && registrationPlan.runRuntimeCapabilityPolicy) {
     yield;
     const memoryDecision = memoryDecisionFor(record.kind);
-    if (!memoryDecision.enabled && !isDreamingSidecar && !asBackend) {
+    if (!memoryDecision.enabled && !asBackend) {
       disableMemoryPlugin(memoryDecision.reason);
       return;
     }
@@ -303,7 +309,7 @@ export function* loadRuntimePluginCandidate(params: {
       state.selectedMemoryPluginId = record.id;
       state.memorySlotMatched = true;
       record.memorySlotSelected = true;
-    } else if (asBackend && !isDreamingSidecar && hasKind(record.kind, "memory")) {
+    } else if (asBackend && hasKind(record.kind, "memory")) {
       record.memoryBackend = true;
     }
   }
@@ -360,6 +366,9 @@ export function* loadRuntimePluginCandidate(params: {
         }),
         surfaceLabel: `${pluginId} capabilityCatalogEntry`,
       });
+      if (source.capabilityCatalog?.context !== catalogRequest.context) {
+        yield () => preparePluginSetupModuleLoader(manifestRecord, modulePath, artifact.rootDir);
+      }
       if (source.capabilityCatalog?.context !== catalogRequest.context) {
         const moduleLoader = getPluginSetupModuleLoader(
           manifestRecord,
@@ -580,7 +589,8 @@ export function* loadRuntimePluginCandidate(params: {
     if (hasKind(record.kind, "memory") && memorySlot === record.id) {
       state.memorySlotMatched = true;
     }
-    if (registrationPlan.runRuntimeCapabilityPolicy && !isDreamingSidecar) {
+    let addPassiveProvider = false;
+    if (registrationPlan.runRuntimeCapabilityPolicy) {
       const memoryDecision = memoryDecisionFor(record.kind);
       if (!memoryDecision.enabled && asBackend) {
         registrationPlan = memoryBackendPlan();
@@ -594,6 +604,7 @@ export function* loadRuntimePluginCandidate(params: {
         record.memorySlotSelected = true;
       } else if (asBackend && hasKind(record.kind, "memory")) {
         record.memoryBackend = true;
+        addPassiveProvider = memoryDecision.workspaceFeatures === true;
       }
     }
     if (params.validateOnly) {
@@ -633,17 +644,25 @@ export function* loadRuntimePluginCandidate(params: {
           params.registryBuilder.registerSecurityAuditCollector(record, collector);
         }
       }
-      const api = params.registryBuilder.createApi(record, {
-        config: context.cfg,
-        pluginConfig: validatedConfig.value,
-        hookPolicy: entry?.hooks,
-        registrationMode: registrationPlan.mode,
-      });
-      return withProfile(
-        { pluginId: record.id, source: record.source },
-        `${registrationPlan.mode}:register`,
-        () => runPluginRegisterSyncInRegistry(register, api, registry, record.id),
-      );
+      const createApi = (registrationMode: typeof registrationPlan.mode) =>
+        params.registryBuilder.createApi(record, {
+          config: context.cfg,
+          pluginConfig: validatedConfig.value,
+          hookPolicy: entry?.hooks,
+          registrationMode,
+        });
+      const api = createApi(registrationPlan.mode);
+      const backendApi = addPassiveProvider ? createApi("memory-backend") : undefined;
+      const registerRole = (role: typeof api) =>
+        withProfile(
+          { pluginId: record.id, source: record.source },
+          `${role.registrationMode}:register`,
+          () => runPluginRegisterSyncInRegistry(register, role, registry, record.id),
+        );
+      registerRole(api);
+      if (backendApi) {
+        registerRole(backendApi);
+      }
     };
     if (instance) {
       traceRun(() => instance.run(registerPlugin));
@@ -703,7 +722,7 @@ function resolveCliMetadataEntrySource(rootDir: string, source: string): string 
   for (const directory of new Set([rootDir, path.dirname(source)])) {
     for (const extension of [".ts", ".js", ".mjs", ".cjs"]) {
       const candidate = path.join(directory, `cli-metadata${extension}`);
-      if (fs.existsSync(candidate)) {
+      if (pluginCacheExistsSync(candidate)) {
         return candidate;
       }
     }

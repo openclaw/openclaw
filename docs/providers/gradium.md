@@ -6,7 +6,7 @@ read_when:
 title: "Gradium"
 ---
 
-[Gradium](https://gradium.ai) is a text-to-speech provider for OpenClaw. It renders standard audio replies (WAV), voice-note-compatible Opus output, and 8 kHz u-law audio for telephony surfaces.
+[Gradium](https://gradium.ai) is a text-to-speech provider for audio replies, voice notes, and telephony.
 
 | Property      | Value                                |
 | ------------- | ------------------------------------ |
@@ -78,8 +78,6 @@ Create a Gradium API key, then expose it with an env var or the config key. Conf
 | `tts.providers.gradium.baseUrl`        | string | HTTPS Gradium API URL on `api.gradium.ai`. Trailing slashes stripped. Default `https://api.gradium.ai`. |
 | `tts.providers.gradium.speakerVoiceId` | string | Default voice id used when no directive override is present.                                            |
 
-Output format is chosen automatically by target surface (see [Output](#output)) and is not configurable in `openclaw.json`.
-
 ## Voices
 
 | Name               | Voice ID           |
@@ -94,7 +92,7 @@ Output format is chosen automatically by target surface (see [Output](#output)) 
 
 ### Per-message voice override
 
-When the active speech policy allows voice overrides, switch voices inline with a directive token (any of these are equivalent, all take a provider-native voice id):
+When the active speech policy allows voice overrides, switch voices inline with a directive token. These are equivalent:
 
 ```text
 /voice:LFZvm12tW_z0xfGo
@@ -104,11 +102,11 @@ When the active speech policy allows voice overrides, switch voices inline with 
 /gradiumvoice:LFZvm12tW_z0xfGo
 ```
 
-If the speech policy disables voice overrides, the directive is consumed but ignored.
+If the policy disables voice overrides, OpenClaw removes the directive and keeps the configured voice.
 
 ## Output
 
-Output format is selected by target surface; the provider does not synthesize other formats.
+The format depends on where the audio goes. You cannot configure it.
 
 | Target         | Format      | File ext | Sample rate | Voice-compatible flag |
 | -------------- | ----------- | -------- | ----------- | --------------------- |

@@ -146,6 +146,8 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   after_tool_call: {},
   tool_result_persist: {},
   before_message_write: {},
+  public_session_published: { voidTimeoutMs: 100 },
+  public_session_card_media: { modifyingTimeoutMs: 100 },
   session_start: {},
   session_end: {},
   run_stopped: {},
@@ -729,6 +731,24 @@ export type PluginHookHandlerMap = RuntimeHooks & {
     event: PluginHookBeforeMessageWriteEvent,
     ctx: { agentId?: string; sessionKey?: string },
   ) => PluginHookBeforeMessageWriteResult | void;
+  public_session_published: AsyncPluginHook<
+    { publicationId: string; title: string },
+    { agentId: string }
+  >;
+  public_session_card_media: AsyncPluginHook<
+    { publicationId: string; title: string; revision?: string },
+    { agentId: string },
+    {
+      revision: string;
+      video: Uint8Array;
+      poster: Uint8Array;
+      width: number;
+      height: number;
+      site?: string;
+      title?: string;
+      pending?: boolean;
+    }
+  >;
   session_start: AsyncPluginHook<PluginHookSessionStartEvent, PluginHookSessionContext>;
   session_end: AsyncPluginHook<PluginHookSessionEndEvent, PluginHookSessionContext>;
   run_stopped: PluginHookRunStoppedHandler;

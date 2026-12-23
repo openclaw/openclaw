@@ -348,7 +348,11 @@ it.each(["ordinary", "child", "newer", "corrupt", "foreign"])(
         );
       }
       const before = await fs.readFile(pathname);
-      await expect(bootstrap()).rejects.toThrow();
+      if (kind === "corrupt") {
+        await expect(bootstrap()).resolves.toBeUndefined();
+      } else {
+        await expect(bootstrap()).rejects.toThrow();
+      }
       expectBytesEqual(await fs.readFile(pathname), before, pathname);
       expect((await fs.readdir(path.dirname(pathname))).some((file) => file.includes(".bak"))).toBe(
         false,

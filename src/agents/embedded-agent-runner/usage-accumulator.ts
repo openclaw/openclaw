@@ -3,6 +3,7 @@ import {
   cacheCoverageFields,
   hasBillableUsage,
   hasRecordedUsageCost,
+  mergeCacheTelemetry,
   unmeasuredCacheInput,
   USAGE_COST_COMPONENTS,
 } from "../usage.js";
@@ -14,7 +15,7 @@ export type UsageAccumulator = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  cacheTelemetry?: NormalizedUsage["cacheTelemetry"] | null;
+  cacheTelemetry?: NormalizedUsage["cacheTelemetry"];
   cacheReadReported?: true;
   cacheUnmeasuredInput?: number;
   cacheWriteReported?: true;
@@ -60,13 +61,7 @@ export const mergeUsageIntoAccumulator = (
     return;
   }
   target.usageReport ??= usage.usageReport;
-  // An omitted read count can be normalized to zero. Keep an explicit gap across
-  // retries, and only confirm availability when every call did (null means unspecified).
-  if (usage.cacheTelemetry?.state === "unavailable" || target.cacheTelemetry === undefined) {
-    target.cacheTelemetry = usage.cacheTelemetry ?? null;
-  } else if (!usage.cacheTelemetry && target.cacheTelemetry?.state === "available") {
-    target.cacheTelemetry = null;
-  }
+  target.cacheTelemetry = mergeCacheTelemetry(target, usage);
   target.cacheUnmeasuredInput = (target.cacheUnmeasuredInput ?? 0) + unmeasuredCacheInput(usage);
   const callTotal =
     usage.total ??

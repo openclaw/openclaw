@@ -35,6 +35,7 @@ import { createSessionRowChildVisibility } from "./session-row-child-visibility.
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
+  readLinkedAncestorIds,
   sort as sortSessionRows,
 } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
@@ -277,23 +278,43 @@ export function createSessionRowProjectionFixture(params: {
         ? query.parentSessionKey
         : query.parentSessionKey?.key;
     const identities =
+      query.usageOwnerCandidates?.idsOrKeys ??
       query.candidateSessionIdsOrKeys ??
       (query.sessionIdOrKey ? new Set([query.sessionIdOrKey]) : undefined);
     const matchingKeys =
       identities &&
       new Set(
         [...rows.values()]
-          .filter((row) => identities.has(row.key) || identities.has(row.entry.sessionId))
+          .filter(
+            (row) =>
+              identities.has(row.key) ||
+              identities.has(row.entry.sessionId) ||
+              (query.usageOwnerCandidates?.includeHistory &&
+                row.entry.usageFamilySessionIds?.some((sessionId) => identities.has(sessionId))),
+          )
           .map((row) => row.key),
       );
     const selected = matching(query).filter(
       (row) =>
-        (!matchingKeys || matchingKeys.has(row.key)) && (!parentKey || row.parents.has(parentKey)),
+        (!matchingKeys || matchingKeys.has(row.key)) &&
+        (!parentKey || row.parents.has(parentKey) || query.sidebarChildKeys?.has(row.key)),
     );
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
+    configRefresh: false,
     readRestoredCompletion: () => undefined,
+    readSidebarMoveAncestors: () =>
+      readLinkedAncestorIds(
+        projection.readLinkedWorkParents,
+        [...rows.values()].flatMap((row) =>
+          row.entry.$sidebarParentKey
+            ? matching({ key: row.entry.$sidebarParentKey, agentId: row.agentId })
+            : [],
+        ),
+      ),
+    readSidebarChildren: (key) =>
+      [...rows.values()].filter((row) => row.entry.$sidebarParentKey === key),
     readChildVisibility: (...args) => childVisibility.read(...args),
     readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>
@@ -360,9 +381,8 @@ export function createSessionRowProjectionFixture(params: {
     ancestorRows: () => undefined,
     setArchivePageSize: () => {},
     ...createSessionRowModelFactsReader({
-      rows: () => rows.values(),
+      rows,
       rowsForKey: (key) => matching({ key }),
-      lookup: describe,
       dirty: new Set(),
       onFactsChange: revisions.onFactsChange,
       readSourceEntry: (_row, key) => store[key],
@@ -462,6 +482,7 @@ export function createSessionRowProjectionFixture(params: {
     needsMaterialization: false,
     membershipPublished: true,
     getPolicyConfig: () => cfg,
+    isConfirmedAbsent: () => false,
     exactSharingTarget(config, query) {
       return !disposed && config === cfg
         ? (projection.sharingTarget(query) ?? undefined)

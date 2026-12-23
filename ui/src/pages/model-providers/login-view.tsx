@@ -64,7 +64,11 @@ export function ModelProviderLoginView(props: { controller: ModelProviderLogin }
 function CompletionModelSelection(props: { controller: ModelProviderLogin }) {
   let section: HTMLDivElement | undefined;
   const picker = createMemo(() => props.controller.completionModelPicker());
-  onSettled(() => section?.focus({ preventScroll: true }));
+  onSettled(() => {
+    if (props.controller.completionPickerRequested()) {
+      section?.focus({ preventScroll: true });
+    }
+  });
   return (
     <div
       class="field"
@@ -269,7 +273,11 @@ function PickerDialog(props: {
                             }
                           }}
                           label={
-                            provider().apiKeyProviders.length > 1
+                            provider().apiKeyProviders.length > 1 ||
+                            provider().choices.some(
+                              (other) =>
+                                other.kind === "secret" && other.authProvider !== apiKeyProvider(),
+                            )
                               ? t("modelProviders.login.apiKeyFor", {
                                   provider: providerDisplayLabel(apiKeyProvider()),
                                 })

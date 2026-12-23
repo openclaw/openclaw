@@ -2,11 +2,8 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as provenance from "../media/generated-html-provenance.js";
 import { saveMediaBuffer } from "../media/store.js";
 import * as webMedia from "../media/web-media.js";
@@ -22,9 +19,8 @@ it("settles accepted media provenance cleanup across the close prelude before sh
   signal,
 }) => {
   const fixture = await createGatewayMetadataCloseFixture("gateway-media-provenance-close");
-  const pruningEntered = createDeferred();
-  const releasePruning = createDeferred();
-  const parentClosed = createDeferred();
+  const pruningGate = createEnteredGate();
+  const parentClosed = createTestCheckpoint();
   let closing: Promise<void> | undefined;
   let restorePruning: (() => void) | undefined;
   try {
@@ -43,8 +39,7 @@ it("settles accepted media provenance cleanup across the close prelude before sh
       .spyOn(provenance, "pruneGeneratedHtmlProvenance")
       .mockImplementation(async (context) => {
         acceptedSignal = getAsyncWorkSignal();
-        pruningEntered.resolve();
-        await releasePruning.promise;
+        await pruningGate.hold();
         await prune(context);
       });
     restorePruning = () => pruning.mockRestore();
@@ -58,7 +53,7 @@ it("settles accepted media provenance cleanup across the close prelude before sh
     kernel.kernel.setMaintenanceHandles(maintenance);
     maintenance.startMediaCleanup();
     await vi.advanceTimersByTimeAsync(130_000);
-    await withinTest(pruningEntered.promise, signal);
+    await withinTest(pruningGate.entered, signal);
     expect(acceptedSignal?.aborted).toBe(false);
 
     kernel.scheduler.signal.addEventListener("abort", () => parentClosed.resolve(), { once: true });
@@ -66,12 +61,9 @@ it("settles accepted media provenance cleanup across the close prelude before sh
     closing = server.close({ reason: "media provenance close regression" }).then(() => {
       closed = true;
     });
-    await withinTest(
-      awaitGateBeforeSettlement(
-        parentClosed.promise,
-        closing,
-        "Gateway closed before fencing the parent scheduler",
-      ),
+    await parentClosed.waitBefore(
+      closing,
+      "Gateway closed before fencing the parent scheduler",
       signal,
     );
     expect(kernel.scheduler.signal.aborted).toBe(true);
@@ -83,7 +75,7 @@ it("settles accepted media provenance cleanup across the close prelude before sh
     expect(pruning).toHaveBeenCalledOnce();
     expect(shared.isOpen).toBe(true);
 
-    releasePruning.resolve();
+    pruningGate.release();
     await withinTest(closing, signal);
     expect(shared.isOpen).toBe(false);
     await vi.advanceTimersByTimeAsync(60 * 60_000);
@@ -95,7 +87,7 @@ it("settles accepted media provenance cleanup across the close prelude before sh
     expect(database.prepare("SELECT realpath FROM outbound_media_provenance").all()).toEqual([]);
   } finally {
     vi.useRealTimers();
-    releasePruning.resolve();
+    pruningGate.release();
     await Promise.allSettled([closing]);
     restorePruning?.();
     await fixture.cleanup();

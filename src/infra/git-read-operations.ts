@@ -29,20 +29,27 @@ type GitPullRequestBranchFacts = {
   stats: { additions: number; deletions: number; changedFiles: number } | null;
 };
 
-export type GitCheckoutDiffInput = {
+export type GitCheckoutLocation = {
   cwd: string;
+  workspaceRoot?: string;
+};
+
+export type GitCheckoutComparison = GitCheckoutLocation & {
   baseCommit?: string;
+};
+
+export type GitCheckoutDiffInput = GitCheckoutComparison & {
   summaryOnly?: boolean;
   refreshIndex?: boolean;
 } & (
-  | {
-      scope?: "all" | "uncommitted";
-      commit?: never;
-      baseline?: SessionDiffBaseline;
-      sessionId?: string;
-    }
-  | { scope: "commit"; commit: string; baseline?: never; sessionId?: never }
-);
+    | {
+        scope?: "all" | "uncommitted";
+        commit?: never;
+        baseline?: SessionDiffBaseline;
+        sessionId?: string;
+      }
+    | { scope: "commit"; commit: string; baseline?: never; sessionId?: never }
+  );
 
 export type GitReadOperations = {
   "repository.identities": {
@@ -60,7 +67,10 @@ export type GitReadOperations = {
   "checkout.revision": {
     input: {
       root: string;
+      workspaceRoot?: string;
+      checkWorkspaceGitDir?: boolean;
       scope: "context" | "refs" | "worktree" | "diff";
+      gitSearchPath?: string;
       branch?: string;
       defaultBranch?: string;
       summaryOnly?: boolean;
@@ -73,7 +83,7 @@ export type GitReadOperations = {
     } | null;
   };
   "checkout.context": {
-    input: { root: string; githubHost?: string };
+    input: { root: string; workspaceRoot?: string; githubHost?: string };
     output: GitCheckoutContext | null;
   };
   "checkout.diff": { input: GitCheckoutDiffInput; output: Omit<SessionsDiffResult, "sessionKey"> };
@@ -84,6 +94,7 @@ export type GitReadOperations = {
   "pull-request.branch-facts": {
     input: {
       root: string;
+      sourceCwd?: string;
       branch: string;
       defaultBranch?: string;
       mergedHeads: readonly GitMergedPullHead[];
@@ -92,7 +103,7 @@ export type GitReadOperations = {
     output: GitPullRequestBranchFacts | undefined;
   };
   "checkout.baseline": {
-    input: { cwd: string };
+    input: GitCheckoutComparison;
     output: Omit<SessionDiffBaseline, "sessionId"> | undefined;
   };
 };

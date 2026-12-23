@@ -1,9 +1,12 @@
+import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sliceUtf16Safe, truncateUtf16Safe } from "../../utils.js";
 import { resolveAgentConfig } from "../agent-scope.js";
+import type { BootstrapInjectionStat } from "../bootstrap-budget.types.js";
+import type { ModelProfileWorkspaceContext } from "../model-profile.types.js";
 import type { WorkspaceBootstrapFile } from "../workspace.js";
 import { DEFAULT_BOOTSTRAP_MAX_CHARS } from "./bootstrap-limits.js";
 import type { EmbeddedContextFile } from "./context-file.js";
@@ -282,12 +285,45 @@ function clampToBudget(content: string, budget: number): string {
     : `${truncateUtf16Safe(content, budget - 1)}…`;
 }
 
+export function prepareBootstrapProfileBudget(defaults?: ModelProfileWorkspaceContext) {
+  if (!defaults) {
+    return undefined;
+  }
+  // Keep accounting beside the rendered text, never in the model-visible prefix or its cache key.
+  return {
+    defaults,
+    limits: new Map<string, NonNullable<BootstrapInjectionStat["profileBudget"]>>(),
+  };
+}
+
+export type BootstrapProfileBudget = ReturnType<typeof prepareBootstrapProfileBudget>;
+
+function profileFileLimit(
+  file: Omit<WorkspaceBootstrapFile, "name"> & { name: string },
+  filePath: string,
+  budget: NonNullable<BootstrapProfileBudget>,
+) {
+  const root = file.origin?.rootPath;
+  if (
+    !root ||
+    file.origin?.kind !== "agent-workspace" ||
+    file.personalUser ||
+    !Object.hasOwn(budget.defaults.files, file.name) ||
+    filePath !== path.join(root, file.name)
+  ) {
+    return undefined;
+  }
+  const limits: Readonly<Partial<Record<string, number>>> = budget.defaults.files;
+  return limits[file.name];
+}
+
 export function buildBootstrapContextFiles(
   files: (Omit<WorkspaceBootstrapFile, "name"> & { name: string })[],
   opts?: {
     warn?: (message: string, dedupeKey?: string) => void;
     maxChars?: number;
     totalMaxChars?: number;
+    profileBudget?: BootstrapProfileBudget;
   },
 ): EmbeddedContextFile[] {
   const maxChars = opts?.maxChars ?? DEFAULT_BOOTSTRAP_MAX_CHARS;
@@ -296,6 +332,8 @@ export function buildBootstrapContextFiles(
     Math.floor(opts?.totalMaxChars ?? Math.max(maxChars, DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS)),
   );
   let remainingTotalChars = totalMaxChars;
+  const budget = opts?.profileBudget;
+  let remainingProfileChars = budget?.defaults.totalMaxChars ?? 0;
   const result: EmbeddedContextFile[] = [];
   for (const file of files) {
     if (remainingTotalChars <= 0) {
@@ -308,7 +346,21 @@ export function buildBootstrapContextFiles(
       );
       continue;
     }
+    const limit = budget && profileFileLimit(file, pathValue, budget);
+    if (budget && limit !== undefined) {
+      budget.limits.set(pathValue, { maxChars: limit, remainingChars: remainingProfileChars });
+      if (remainingProfileChars <= 0) {
+        continue;
+      }
+    }
+    const availableChars =
+      limit === undefined
+        ? remainingTotalChars
+        : Math.min(limit, remainingTotalChars, remainingProfileChars);
     const appendContext = (content: string, includePersonalUser = false) => {
+      if (limit !== undefined) {
+        remainingProfileChars -= content.length;
+      }
       remainingTotalChars = Math.max(0, remainingTotalChars - content.length);
       result.push({
         path: pathValue,
@@ -316,9 +368,14 @@ export function buildBootstrapContextFiles(
         ...(includePersonalUser && file.personalUser ? { personalUser: file.personalUser } : {}),
       });
     };
+    const fileBudget =
+      file.name?.toLowerCase() === USER_BOOTSTRAP_FILENAME.toLowerCase()
+        ? Math.min(maxChars, USER_BOOTSTRAP_MAX_CHARS)
+        : maxChars;
+    const fileMaxChars = Math.max(1, Math.min(fileBudget, availableChars));
     if (file.missing) {
       const missingText = `[MISSING] Expected at: ${pathValue}`;
-      const cappedMissingText = clampToBudget(missingText, remainingTotalChars);
+      const cappedMissingText = clampToBudget(missingText, fileMaxChars);
       if (!cappedMissingText) {
         break;
       }
@@ -331,11 +388,6 @@ export function buildBootstrapContextFiles(
       );
       break;
     }
-    const fileBudget =
-      file.name?.toLowerCase() === USER_BOOTSTRAP_FILENAME.toLowerCase()
-        ? Math.min(maxChars, USER_BOOTSTRAP_MAX_CHARS)
-        : maxChars;
-    const fileMaxChars = Math.max(1, Math.min(fileBudget, remainingTotalChars));
     if (file.personalUser && (file.content ?? "").trimEnd().length > fileMaxChars) {
       opts?.warn?.("Personal USER.md exceeds the bootstrap budget; using shared defaults.");
       continue;
@@ -368,17 +420,32 @@ export function buildBootstrapContextFiles(
   return result;
 }
 
+type BootstrapFileOptions = {
+  config?: OpenClawConfig;
+  agentId?: string | null;
+  profileBudget?: BootstrapProfileBudget;
+  warn?: (message: string) => void;
+};
+export function resolveBootstrapFileLimits(params: BootstrapFileOptions) {
+  const maxChars = resolveBootstrapCharLimit(params.config, params.agentId, "bootstrapMaxChars", 0);
+  const totalMaxChars = resolveBootstrapCharLimit(
+    params.config,
+    params.agentId,
+    "bootstrapTotalMaxChars",
+    0,
+  );
+  return {
+    maxChars: maxChars || DEFAULT_BOOTSTRAP_MAX_CHARS,
+    totalMaxChars: totalMaxChars || DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS,
+    // Either explicit limit opts out of the coupled preset, even when set to today's default.
+    profileBudget: maxChars || totalMaxChars ? undefined : params.profileBudget,
+    warn: params.warn,
+  };
+}
+
 export function buildBootstrapContextForFiles(
   bootstrapFiles: WorkspaceBootstrapFile[],
-  params: {
-    config?: OpenClawConfig;
-    agentId?: string | null;
-    warn?: (message: string) => void;
-  },
+  params: BootstrapFileOptions,
 ): EmbeddedContextFile[] {
-  return buildBootstrapContextFiles(bootstrapFiles, {
-    maxChars: resolveBootstrapMaxChars(params.config, params.agentId),
-    totalMaxChars: resolveBootstrapTotalMaxChars(params.config, params.agentId),
-    warn: params.warn,
-  });
+  return buildBootstrapContextFiles(bootstrapFiles, resolveBootstrapFileLimits(params));
 }

@@ -135,6 +135,8 @@ export function projectRealtimeVoicePublicProjection(ctx: {
       config: ctx.config,
       clientHints: {
         gatewayRelaySupported:
+          // Native camera calls opt in to WebRTC. Keep existing voice-only clients on their fallback.
+          modelId?.trim().toLowerCase() !== "gpt-live-1.2" &&
           ctx.config.consultRouting !== "force-agent-consult" &&
           !normalizeOptionalString(ctx.providerConfig.baseUrl) &&
           !normalizeOptionalString(ctx.providerConfig.azureEndpoint) &&
@@ -654,6 +656,44 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
     default:
       return null;
   }
+}
+
+const OPENAI_RESPONSES_AUDIO_MODEL_ID = "gpt-6.3-astra";
+const OPENAI_COMPLETIONS_AUDIO_MODEL_PATTERN =
+  /^(?:gpt-audio(?:-(?:mini|1\.5))?|gpt-4o(?:-mini)?-audio-preview)(?:-\d{4}-\d{2}-\d{2})?$/;
+
+export function normalizeConfig({ providerConfig }: { providerConfig: ModelProviderConfig }) {
+  const kind = classifyOpenAIBaseUrl(providerConfig.baseUrl);
+  const baseUrl =
+    kind === "platform"
+      ? OPENAI_API_BASE_URL
+      : kind === "chatgpt"
+        ? OPENAI_CODEX_RESPONSES_BASE_URL
+        : providerConfig.baseUrl;
+  return baseUrl === providerConfig.baseUrl ? providerConfig : { ...providerConfig, baseUrl };
+}
+
+export function supportsNativeAudioInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+}): boolean {
+  if (ctx.provider.trim().toLowerCase() !== OPENAI_PROVIDER_ID) {
+    return false;
+  }
+  const endpoint = classifyOpenAIBaseUrl(ctx.baseUrl);
+  if (endpoint !== "unresolved" && endpoint !== "platform") {
+    return false;
+  }
+  const normalized = normalizeOpenAIModelRouteId(ctx.modelId).trim().toLowerCase();
+  if (ctx.api === OPENAI_RESPONSES_API || ctx.api === "openclaw-openai-responses-transport") {
+    return normalized === OPENAI_RESPONSES_AUDIO_MODEL_ID;
+  }
+  if (ctx.api === OPENAI_COMPLETIONS_API) {
+    return OPENAI_COMPLETIONS_AUDIO_MODEL_PATTERN.test(normalized);
+  }
+  return false;
 }
 
 export { resolveNativeWebSearch } from "./native-web-search-policy.js";

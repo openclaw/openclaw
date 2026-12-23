@@ -60,7 +60,7 @@ import {
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
 import { formatOllamaModelPullHint } from "./src/model-errors.js";
-import { normalizeOllamaWireModelId } from "./src/model-id.js";
+import { getOllamaLatestDedupeKey, normalizeOllamaWireModelId } from "./src/model-id.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -77,6 +77,7 @@ import {
   fetchLoadedOllamaModelNames,
   hasOllamaChatModelShowInfo,
   isOllamaCloudModel,
+  ollamaRequestScope,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
   toDynamicOllamaModel,
@@ -84,7 +85,7 @@ import {
 import { registerOllamaPullGatewayMethods } from "./src/pull-gateway.js";
 import {
   buildAppGuidedOllamaModel,
-  createOllamaSetupModelLookup,
+  createOllamaModelLookup,
   findAvailableOllamaModelName,
   orderPreferredOllamaModelIds,
 } from "./src/setup-model-selection.js";
@@ -200,7 +201,7 @@ async function discoverAppGuidedOllamaModel(
     return null;
   }
   const configuredModels = connection.existing?.models ?? [];
-  const configuredModel = createOllamaSetupModelLookup(configuredModels, connection.baseUrl);
+  const configuredModel = createOllamaModelLookup(configuredModels, connection.baseUrl);
   const requestedConfiguredModel = requestedModelId ? configuredModel(requestedModelId) : undefined;
   const requestOptions = {
     ...connection.discoveryAccess,
@@ -403,33 +404,53 @@ async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderC
   };
 }
 
+function ollamaShowAuth(provider: ModelProviderConfig, apiKey?: string) {
+  return {
+    ...(apiKey ? { apiKey } : {}),
+    ...(provider.headers
+      ? {
+          headers: omitNullRequestHeaders(
+            sanitizeConfiguredModelProviderRequest({ headers: provider.headers })?.headers,
+          ),
+        }
+      : {}),
+  };
+}
+
 async function resolveRequestedDynamicOllamaModel(params: {
   provider: string;
   providerConfig: ModelProviderConfig;
   modelId: string;
   showApiKey?: string;
+  listedParameterCount?: number;
+  excludedFromChat?: boolean;
   capContextTokens?: boolean;
 }): Promise<ProviderRuntimeModel | undefined> {
   const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
-  const showInfo = await queryOllamaModelShowInfo(showBaseUrl, params.modelId, {
-    ...(params.showApiKey ? { apiKey: params.showApiKey } : {}),
-    ...(params.providerConfig.headers
-      ? {
-          headers: omitNullRequestHeaders(
-            sanitizeConfiguredModelProviderRequest({ headers: params.providerConfig.headers })
-              ?.headers,
-          ),
-        }
-      : {}),
-  });
-  if (!hasOllamaChatModelShowInfo(showInfo)) {
+  const showInfo = await queryOllamaModelShowInfo(
+    showBaseUrl,
+    params.modelId,
+    ollamaShowAuth(params.providerConfig, params.showApiKey),
+  );
+  // A count alone cannot reverse a task exclusion from the same server.
+  // A fresh explicit completion capability can.
+  if (
+    !hasOllamaChatModelShowInfo(showInfo) ||
+    (params.excludedFromChat && !showInfo.capabilities?.includes("completion"))
+  ) {
     return undefined;
   }
   const definition = buildOllamaModelDefinition(
     params.modelId,
     showInfo.contextWindow,
     showInfo.capabilities,
-    { ...showInfo, remote: isHostedOllamaCloud(showBaseUrl) },
+    {
+      ...showInfo,
+      // A successful /show can omit size even when the server listed the
+      // same model under its implicit :latest tag. Keep the requested wire ID.
+      parameterCount: showInfo.parameterCount ?? params.listedParameterCount,
+      remote: isHostedOllamaCloud(showBaseUrl),
+    },
   );
   const model = params.capContextTokens
     ? capLocalOllamaModelContext(definition, showBaseUrl)
@@ -448,6 +469,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   provider: string;
   entries: ProviderAugmentModelCatalogContext["entries"];
   resolveProviderApiKey: ProviderAugmentModelCatalogContext["resolveProviderApiKey"];
+  modelIdCatalog?: ProviderAugmentModelCatalogContext["modelIdCatalog"];
   capContextTokens?: boolean;
 }): Promise<ProviderAugmentModelCatalogContext["entries"]> {
   const providerPrefix = `${params.provider.toLowerCase()}/`;
@@ -552,16 +574,33 @@ async function augmentConfiguredOllamaCatalogModels(params: {
     api: configuredProvider?.api ?? "ollama",
   };
   const entries: ProviderAugmentModelCatalogContext["entries"] = [];
+  const listing = params.modelIdCatalog;
+  // Discovery and configured probes can use different credentials even on
+  // the same server. Only reuse exclusions for the same request scope.
+  const exclusions =
+    listing?.chatExclusions &&
+    listing.baseUrl === apiBase &&
+    listing.chatExclusions.requestScope ===
+      ollamaRequestScope(apiBase, ollamaShowAuth(providerConfig, showApiKey))
+      ? new Set(listing.chatExclusions.modelIds)
+      : undefined;
   const modelsToProbe = models.slice(0, OLLAMA_CONFIGURED_SHOW_MAX_MODELS);
   for (let index = 0; index < modelsToProbe.length; index += OLLAMA_CONFIGURED_SHOW_CONCURRENCY) {
     const batch = modelsToProbe.slice(index, index + OLLAMA_CONFIGURED_SHOW_CONCURRENCY);
     const rows = await Promise.all(
       batch.map(async (model) => {
+        const listed =
+          exclusions && listing
+            ? listing.modelIds.includes(model.id)
+              ? model.id
+              : findAvailableOllamaModelName(model.id, listing.modelIds)
+            : undefined;
         const requested = await resolveRequestedDynamicOllamaModel({
           provider: params.provider,
           providerConfig,
           modelId: model.id,
           showApiKey,
+          excludedFromChat: listed !== undefined && exclusions?.has(listed),
           capContextTokens: params.capContextTokens,
         });
         return requested
@@ -915,6 +954,7 @@ export default definePluginEntry({
           provider: OLLAMA_PROVIDER_ID,
           entries: ctx.entries,
           resolveProviderApiKey: ctx.resolveProviderApiKey,
+          modelIdCatalog: ctx.modelIdCatalog,
           capContextTokens: true,
         }),
       resolveSyntheticAuth: ollamaProviderDiscovery.resolveSyntheticAuth,
@@ -975,8 +1015,20 @@ export default definePluginEntry({
         } else if (!isLocalOllamaBaseUrl(baseUrl)) {
           discoveryApiKey = readConcreteOllamaApiKey(process.env.OLLAMA_API_KEY);
         }
+        let listed = false;
         const provider = await buildLocalOllamaProvider(baseUrl, {
           quiet: true,
+          // Select before probing and filtering. Otherwise a rejected task
+          // looks unlisted and large catalogs can hide the requested model.
+          selectModel(models) {
+            const id = ctx.modelId;
+            const key = getOllamaLatestDedupeKey(id);
+            const match =
+              models.find((model) => model.name === id) ??
+              models.find((model) => getOllamaLatestDedupeKey(model.name) === key);
+            listed = match !== undefined;
+            return match;
+          },
           ...(providerConfig?.headers
             ? {
                 headers: omitNullRequestHeaders(
@@ -998,22 +1050,28 @@ export default definePluginEntry({
           }),
           api: dynamicApi,
         };
-        const discoveredModel = dynamicProvider.models?.find((model) => model.id === ctx.modelId);
+        const discoveredModel = createOllamaModelLookup(
+          dynamicProvider.models ?? [],
+          resolveOllamaApiBase(dynamicProvider.baseUrl),
+        )(ctx.modelId);
         const configuredModel = providerConfig?.models?.find((model) => model.id === ctx.modelId);
         const configuredWindow = configuredModel?.contextWindow;
-        const resolvedModel = discoveredModel
-          ? toDynamicOllamaModel({
-              provider: ctx.provider,
-              providerConfig: dynamicProvider,
-              model: discoveredModel,
-            })
-          : await resolveRequestedDynamicOllamaModel({
-              provider: ctx.provider,
-              providerConfig: dynamicProvider,
-              modelId: ctx.modelId,
-              showApiKey: discoveryApiKey,
-              capContextTokens: true,
-            });
+        const resolvedModel =
+          discoveredModel?.id === ctx.modelId
+            ? toDynamicOllamaModel({
+                provider: ctx.provider,
+                providerConfig: dynamicProvider,
+                model: discoveredModel,
+              })
+            : await resolveRequestedDynamicOllamaModel({
+                provider: ctx.provider,
+                providerConfig: dynamicProvider,
+                modelId: ctx.modelId,
+                showApiKey: discoveryApiKey,
+                listedParameterCount: discoveredModel?.parameterCount,
+                excludedFromChat: listed && !discoveredModel,
+                capContextTokens: true,
+              });
         const preparedModel =
           resolvedModel?.contextTokens !== undefined && configuredWindow !== undefined
             ? {
@@ -1043,7 +1101,7 @@ export default definePluginEntry({
         return (
           "Check the model ID with `openclaw models list --refresh --provider ollama`. " +
           (local
-            ? "If discovery is not configured, set OLLAMA_API_KEY=ollama-local for a keyless server."
+            ? "If discovery is not configured, set the OLLAMA_API_KEY environment variable to ollama-local for a keyless server, both for this command and for the Gateway."
             : "If the server requires a key, check its configured credentials.")
         );
       },

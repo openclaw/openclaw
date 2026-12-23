@@ -7,6 +7,7 @@ import {
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import {
   createPromotedPlainTextToolCallBlock,
   createPromotedPlainTextToolCallEvents,
@@ -44,6 +45,7 @@ export {
   isGoogleGemini3ThinkingLevelModel,
 } from "@openclaw/ai/internal/google-model-family";
 export {
+  applyAnthropicFastModePricing,
   applyAnthropicRefusal,
   applyAnthropicThinkingBindingControls,
   isAnthropicOAuthApiKey,
@@ -232,6 +234,14 @@ export function defaultToolStreamExtraParams(
     ...extraParams,
     tool_stream: true,
   };
+}
+
+export function resolveAnthropicFastMode(
+  extraParams: Record<string, unknown> | undefined,
+): boolean | undefined {
+  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
+  const fastMode = normalizeFastMode(typeof raw === "function" ? raw() : raw);
+  return fastMode === "auto" ? undefined : fastMode === "ultrafast" ? true : fastMode;
 }
 
 export function createPayloadPatchStreamWrapper(
@@ -512,7 +522,9 @@ export function normalizeOpenAICompatibleReasoningReplay(
 /** @deprecated DeepSeek provider stream helper; do not use from third-party plugins. */
 export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
   baseStreamFn: StreamFn | undefined;
-  thinkingLevel: DeepSeekV4ThinkingLevel;
+  thinkingLevel:
+    | DeepSeekV4ThinkingLevel
+    | ((model: Parameters<StreamFn>[0]) => DeepSeekV4ThinkingLevel);
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
@@ -527,7 +539,11 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       return underlying(model, context, options);
     }
 
-    const thinkingLevel = options?.reasoning ?? params.thinkingLevel;
+    const thinkingLevel =
+      options?.reasoning ??
+      (typeof params.thinkingLevel === "function"
+        ? params.thinkingLevel(model)
+        : params.thinkingLevel);
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
         payload.thinking = { type: "disabled" };
@@ -659,6 +675,7 @@ export function createGoogleThinkingPayloadWrapper(
         payload,
         modelId: model.id,
         thinkingLevel,
+        thinkingLevelMap: model.thinkingLevelMap,
       });
     }
   });
@@ -688,5 +705,8 @@ export { wrapProviderPayloadHook } from "../llm/providers/stream-wrappers/stream
 export { mapAssistantMessageStream };
 export { createToolStreamWrapper } from "../llm/providers/stream-wrappers/zai.js";
 
-export { applyCompletionsAnthropicCacheControl } from "@openclaw/ai/transports";
+export {
+  applyCompletionsAnthropicCacheControl,
+  inlineOpenAIResponsesAudio,
+} from "@openclaw/ai/transports";
 export { projectCopilotRequestFacts } from "@openclaw/ai/internal/shared";

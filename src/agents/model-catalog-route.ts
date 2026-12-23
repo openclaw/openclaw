@@ -5,6 +5,7 @@ import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -89,7 +90,7 @@ export function createConfiguredModelCatalogOverridesResolver(params: {
       ...(model?.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
       ...(model?.reasoning !== undefined ? { configuredReasoning: model.reasoning } : {}),
       ...(model?.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-      ...(model?.input !== undefined ? { input: model.input } : {}),
+      ...(model?.input !== undefined && !hasDefaultedInput(model) ? { input: model.input } : {}),
     };
     return Object.keys(overrides).length > 0 ? overrides : undefined;
   };

@@ -14,7 +14,14 @@ import {
   createGatewayHistoryDeliveryMirror,
   hasGatewayHistoryMessageToolMirror,
 } from "./session-history-fixtures.test-support.js";
-import { dispatchInboundMessageMock, onceMessage, rpcReq, testState } from "./test-helpers.js";
+import {
+  dispatchInboundMessageMock,
+  gatewayReplyMock,
+  onceMessage,
+  prepareGatewayReplyRuntimeForTest,
+  rpcReq,
+  testState,
+} from "./test-helpers.js";
 import { agentCommandMock } from "./test-helpers.runtime-state.js";
 const YAML_PARTS = ["```yaml\nroot:\n", "  nested:\n    value: true\n```"];
 
@@ -214,9 +221,21 @@ describe("gateway server chat", () => {
     withMainSessionStore(async () => {
       const spy = vi.mocked(agentCommandMock);
       const callsBefore = spy.mock.calls.length;
-      const eventPromise = waitForChatEvent("idem-command-1");
-      await sendChat("idem-command-1", "/context list");
-      await eventPromise;
+      await import("./server-methods/chat-send-external-entry.js");
+      await prepareGatewayReplyRuntimeForTest();
+      // Internal WebChat has no bundled channel adapter. Keep cold plugin discovery
+      // out of conversation binding while exercising the real slash dispatcher.
+      const facade = await import("../plugin-sdk/facade-runtime.js");
+      using _ = vi
+        .spyOn(facade, "tryLoadActivatedBundledPluginPublicSurfaceModuleSync")
+        .mockReturnValue(null);
+      const runId = "idem-command-1";
+      const message = "/context list";
+      await Promise.all([waitForChatEvent(runId), sendChat(runId, message)]);
+      expect(gatewayReplyMock.mock.lastCall?.[0]).toMatchObject({
+        MessageSid: runId,
+        CommandTurn: { kind: "text-slash", commandName: "context", body: message },
+      });
       expect(spy.mock.calls.length).toBe(callsBefore);
     }));
 

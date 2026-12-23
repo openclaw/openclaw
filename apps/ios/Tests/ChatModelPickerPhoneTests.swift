@@ -51,6 +51,93 @@ struct ChatModelPickerPhoneTests {
         #expect(model.composerInlineModelLabel == direct.name)
     }
 
+    @Test func `Anthropic groups CLI before API without changing selection or favorite order`() {
+        let api = OpenClawChatModelChoice(modelID: "same", name: "Same", provider: "anthropic", contextWindow: nil)
+        let cli = OpenClawChatModelChoice(modelID: "same", name: "Same", provider: "claude-cli", contextWindow: nil)
+        let next = OpenClawChatModelChoice(modelID: "next", name: "Next", provider: "claude-cli", contextWindow: nil)
+        let catalog = ChatModelPickerStore.catalog(
+            choices: [api, cli, next],
+            favorites: [api.selectionID, cli.selectionID],
+            recents: [],
+            defaultProvider: "claude-cli")
+        #expect(catalog.providers.map(\.id) == ["anthropic"])
+        #expect(catalog.providers.first?.isDefaultProvider == true)
+        let scope = ChatModelScope.provider("anthropic")
+        let models = catalog.models(in: scope)
+        #expect(models == [cli, next, api])
+        let tabs = ChatModelRouteLabels(models: models, scope: scope)
+        #expect(models.indices.map { tabs.header(at: $0) } == ["Claude CLI", nil, "Anthropic API"])
+        #expect(tabs.name(at: 1) == "Claude CLI")
+        #expect(tabs.name(at: 2) == "Anthropic API")
+        #expect(tabs.caption(at: 0) == nil)
+        let favorites = catalog.models(in: .favorites)
+        #expect(favorites == [api, cli])
+        let stars = ChatModelRouteLabels(models: favorites, scope: .favorites)
+        #expect(stars.header(at: 0) == nil)
+        #expect(stars.caption(at: 0) == "Anthropic API")
+        #expect(stars.caption(at: 1) == "Claude CLI")
+        let filtered = ChatModelRouteLabels(models: [cli, next], scope: scope)
+        #expect(filtered.header(at: 0) == nil)
+        #expect(filtered.caption(at: 0) == nil)
+    }
+
+    @Test func `provider tab announces sign-in only for a session-scoped unavailable provider`() throws {
+        let locked = OpenClawChatModelChoice(
+            modelID: "locked",
+            name: "Locked",
+            provider: "xai",
+            available: false,
+            unavailableReason: "missing-auth",
+            contextWindow: nil)
+        let catalog = ChatModelPickerStore.catalog(choices: [locked], favorites: [], recents: [])
+        let tab = try #require(catalog.providers.first)
+        #expect(tab.pickerLabel(sessionScoped: true) == tab.displayName + ", " + String(localized: "Sign-in needed"))
+        #expect(tab.pickerLabel(sessionScoped: false) == tab.displayName)
+    }
+
+    @Test func `picker opens on favorites or the provider in use`() {
+        let opus = OpenClawChatModelChoice(modelID: "opus", name: "Opus", provider: "anthropic", contextWindow: nil)
+        let astra = OpenClawChatModelChoice(modelID: "astra", name: "Astra", provider: "openai", contextWindow: nil)
+        func catalog(_ favorites: [String]) -> ChatModelPickerCatalog {
+            ChatModelPickerStore.catalog(choices: [opus, astra], favorites: favorites, recents: [])
+        }
+        #expect(catalog([opus.selectionID]).openingScope(current: astra) == .favorites)
+        #expect(catalog([]).openingScope(current: astra) == .provider("openai"))
+        #expect(catalog(["gone/model"]).openingScope(current: astra) == .provider("openai"))
+        #expect(catalog([]).openingScope(current: nil) == .provider("anthropic"))
+    }
+
+    @Test func `speed is offered only when the selected model has more than one`() async throws {
+        let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        try #require(model.startNewChatDraft())
+        await model.bootstrapTask?.value
+        await model.loadComposerCapabilities()
+
+        let cases: [(provider: String, supports: Bool?, tiers: [String]?, speeds: [String])] = [
+            ("openai", false, nil, ["off"]),
+            ("openai", true, ["priority"], ["off", "on"]),
+            ("openai", true, ["priority", "ultrafast"], ["off", "on", "ultrafast"]),
+            ("openai", nil, nil, ["off", "on"]),
+            ("studio", nil, nil, ["off"]),
+        ]
+        model.modelChoices = cases.enumerated().map { index, item in
+            OpenClawChatModelChoice(
+                modelID: "m\(index)",
+                name: "M",
+                provider: item.provider,
+                contextWindow: nil,
+                supportsFastMode: item.supports,
+                serviceTiers: item.tiers)
+        }
+        for (index, item) in cases.enumerated() {
+            model.selectModel("\(item.provider)/m\(index)")
+            await model.waitForPendingSessionSettings(for: model.currentModelPatchTarget())
+            #expect(model.composerSpeedOptions == item.speeds)
+            #expect(model.composerOffersSpeedChoices == (item.speeds.count > 1))
+        }
+    }
+
     @Test func `provider marks resolve through the Control UI aliases and ship in the app`() {
         #expect(ChatProviderMarks.iconName(for: "anthropic") == "claude")
         #expect(ChatProviderMarks.iconName(for: "OpenAI") == "codex")

@@ -209,13 +209,12 @@ it("never returns a whole compressed body from a SQL function", async () => {
   });
 });
 
-it("stops compressed range decoding at the 10,000-turn sample across sessions", async () => {
+it.each([1, 101])("bounds compressed p95 decoding for %i sessions", async (count) => {
   await withOpenClawTestState({ label: "usage-latency-compressed-sample" }, async () => {
     const { db, path } = openOpenClawAgentDatabase({ agentId: "main" });
-    const sessionCount = 101;
-    const repliesPerSession = 100;
+    const repliesPerSession = 10_100 / count;
     const sessionIds = Array.from(
-      { length: sessionCount },
+      { length: count },
       (_, index) => `sample-${String(index).padStart(3, "0")}`,
     );
     const node = db.prepare(

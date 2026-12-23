@@ -25,6 +25,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   runWithDeferredSessionSuspension,
   suspendSession,
@@ -387,9 +388,19 @@ describe("embedded run detached session metadata", () => {
     },
   );
 
-  it("still applies and eagerly clears live switches for durable turns", async () => {
+  it("keeps a live switch pending through a policy denial and applies it on the next turn", async () => {
     const { params, scope, seed, run } = await createRun("durable");
     await seed(pendingSwitch());
+    const denial = new AgentHarnessModelRequestPolicyError();
+    runAttempt.mockResolvedValueOnce(
+      makeEmbeddedRunnerAttempt({
+        sessionIdUsed: params.sessionId,
+        terminal: { kind: "failed", source: "prompt", error: denial },
+      }),
+    );
+    await expect(run()).rejects.toBe(denial);
+    expect(loadSessionEntry(scope)).toMatchObject(pendingSwitch());
+
     failAttempt("prompt", params.sessionId);
     await expect(run()).rejects.toMatchObject({
       name: "LiveSessionModelSwitchError",

@@ -50,6 +50,12 @@ export type CacheTtlProjectionPrefix = Readonly<{
   entries: readonly Readonly<Record<string, unknown>>[];
 }>;
 
+/** A superseded system-prompt checkpoint the bounded read left out; `event` carries navigation only. */
+type SkippedPromptCheckpoint = Readonly<{
+  rawSeq: number;
+  event: TranscriptEvent;
+}>;
+
 export type SessionTranscriptBoundedActiveContext = {
   activeLeafEntryId: string | null;
   version: SessionTranscriptContextVersion;
@@ -64,7 +70,10 @@ export type SessionTranscriptBoundedActiveContext = {
   totalEvents: number;
   transcriptMutationAt: number | null;
   truncated: boolean;
+  omittedAfterBoundary?: true;
+  /** The read omitted nothing except `skippedPromptCheckpoints`. */
   completeActivePath?: true;
+  skippedPromptCheckpoints?: readonly SkippedPromptCheckpoint[];
 };
 
 export type CanonicalSessionValidationResult = {
@@ -153,6 +162,7 @@ export type SqliteSessionArchivePruningDiagnostics = {
 export type SqliteSessionWriteDiagnostics = SqliteSessionReclamationDiagnostics & {
   artifactPreparation?: SqliteSessionArtifactPreparationDiagnostics;
   reclamationAdmission?: SqliteSessionReclamationAdmissionDiagnostics;
+  caller?: Error;
 };
 
 export type SessionTranscriptInstance = SessionEntrySummary & {

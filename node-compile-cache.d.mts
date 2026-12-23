@@ -8,6 +8,7 @@ export function resolveOpenClawCompileCacheRespawnEnv(params: {
   directory: string | undefined;
   env?: NodeJS.ProcessEnv;
   foregroundGateway?: boolean;
+  replacingRuntime?: boolean;
 }): NodeJS.ProcessEnv | undefined;
 export function resolveOpenClawCompileCacheDirectory(params: {
   installRoot: string;

@@ -9,7 +9,7 @@ import {
   type AgentMessage,
   type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { calculateCost, type AssistantMessage } from "openclaw/plugin-sdk/llm";
+import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import {
   isAgentsApiTerminalTurn,
   type AgentsApiEvent,
@@ -102,15 +102,8 @@ export class AgentsApiMessageProjection {
   }
 
   recordUsage(model: AgentHarnessAttemptParamsV2["model"], turns: SDKTurn[]): void {
-    const contributions = new Map(this.usageByTurn);
-    for (const turn of new Map(turns.map((record) => [record.id, record])).values()) {
-      const normalized = normalizeUsage(turn.usage);
-      if (normalized) {
-        contributions.set(turn.id, normalized);
-      }
-    }
     this.canonicalUsageRecorded = true;
-    const aggregated = aggregateAgentsApiUsage(model, contributions.values());
+    const aggregated = aggregateAgentsApiUsage(model, turns, this.usageByTurn);
     this.reply.usage = aggregated.usage;
     this.reply.assistantUsage = aggregated.assistantUsage;
   }
@@ -119,23 +112,7 @@ export class AgentsApiMessageProjection {
     if (this.canonicalUsageRecorded) {
       return this.reply.usage;
     }
-    const usage: NormalizedUsage = { contextUsage: { state: "unavailable" } };
-    for (const contribution of this.usageByTurn.values()) {
-      for (const bucket of [
-        "input",
-        "output",
-        "cacheRead",
-        "cacheWrite",
-        "reasoningTokens",
-        "total",
-      ] as const) {
-        const value = contribution[bucket];
-        if (value !== undefined) {
-          usage[bucket] = (usage[bucket] ?? 0) + value;
-        }
-      }
-    }
-    return usage;
+    return aggregateAgentsApiUsage(this.params.model, [], this.usageByTurn).usage;
   }
 
   async observe(event: AgentsApiEvent): Promise<void> {
@@ -297,21 +274,15 @@ export class AgentsApiMessageProjection {
     }
     await this.endReasoning();
     const text = readAgentsApiFinalText(items);
+    if (!this.canonicalUsageRecorded) {
+      this.recordUsage(this.params.model, []);
+    }
     const assistant = createAgentHarnessAssistantMessage(this.attribution(), text, {
-      tokenUsage: this.tokenUsage,
       aborted: turn.status === "cancelled",
       promptError: turn.error?.message,
       timestamp: this.nextTimestamp(),
     });
-    if (this.canonicalUsageRecorded) {
-      assistant.usage = this.reply.assistantUsage;
-    } else {
-      if (this.usageByTurn.size > 0) {
-        calculateCost(this.params.model, assistant.usage);
-      }
-      this.reply.usage = normalizeUsage(assistant.usage);
-      this.reply.assistantUsage = assistant.usage;
-    }
+    assistant.usage = this.reply.assistantUsage;
     this.classification = classifyAgentHarnessTerminalOutcome({
       assistantTexts: [text],
       reasoningText: this.reasoningText(),

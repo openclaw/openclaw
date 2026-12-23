@@ -650,7 +650,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   cancelScroll(preserveEnd = false): void {
-    this.#position.release();
+    this.#position.release(preserveEnd);
     if (preserveEnd) {
       this.initialRange.finishEndWhenSettled();
       this.#endAnchor.capture(this.scrollElement);

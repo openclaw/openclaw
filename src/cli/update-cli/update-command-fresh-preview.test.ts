@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
@@ -9,20 +10,23 @@ import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
+import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
 import { resolveGlobalManager } from "./shared.js";
+import * as databaseContext from "./update-command-database-context.js";
 import {
   expectFreshStatePreserved,
   installFreshUpdateFixture,
   writeFreshJson,
 } from "./update-command-fresh.test-support.js";
+import * as commandRun from "./update-command-run.js";
 import { updateCommand } from "./update-command.js";
 
-const { fixture } = installFreshUpdateFixture();
+const { fixture, dirs } = installFreshUpdateFixture();
 const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  "] as const;
 
 function writeConfig(config: unknown) {
@@ -281,6 +285,33 @@ describe("update command admission with fresh state", () => {
     },
   );
 
+  it("previews a reinstalled CLI against the selected release without a Gateway service", async () => {
+    const { frontend, selected, slot } = createNpmRelease("2026.9.4");
+    fixture.root = frontend;
+
+    await updateCommand({ dryRun: true, json: true });
+    expectJson({
+      dryRun: true,
+      mode: "npm",
+      root: selected,
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.4",
+      tag: `file:${frontend}`,
+      downgradeRisk: false,
+      actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
+    });
+    expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+    await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
+    expectJson({
+      root: selected,
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.2",
+      downgradeRisk: true,
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.readlinkSync(slot)).toBe(selected);
+  });
+
   it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
     const { frontend, selected } = createNpmRelease("2026.9.4");
     fixture.root = frontend;
@@ -345,4 +376,149 @@ describe("update command admission with fresh state", () => {
       expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
     },
   );
+
+  const unsafeDefinition =
+    'SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file "/u/50-x.conf" is group/world-writable.';
+  it.skipIf(process.platform === "win32").each([
+    [undefined, "package", unsafeDefinition, true],
+    [undefined, "package", undefined, false],
+    ["dev", "package", unsafeDefinition, true],
+    ["dev", "checkout", unsafeDefinition, false],
+  ] as const)(
+    "previews a %s release service definition refusal for the %s service: %s",
+    async (channel, owner, definitionRefusal, refused) => {
+      writeFreshJson(path.join(fixture.root, "package.json"), {
+        name: "openclaw",
+        version: "2026.9.1",
+      });
+      const checkout = path.join(fixture.root, "missing-checkout");
+      vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+      const inspect = vi.mocked(databaseContext.inspectUpdateDatabaseContexts);
+      const inspectFresh = inspect.getMockImplementation()!;
+      inspect.mockImplementation(async (params) => ({
+        ...(await inspectFresh(params)),
+        service: {
+          stopped: false,
+          running: false,
+          inspected: true,
+          runtimeInspected: true,
+          serviceUpdateVerdict: {
+            kind: "owned",
+            root: owner === "checkout" ? checkout : params.roots[0]!,
+            fingerprint: "fixture",
+            refreshDefinition: !definitionRefusal,
+            ...(definitionRefusal ? { definitionRefusal } : {}),
+          },
+        },
+      }));
+
+      await updateCommand({ channel, dryRun: true, json: true, yes: true });
+
+      const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
+      if (refused) {
+        preview.toMatchObject({
+          failures: [{ reason: "service-definition", message: definitionRefusal }],
+        });
+      } else {
+        preview.not.toHaveProperty("failures");
+      }
+    },
+  );
+
+  it("previews managed Git release preparation and launcher forwarding for a source checkout", async () => {
+    const base = dirs.make("update-git-preview-");
+    const remote = path.join(base, "remote.git");
+    const source = path.join(base, "source");
+    const checkout = path.join(base, "checkout");
+    const git = (root: string, ...args: string[]) =>
+      execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+    fs.mkdirSync(source);
+    git(base, "init", "--bare", "--initial-branch=main", remote);
+    git(source, "init", "--initial-branch=main");
+    git(source, "config", "user.name", "OpenClaw Test");
+    git(source, "config", "user.email", "openclaw@example.com");
+    writeFreshJson(path.join(source, "package.json"), { name: "openclaw", version: "2026.9.3" });
+    git(source, "add", "package.json");
+    git(source, "commit", "-m", "init");
+    git(source, "tag", "-a", "v2026.9.3", "-m", "release");
+    git(source, "remote", "add", "origin", remote);
+    git(source, "push", "--set-upstream", "origin", "main", "refs/tags/v2026.9.3");
+    git(base, "clone", remote, checkout);
+
+    const headBefore = git(checkout, "rev-parse", "HEAD");
+    vi.spyOn(commandRun, "prepareUpdateCommand").mockImplementation(async (opts) => ({
+      startedAt: Date.now(),
+      postCoreUpdateResume: false,
+      postCoreUpdateChannel: undefined,
+      timeoutMs: 5_000,
+      shouldRestart: opts.restart !== false,
+      requestedChannel:
+        opts.channel === "dev" || opts.channel === "stable" || opts.channel === "beta"
+          ? opts.channel
+          : null,
+      devTarget: undefined,
+      controlPlaneUpdateSentinelMeta: null,
+      discoveredRoot: checkout,
+      installKind: "git",
+      servicePlan: { rootRedirect: null },
+      pkgOwnership: createSystemPackageOwnershipInspection(5_000),
+    }));
+
+    await updateCommand({ channel: "dev", dryRun: true, json: true, yes: true });
+    expectJson({
+      dryRun: true,
+      installKind: "git",
+      updateInstallKind: "git",
+      actions: [
+        "Persist update.channel=dev in config",
+        "Prepare Git release on channel dev under the state directory (leaving the source checkout unchanged)",
+        "Make the openclaw command and Gateway forward to the managed release launcher",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)",
+      ],
+      notes: expect.arrayContaining([
+        expect.stringContaining(
+          "When the serving build already matches the target, it normally prepares no release, updates plugins and restarts the Gateway only if plugins change.",
+        ),
+      ]),
+    });
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(headBefore);
+    expect(fs.existsSync(resolvePrefix())).toBe(false);
+
+    vi.mocked(defaultRuntime.writeJson).mockClear();
+    await updateCommand({ tag: "v2026.9.3", dryRun: true, json: true, restart: false });
+    expectJson({
+      dryRun: true,
+      installKind: "git",
+      actions: [
+        "Select Git release v2026.9.3 and prepare a separate release under the state directory (leaving the source checkout unchanged)",
+        "Make the openclaw command and Gateway forward to the managed release launcher",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        "Skip restart (because --no-restart is set)",
+      ],
+    });
+
+    const prefix = resolvePrefix();
+    const selected = path.join(prefix, "releases", "selected", "openclaw");
+    fs.mkdirSync(selected, { recursive: true });
+    writeFreshJson(path.join(selected, "package.json"), { name: "openclaw", version: "2026.9.3" });
+    fs.symlinkSync(selected, path.join(prefix, "openclaw"), "junction");
+
+    vi.mocked(defaultRuntime.writeJson).mockClear();
+    await updateCommand({ channel: "dev", dryRun: true, json: true, yes: true });
+    expectJson({
+      dryRun: true,
+      installKind: "git",
+      actions: [
+        "Persist update.channel=dev in config",
+        "Prepare Git release on channel dev beside the serving release (leaving the source checkout unchanged)",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)",
+      ],
+    });
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(headBefore);
+  });
 });

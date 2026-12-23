@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import type { ThinkLevel } from "../thinking.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
+import type { CompactionNoticeState } from "./agent-runner-event-handler.js";
 import type {
   AgentTurnCompaction,
   AgentTurnInternalResult,
@@ -67,6 +68,7 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
   };
 
 export type AgentFallbackCycleState = {
+  liveFallbackNotice?: string;
   goalUsage: RunEntryGoalUsage;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
@@ -109,7 +111,7 @@ export type AgentFallbackCycleParams = AgentFallbackRunContext & {
     AgentFallbackCandidateCommonParams,
     "prepareAgentRunStart" | "notifyAgentRunStart" | "signalExecutionPhaseForTyping"
   > & { hasAgentRunStarted: () => boolean; close: () => void };
-  notifyUserAboutCompaction: boolean;
+  compactionNotices: CompactionNoticeState;
   modelPatch: {
     captureFallbackFailure: (attempts: RuntimeFallbackAttempt[]) => boolean | undefined;
     captureFailure: (error: unknown) => void;

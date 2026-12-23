@@ -16,8 +16,8 @@ export { listAgentIds, resolveSessionAgentIds } from "./agent-scope-runtime.js";
 export {
   resolveMemorySearchConfig,
   resolveMemorySearchIndexConfig,
+  resolveMemorySearchSourceConfig,
 } from "../agents/memory-search.js";
-export { resolveMemoryDreamingPluginConfig } from "../memory-host-sdk/dreaming.js";
 export { parseNonNegativeByteSize } from "../config/byte-size.js";
 export { resolveRuntimeConfigCacheKey } from "../config/config.js";
 export { getRuntimeConfig } from "./runtime-config-legacy.js";

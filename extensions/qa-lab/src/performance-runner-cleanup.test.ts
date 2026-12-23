@@ -19,7 +19,8 @@ vi.mock("./providers/server-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./providers/server-runtime.js")>()),
   startQaProviderServer: async () => null,
 }));
-import { runQaPerformance, runQaPerformanceCell } from "./performance-runner.js";
+import * as contract from "./performance-contract.js";
+import { runQaPerformance } from "./performance-runner.js";
 
 let root: string;
 beforeEach(async () => {
@@ -35,26 +36,31 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 const run = () =>
-  runQaPerformanceCell(
-    {
-      targetRoot: process.cwd(),
-      outputDir: root,
-      profile: "smoke",
-      lane: "mock-provider",
-      repeat: 1,
-      gate: false,
-    },
-    { scenario: "fresh-install", fixture: "fresh", boundary: "gateway-process" },
-    1,
-    AbortSignal.timeout(10_000),
+  runQaPerformance({
+    targetRoot: process.cwd(),
+    outputDir: root,
+    profile: "smoke",
+    lane: "mock-provider",
+    repeat: 1,
+    gate: false,
+  });
+
+async function runSample(scenario = "fresh-install") {
+  const cells = contract.selectQaPerformanceCells("smoke", "mock-provider");
+  vi.spyOn(contract, "selectQaPerformanceCells").mockReturnValue(
+    cells.filter((cell) => cell.scenario === scenario),
   );
+  const { samples } = await run();
+  expect(samples).toHaveLength(1);
+  return samples[0]!;
+}
 
 it.each(["unconfirmed", "returned-error"])("rejects Gateway cleanup result %s", async (failure) => {
   owner.stop.mockResolvedValue({
     process: failure === "unconfirmed" ? "unconfirmed" : "confirmed-stopped",
     errors: failure === "returned-error" ? [new Error("fixture cleanup failed")] : [],
   });
-  const sample = await run();
+  const sample = await runSample();
   expect(owner.stop).toHaveBeenCalledOnce();
   expect(sample.cleanup).toBe("unconfirmed");
 });
@@ -76,21 +82,14 @@ it("stops the Gateway even when exporting its log fails", async () => {
     }
     await write(file, data, options);
   });
-  const sample = await run();
+  const sample = await runSample();
   expect(owner.stop).toHaveBeenCalledOnce();
   expect(sample.cleanup).toBe("unconfirmed");
 });
 
 it("does not start another measurement after unconfirmed process cleanup", async () => {
   owner.stop.mockResolvedValue({ process: "unconfirmed", errors: [] });
-  const report = await runQaPerformance({
-    targetRoot: process.cwd(),
-    outputDir: root,
-    profile: "smoke",
-    lane: "mock-provider",
-    repeat: 1,
-    gate: false,
-  });
+  const report = await run();
   expect(owner.start).toHaveBeenCalledOnce();
   expect(report.status).toBe("fail");
   expect(report.coverage.missing.length).toBeGreaterThan(0);
@@ -98,7 +97,7 @@ it("does not start another measurement after unconfirmed process cleanup", async
 
 it("accepts cleanup when startup never spawned a process", async () => {
   owner.stop.mockResolvedValue({ process: "never-spawned", errors: [] });
-  const sample = await run();
+  const sample = await runSample();
   expect(sample.cleanup).toBe("confirmed");
   expect(sample.status).toBe("fail");
 });
@@ -131,19 +130,7 @@ it("keeps sampling the candidate rather than the launcher after a transported wa
       JSON.stringify({ current: { plugins: [{ pluginId: "openai", enabled: true }] } }),
   });
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 200 }));
-  const sample = await runQaPerformanceCell(
-    {
-      targetRoot: process.cwd(),
-      outputDir: root,
-      profile: "smoke",
-      lane: "mock-provider",
-      repeat: 1,
-      gate: false,
-    },
-    { scenario: "bundled-plugin-startup", fixture: "fresh", boundary: "gateway-process" },
-    1,
-    AbortSignal.timeout(10_000),
-  );
+  const sample = await runSample("bundled-plugin-startup");
   expect(restartAfterStateMutation).toHaveBeenCalledOnce();
   const resources = sample.phases.find((phase) => phase.name === "health-tail")?.resources;
   expect(resources?.length).toBeGreaterThan(0);

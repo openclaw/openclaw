@@ -3,6 +3,7 @@ import { resolveGatewayService } from "../../../daemon/service.js";
 import { isSystemdUserServiceAvailable } from "../../../daemon/systemd.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { RuntimeEnv } from "../../../runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { gatewayInstallErrorHint } from "../../daemon-install-helpers.js";
 import { resolveGatewayInstallToken } from "../../gateway-install-token.js";
 import { prepareGatewayServiceInstall } from "../../gateway-service-setup.js";
@@ -68,6 +69,7 @@ export async function installGatewayDaemonNonInteractive(params: {
     config: params.nextConfig,
   });
   try {
+    await closeOpenClawAgentDatabasesAsync();
     await installation.install();
   } catch (err) {
     runtime.error(`Gateway service install failed: ${formatErrorMessage(err)}`);

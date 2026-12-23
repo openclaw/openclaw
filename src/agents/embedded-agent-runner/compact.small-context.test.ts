@@ -52,6 +52,7 @@ beforeEach(async () => {
 async function compactWithSentTools(
   trigger: "manual" | "overflow",
   {
+    disableTools = false,
     disableAutomatic = false,
     supportsTools,
     bootstrapWorkspaceDir,
@@ -60,6 +61,7 @@ async function compactWithSentTools(
   }: {
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
+    disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
     bootstrapWorkspaceDir?: string;
@@ -83,7 +85,7 @@ async function compactWithSentTools(
   }
   const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
-  if (supportsTools !== false) {
+  if (supportsTools !== false && !disableTools) {
     createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
   }
   for (let turn = 0; turn < 8; turn++) {
@@ -113,13 +115,15 @@ async function compactWithSentTools(
   }));
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
-  vi.mocked(createAgentSession).mockImplementation(({ model: activeModel, customTools }) =>
-    createTestSession({
-      model: activeModel,
-      customTools,
-      sessionManager: manager,
-      settingsManager,
-    }),
+  vi.mocked(createAgentSession).mockImplementation(
+    ({ model: activeModel, customTools, callableToolNames }) =>
+      createTestSession({
+        model: activeModel,
+        customTools,
+        callableToolNames,
+        sessionManager: manager,
+        settingsManager,
+      }),
   );
   const summary = "The code word is copper. Eight source documents were acknowledged.";
   const requests: Request[] = [];
@@ -222,6 +226,7 @@ async function compactWithSentTools(
         }
       : {}),
     trigger,
+    disableTools,
     force: trigger === "manual",
     tokenBudget: 512,
   });
@@ -313,6 +318,13 @@ it("skips the primary's schemas and the deferred registry after a preparation fa
 
 it.each(["manual", "overflow"] as const)("omits unpinned schemas on %s", async (trigger) => {
   await compactWithSentTools(trigger, { checkpoint: "absent" });
+});
+
+it("retains only the pinned prefix with tool choice disabled on a tool-free recovery", async () => {
+  await compactWithSentTools("overflow", { disableTools: true, checkpoint: "routed" });
+  expect(createOpenClawCodingToolsMock).not.toHaveBeenCalled();
+  const { createAgentSession } = await import("../sessions/sdk.js");
+  expect(vi.mocked(createAgentSession).mock.calls[0]?.[0]?.callableToolNames).toEqual(new Set());
 });
 
 it("omits pinned schemas when the current model cannot use tools", async () => {

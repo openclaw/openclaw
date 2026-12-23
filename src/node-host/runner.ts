@@ -59,6 +59,8 @@ import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 type NodeHostRunOptions = {
+  /** The command used up its target file or join link, so repeating it cannot connect. */
+  targetConsumed?: boolean;
   preparedRuntime?: Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
   gatewayTarget?: NodeHostGatewayConfig;
   gatewayHost: string;
@@ -350,6 +352,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   let consecutivePermanentGatewayRejections = 0;
   const autoUpdateAbort = new AbortController();
   let autoUpdateStart: Promise<void> | undefined;
+  let canRepeatCommand = !opts.targetConsumed;
   let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
     if (resumeConfig || gateway.kind === "openclaw-id") {
@@ -526,12 +529,25 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         info.detailCode !== null && NODE_HOST_EXIT_ON_RECONNECT_PAUSE_CODES.has(info.detailCode);
       const detail = info.detailCode ? ` detail=${info.detailCode}` : "";
       const reason = info.reason.trim() || "no close reason";
-      const action = shouldExit ? "exiting for supervisor restart" : "waiting for operator action";
+      // The Gateway no longer speaks this node's protocol; only a newer release can reconnect.
+      const updating =
+        info.detailCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH &&
+        canAutoUpdate() &&
+        (canRepeatCommand || tunnel !== undefined);
+      const action = shouldExit
+        ? "exiting for supervisor restart"
+        : updating
+          ? "checking for a compatible release"
+          : "waiting for operator action";
       writeStderrLine(
         `node host gateway reconnect paused after close (${info.code}): ${reason}${detail}; ${action}`,
       );
       if (shouldExit) {
         void finish(1).finally(() => requestExitAfterOneShotOutput(undefined, 1));
+      } else if (updating) {
+        void updateRefusedNode().catch((error: unknown) => {
+          writeStderrLine(`node host update check failed: ${String(error)}`);
+        });
       }
     },
     onClose: (code, reason) => {
@@ -550,11 +566,37 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     },
   });
 
+  function canAutoUpdate(): boolean {
+    return (
+      isNodeHostLauncherChild() &&
+      !opts.ephemeral &&
+      !opts.stopAfterFirstConnect &&
+      !autoUpdateAbort.signal.aborted
+    );
+  }
+
+  async function updateRefusedNode(): Promise<void> {
+    // An OpenClaw ID target is saved before the first connection, and joining again is refused.
+    // Other targets may still need the pairing code in their original command.
+    if (tunnel) {
+      await saveRestartArguments();
+    }
+    await startAutoUpdate();
+  }
+
   async function announceLauncherReady(url: string, tlsFingerprint?: string) {
-    if (!isNodeHostLauncherChild() || opts.ephemeral || autoUpdateAbort.signal.aborted) {
+    if (!canAutoUpdate()) {
       return;
     }
-    const endpoint = tunnel ? undefined : new URL(url);
+    await saveRestartArguments(tunnel ? undefined : new URL(url), tlsFingerprint);
+    if (autoUpdateAbort.signal.aborted) {
+      return;
+    }
+    await notifyNodeHostLauncherReady(VERSION);
+    await startAutoUpdate();
+  }
+
+  async function saveRestartArguments(endpoint?: URL, tlsFingerprint?: string): Promise<void> {
     const args = [
       "node",
       "run",
@@ -595,10 +637,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       args.push("--parent-stdin");
     }
     await setNodeHostLauncherRestartArguments(args);
-    if (autoUpdateAbort.signal.aborted) {
-      return;
-    }
-    await notifyNodeHostLauncherReady(VERSION);
+    canRepeatCommand = true;
+  }
+
+  async function startAutoUpdate(): Promise<void> {
     autoUpdateStart ??= import("./auto-update.js").then(({ startNodeHostAutoUpdate }) => {
       if (!autoUpdateAbort.signal.aborted) {
         autoUpdater = startNodeHostAutoUpdate({
