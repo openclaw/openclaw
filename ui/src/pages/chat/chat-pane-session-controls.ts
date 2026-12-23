@@ -28,7 +28,6 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import {
   chatBackgroundRuns,
-  chatStopScope,
   getAcceptedChatHistorySession,
   isChatSessionProvenAbsent,
 } from "./chat-history-state.ts";
@@ -609,7 +608,7 @@ export function createChatPaneSessionActionCallbacks(params: {
     );
   };
   let canStop = false;
-  let stopScope: ReturnType<typeof chatStopScope>;
+  let stopScope: "session" | undefined;
   const readAccess = () => {
     const snapshot = params.getSnapshot();
     const session = selectedChatSessionRow(state);
@@ -617,9 +616,10 @@ export function createChatPaneSessionActionCallbacks(params: {
     stopScope =
       invited ||
       isSubagentSessionKey(sessionKey) ||
+      (runId && chatBackgroundRuns(state)?.length) ||
       !isGatewayCapabilityAdvertised(snapshot, "session-abort-keeps-queue")
         ? undefined
-        : chatStopScope(state);
+        : "session";
     const access = readChatSessionActionAccess(snapshot, Boolean(runId) && !stopScope, {
       session,
       runId,

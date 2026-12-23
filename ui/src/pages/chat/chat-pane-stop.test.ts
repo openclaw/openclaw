@@ -193,6 +193,20 @@ describe("chat pane Stop intent", () => {
     expect(request).toHaveBeenCalledWith("chat.background", target);
     expect(hasDirectSessionRun(state)).toBe(false);
     expect(state.chatMessage).toBe("keep this draft");
+    state.sessionsResult = sessionsWith({
+      ...session,
+      hasActiveRun: false,
+      activeRunIds: [],
+      status: "done",
+      hasActiveSubagentRun: true,
+    });
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledWith("sessions.abort", {
+      key: session.key,
+      userInitiated: true,
+    });
+    expect(request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
+    request.mockClear();
     state.chatRunId = "later-run";
     state.chatStream = "Answer in progress";
     await state.handleSendChat("/stop");

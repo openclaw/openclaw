@@ -366,7 +366,7 @@ async function abortChatRun(
     return false;
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
-  if (Array.isArray(scope) && !hasDirectSessionRun(state)) {
+  if (Array.isArray(scope) && !hasAbortableSessionRun(state)) {
     const results = await Promise.all(
       scope.map((runId) => requestChatAbort(client, { ...captured, runId, userInitiated: true })),
     );
