@@ -3,12 +3,12 @@
 import { Buffer } from "node:buffer";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { notifyBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { createChatSubmissions } from "../../../app/chat-submissions.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
-import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { releaseChatAttachmentPayloads } from "../attachment-payload-store.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -25,6 +25,7 @@ import {
   threadProps,
 } from "./chat-transcript.test-support.ts";
 
+const cleanups: (() => void)[] = [];
 const ownedAttachments: ChatAttachment[] = [];
 const previewBlobs = new Map<string, Blob>();
 
@@ -121,7 +122,7 @@ function mountTranscriptPane(props: ChatThreadProps) {
     }
     flush();
   };
-  onTestFinished(() => {
+  cleanups.push(() => {
     root?.unmount();
     releaseChatMediaResourceOwner(renderPane);
     transcript.dispose();
@@ -332,9 +333,12 @@ beforeEach(() => {
     expect(previewBlobs.delete(url)).toBe(true);
   });
 });
-afterEach(() => {
+afterEach(async () => {
   try {
-    cleanupSolid();
+    for (const cleanup of cleanups.splice(0).toReversed()) {
+      cleanup();
+    }
+    await Promise.resolve();
     releaseChatAttachmentPayloads(ownedAttachments);
     expect(previewBlobs.size).toBe(0);
   } finally {
