@@ -685,11 +685,12 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       label: "Leaking faucet",
     });
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
-    const rank = vi.spyOn(localEmbeddings, "search").mockImplementation(async ({ documents }) => {
-      expect(typeof documents === "function" ? await documents() : documents).toEqual([
-        { title: "Leaking faucet", text: "How do I fix a slow leak?" },
-      ]);
-      return { hits: [{ index: 0, score: 0.8 }] };
+    const rank = vi.spyOn(localEmbeddings, "search");
+    const batches: (readonly { title?: string; text: string }[])[] = [];
+    rank.mockImplementation(async ({ documents }) => {
+      const batch = typeof documents === "function" ? await documents() : documents;
+      batches.push(batch);
+      return { hits: batch.length ? [{ index: 0, score: 0.8 }] : [] };
     });
     const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
     const request = {
@@ -705,6 +706,7 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     setRuntimeConfigSnapshot(enabled.getRuntimeConfig());
     const result = await search(enabled, identifiedClient(owner), request);
     expect(result.ok, result.error?.message).toBe(true);
+    expect(batches[0]).toEqual([{ title: "Leaking faucet", text: "How do I fix a slow leak?" }]);
     expect(rank.mock.calls[0]?.[0]).toMatchObject({
       limit: 5,
       minScore: 0.3244,
@@ -731,6 +733,7 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       return { hits: [{ index: 0, score: 0.8 }] };
     });
     const cleared = await search(enabled, identifiedClient(owner), request);
+    expect(cleared.ok, cleared.error?.message).toBe(true);
     expect(cleared.payload?.sessions).toEqual([]);
     expect(lookup).not.toHaveBeenCalled();
   });
