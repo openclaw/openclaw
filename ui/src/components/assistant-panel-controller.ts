@@ -5,9 +5,10 @@ import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { sessionParticipationBlocked } from "../app/operator-access.ts";
+import { t } from "../i18n/index.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
 import type { ChatSelectionSource } from "../lib/chat/chat-types.ts";
-import { formatUiError } from "../lib/format-error.ts";
+import { formatUiError, UserFacingError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { MIN_PAGE_WIDTH } from "../lib/right-dock-width.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
@@ -546,16 +547,17 @@ export function createAssistantPanel(
               const pane = primaryPane(sessionKey);
               await pane?.updateComplete;
               await pane?.composerRestored;
-              if (
+              const attached =
                 pane?.composerElement?.disabled === false &&
                 context.gateway.snapshot.client === client &&
-                primaryPane(sessionKey) === pane
-              ) {
+                primaryPane(sessionKey) === pane &&
                 pane.stageSelectionComment?.({
                   ...selection,
                   sessionKey: pageSessionKey,
                   comment: "",
                 });
+              if (!attached) {
+                throw new UserFacingError(t("chat.messages.homeQuoteFailed"));
               }
             })
             .catch((error: unknown) =>
