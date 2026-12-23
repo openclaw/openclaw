@@ -160,12 +160,16 @@ export function createToolTerminalObserver(
       } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
         pendingCatalogMiss = failure;
       } else {
-        const nextReplaySafe =
-          normalizeLowercaseStringOrEmpty(observation.toolName) === "message"
-            ? isReplaySafeToolCall(observation.toolName, executedArguments)
-            : isReplaySafeToolCall(observation.toolName, {});
-        // A read-only failure must not hide an earlier unresolved mutating failure.
-        if (!(lastToolError && !lastToolErrorReplaySafe && nextReplaySafe)) {
+        const isMessageTool = normalizeLowercaseStringOrEmpty(observation.toolName) === "message";
+        const nextReplaySafe = isMessageTool
+          ? isReplaySafeToolCall(observation.toolName, executedArguments)
+          : isReplaySafeToolCall(observation.toolName, {});
+        const keepsEarlierFailure =
+          isMessageTool &&
+          nextReplaySafe &&
+          lastToolError !== undefined &&
+          (!lastToolErrorReplaySafe || lastToolError.mutatingAction === true);
+        if (!keepsEarlierFailure) {
           lastToolError = failure;
           failedDispatchTarget =
             typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;

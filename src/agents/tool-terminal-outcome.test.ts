@@ -693,6 +693,74 @@ describe("tool terminal outcome observer", () => {
     expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
   });
 
+  it("keeps a rejected model change after a failed process log and a later process list success", () => {
+    const observe = createToolTerminalObserver("run-kept-model-change-after-process-log");
+    observe(
+      failed("process", "No process with id 42.", {
+        arguments: { action: "log", sessionId: "expired-session" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("session_status", "Model change rejected.", {
+        arguments: { model: "gpt-5.6-luna" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "process",
+      arguments: { action: "list" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "session_status",
+      error: "Model change rejected.",
+      mutatingAction: true,
+    });
+    expect(payloads).toEqual([expect.objectContaining({ isError: true })]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a rejected model change after a later failed message read and successful work", () => {
+    const observe = createToolTerminalObserver("run-kept-model-change-before-message-read");
+    observe(
+      failed("session_status", "Model change rejected.", {
+        arguments: { model: "gpt-5.6-luna" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "session_status",
+      error: "Model change rejected.",
+      mutatingAction: true,
+    });
+    expect(payloads).toEqual([expect.objectContaining({ isError: true })]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
   it("classifies a tracked message read from its adjusted arguments", () => {
     const runId = "run-recovered-message-read-tracked";
     const toolCallId = "call-message-read-tracked";
