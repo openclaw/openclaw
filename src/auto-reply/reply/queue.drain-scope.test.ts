@@ -150,6 +150,9 @@ it.each([
             : kind === "cleared before formatting"
               ? "Thursday"
               : target.body,
+      ReplyToStructuredContext: [
+        { label: "Quoted card", source: "fixture", type: "contact", payload: { name: "Rae Card" } },
+      ],
     },
     undefined,
     undefined,
@@ -197,8 +200,12 @@ it.each([
     expect(rendered?.match(/Thursday|Friday/g)).toEqual(
       cleared ? null : kind === "unchanged" ? ["Thursday", "Thursday"] : ["Friday"],
     );
+    if (kind === "unchanged") {
+      expect(rendered).toContain("Rae Card");
+    }
     if (cleared) {
       expect(rendered).toContain("#900 [reply target] Ada");
+      expect(rendered).not.toContain("Rae Card");
     }
     if (rich) {
       expect(rendered).toContain(JSON.stringify(edited));

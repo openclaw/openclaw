@@ -50,13 +50,14 @@ it.each([
   "last-part",
   "contact-without-preview",
   "contact-last-without-preview",
+  "quoted-contact",
   "revoked-contact",
   "newer-native-preview",
 ] as const)("keeps queued WhatsApp quote context current (%s)", async (kind) => {
   const multipleQuestions = kind === "standalone" || kind === "late-mentioned-edit";
   const isLastContact = kind === "contact-last-without-preview";
   const revokedContact = kind === "revoked-contact";
-  const quotedContact = revokedContact;
+  const quotedContact = kind === "quoted-contact" || revokedContact;
   const isContact = kind === "contact-without-preview" || isLastContact || quotedContact;
   const nativePreviewIsNewer = kind === "newer-native-preview";
   const reprojectedRevert = kind === "reprojected-revert";
@@ -225,6 +226,11 @@ it.each([
           expect(text).not.toMatch(/Dispatch Desk|\+12025550110|\+12025550120/);
         }
       } else if (isContact) {
+        if (quotedContact) {
+          expect(prompt).toMatch(
+            /Reply target of current user message[^\n]*\n```json\n[^\n]*Dispatch Desk/,
+          );
+        }
         expect(prompt).toContain("Dispatch Desk");
         expect(prompt).toContain("+12025550110");
         expect(prompt).toContain("+12025550120");

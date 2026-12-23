@@ -607,7 +607,15 @@ export function buildInboundUserContext(
   const rawReplyToBody = sanitizePromptBody(ctx.ReplyToBody);
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
-  const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
+  const replyToStructuredContext = ctx.ReplyToStructuredContext?.map((entry) => ({
+    label: normalizePromptMetadataString(entry.label),
+    source: normalizePromptMetadataString(entry.source),
+    type: normalizePromptMetadataString(entry.type),
+    payload: entry.payload,
+  }));
+  const hasReplyTargetMetadata = Boolean(
+    replyToId || replyToSender || replyToBody || replyToStructuredContext?.length,
+  );
   let replyTarget: QueuedGroupHistory["replyTarget"];
   let initialReplyEdit: ReturnType<NonNullable<QueuedGroupHistory["replyTarget"]>["renderEdit"]>;
   if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
@@ -619,9 +627,13 @@ export function buildInboundUserContext(
       sender_label: replyToSender,
       is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
     };
-    const formatReply = (body?: string) =>
-      formatContextJsonBlock(label, { ...metadata, body: body || undefined });
-    const original = formatReply(replyToBody);
+    const formatReply = (body?: string, quotedContext?: typeof replyToStructuredContext) =>
+      formatContextJsonBlock(label, {
+        ...metadata,
+        body: body || undefined,
+        structured_context: quotedContext?.length ? quotedContext : undefined,
+      });
+    const original = formatReply(replyToBody, replyToStructuredContext);
     const target = pending?.replyTarget;
     if (
       replyToSender &&
