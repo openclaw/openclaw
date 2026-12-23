@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { scanDoctorSessionEntriesTolerant } from "../config/sessions/session-accessor.js";
@@ -26,6 +27,7 @@ import {
   readDatabasePathIdentitySync,
 } from "../infra/sqlite-worker-identity.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import { formatAgentDatabaseRecoveryCommandHint } from "../infra/state-migrations.agent-owner-guidance.js";
 import { normalizeLegacySessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
 import {
   createLegacyStateMigrationStepReceipt,
@@ -100,6 +102,48 @@ type PreparedSessionEntryRepairParams =
       deferSchemaRepair?: boolean;
       deferToMediaPreparation?: boolean;
     });
+
+type AgentDatabaseFailureContext = {
+  agentId: string;
+  sqlitePath: string;
+  env: NodeJS.ProcessEnv;
+};
+
+const agentDatabaseFailureContexts = new WeakMap<object, AgentDatabaseFailureContext>();
+
+function rememberAgentDatabaseFailure(error: unknown, context: AgentDatabaseFailureContext): void {
+  if (error !== null && (typeof error === "object" || typeof error === "function")) {
+    agentDatabaseFailureContexts.set(error, context);
+  }
+}
+
+function readAgentDatabaseFailureContext(error: unknown): AgentDatabaseFailureContext | undefined {
+  return error !== null && (typeof error === "object" || typeof error === "function")
+    ? agentDatabaseFailureContexts.get(error)
+    : undefined;
+}
+
+function isConfirmedEmptyFile(pathname: string): boolean {
+  try {
+    const stat = fs.lstatSync(pathname);
+    return stat.isFile() && stat.size === 0;
+  } catch {
+    return false;
+  }
+}
+
+function formatSessionEntryFailureWarning(error: unknown): string {
+  const message = formatErrorMessage(error);
+  const context = readAgentDatabaseFailureContext(error);
+  if (!context || message.includes("--session-sqlite recover")) {
+    return message;
+  }
+  const hint = formatAgentDatabaseRecoveryCommandHint(context.agentId, error, {
+    env: context.env,
+    confirmedEmpty: isConfirmedEmptyFile(context.sqlitePath),
+  });
+  return hint ? `${hint} ${message}` : message;
+}
 
 async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairParams) {
   const signal = resolveSqliteInspectionSignal();
@@ -207,6 +251,11 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         deferredWarnings.push(warning);
         continue;
       }
+      rememberAgentDatabaseFailure(error, {
+        agentId: target.agentId,
+        sqlitePath: target.sqlitePath,
+        env: params.env,
+      });
       throw error;
     }
   }
@@ -236,6 +285,13 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
             updateDeliveryProjection: params.updateDeliveryProjection,
             ...(assertCurrent ? { assertCurrent: () => assertCurrent(target) } : {}),
           });
+        } catch (error) {
+          rememberAgentDatabaseFailure(error, {
+            agentId: target.agentId,
+            sqlitePath: target.sqlitePath,
+            env: params.env,
+          });
+          throw error;
         } finally {
           if (!wasOpen) {
             await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
@@ -401,6 +457,7 @@ export async function repairLegacySessionEntryStates(params: {
     });
   } catch (error) {
     const endpoints = [{ kind: "owner" as const, id: "session-entry-state" }];
+    const warning = formatSessionEntryFailureWarning(error);
     throw new DoctorStateMigrationRefusalError([
       createLegacyStateMigrationStepReceipt(
         {
@@ -411,7 +468,12 @@ export async function repairLegacySessionEntryStates(params: {
           requiredness: "required",
           reversibility: "checkpoint-required",
         },
-        { changes: [], warnings: [formatErrorMessage(error)] },
+        {
+          changes: [],
+          warnings: [warning],
+          // Refusal failure facts cap messages at 200 characters; keep longer recovery commands intact.
+          ...(warning.length > 200 ? { notices: [warning] } : {}),
+        },
       ),
     ]);
   }

@@ -321,6 +321,29 @@ async function recoverCorruptSqliteTargets(
       continue;
     }
     const hasDatabase = recoveryFiles.existing.includes(sqlitePath);
+    if (hasDatabase && readRegularFileSize(sqlitePath) === 0) {
+      const dataSidecars = recoveryFiles.existing.filter(
+        (file) =>
+          file !== sqlitePath &&
+          (file.endsWith("-wal") || file.endsWith("-journal")) &&
+          (readRegularFileSize(file) ?? 0) > 0,
+      );
+      if (dataSidecars.length > 0) {
+        reports.push(
+          createEmptyDatabaseSidecarRefusalTargetReport(target, sqlitePath, dataSidecars),
+        );
+        continue;
+      }
+      reports.push(
+        recoverCorruptSqliteTarget(
+          target,
+          sqlitePath,
+          new Error("SQLite agent database is empty (0 bytes)"),
+          () => maintenance.assertOwned(),
+        ),
+      );
+      continue;
+    }
     const inspection = hasDatabase
       ? inspectSqliteForRecovery(sqlitePath, recoveryFiles.existing)
       : {
@@ -473,6 +496,28 @@ function createRecoverInspectionFailureTargetReport(
     message: `${sqlitePath}: ${String(error)}`,
   });
   return report;
+}
+
+function createEmptyDatabaseSidecarRefusalTargetReport(
+  target: SessionStoreTarget,
+  sqlitePath: string,
+  sidecars: readonly string[],
+): DoctorSessionSqliteTargetReport {
+  const report = createEmptyRecoverTargetReport(target, sqlitePath);
+  report.issues.push({
+    code: "sqlite_empty_database_sidecars_present",
+    message: `Empty SQLite database ${sqlitePath} has non-empty sidecars (${sidecars.join(", ")}); refusing to move the files aside because the sidecars may contain recoverable data. Preserve the full file set, back it up, and use a verified backup or restore the matching sidecar files before retrying recovery.`,
+  });
+  return report;
+}
+
+function readRegularFileSize(filePath: string): number | undefined {
+  try {
+    const stat = fs.lstatSync(filePath);
+    return stat.isFile() ? stat.size : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function isCanonicalAgentIndexCorruptionError(error: unknown): boolean {

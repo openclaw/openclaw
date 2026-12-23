@@ -205,6 +205,78 @@ describe("runDoctorSessionSqlite", () => {
     },
   );
 
+  it("recovers a zero-length agent database when no sidecar holds data", async () => {
+    const { sqlitePath, recover } = createRecoveryStore();
+    writePrivateFile(sqlitePath, "");
+    const report = await recover();
+    expect(report.totals.issues).toBe(0);
+    expect(report.targets[0]?.corruptRecovery?.movedFiles).toEqual([
+      expect.stringMatching(
+        new RegExp(`^${sqlitePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.corrupt-`),
+      ),
+    ]);
+    expectMissing(sqlitePath);
+    expect(
+      fs.readdirSync(path.dirname(sqlitePath)).filter((entry) => entry.includes(".corrupt-")),
+    ).toHaveLength(1);
+  });
+
+  it.each(["-wal", "-shm"] as const)(
+    "recovers a zero-length agent database with empty %s sidecars",
+    async (suffix) => {
+      const { sqlitePath, recover } = createRecoveryStore();
+      const sidecarPath = `${sqlitePath}${suffix}`;
+      writePrivateFile(sqlitePath, "");
+      writePrivateFile(sidecarPath, "");
+      const report = await recover();
+      expect(report.totals.issues).toBe(0);
+      expect(report.targets[0]?.corruptRecovery?.movedFiles).toHaveLength(2);
+      expectMissing(sqlitePath);
+      expectMissing(sidecarPath);
+      expect(
+        report.targets[0]?.corruptRecovery?.movedFiles.some((moved) =>
+          moved.startsWith(`${sidecarPath}.corrupt-`),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it("recovers a zero-length agent database with a non-empty -shm sidecar and no data sidecar", async () => {
+    const { sqlitePath, recover } = createRecoveryStore();
+    writePrivateFile(sqlitePath, "");
+    writePrivateFile(`${sqlitePath}-shm`, "shared memory index");
+    const report = await recover();
+    expect(report.totals.issues).toBe(0);
+    expect(report.targets[0]?.corruptRecovery?.movedFiles).toHaveLength(2);
+    expectMissing(sqlitePath);
+    expectMissing(`${sqlitePath}-shm`);
+  });
+
+  it.each(["-wal", "-journal"] as const)(
+    "refuses to move a zero-length agent database with a non-empty %s sidecar",
+    async (suffix) => {
+      const { sqlitePath, recover } = createRecoveryStore();
+      writePrivateFile(sqlitePath, "");
+      const sidecarPath = `${sqlitePath}${suffix}`;
+      writePrivateFile(sidecarPath, "recoverable sidecar bytes");
+      const report = await recover();
+      expect(report.totals.issues).toBe(1);
+      expect(report.targets[0]?.corruptRecovery).toBeUndefined();
+      expect(report.targets[0]?.issues[0]).toMatchObject({
+        code: "sqlite_empty_database_sidecars_present",
+        message: expect.stringContaining(sidecarPath),
+      });
+      expect(report.targets[0]?.issues[0]?.message).toContain(
+        "Preserve the full file set, back it up",
+      );
+      expect(fs.readFileSync(sqlitePath)).toEqual(Buffer.alloc(0));
+      expect(fs.readFileSync(sidecarPath, "utf8")).toBe("recoverable sidecar bytes");
+      expect(
+        fs.readdirSync(path.dirname(sqlitePath)).filter((entry) => entry.includes(".corrupt-")),
+      ).toEqual([]);
+    },
+  );
+
   it.each(["directory", "maintenance", "inspection"] as const)(
     "preserves recovery state when inspection fails (%s)",
     async (failure) => {

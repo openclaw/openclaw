@@ -721,6 +721,54 @@ it("keeps the schema remedy in the session-entry refusal after redacting the dat
   );
 });
 
+it.each(["corrupt", "empty"] as const)(
+  "names the profile-aware session-sqlite recovery command in the session-entry refusal (%s)",
+  async (kind) => {
+    const pathname = agentDatabase().path;
+    closeOpenClawAgentDatabasesForTest();
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      fs.rmSync(`${pathname}${suffix}`, { force: true });
+    }
+    if (kind === "empty") {
+      fs.writeFileSync(pathname, Buffer.alloc(0));
+    } else {
+      fs.writeFileSync(pathname, "not a sqlite database");
+    }
+    const refusal = await repairLegacySessionEntryStates({
+      apply: false,
+      cfg: {},
+      env: { ...state.env, OPENCLAW_PROFILE: "P" },
+    }).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(DoctorStateMigrationRefusalError);
+    expect((refusal as Error).message).toContain(
+      "openclaw --profile P doctor --session-sqlite recover --session-sqlite-agent main",
+    );
+    expect((refusal as Error).message).toContain(
+      kind === "empty" ? "Session metadata unavailable" : "not a database",
+    );
+  },
+);
+
+it("keeps a long profile and agent recovery command intact in the refusal", async () => {
+  const profile = "p".repeat(64);
+  const agentId = "a".repeat(64);
+  const pathname = openOpenClawAgentDatabase({ agentId, env: state.env }).path;
+  closeOpenClawAgentDatabasesForTest();
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    fs.rmSync(`${pathname}${suffix}`, { force: true });
+  }
+  fs.writeFileSync(pathname, "not a sqlite database");
+  const refusal = await repairLegacySessionEntryStates({
+    apply: false,
+    cfg: { agents: { entries: { [agentId]: {} }, defaults: { systemAgent: { agentId } } } },
+    env: { ...state.env, OPENCLAW_PROFILE: profile },
+  }).catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(DoctorStateMigrationRefusalError);
+  expect((refusal as Error).message).toContain(
+    `openclaw --profile ${profile} doctor --session-sqlite recover --session-sqlite-agent ${agentId}`,
+  );
+});
+
 it.each([false, true])(
   "refuses a failed raw scan with schema deferral %s",
   async (deferSchemaRepair) => {

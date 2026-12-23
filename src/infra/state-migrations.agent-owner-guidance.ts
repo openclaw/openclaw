@@ -10,25 +10,56 @@ import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 import { isTerminalSqliteIntegrityError } from "./sqlite-integrity.js";
 import { planSqliteRecoveryMoves } from "./sqlite-recovery-files.js";
 
-export function formatAgentDatabaseCorruptionRepairHint(
+export function formatAgentDatabaseRecoveryCommand(
   agentId: string,
-  error: unknown,
-): string | undefined {
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return formatCliCommand(
+    `openclaw doctor --session-sqlite recover --session-sqlite-agent ${quoteCliArg(agentId)}`,
+    env,
+  );
+}
+
+export function formatAgentDatabaseRecoveryHint(
+  agentId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const command = formatAgentDatabaseRecoveryCommand(agentId, env);
+  return `Stop the Gateway, back up this database and its SQLite sidecars, then run "${command}" against the same state/config. Recovery repairs supported index corruption or preserves damaged files with a .corrupt-<timestamp> suffix. Restore a verified backup if you need the previous sessions, then restart the Gateway.`;
+}
+
+function hasCorruptAgentDatabaseFailure(error: unknown): boolean {
   if (formatSqliteReadOnlyInspectionFailure(error).includes("creating its private snapshot:")) {
-    return undefined;
+    return false;
   }
-  const corrupt =
+  return (
     isSqliteCorruptionError(error) ||
     collectNestedErrorCandidates(error).some(
       (candidate) => candidate instanceof Error && isTerminalSqliteIntegrityError(candidate),
-    );
-  if (!corrupt) {
+    )
+  );
+}
+
+export function formatAgentDatabaseCorruptionRepairHint(
+  agentId: string,
+  error: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return hasCorruptAgentDatabaseFailure(error)
+    ? formatAgentDatabaseRecoveryHint(agentId, env)
+    : undefined;
+}
+
+export function formatAgentDatabaseRecoveryCommandHint(
+  agentId: string,
+  error: unknown,
+  options: { env?: NodeJS.ProcessEnv; confirmedEmpty?: boolean } = {},
+): string | undefined {
+  if (!options.confirmedEmpty && !hasCorruptAgentDatabaseFailure(error)) {
     return undefined;
   }
-  const command = formatCliCommand(
-    `openclaw doctor --session-sqlite recover --session-sqlite-agent ${quoteCliArg(agentId)}`,
-  );
-  return `Stop the Gateway, back up this database and its SQLite sidecars, then run "${command}" against the same state/config. Recovery repairs supported index corruption or preserves damaged files with a .corrupt-<timestamp> suffix. Restore a verified backup if you need the previous sessions, then restart the Gateway.`;
+  const command = formatAgentDatabaseRecoveryCommand(agentId, options.env);
+  return `Recover this agent database with "${command}" after backing it up.`;
 }
 
 export function formatAgentDatabaseOwnershipRepairHint(pathname: string): string {
