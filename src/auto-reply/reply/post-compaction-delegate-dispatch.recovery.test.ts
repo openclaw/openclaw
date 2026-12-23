@@ -26,6 +26,7 @@ import {
   loadPendingSessionDelivery,
   markSessionDeliveryAttemptStarted,
   SessionDeliveryDeadLetteredError,
+  SessionDeliveryDeferredError,
   SessionDeliverySafeRetryError,
 } from "../../infra/session-delivery-queue-storage.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
@@ -808,6 +809,31 @@ describe("post-compaction queue drain admission (RFC §5.4.4)", () => {
       expect(harness.enqueueInterruptedNotice).toHaveBeenCalledWith({ entry });
       expect(harness.markPendingDelegateSpawnAccepted).not.toHaveBeenCalled();
       expect(harness.reserveAcceptedPostCompactionChainHop).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps a started attempt's entry while its notice's requester is unreadable, then settles it once", async () => {
+    await withSeededStore(async (storePath) => {
+      const harness = createDeliveryDeps({ storePath });
+      harness.enqueueInterruptedNotice.mockRejectedValueOnce(
+        new SessionDeliveryDeferredError("requester occurrence is unreadable"),
+      );
+      const entry = createQueuedEntry({
+        sourceFlowId: "pc-flow-unreadable",
+        sourceExpectedRevision: 2,
+        deliveryStartedAt: DELIVERY_NOW_MS - 1_000,
+        retryCount: 1,
+      });
+
+      await expect(
+        deliverQueuedPostCompactionDelegate({ entry }, harness.deps),
+      ).rejects.toBeInstanceOf(SessionDeliveryDeferredError);
+      await expect(
+        deliverQueuedPostCompactionDelegate({ entry }, harness.deps),
+      ).rejects.toBeInstanceOf(SessionDeliveryDeadLetteredError);
+
+      expect(harness.enqueueInterruptedNotice).toHaveBeenCalledTimes(2);
+      expect(harness.spawnSubagentDirect).not.toHaveBeenCalled();
     });
   });
 
