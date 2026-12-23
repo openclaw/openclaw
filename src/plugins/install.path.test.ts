@@ -57,9 +57,12 @@ it("preserves install input before plugin target creation", async () => {
   const result = await installPluginFromPath({ path: pluginDir, extensionsDir, mode: "update" });
   expect(result).toMatchObject({
     ok: false,
+    code: "invalid_install_target",
     error: expect.stringContaining("where the install is staged"),
   });
   expect(exists(pluginDir, "state")).toBe(false);
+  const link = await installPluginFromPath({ path: pluginDir, extensionsDir, dryRun: true });
+  expect(link).toMatchObject({ ok: true });
 });
 
 it.each(["native", "bundle"])("preserves install input for %s archives", async (kind) => {

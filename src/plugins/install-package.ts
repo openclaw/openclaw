@@ -122,14 +122,14 @@ async function installBundleFromSourceDir(
   }
 
   const targetResult = await resolvePreparedDirectoryInstallTarget({
-    sourceDir: params.sourceDir,
+    sourceDir: dryRun ? undefined : params.sourceDir,
     runtime,
     pluginId,
     extensionsDir: params.extensionsDir,
     requestedMode: mode,
   });
   if (!targetResult.ok) {
-    return { ok: false, error: targetResult.error };
+    return targetResult;
   }
   params.onEffectiveMode?.(targetResult.target.effectiveMode);
 
@@ -247,7 +247,7 @@ async function installPluginFromPackageDir(
     mode,
     resolveEffectiveMode: async (pluginId) => {
       const result = await resolvePreparedDirectoryInstallTarget({
-        sourceDir: params.packageDir,
+        sourceDir: dryRun ? undefined : params.packageDir,
         runtime,
         pluginId,
         extensionsDir: params.extensionsDir,
