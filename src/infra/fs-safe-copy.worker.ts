@@ -25,6 +25,7 @@ import type {
   FsSafeCopyReply,
   FsSafeCopyWrite,
   FsSafeStoreCommand,
+  FsSafeStorePathCommand,
   FsSafeProvisionCopy,
   ProvisionCopyDetails,
 } from "./fs-safe-copy-worker-contract.js";
@@ -128,6 +129,7 @@ if (parentPort) {
     | WorkspaceFilesystemCommand
     | WorkspaceFilesystemReadCommand
     | FsSafeStoreCommand
+    | FsSafeStorePathCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
@@ -173,6 +175,22 @@ if (parentPort) {
             }),
           );
         }
+        case "resolve-store-file":
+          return await control.runNativeSection<FsSafeCopyReply>(() =>
+            withWorkerFsSafeNativeMode(command.nativeMode, async () => {
+              const store = fileStore({
+                rootDir: command.rootDir,
+                dirMode: 0o700,
+                mode: 0o600,
+                maxBytes: command.maxBytes,
+              });
+              await using opened = await store.open(command.relativePath);
+              return {
+                type: "store-path",
+                path: opened.stat.isFile() ? opened.realPath : undefined,
+              };
+            }),
+          );
         case "prune-store":
         case "remove-store-file":
           return await control.runNativeSection<FsSafeCopyReply>(() =>

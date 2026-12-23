@@ -35,6 +35,13 @@ export type FsSafeStoreOperation = { rootDir: string } & (
   | { type: "remove-store-file"; relativePath: string }
   | { type: "prune-store"; options: FileStorePruneOptions }
 );
+export type FsSafeStorePathCommand = {
+  type: "resolve-store-file";
+  rootDir: string;
+  relativePath: string;
+  maxBytes: number;
+  nativeMode: FsSafeNativeMode;
+};
 export type FsSafeStoreCommand = (
   | FsSafeStoreOperation
   | {
@@ -49,9 +56,12 @@ export type FsSafeStoreCommand = (
 export type FsSafeFilesystemCommand =
   | WorkspaceFilesystemCommand
   | WorkspaceFilesystemReadCommand
-  | FsSafeStoreCommand;
+  | FsSafeStoreCommand
+  | FsSafeStorePathCommand;
 export type FsSafeStoreReply = Extract<FsSafeCopyReply, { type: "written" | "failed" }>;
+export type FsSafeStorePathReply = Extract<FsSafeCopyReply, { type: "store-path" | "failed" }>;
 export type FsSafeFilesystemReply =
+  | FsSafeStorePathReply
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
   | FsSafeStoreReply;
@@ -85,6 +95,7 @@ export type ProvisionCopyDetails = {
 };
 
 export type FsSafeCopyReply =
+  | { type: "store-path"; path?: string }
   | ScratchTreeResult
   | { type: "captures-reclaimed"; failures: number; firstFailure?: string }
   | WorkspaceFilesystemReply

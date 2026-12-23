@@ -12,6 +12,8 @@ import type {
   FsSafeFilesystemReply,
   FsSafeStoreCommand,
   FsSafeStoreOperation,
+  FsSafeStorePathCommand,
+  FsSafeStorePathReply,
   FsSafeStoreReply,
 } from "./fs-safe-copy-worker-contract.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
@@ -37,6 +39,10 @@ export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReply>;
+export function runFsSafeFilesystemTask(
+  command: FsSafeStorePathCommand,
+  options?: Options,
+): Promise<FsSafeStorePathReply>;
 export function runFsSafeFilesystemTask(
   command: FsSafeStoreCommand,
   options?: Options,

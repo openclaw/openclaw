@@ -705,15 +705,20 @@ async function writeMediaStream(
  */
 export async function resolveMediaBufferPath(id: string, subdir = "inbound"): Promise<string> {
   const relativePath = resolveMediaRelativePath(id, subdir, "resolveMediaBufferPath");
-  await using opened = await openMediaStore()
-    .open(relativePath)
-    .catch(() => null);
-  if (!opened?.stat.isFile()) {
+  // On this release even an asynchronous store open performs synchronous identity checks.
+  const reply = await runFsSafeFilesystemTask({
+    type: "resolve-store-file",
+    rootDir: getMediaDir(),
+    relativePath,
+    maxBytes: MEDIA_MAX_BYTES,
+    nativeMode: getFsSafeNativeConfig().mode,
+  });
+  if (reply.type !== "store-path" || !reply.path) {
     throw new Error(
       `resolveMediaBufferPath: media ID does not resolve to a file: ${JSON.stringify(id)}`,
     );
   }
-  return opened.realPath;
+  return reply.path;
 }
 
 type ReadMediaBufferResult = {
