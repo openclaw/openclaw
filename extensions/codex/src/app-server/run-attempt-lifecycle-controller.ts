@@ -35,10 +35,61 @@ export function createCodexAttemptLifecycleController(
   const { state, activeTurnItemIds, pendingOpenClawDynamicToolCompletionIds } = turnRuntime;
   type TerminalToolRelease = NonNullable<typeof state.pendingTerminalDynamicToolRelease>;
   type ModelResponse = {
+    threadId?: string;
+    turnId?: string;
     closed: boolean;
-    calls: Map<string, { direct: boolean; result?: TerminalToolRelease }>;
+    calls: Map<string, { direct: boolean; result?: TerminalToolRelease; waitOutput?: boolean }>;
+    waits?: Map<object, { callId: string; confirm: () => void }>;
+    rewritten?: boolean;
+    hasYieldCall?: boolean;
   };
   let modelResponse: ModelResponse | undefined;
+  const invalidated = new WeakSet<object>();
+  const toolState = prompt.context.attemptTools.toolState;
+  toolState.stageNativeWaitReceipt = (threadId, turnId, waitCallId, assignment, confirm) => {
+    if (threadId !== resources.state.thread.threadId || turnId !== turnRuntime.turnIdRef.current) {
+      return false;
+    }
+    const call = waitCallId ? modelResponse?.calls.get(waitCallId) : undefined;
+    if (
+      modelResponse?.waits?.has(assignment) ||
+      (invalidated.has(assignment) && call?.waitOutput === undefined)
+    ) {
+      return true;
+    }
+    if (
+      !modelResponse ||
+      modelResponse.threadId !== threadId ||
+      modelResponse.turnId !== turnId ||
+      !waitCallId ||
+      call?.waitOutput === undefined ||
+      (modelResponse.closed && !modelResponse.hasYieldCall)
+    ) {
+      return false;
+    }
+    (modelResponse.waits ??= new Map()).set(assignment, { callId: waitCallId, confirm });
+    return true;
+  };
+  const finishWaits = (
+    response: ModelResponse,
+    decision: "unpaired" | "advanced" | "unobserved",
+  ) => {
+    for (const [assignment, wait] of response.waits ?? []) {
+      if (
+        decision === "unpaired" ||
+        (decision === "advanced" &&
+          !state.completed &&
+          !runAbortController.signal.aborted &&
+          !response.rewritten &&
+          response.calls.get(wait.callId)?.waitOutput)
+      ) {
+        wait.confirm();
+      } else {
+        invalidated.add(assignment);
+      }
+    }
+    response.waits = undefined;
+  };
   let independentTerminalRelease: TerminalToolRelease | undefined;
   let acceptedYield: TerminalToolRelease | undefined;
   let lastClosedResponseId: string | undefined;
@@ -148,6 +199,9 @@ export function createCodexAttemptLifecycleController(
       if (acceptedYield && resources.projectorRef.current) {
         resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
       }
+      if (modelResponse && acceptedYield && modelResponse.calls.has(acceptedYield.call.callId)) {
+        finishWaits(modelResponse, "unobserved");
+      }
       acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {
@@ -242,6 +296,32 @@ export function createCodexAttemptLifecycleController(
     if (!isJsonObject(notificationParams)) {
       return;
     }
+    const threadId =
+      typeof notificationParams.threadId === "string" ? notificationParams.threadId : undefined;
+    const turnId =
+      typeof notificationParams.turnId === "string" ? notificationParams.turnId : undefined;
+    if (
+      notification.method === "turn/completed" &&
+      modelResponse &&
+      modelResponse.threadId === threadId &&
+      isJsonObject(notificationParams.turn) &&
+      notificationParams.turn.id === modelResponse.turnId
+    ) {
+      finishWaits(modelResponse, modelResponse.hasYieldCall ? "unobserved" : "unpaired");
+    }
+    if (
+      modelResponse &&
+      modelResponse.threadId === threadId &&
+      (notification.method === "thread/compacted" ||
+        (notification.method === "rawResponseItem/completed" &&
+          isJsonObject(notificationParams.item) &&
+          notificationParams.item.type === "compaction") ||
+        ((notification.method === "item/started" || notification.method === "item/completed") &&
+          isJsonObject(notificationParams.item) &&
+          notificationParams.item.type === "contextCompaction"))
+    ) {
+      modelResponse.rewritten = true;
+    }
     if (notification.method === "rawResponse/completed") {
       const responseId = notificationParams.responseId;
       if (typeof responseId !== "string" || !responseId || responseId === lastClosedResponseId) {
@@ -249,10 +329,16 @@ export function createCodexAttemptLifecycleController(
       }
       lastClosedResponseId = responseId;
       if (!modelResponse || modelResponse.closed) {
+        if (modelResponse) {
+          finishWaits(modelResponse, "unobserved");
+        }
         independentTerminalRelease = undefined;
-        modelResponse = { closed: false, calls: new Map() };
+        modelResponse = { threadId, turnId, closed: false, calls: new Map() };
       }
       modelResponse.closed = true;
+      if (!modelResponse.hasYieldCall) {
+        finishWaits(modelResponse, "unpaired");
+      }
       scheduleTerminalDynamicToolReleaseCheck();
       return;
     }
@@ -264,6 +350,17 @@ export function createCodexAttemptLifecycleController(
     }
     const callId = readRawResponseToolCallId(notification);
     const item = notificationParams.item;
+    if (item.type === "function_call_output" && typeof item.call_id === "string") {
+      const call = modelResponse?.calls.get(item.call_id);
+      if (
+        call?.waitOutput !== undefined &&
+        modelResponse?.threadId === threadId &&
+        modelResponse?.turnId === turnId
+      ) {
+        call.waitOutput = true;
+      }
+      return;
+    }
     const startsModelResponse =
       callId !== undefined ||
       item.type === "reasoning" ||
@@ -272,12 +369,27 @@ export function createCodexAttemptLifecycleController(
       return;
     }
     if (!modelResponse || modelResponse.closed) {
+      if (modelResponse) {
+        finishWaits(
+          modelResponse,
+          modelResponse.threadId === threadId && modelResponse.turnId === turnId
+            ? "advanced"
+            : "unobserved",
+        );
+      }
       independentTerminalRelease = undefined;
-      modelResponse = { closed: false, calls: new Map() };
+      modelResponse = { threadId, turnId, closed: false, calls: new Map() };
     }
     if (callId && !modelResponse.calls.has(callId)) {
+      if (
+        item.type === "function_call" &&
+        (item.name === "sessions_yield" || item.name === "openclaw_sessions_yield")
+      ) {
+        modelResponse.hasYieldCall = true;
+      }
       modelResponse.calls.set(callId, {
         direct: item.namespace === CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+        ...(item.type === "function_call" && item.name === "wait_agent" && { waitOutput: false }),
       });
     }
   };

@@ -4,6 +4,7 @@ import { interruptCodexTurnAndWaitBestEffort } from "./attempt-client-cleanup.js
 import { createCodexSteeringQueue } from "./attempt-steering.js";
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { buildEmptyToolTelemetry, createProjector } from "./event-projector.test-harness.js";
+import type { StageNativeWaitReceipt } from "./native-subagent-monitor-types.js";
 import { prepareCodexServerNotification } from "./protocol-validators.js";
 import type { JsonObject, CodexServerNotification } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
@@ -77,12 +78,16 @@ export function createTerminalReleaseHarness(options?: {
     cancel();
     return undefined;
   });
+  const runAbortController = new AbortController();
+  const toolState: { yieldDetected: boolean; stageNativeWaitReceipt?: StageNativeWaitReceipt } = {
+    yieldDetected: options?.yieldDetected ?? false,
+  };
   const resources = {
     prompt: {
       turnState: { codexTurnPromptText: "test" },
       context: {
         attemptTools: {
-          toolState: { yieldDetected: options?.yieldDetected ?? false },
+          toolState,
           toolBridge: {
             telemetry: options?.telemetry ?? { messagingToolSourceReplyPayloads: sourceReplies },
           },
@@ -91,7 +96,7 @@ export function createTerminalReleaseHarness(options?: {
           connection: {
             params: {},
             attemptStartedAt: 0,
-            runAbortController: new AbortController(),
+            runAbortController,
             fastModeAutoProgressState: {},
           },
         },
@@ -168,6 +173,9 @@ export function createTerminalReleaseHarness(options?: {
     sealAdmission,
     cancel,
     sourceReplies,
+    runAbortController,
+    stageReceipt: (...args: Parameters<StageNativeWaitReceipt>) =>
+      toolState.stageNativeWaitReceipt?.(...args) ?? false,
     completeTurn,
     controller,
     receive: (notification: CodexServerNotification) =>

@@ -338,6 +338,8 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           assertCurrent: assertRegistrationCurrent,
           assertCurrentAsync: assertParentSessionCurrent,
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
+          stageNativeWaitReceipt: (...args) =>
+            attemptTools.toolState.stageNativeWaitReceipt?.(...args) ?? false,
           retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
           retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
           claimDirectChild: (threadId) => {

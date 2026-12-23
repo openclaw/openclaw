@@ -46,6 +46,8 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
   return known.deliveryReceipts.addAlias(childThreadId, agentPath);
 }
 
+type StageReceipt = (assignment: object, confirm: () => string[]) => boolean;
+
 type Receipt = {
   agentPath: string;
   result?: string;
@@ -345,7 +347,9 @@ export class CodexNativeSubagentDeliveryReceipts {
   observe(
     receipts: CodexNativeSubagentNotification["receipts"],
     canSettleEarly?: (runId: string) => boolean,
+    stage?: StageReceipt,
   ): string[] {
+    const liveReceipt = stage && receipts.length ? { stage, fresh: new Set<Receipt>() } : undefined;
     for (const { id, agentPath, result } of receipts) {
       if (this.seen.has(id)) {
         continue;
@@ -354,15 +358,17 @@ export class CodexNativeSubagentDeliveryReceipts {
       const positions = agentPath.startsWith("/") ? [...this.positions.values()] : undefined;
       const awaitingAlias =
         positions !== undefined && !positions.some((entry) => entry.paths.has(agentPath));
-      this.pending.push({
+      const receipt: Receipt = {
         agentPath,
         awaitingAlias: awaitingAlias ? "open" : undefined,
         candidates: awaitingAlias ? positions : undefined,
         requiresResult: awaitingAlias,
         result: receiptResultKey(result),
-      });
+      };
+      this.pending.push(receipt);
+      liveReceipt?.fresh.add(receipt);
     }
-    return this.match(canSettleEarly);
+    return this.match(canSettleEarly, liveReceipt);
   }
 
   record(runId: string, paths: Iterable<string>, result: string): string[] {
@@ -429,7 +435,10 @@ export class CodexNativeSubagentDeliveryReceipts {
     return this.match();
   }
 
-  private match(canSettleEarly?: (runId: string) => boolean): string[] {
+  private match(
+    canSettleEarly?: (runId: string) => boolean,
+    liveReceipt?: { fresh: Set<Receipt>; stage: StageReceipt },
+  ): string[] {
     const received: string[] = [];
     if (this.pending.length === 0) {
       return received;
@@ -502,12 +511,29 @@ export class CodexNativeSubagentDeliveryReceipts {
         index += 1;
         continue;
       }
-      outcome.confirmedResults.add(receipt.result);
-      if (!outcome.received) {
+      const confirm = () => {
+        if (
+          this.positions.get(id) !== match ||
+          match.outcome !== outcome ||
+          !canMatchReceipt(receipt, outcome.result)
+        ) {
+          return [];
+        }
+        outcome.confirmedResults.add(receipt.result);
+        if (outcome.received) {
+          return [];
+        }
         outcome.received = true;
-        received.push(id);
-      }
+        return [id];
+      };
       this.pending.splice(index, 1);
+      if (
+        outcome.received ||
+        !liveReceipt?.fresh.has(receipt) ||
+        !liveReceipt.stage(outcome, confirm)
+      ) {
+        received.push(...confirm());
+      }
     }
     return received;
   }
@@ -519,8 +545,9 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   knownChildren: Iterable<KnownReceiptChild<Parent>>;
   canSettleEarly: (runId: string) => boolean;
   applyReceipts: (runIds: readonly string[]) => void;
+  stageReceipt?: (assignment: object, confirm: () => void) => boolean;
 }): void {
-  const { state, notification, knownChildren, applyReceipts } = params;
+  const { state, notification, knownChildren, applyReceipts, stageReceipt } = params;
   const trackers = new Set([state.deliveryReceipts]);
   for (const known of knownChildren) {
     if (known.parent === state) {
@@ -532,6 +559,8 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
       tracker.observe(
         notification.receipts,
         (runId) => notification.completions.length === 0 && params.canSettleEarly(runId),
+        stageReceipt &&
+          ((assignment, confirm) => stageReceipt(assignment, () => applyReceipts(confirm()))),
       ),
     );
   }

@@ -100,7 +100,7 @@ import {
   type CodexNativeSubagentNotification,
 } from "./native-subagent-notification.js";
 import {
-  canNativeParentConsumeCompletion,
+  nativeParentCompletionOwner,
   readNativeSubagentObservations,
   listNativePendingChildren,
   listNativeRequesterParents,
@@ -1474,10 +1474,39 @@ class Monitor {
     }
     const childState = threadId && !pendingNativeTurn ? this.currentChild(threadId) : undefined;
     const nativeNotification = readCodexNativeSubagentNotification(notification);
-    if (parent && canNativeParentConsumeCompletion(parent, readString(params, "turnId"))) {
+    const receiptTurn = readString(params, "turnId");
+    const recipient = parent && nativeParentCompletionOwner(parent, receiptTurn);
+    const stage = recipient?.stageNativeWaitReceipt;
+    if (parent && recipient && receiptTurn) {
       observeCodexNativeSubagentDeliveryReceipts({
         state: parent,
         notification: nativeNotification,
+        stageReceipt:
+          stage &&
+          ((assignment, confirm) =>
+            stage(
+              parent.parentThreadId,
+              receiptTurn,
+              !replay &&
+                notification.method === "item/completed" &&
+                isJsonObject(params?.item) &&
+                params.item.tool === "wait"
+                ? readString(params.item, "id")
+                : undefined,
+              assignment,
+              () => {
+                if (
+                  this.isCurrentParent(parent) &&
+                  parent.turnIds.has(receiptTurn) &&
+                  !recipient.modelExecutionCancelled &&
+                  !recipient.modelExecutionSettled &&
+                  [...parent.owners.values()].includes(recipient) &&
+                  (!recipient.turnId || recipient.turnId === receiptTurn)
+                ) {
+                  confirm();
+                }
+              },
+            )),
         knownChildren: this.knownChildren.values(),
         canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
         applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),

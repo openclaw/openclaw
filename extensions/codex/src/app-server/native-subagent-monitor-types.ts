@@ -94,6 +94,14 @@ export type NativeModelToolInputRequest = Omit<NativeModelInputRequest, "targetT
   assertCurrent: () => void;
 };
 
+export type StageNativeWaitReceipt = (
+  threadId: string,
+  turnId: string,
+  waitCallId: string | undefined,
+  assignment: object,
+  confirm: () => void,
+) => boolean;
+
 export type ParentOwner = {
   requestCustody?: NativeRequestCustody;
   cancelChildProcesses?: (
@@ -120,6 +128,7 @@ export type ParentOwner = {
   modelExecutionCancelled?: true;
   modelExecutionSettled?: true;
   isTurnYielded?: () => boolean;
+  stageNativeWaitReceipt?: StageNativeWaitReceipt;
   nativeReviewRequirement?: { required: boolean };
   claimDirectChild?: (threadId: string) => (() => void) | undefined;
   rejectPendingDirectChild?: (threadId: string, reason: string) => void;

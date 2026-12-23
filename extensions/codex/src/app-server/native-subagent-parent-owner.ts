@@ -46,6 +46,7 @@ export type NativeParentRegistration = Pick<
     | "onDirectChildAccepted"
     | "configurationQualification"
     | "isTurnYielded"
+    | "stageNativeWaitReceipt"
   > & {
     modelSource?: NativeModelSource;
     assertCurrent?: () => void;
@@ -74,24 +75,27 @@ type ParentDependencies = {
   interruptModelExecution?: (threadId: string, turnId: string) => void;
 };
 
-export function canNativeParentConsumeCompletion(state: ParentState, turnId?: string): boolean {
+export function nativeParentCompletionOwner(
+  state: ParentState,
+  turnId?: string,
+): ParentOwner | undefined {
   if (
     !turnId ||
     !state.turnIds.has(turnId) ||
     state.completedModelTurnsBeforeBinding?.has(turnId)
   ) {
-    return false;
+    return undefined;
   }
   const owners = [...state.owners.values()];
   const bound = owners.find((owner) => owner.turnId === turnId);
   const candidates = bound ? [bound] : owners.filter((owner) => !owner.turnId);
   const owner = candidates.length === 1 ? candidates[0] : undefined;
-  return Boolean(
-    owner &&
+  return owner &&
     !owner.modelExecutionSettled &&
     !owner.modelExecutionCancelled &&
-    !owner.isTurnYielded?.(),
-  );
+    !owner.isTurnYielded?.()
+    ? owner
+    : undefined;
 }
 
 export function observeNativeParentTurn(
@@ -174,6 +178,7 @@ export async function registerNativeSubagentParent(
     rejectPendingDirectChild: params.rejectPendingDirectChild,
     onDirectChildAccepted: params.onDirectChildAccepted,
     isTurnYielded: params.isTurnYielded,
+    stageNativeWaitReceipt: params.stageNativeWaitReceipt,
   };
   (state.pendingRegistrations ??= new Set()).add(owner);
   let rootModelBinding: NativeModelBinding | undefined;
