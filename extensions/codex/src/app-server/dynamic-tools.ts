@@ -174,6 +174,11 @@ export function createCodexDynamicToolBridge(params: {
     ? projectCodexDynamicTools(params.registeredTools, { config: params.hookContext?.config })
     : availableProjection;
   const inheritedSpecs = params.registeredSpecs ? [...params.registeredSpecs] : undefined;
+  const inheritedSearch = inheritedSpecs
+    ? flattenCodexDynamicToolFunctions(inheritedSpecs).find(
+        (spec) => spec.name === "sessions_search",
+      )
+    : undefined;
   const inheritedNames = inheritedSpecs
     ? new Set(flattenCodexDynamicToolFunctions(inheritedSpecs).map((tool) => tool.name))
     : undefined;
@@ -209,9 +214,7 @@ export function createCodexDynamicToolBridge(params: {
   );
   if (inheritedSpecs && !params.requireExactRegisteredDefinitions) {
     const search = toolMap.get("sessions_search");
-    const accepted = flattenCodexDynamicToolFunctions(inheritedSpecs).find(
-      (spec) => spec.name === "sessions_search",
-    );
+    const accepted = inheritedSearch;
     if (search && accepted && accepted.description !== search.description) {
       const previous = matchCodexToolDeclaration(search, accepted);
       if (previous) {
@@ -441,7 +444,10 @@ export function createCodexDynamicToolBridge(params: {
             toolName === "sessions_search" &&
             isRecord(value) &&
             value.recoverCurrent !== undefined &&
-            !asOptionalRecord(toolEntry.inputSchema.properties)?.recoverCurrent
+            (!asOptionalRecord(toolEntry.inputSchema.properties)?.recoverCurrent ||
+              (inheritedSpecs &&
+                !asOptionalRecord(asOptionalRecord(inheritedSearch?.inputSchema)?.properties)
+                  ?.recoverCurrent))
           ) {
             throw new Error(
               "Invalid arguments for sessions_search: recoverCurrent is unavailable on this thread.",

@@ -2993,6 +2993,30 @@ describe("Codex app-server thread lifecycle bindings", () => {
       expect(JSON.stringify(denied.contentItems)).toContain("recoverCurrent is unavailable");
       expect(execute).toHaveBeenCalledTimes(1);
       if (mode === "supervision") {
+        tool.description += " Changed definition.";
+        const changed = createCodexDynamicToolBridge(options);
+        await expect(
+          changed.handleToolCall({ ...call, callId: "drift-ordinary" }),
+        ).resolves.toMatchObject({ success: true });
+        const driftDenied = await changed.handleToolCall({
+          ...call,
+          callId: "drift-recovery",
+          arguments: { ...call.arguments, recoverCurrent: true },
+        });
+        expect(driftDenied.success).toBe(false);
+        expect(JSON.stringify(driftDenied.contentItems)).toContain("recoverCurrent is unavailable");
+        expect(execute).toHaveBeenCalledTimes(2);
+        const currentCatalog = createCodexDynamicToolBridge({
+          ...options,
+          registeredSpecs: current,
+        });
+        await expect(
+          currentCatalog.handleToolCall({
+            ...call,
+            callId: "drift-current",
+            arguments: { ...call.arguments, recoverCurrent: true },
+          }),
+        ).resolves.toMatchObject({ success: true });
         return;
       }
       if (mode === "restarted") {
