@@ -2,6 +2,7 @@ import { isAgentRunDirectAbortReason } from "../agents/run-termination.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { hasGatewayContextOwner } from "../plugins/runtime/gateway-request-scope.js";
+import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { notifyListeners } from "../shared/listeners.js";
 import type {
   ReplyOperation,
@@ -310,7 +311,7 @@ export function getSessionControllerWorkCount(): number {
       entry.mailbox?.claim ||
       entry.mailbox?.preparing ||
       // Idle dedupe-expiry timers do not own runnable work.
-      (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
+      (entry.mailbox?.dispatchEnabled && entry.mailbox.timer && !isGatewayRestartDraining()) ||
       entry.lifecycle?.operations.size ||
       [...(entry.lifecycle?.effects ?? [])].some(
         (effect) => effect.phase === "acquired" || effect.phase === "writer",

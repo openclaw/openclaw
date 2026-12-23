@@ -22,6 +22,8 @@ import {
   isGatewayRestartDrainError,
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
+  waitForGatewayRestartFenceSettlement,
+  getGatewayRestartDrainSignal,
 } from "../process/gateway-work-admission.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -49,6 +51,37 @@ type MailboxSelection = {
   prepareDelivery: boolean;
 };
 
+// A reversible signal holds dispatch, not custody. A committed drain never reopens it.
+const restartWaits = new WeakSet<AbortController>();
+function wakeMailboxAfterRestartFence(mailbox: SessionControllerMailbox): void {
+  const wakeController = mailbox.abortController;
+  const drain = getGatewayRestartDrainSignal();
+  if (!mailbox.dispatchEnabled || drain.aborted || restartWaits.has(wakeController)) {
+    return;
+  }
+  restartWaits.add(wakeController);
+  void runInDetachedAsyncContext(async () => {
+    try {
+      await waitForGatewayRestartFenceSettlement();
+    } finally {
+      restartWaits.delete(wakeController);
+    }
+    if (
+      !drain.aborted &&
+      !wakeController.signal.aborted &&
+      mailbox.owner.mailbox === mailbox &&
+      mailbox.abortController === wakeController &&
+      mailbox.dispatchEnabled
+    ) {
+      mailbox.wake();
+    }
+  }).catch((error: unknown) => {
+    defaultRuntime.error?.(
+      "mailbox wake after restart failed for " + mailbox.key + ": " + String(error),
+    );
+  });
+}
+
 function selectSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
 ): MailboxSelection | undefined {
@@ -64,8 +97,7 @@ function selectSessionControllerMailbox(
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
-    // Do not start queued policy preparation that would resume on rollback alone.
-    mailbox.dispatchEnabled = false;
+    wakeMailboxAfterRestartFence(mailbox);
     return undefined;
   }
   // Settled predecessors yield to the next steer before fallback dispatch;
@@ -234,7 +266,7 @@ async function prepareSessionControllerMailboxSelection(
     retry = !(error instanceof AgentDatabaseExecutionAdmissionClosedError);
     if (!(error instanceof FollowupRunDeferredError)) {
       if (isGatewayRestartDrainError(error)) {
-        mailbox.dispatchEnabled = false;
+        wakeMailboxAfterRestartFence(mailbox);
         retry = false;
       } else {
         defaultRuntime.error?.(
