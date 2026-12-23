@@ -38,7 +38,7 @@ To opt out, set this on the node machine:
 ```
 
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn node updates off.
-Opting out only stops future updates; to leave a newer version the node already installed, run `openclaw update` on that machine and restart the node. If the update says that the node keeps its newer version, run the command it prints. This works for nodes that start from the `openclaw` installation you update. A node service installed with `npx` has its own copy and stays on the newer version. A node you start in a terminal with `npx` then runs the version in that `npx` command, unless the update says that the node keeps its newer version.
+Opting out only stops future updates; to leave a newer version the node already installed, run `openclaw update` on that machine and restart the node. If the update says that the node keeps its newer version, run the command it prints. Use this only for nodes that start from the `openclaw` installation you update. Nodes installed or started with `npx` have their own copy.
 `update.auto.enabled` controls only the Gateway.
 
 ### Update a node now
