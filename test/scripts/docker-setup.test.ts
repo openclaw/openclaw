@@ -18,7 +18,7 @@ const sandboxRootTracker = createSuiteTempRootTracker({
   parentDir: resolvePreferredOpenClawTmpDir(),
 });
 
-async function writeDockerStub(binDir: string, logPath: string) {
+async function writeDockerStub(binDir: string, logPath: string, supportsDisplayBind = true) {
   const stub = `#!/usr/bin/env bash
 set -euo pipefail
 log="$DOCKER_STUB_LOG"
@@ -76,7 +76,7 @@ if [[ "\${1:-}" == "compose" ]]; then
   fi
   empty_json='{}'
   case "$*" in
-    *"dist/index.js onboard --help"*) printf '%s\n' "\${DOCKER_STUB_ONBOARD_HELP:---gateway-bind-display}"; exit 0 ;;
+    *"dist/index.js onboard --help"*) printf '%s\n' "${supportsDisplayBind ? "--gateway-bind-display" : "Usage: onboard"}"; exit 0 ;;
     *"config get agents.defaults.sandbox.mode"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_MODE:-}"; exit 0 ;;
     *"config get tools.sandbox.tools --json"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_TOOLS_JSON:-$empty_json}"; exit 0 ;;
     *"config get agents --json"*) printf '%s\n' "\${DOCKER_STUB_AGENTS_JSON:-$empty_json}"; exit 0 ;;
@@ -344,9 +344,9 @@ describe("scripts/docker/setup.sh", () => {
   it.each([true, false])(
     "limits the display argument to supporting images (supported=%s)",
     async (supported) => {
+      await writeDockerStub(sandbox.binDir, sandbox.logPath, supported);
       const { result, lines } = await runLoggedSetup({
         OPENCLAW_GATEWAY_BIND: "loopback",
-        DOCKER_STUB_ONBOARD_HELP: supported ? "--gateway-bind-display <mode>" : "Usage: onboard",
       });
       expect(result.status).toBe(0);
       const onboard = lines.find((line) => line.includes("dist/index.js onboard --mode"));
