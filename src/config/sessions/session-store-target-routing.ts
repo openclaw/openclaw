@@ -117,6 +117,7 @@ export function captureSessionStoreInventoryRouting(
 }
 
 export type SessionStoreTargetInventoryRequest = {
+  requireReadablePaths?: true;
   preserveSourceArtifacts?: true;
   selection?: "configured" | "recovery" | "known-owners";
   config: OpenClawConfig;

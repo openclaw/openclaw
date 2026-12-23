@@ -1,4 +1,5 @@
 import { toUSVString } from "node:util";
+import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
   getNodeSqliteKysely,
   executeSqliteQuerySync,
@@ -282,6 +283,7 @@ export function readSessionChildEntriesInDatabase(
   database: OpenClawAgentDatabaseReader,
   parentSessionKeys: string | readonly string[],
   projection: SessionEntryProjection = "full",
+  archiveLinks = false,
 ): SessionEntrySummary[] {
   const parents = typeof parentSessionKeys === "string" ? [parentSessionKeys] : parentSessionKeys;
   if (parents.length === 0) {
@@ -290,15 +292,31 @@ export function readSessionChildEntriesInDatabase(
   const sessionKeys = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
     .select("session_key");
-  const childKeys = sessionKeys
+  let childKeys = sessionKeys
     .where("parent_session_key", "in", parents)
     .union(sessionKeys.where("spawned_by", "in", parents));
+  if (archiveLinks) {
+    childKeys = childKeys.union(
+      sessionKeys.where((eb) =>
+        eb(
+          jsonExtractText(database.db, eb.ref("entry_json"), "completionOwnerSessionKey"),
+          "in",
+          parents,
+        ),
+      ),
+    );
+  }
+  const rows = selectReadableSessionEntryRows(database, projection).where(
+    "session_key",
+    "in",
+    childKeys,
+  );
   const childRows = executeSqliteQuerySync(
     database.db,
-    selectReadableSessionEntryRows(database, projection)
-      .where("session_key", "in", childKeys)
-      .where("session_key", "not in", parents)
-      .orderBy("session_key", "asc"),
+    (archiveLinks ? rows : rows.where("session_key", "not in", parents)).orderBy(
+      "session_key",
+      "asc",
+    ),
   ).rows.filter((row) => !isInternalSessionEffectsKey(row.session_key));
   const decode = prepareSqliteSessionEntryRowDecoder(database, childRows, projection);
   return childRows.flatMap((row) => {

@@ -935,6 +935,26 @@ test.for([
   }),
 );
 
+test("guarded archive leaves an initializing session unchanged", async () => {
+  const { storePath, sessionKey, sessionId } = await createArchiveSession("initializing", {
+    initializationPending: true,
+  });
+  const read = () => loadSessionEntry({ storePath, sessionKey });
+  const before = read();
+  expect(before?.initializationPending).toBe(true);
+  const result = await directSessionReq("sessions.patch", {
+    key: sessionKey,
+    expectedSessionId: sessionId,
+    archived: true,
+    requireIdle: true,
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE", message: expect.stringContaining("initialization") },
+  });
+  expect(read()).toEqual(before);
+});
+
 test("sessions.patchMany isolates a failed archive drain and continues later targets", async () => {
   const batch = await createArchiveBatch();
   const {

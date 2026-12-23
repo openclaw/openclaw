@@ -111,7 +111,7 @@ export type SessionExactEntriesWorkerSelection =
     }
   | {
       sessionKeys?: never;
-      selection: { kind: "children"; parentSessionKeys: readonly string[] };
+      selection: { kind: "children"; parentSessionKeys: readonly string[]; archiveLinks?: true };
       projection: "list" | "full";
     }
   | {

@@ -146,6 +146,7 @@ function resolveSessionStoreDiscoveryState(
 export function resolveAllAgentSessionStoreTargetsSync(
   cfg: OpenClawConfig,
   params: {
+    requireReadablePaths?: true;
     env?: NodeJS.ProcessEnv;
     agentIds?: ReadonlySet<string>;
     fixedStoreAgentIds?: ReadonlySet<string>;
@@ -189,7 +190,7 @@ function resolveAllAgentSessionStoreTargets(
     fixedStoreAgentIds: params.fixedStoreAgentIds,
     excludeTarget: params.excludeTarget,
   });
-  const getRealAgentsRoot = createRealAgentsRootResolver();
+  const getRealAgentsRoot = createRealAgentsRootResolver(params.requireReadablePaths);
   const validatedConfiguredTargets = configuredTargets.flatMap((target) => {
     if (params.excludeTarget?.(target)) {
       return [];
@@ -212,6 +213,7 @@ function resolveAllAgentSessionStoreTargets(
         : [];
     }
     const validatedStorePath = resolveValidatedDiscoveredStorePathSync({
+      requireReadablePaths: params.requireReadablePaths,
       sessionsDir: path.dirname(target.storePath),
       agentsRoot,
       realAgentsRoot,
@@ -240,6 +242,7 @@ function resolveAllAgentSessionStoreTargets(
         const valid = recoveryCandidates
           ? isValidatedRecoveryCandidateSessionsDir({ realAgentsRoot, sessionsDir })
           : resolveValidatedDiscoveredStorePathSync({
+              requireReadablePaths: params.requireReadablePaths,
               sessionsDir,
               agentsRoot: agentsDir,
               realAgentsRoot,
@@ -259,7 +262,7 @@ function resolveAllAgentSessionStoreTargets(
         return [discovered];
       });
     } catch (err) {
-      if (shouldSkipDiscoveryError(err)) {
+      if (shouldSkipDiscoveryError(err, params.requireReadablePaths)) {
         return [];
       }
       throw err;

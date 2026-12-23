@@ -102,7 +102,7 @@ export function commitSessionEntryReplacementsInDatabase(
         guard,
         transactionRows.get(guard.sessionKey)?.entry,
         hasQueuedArchiveInput(database, guard.sessionKey, guard.sessionId),
-        readSessionChildEntriesInDatabase(database, [guard.sessionKey], "list"),
+        readSessionChildEntriesInDatabase(database, [guard.sessionKey], "list", true),
       );
     }
   }

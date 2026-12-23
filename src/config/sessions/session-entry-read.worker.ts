@@ -201,6 +201,7 @@ export function readExactSessionEntriesWithLifecycle(
             database,
             parentSessionKeys,
             request.snapshotFields ?? request.projection,
+            request.selection.archiveLinks,
           ),
           lifecycleTimestamps: {},
         };

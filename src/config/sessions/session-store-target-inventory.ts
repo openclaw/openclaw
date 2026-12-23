@@ -417,7 +417,7 @@ function qualifySessionStoreTargetInventory(
           logicalPaths.add(path.join(sessionsDir, "sessions.json"));
         }
       } catch (error) {
-        if (!shouldSkipDiscoveryError(error)) {
+        if (!shouldSkipDiscoveryError(error, captured.requireReadablePaths)) {
           throw error;
         }
       }
@@ -452,6 +452,7 @@ function qualifySessionStoreTargetInventory(
   }
   return {
     ...(captured.preserveSourceArtifacts ? { preserveSourceArtifacts: true as const } : {}),
+    requireReadablePaths: captured.requireReadablePaths,
     selection,
     config,
     agentIds,
@@ -612,6 +613,7 @@ export function readSessionStoreTargetInventory(
       if (request.selection === "recovery") {
         resolveAllAgentSessionStoreTargetsSync(config, {
           ...options,
+          requireReadablePaths: request.requireReadablePaths,
           fixedStoreAgentIds: new Set(request.agentIds),
         });
       } else {

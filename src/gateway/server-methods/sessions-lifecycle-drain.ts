@@ -25,6 +25,7 @@ import { captureSessionStoreTargetInventory } from "../../config/sessions/sessio
 import { prepareSessionStoreTargetInventoryRead } from "../../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../../config/sessions/session-transcript-worker-resources.js";
 import { listConfiguredSessionStoreAgentIds } from "../../config/sessions/targets-configured-agents.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { hasSystemEvents } from "../../infra/system-events.js";
 import {
@@ -75,6 +76,7 @@ import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type SessionLifecycleParams = {
+  archiveHelpers?: ReturnType<typeof createArchiveHelperLookup>;
   action: "archive" | "delete";
   authorize?: () => void;
   beforeCancel?: () => void | Promise<void>;
@@ -129,12 +131,13 @@ function hasAuthoritativeSessionWork(
   );
 }
 
-async function readLifecyclePlacement(params: SessionLifecycleParams) {
+async function readLifecyclePlacement(params: SessionLifecycleParams, guarded = false) {
   const placementService:
     | (NonNullable<GatewayRequestContext["workerSessionPlacementService"]> &
         Partial<Pick<WorkerSessionPlacementStore, "waitForTurnClaimRelease" | "readProjection">>)
     | undefined = params.context.workerSessionPlacementService;
   let placement: WorkerSessionPlacementRecord | undefined;
+  let recoveryPending = false;
   if (params.sessionId) {
     const projection = await placementService?.readProjection?.([params.sessionId], {
       current: true,
@@ -144,6 +147,13 @@ async function readLifecyclePlacement(params: SessionLifecycleParams) {
       : await placementService?.prepareRuntimeRefresh?.(params.sessionId);
     let pending: WorkerWorkspacePendingResult | undefined;
     try {
+      recoveryPending =
+        guarded &&
+        Boolean(
+          projection?.moves.has(params.sessionId) ||
+          projection?.workspaceRecoveryPendingSessionIds.has(params.sessionId) ||
+          preparedPlacement?.move,
+        );
       pending = projection
         ? projection.pendingResults.get(params.sessionId)
         : preparedPlacement
@@ -185,7 +195,63 @@ async function readLifecyclePlacement(params: SessionLifecycleParams) {
       );
     }
   }
-  return { placementService, placement };
+  return { placementService, placement, recoveryPending };
+}
+
+export function createArchiveHelperLookup(cfg: OpenClawConfig, keys: string[]) {
+  let shared: Promise<Set<string>> | undefined;
+  return () => (shared ??= findArchiveHelperOwners(cfg, keys));
+}
+
+async function findArchiveHelperOwners(cfg: OpenClawConfig, keys: string[]) {
+  const owners = new Set<string>();
+  const { inventory } = await prepareSessionStoreCandidatesInWorker({
+    inventory: true,
+    requireReadablePaths: true,
+    ...captureSessionStoreTargetInventory(
+      cfg,
+      listConfiguredSessionStoreAgentIds(cfg),
+      undefined,
+      "recovery",
+      "read",
+    ),
+  });
+  if (!inventory) {
+    throw new Error(IDLE_ARCHIVE_BUSY);
+  }
+  const stores = await prepareSessionStoreTargetInventoryRead(inventory).withRead(
+    async ({ agents }) =>
+      agents.flatMap(({ result }) => {
+        if (result.available) {
+          return result.targets;
+        }
+        if (result.reason === "database-missing") {
+          return [];
+        }
+        throw new Error(IDLE_ARCHIVE_BUSY);
+      }),
+  );
+  for (const store of stores) {
+    const children = await listSessionChildEntriesReadOnly(
+      { ...store, sessionKey: "", projection: "list", archiveLinks: true },
+      keys,
+    );
+    for (const { sessionKey, entry } of children) {
+      if (!isArchiveHelper(sessionKey, entry)) {
+        continue;
+      }
+      for (const owner of [
+        entry.parentSessionKey,
+        entry.spawnedBy,
+        entry.completionOwnerSessionKey,
+      ]) {
+        if (owner && owner !== sessionKey) {
+          owners.add(owner);
+        }
+      }
+    }
+  }
+  return owners;
 }
 
 export async function prepareIdleSessionArchive(
@@ -200,7 +266,9 @@ export async function prepareIdleSessionArchive(
     throw new SessionLifecycleDrainError(
       errorShape(
         ErrorCodes.UNAVAILABLE,
-        "Guarded archive requires an ordinary chat, not an Incognito, ACP or helper session.",
+        entry?.initializationPending
+          ? "Session initialization is pending. Finish setup before archiving."
+          : "Guarded archive requires an ordinary chat, not an Incognito, ACP or helper session.",
       ),
     );
   }
@@ -213,14 +281,24 @@ export async function prepareIdleSessionArchive(
   } = await import("../../agents/subagents/registry/subagent-registry-read.js");
   const { prepareSubagentSessionListReadCache } =
     await import("../../agents/subagents/registry/subagent-registry-state.js");
-  const [{ placement }, [acp]] = await Promise.all([
-    readLifecyclePlacement(params),
+  const [{ placement, recoveryPending }, [acp], { hasRetainedSessionSend }] = await Promise.all([
+    readLifecyclePlacement(params, true),
     readAcpSessionMetaForEntries(
       { cfg, entries: [{ agentId, sessionKey, entry }] },
       { current: true },
     ),
+    import("../../agents/tools/sessions-send-self-hold.js"),
     prepareSubagentSessionListReadCache(),
   ]);
+  if (recoveryPending) {
+    throw new SessionLifecycleDrainError(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        "A worker move or workspace recovery is pending. Finish recovery before archiving.",
+        { retryable: true },
+      ),
+    );
+  }
   if (acp) {
     throw new SessionLifecycleDrainError(
       errorShape(
@@ -291,6 +369,7 @@ export async function prepareIdleSessionArchive(
   const hasPlacementWork = () => {
     const current = context.workerSessionPlacementService?.getMany([sessionId]).get(sessionId);
     return Boolean(
+      current?.state === "failed" ||
       current?.turnClaim ||
       resolveWorkerPlacementArchiveRestoreError({
         context,
@@ -299,7 +378,15 @@ export async function prepareIdleSessionArchive(
       }),
     );
   };
-  const assertStoresReadable = () => {
+  const assertArchiveQueuesReady = () => {
+    if (sessionKeys.some((key) => hasSystemEvents(resolveSystemEventQueueKey(key, agentId)))) {
+      throw new SessionLifecycleDrainError(
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "A notification or system event is queued. Leave this chat open until a later turn consumes it. Waiting alone does not start a turn.",
+        ),
+      );
+    }
     if (
       listAgentDatabaseAdmissionRefusals().some((store) =>
         readAgentDatabaseReadAdmissionRefusal(store.agentId),
@@ -319,12 +406,12 @@ export async function prepareIdleSessionArchive(
     hasSessionControllerQueuedWork(storePath, params.lifecycleIdentities, agentId) ||
     hasGatewaySessionAbortOwner(params) ||
     hasPlacementWork() ||
+    hasRetainedSessionSend(agentId, sessionKeys) ||
     hasPendingFollowupQueueWork(scopes, { storeScope: storePath, agentId }) ||
     listSessionExecProcesses(scopes, undefined, agentId).length > 0 ||
     sessionKeys.some(
       (key) =>
         hasExecYieldWake({ agentId, sessionKey: key }) ||
-        hasSystemEvents(resolveSystemEventQueueKey(key, agentId)) ||
         hasBatchedSessionEvent(agentId, key) ||
         (context.resolveGatewayContext &&
           hasRetainedSessionContinuation(key, agentId, context.resolveGatewayContext)) ||
@@ -345,7 +432,7 @@ export async function prepareIdleSessionArchive(
     ) ||
     hasHelperWork();
   params.authorize?.();
-  assertStoresReadable();
+  assertArchiveQueuesReady();
   if (hasAuthoritativeWork()) {
     throw new SessionLifecycleDrainError(
       errorShape(
@@ -355,46 +442,13 @@ export async function prepareIdleSessionArchive(
       ),
     );
   }
-  const { inventory } = await prepareSessionStoreCandidatesInWorker({
-    inventory: true,
-    ...captureSessionStoreTargetInventory(
-      cfg,
-      listConfiguredSessionStoreAgentIds(cfg),
-      undefined,
-      "recovery",
-      "read",
-    ),
-  });
-  if (!inventory) {
-    throw new Error(IDLE_ARCHIVE_BUSY);
-  }
-  const stores = await prepareSessionStoreTargetInventoryRead(inventory).withRead(
-    async ({ agents }) =>
-      agents.flatMap(({ result }) => {
-        if (result.available) {
-          return result.targets;
-        }
-        if (result.reason === "database-missing") {
-          return [];
-        }
-        throw new Error(IDLE_ARCHIVE_BUSY);
-      }),
-    params.authorize,
-  );
-  for (const store of stores) {
-    params.authorize?.();
-    const children = await listSessionChildEntriesReadOnly(
-      { ...store, sessionKey: "", projection: "list" },
-      [sessionKey],
+  if (!params.archiveHelpers || (await params.archiveHelpers()).has(sessionKey)) {
+    throw new SessionLifecycleDrainError(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        "This chat has a linked helper. Leave it open; guarded archive cannot verify the helper is finished.",
+      ),
     );
-    if (children.some((child) => isArchiveHelper(child.sessionKey, child.entry))) {
-      throw new SessionLifecycleDrainError(
-        errorShape(
-          ErrorCodes.UNAVAILABLE,
-          "This chat has a linked helper. Leave it open; guarded archive cannot verify the helper is finished.",
-        ),
-      );
-    }
   }
   params.authorize?.();
   params.onPrepared?.();
@@ -406,7 +460,7 @@ export async function prepareIdleSessionArchive(
       restartScope: resolveRestartResumeScope(),
     },
     hasAuthoritativeWork() {
-      assertStoresReadable();
+      assertArchiveQueuesReady();
       return hasAuthoritativeWork();
     },
     handoffToMutation() {},

@@ -7,7 +7,7 @@ import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js"
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 
 export async function listSessionChildEntriesReadOnly(
-  scope: SessionEntryReadScope,
+  scope: SessionEntryReadScope & { archiveLinks?: true },
   parentSessionKeys: readonly string[] = [scope.sessionKey],
 ): Promise<SessionEntrySummary[]> {
   const memory = captureMemoryExactSessionReader(scope);
@@ -28,6 +28,7 @@ export async function listSessionChildEntriesReadOnly(
       const result = await reader.readExactEntries({
         selection: {
           kind: "children",
+          archiveLinks: scope.archiveLinks,
           parentSessionKeys: parentSessionKeys.map((key) =>
             resolveSqliteSessionKey(key, logicalAgentId),
           ),

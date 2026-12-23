@@ -41,6 +41,15 @@ import { createSessionWorkStartChangedError } from "./work-start-error.js";
 type ExpectedSession = Pick<SessionEntry, "sessionId"> &
   Partial<Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId">>;
 
+export function finalDeliveriesSettled(
+  deliveries: NonNullable<SessionEntry["pendingFinalDelivery"]>["deliveries"],
+) {
+  return Boolean(
+    deliveries?.length &&
+    deliveries.every(({ state }) => state === "delivered" || state === "suppressed"),
+  );
+}
+
 export function resumableCronRun(row: SessionEntry | undefined, id: string) {
   return row?.sessionId === id &&
     row.archivedAt === undefined &&
@@ -477,8 +486,7 @@ export function reduceSessionEntryPatch(
       const deliveries = entry.pendingFinalDelivery?.deliveries;
       return entry.sessionId === operation.sessionId &&
         entry.pendingFinalDelivery?.intentId === operation.intentId &&
-        deliveries?.length &&
-        deliveries.every(({ state }) => state === "delivered" || state === "suppressed")
+        finalDeliveriesSettled(deliveries)
         ? { pendingFinalDelivery: undefined }
         : null;
     }

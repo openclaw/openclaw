@@ -1,5 +1,6 @@
 import { isAcpSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import { finalDeliveriesSettled } from "./session-entry-patch-operation.js";
 import { isCompletedRestartResumeSelection } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -26,7 +27,12 @@ export function isArchiveHelper(key: string, entry: SessionEntry): boolean {
 }
 
 export function isSimpleArchiveTarget(key: string, entry: SessionEntry): boolean {
-  return !entry.incognito && !isIncognitoSessionKey(key) && !isArchiveHelper(key, entry);
+  return (
+    !entry.initializationPending &&
+    !entry.incognito &&
+    !isIncognitoSessionKey(key) &&
+    !isArchiveHelper(key, entry)
+  );
 }
 
 export function assertIdleArchive(
@@ -47,9 +53,7 @@ export function assertIdleArchive(
       !isCompletedRestartResumeSelection(entry, marker)) ||
     ((entry.mainRestartRecovery || (entry.lifecycleRunId && entry.status === undefined)) &&
       (marker ? marker.scope : entry.lifecycleRestartScope) === guard.restartScope) ||
-    (entry.pendingFinalDelivery &&
-      (!deliveries?.length ||
-        !deliveries.every(({ state }) => state === "delivered" || state === "suppressed"))) ||
+    (entry.pendingFinalDelivery && !finalDeliveriesSettled(deliveries)) ||
     queued
   ) {
     throw new Error(IDLE_ARCHIVE_BUSY);

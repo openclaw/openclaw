@@ -83,8 +83,7 @@ function trackRetainedSend(held: HeldSend): void {
   }
   retainedSends.add(new WeakRef(held));
 }
-export function hasRetainedSessionSendForSubagent(entry: SubagentRunRecord): boolean {
-  const owner = getSubagentRunRuntimeKey(entry);
+function hasRetainedSend(matches: (send: Send) => boolean): boolean {
   for (const ref of retainedSends) {
     const held = ref.deref();
     if (!held || (held.state.kind !== "retained" && held.state.kind !== "replaying")) {
@@ -92,7 +91,7 @@ export function hasRetainedSessionSendForSubagent(entry: SubagentRunRecord): boo
       continue;
     }
     const scope = held.work.scope;
-    if (held.send.targetRunOwner !== owner || !scope || scope.signal.aborted) {
+    if (!matches(held.send) || !scope || scope.signal.aborted) {
       continue;
     }
     try {
@@ -101,6 +100,19 @@ export function hasRetainedSessionSendForSubagent(entry: SubagentRunRecord): boo
     } catch {}
   }
   return false;
+}
+
+export function hasRetainedSessionSendForSubagent(entry: SubagentRunRecord): boolean {
+  const owner = getSubagentRunRuntimeKey(entry);
+  return hasRetainedSend((send) => send.targetRunOwner === owner);
+}
+
+export function hasRetainedSessionSend(agentId: string, keys: readonly string[]): boolean {
+  return hasRetainedSend(
+    (send) =>
+      normalizeAgentId(send.targetAgentId) === normalizeAgentId(agentId) &&
+      keys.includes(send.sessionKey),
+  );
 }
 
 function settleStopped(held: HeldSend): unknown {

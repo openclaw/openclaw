@@ -16,6 +16,7 @@ import {
   captureSessionEntryMetadataRead,
   captureSessionEntrySourceAssertion,
 } from "../../config/sessions/session-entry-source-authority.js";
+import { isSimpleArchiveTarget } from "../../config/sessions/session-idle-archive.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
@@ -36,6 +37,7 @@ import {
 } from "../worker-environments/session-placement-lifecycle.js";
 import { workerCapacityErrorShape } from "../worker-overload-error.js";
 import {
+  createArchiveHelperLookup,
   prepareIdleSessionArchive,
   prepareSessionLifecycleDrain,
   SessionLifecycleDrainError,
@@ -73,12 +75,24 @@ export async function prepareSessionPatchArchives(
     loadCatalog: (agentId: string) => Promise<ModelCatalogSnapshot>;
   },
 ) {
+  const archiveHelpers = createArchiveHelperLookup(
+    params.cfg,
+    params.targets
+      .filter(
+        (target) =>
+          target.fullPatch.requireIdle &&
+          target.initialEntry &&
+          isSimpleArchiveTarget(target.canonicalKey, target.initialEntry),
+      )
+      .map((target) => target.canonicalKey),
+  );
   await Promise.all(
     params.targets
       .filter((target) => target.fullPatch.archived === true)
       .map(async (target) => {
         try {
           const result = await prepareSessionPatchArchive({
+            archiveHelpers,
             cfg: params.cfg,
             context: params.context,
             personalModelSelection: params.personalModelSelection,
@@ -137,6 +151,7 @@ function archiveTargetChanged(params: {
 }
 
 type SessionPatchArchiveParams = {
+  archiveHelpers: ReturnType<typeof createArchiveHelperLookup>;
   assertDrainStartAllowed?: () => void;
   commitGuard: () => ErrorShape | undefined;
   cfg: OpenClawConfig;
@@ -366,6 +381,7 @@ async function prepareSessionPatchArchiveFromSource(
       ? prepareIdleSessionArchive
       : prepareSessionLifecycleDrain;
     const drain = await prepare({
+      archiveHelpers: params.archiveHelpers,
       action: "archive",
       authorize: assertCurrent,
       onPrepared: params.assertDrainStartAllowed,
