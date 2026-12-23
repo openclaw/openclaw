@@ -41,6 +41,8 @@ export {
   type ActiveEmbeddedRunAttachment,
 } from "../../sessions/session-controller.contracts.js";
 
+export const cliHandoff = Symbol("openclaw.cliHandoff");
+
 export type EmbeddedRunCompletionRegistration = {
   toolAuthority: NonNullable<EmbeddedRunRegistration["toolAuthority"]>;
 };

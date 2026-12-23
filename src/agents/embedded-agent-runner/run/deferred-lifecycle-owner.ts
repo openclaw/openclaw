@@ -14,7 +14,7 @@ import {
   createAgentRunSupersededAbortError,
 } from "../../run-termination.js";
 import { log } from "../logger.js";
-import type { EmbeddedAgentQueueHandle } from "../run-state.js";
+import { cliHandoff, type EmbeddedAgentQueueHandle } from "../run-state.js";
 import { detachActiveEmbeddedRun, attachActiveEmbeddedRun } from "../runs.js";
 import { flushEmbeddedAttemptTrajectoryRecorder } from "./attempt-trajectory-flush.js";
 
@@ -191,7 +191,7 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
           : createAgentRunDirectAbortError("interrupt"),
     );
   };
-  let cliOwner: EmbeddedAgentQueueHandle | undefined;
+  let cliOwner: (EmbeddedAgentQueueHandle & { [cliHandoff]: true }) | undefined;
   let cliAttachment: ReturnType<typeof attachActiveEmbeddedRun>;
   const clearCliOwner = () => {
     if (cliOwner) {
@@ -228,6 +228,7 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
           : undefined,
       });
       cliOwner = {
+        [cliHandoff]: true,
         kind: "embedded",
         runId: params.runId,
         startedAtMs,
@@ -251,8 +252,6 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
         params.sessionFile,
         params.agentId,
         operation,
-        undefined,
-        { deferExecutionStart: true },
       );
       replaceOwner();
       return diagnosticOwner;
