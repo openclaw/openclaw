@@ -222,16 +222,17 @@ const options = { configuredChannels: ["reef", "discord"] };
 
 it("clears an inherited primary destination when converting through a main-session reminder", () => {
   const current = agentJob({ mode: "none", channel: "discord", to: "old-room" });
+  const deliveryOptions = { configuredChannels: ["discord"] };
   applyJobPatch(
     current,
     { sessionTarget: "main", payload: { kind: "systemEvent", text: "reminder" } },
-    options,
+    deliveryOptions,
   );
   expect(current.delivery).toBeUndefined();
   applyJobPatch(
     current,
     { sessionTarget: "isolated", payload: agentPayload(), delivery: { mode: "announce" } },
-    options,
+    deliveryOptions,
   );
   expect(current.delivery).toMatchObject({ mode: "announce" });
   expect(current.delivery?.channel).toBeUndefined();
