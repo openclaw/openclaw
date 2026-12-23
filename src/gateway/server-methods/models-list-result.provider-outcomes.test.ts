@@ -49,11 +49,14 @@ const openaiModel = {
   api: "openai-responses" as const,
   baseUrl: "https://api.openai.com/v1",
 };
-function oauth(label: string): AuthProfileStore["profiles"][string] {
+function oauth(
+  label: string,
+  access = `${label}-access-token`,
+): AuthProfileStore["profiles"][string] {
   return {
     type: "oauth",
     provider: "openai",
-    access: `${label}-access-token`,
+    access,
     refresh: `${label}-refresh-token`,
     expires: Date.now() + 30 * 60_000,
   };
@@ -275,9 +278,26 @@ it.each([false, true])(
   },
 );
 
-it.each([true, false])(
-  "checks recording against the selected credential, not every available account (key first: %s)",
-  async (keyFirst) => {
+it.each([
+  { keyFirst: true, user: "user", workspace: "account", supported: false },
+  { keyFirst: false, user: "user", workspace: "account", supported: true },
+  { keyFirst: false, user: undefined, workspace: "account", supported: false },
+  { keyFirst: false, user: "user", workspace: undefined, supported: false },
+])(
+  "checks recording against the selected credential (key first: $keyFirst, user: $user, workspace: $workspace)",
+  async ({ keyFirst, user, workspace, supported }) => {
+    const claims = Buffer.from(
+      JSON.stringify({
+        "https://api.openai.com/auth": { chatgpt_user_id: user, chatgpt_account_id: workspace },
+      }),
+    ).toString("base64url");
+    const routeSupport = {
+      runtimeId: "codex",
+      runtimeName: "Codex",
+      providerIds: ["openai"],
+      availability: { supported: true as const },
+      [Symbol.for("openclaw.internal.recording-account.v1")]: "chatgpt",
+    };
     const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
     const registry = createEmptyPluginRegistry();
     registry.agentHarnesses.push({
@@ -287,7 +307,7 @@ it.each([true, false])(
         id: "codex",
         label: "Codex",
         supports: () => ({ supported: true }),
-        supportsRecordingInput: ({ preparedAuth }) => preparedAuth?.requirement !== "api-key",
+        routeSupport,
         runAttempt: vi.fn(),
       },
     });
@@ -319,7 +339,7 @@ it.each([true, false])(
       pluginRegistry: registry,
       preparedAuthStore: modelAuthStore({
         "openai:key": { type: "api_key", provider: "openai", key: "fixture" },
-        "openai:chat": oauth("chat"),
+        "openai:chat": oauth("chat", `fixture.${claims}.fixture`),
       }),
     });
     const response = await requestModelsList(ctx, {
@@ -335,12 +355,12 @@ it.each([true, false])(
           id: model.id,
           available: true,
           agentRuntime: expect.objectContaining({ id: "codex" }),
-          input: keyFirst
+          input: !supported
             ? expect.not.arrayContaining(["audio"])
             : expect.arrayContaining(["audio"]),
         }),
       ]),
-      recording: { supported: !keyFirst },
+      recording: { supported },
     });
   },
 );

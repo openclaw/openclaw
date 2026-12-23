@@ -42,6 +42,7 @@ import {
 } from "./session-binding.test-helpers.js";
 import { getCurrentSharedClientEntry } from "./shared-client-lifecycle.js";
 import { createCodexTestOAuthProfile } from "./test-support.js";
+import * as bindingPolicy from "./thread-binding-policy.js";
 import * as threadOwnership from "./thread-ownership.js";
 
 setupRunAttemptTestHooks();
@@ -580,6 +581,11 @@ it.each([
   "resume-switched",
   "resume-different-user",
   "resume-catalog-text",
+  "resume-catalog-cached",
+  "resume-catalog-joining",
+  "resume-catalog-invalidated",
+  "resume-catalog-expired",
+  "resume-catalog-cached-audio",
   "ultrafast-text",
   "ultrafast-audio",
   "ultrafast-text-only",
@@ -654,6 +660,7 @@ it.each([
   if (catalog) {
     params.cyberAccessProgram = "daybreak_blue";
   }
+  const resumeCatalog = scenario.startsWith("resume-catalog-");
   const resume = scenario.startsWith("resume-");
   if (resume) {
     params.skipPreparedUserTurnMessage = true;
@@ -677,7 +684,7 @@ it.each([
       dynamicToolsFingerprint: "[]",
       webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
       authProfileId: profileId,
-      model: scenario === "resume-catalog-text" ? "previous-model" : native.model,
+      model: resumeCatalog ? "previous-model" : native.model,
       modelProvider: native.modelProvider,
     });
   } else if (!textOnly) {
@@ -704,7 +711,7 @@ it.each([
           return turnStartResult("turn-1");
         }
       }
-      if ((catalog || ultrafast || scenario === "resume-catalog-text") && method === "model/list") {
+      if ((catalog || ultrafast || resumeCatalog) && method === "model/list") {
         const row = (audio: boolean) => ({
           ...createModelFixture(params.modelId, audio ? ["text", "audio"] : ["text"]),
           ...(ultrafast
@@ -755,6 +762,34 @@ it.each([
     },
     resume ? { persistedThreads: ["thread-1"] } : undefined,
   );
+  if (resumeCatalog && scenario !== "resume-catalog-text") {
+    const rotate = bindingPolicy.shouldRotateCodexMultiAgentBinding;
+    vi.spyOn(bindingPolicy, "shouldRotateCodexMultiAgentBinding").mockImplementationOnce(
+      async (request) => {
+        const now = performance.now.bind(performance);
+        const clock =
+          scenario === "resume-catalog-expired"
+            ? vi.spyOn(performance, "now").mockImplementation(() => now() - 300_000)
+            : undefined;
+        const first = rotate({ ...request, observeModels: undefined });
+        if (scenario !== "resume-catalog-joining") {
+          try {
+            await first;
+          } finally {
+            clock?.mockRestore();
+          }
+        }
+        if (scenario === "resume-catalog-invalidated") {
+          await harness.notify({
+            method: "account/updated",
+            params: { authMode: "chatgpt", planType: "plus" },
+          });
+        }
+        const [, result] = await Promise.all([first, rotate(request)]);
+        return result;
+      },
+    );
+  }
   if (scenario === "changed-before-write") {
     params.onAgentEvent = (event) => {
       if (event.stream === "codex_app_server.lifecycle" && event.data.phase === "turn_starting") {
@@ -781,21 +816,26 @@ it.each([
   if (resume) {
     expect(requestsFor(harness, "thread/resume")).toHaveLength(1);
   }
-  if (ultrafast || scenario === "resume-catalog-text") {
+  if (ultrafast || resumeCatalog) {
     expect(requestsFor(harness, "model/list")).toHaveLength(1);
     expect(reads).toBe(textOnly ? 0 : 1);
     if (ultrafast && scenario !== "ultrafast-text") {
       expect(turns).toMatchObject([{ params: { serviceTier: "ultrafast" } }]);
     }
   }
-  if (scenario === "resume-approved") {
+  if (
+    scenario === "resume-approved" ||
+    scenario === "resume-catalog-invalidated" ||
+    scenario === "resume-catalog-expired" ||
+    scenario === "resume-catalog-cached-audio"
+  ) {
     await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
     expect(turns).toMatchObject([{ params: { threadId: "thread-1", input: [{ type: "text" }] } }]);
     expect(requestsFor(harness, "account/read")).toHaveLength(1);
   } else if (
     (catalog && scenario !== "catalog-audio") ||
     scenario === "ultrafast-text" ||
-    scenario === "resume-catalog-text"
+    resumeCatalog
   ) {
     expect(requestsFor(harness, "model/list")).toHaveLength(1);
     expect(turns).toHaveLength(0);

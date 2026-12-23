@@ -4,8 +4,10 @@ import {
   normalizeOptionalString,
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { CODEX_MODEL_CACHE_TTL_MS } from "./access-program.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
 import type { CodexAppServerAuthRequirement } from "./auth-types.js";
+import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { assertCodexModelListResponse } from "./protocol-validators.js";
 import type { CodexModel } from "./protocol.js";
@@ -62,10 +64,29 @@ export async function listCodexAppServerModels(
   );
 }
 
-export type CodexModelListObserver = () => (models: readonly CodexAppServerModel[]) => void;
+export type CodexAudioRestriction = (client: CodexAppServerClient, model: string) => boolean;
+export type CodexModelListObserver = (excludesAudio: CodexAudioRestriction) => void;
+
+export async function listCodexThreadModels(
+  client: CodexAppServerClient,
+  request: CodexAppServerScopedRequest,
+) {
+  const revision = client.getModelCatalogRevision?.();
+  const listedAt = performance.now();
+  const { models } = await listAllCodexAppServerModels({ includeHidden: true, request });
+  const inputs = models.map(({ id, model, inputModalities }) => ({ id, model, inputModalities }));
+  const excludesAudio: CodexAudioRestriction = (turnClient, model) =>
+    turnClient === client &&
+    revision !== undefined &&
+    !client.getCloseError() &&
+    client.getModelCatalogRevision() === revision &&
+    performance.now() - listedAt < CODEX_MODEL_CACHE_TTL_MS &&
+    codexCatalogExcludesAudio(inputs, model);
+  return { models, excludesAudio };
+}
 
 export function codexCatalogExcludesAudio(
-  models: readonly CodexAppServerModel[],
+  models: readonly Pick<CodexAppServerModel, "id" | "model" | "inputModalities">[],
   selectedModel: string,
 ) {
   const key = models.some((entry) => entry.model === selectedModel) ? "model" : "id";
@@ -77,12 +98,10 @@ export function codexCatalogExcludesAudio(
 export async function listAllCodexAppServerModels(
   options: CodexAppServerListModelsOptions & {
     maxPages?: number;
-    observe?: CodexModelListObserver;
   } = {},
 ): Promise<CodexAppServerModelListResult> {
   const maxPages = floorPositiveFiniteNumber(options.maxPages) ?? 20;
   return await withCodexAppServerModelRequest(options, async (request) => {
-    const observed = options.observe?.();
     const models: CodexAppServerModel[] = [];
     let nextCursor: string | undefined;
     for (let page = 0; page < maxPages; page += 1) {
@@ -96,7 +115,6 @@ export async function listAllCodexAppServerModels(
         break;
       }
     }
-    observed?.(models);
     return nextCursor ? { models, nextCursor, truncated: true } : { models };
   });
 }

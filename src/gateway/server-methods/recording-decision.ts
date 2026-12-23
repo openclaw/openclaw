@@ -201,7 +201,7 @@ export function recordingDecision(input: {
     choice.unavailableReason === "cooldown";
   if (
     (chosen &&
-      selectedRuntimeRejectsRecording(chosen, runtimeId, cfg, evaluation?.selectedCredential)) ||
+      selectedRuntimeRejectsRecording(chosen, runtimeId, evaluation?.selectedCredential)) ||
     (entry &&
       nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry, profileId)) ||
     (choice.available === false &&

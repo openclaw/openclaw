@@ -256,6 +256,47 @@ describe("Codex app-server model catalog", () => {
   });
 
   it.each([
+    { type: "apiKey", config: {}, expected: undefined },
+    { type: "chatgpt", config: {}, expected: undefined },
+    { type: "apiKey", config: { model_catalog_json: "/fixture/models.json" }, expected: [] },
+    { type: "apiKey", config: null, expected: undefined },
+    { type: "apiKey", config: null, localPin: true, expected: [] },
+  ])(
+    "keeps $type audio and tier scope separate for $config (local pin: $localPin)",
+    async ({ type, config, localPin, expected }) => {
+      const account = () => ({ account: { type }, requiresOpenaiAuth: true });
+      mockDiscovery(account, config ?? {});
+      if (!config) {
+        rpc.request
+          .mockResolvedValueOnce(account())
+          .mockRejectedValueOnce(
+            new CodexAppServerRpcError(
+              { code: -32603, message: "invalid project TOML" },
+              "config/read",
+            ),
+          );
+      }
+      listModelsMock.mockResolvedValue({
+        models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+      });
+      const [row] = await loadCodexAppServerModelCatalog(catalogParams, {
+        appServer: localPin
+          ? { args: ["app-server", "-c", 'model_catalog_json="/fixture/models.json"'] }
+          : { transport: "websocket", url: "ws://127.0.0.1:12345" },
+      });
+      expect(row?.input).toEqual(["text"]);
+      expect(Reflect.get(row!, catalogProfile)).toBeUndefined();
+      expect(rpc.request.mock.calls.map(([call]) => call.method)).toEqual([
+        "account/read",
+        "config/read",
+        "account/read",
+      ]);
+      expect(listModelsMock).toHaveBeenCalledOnce();
+      expect(row?.compat?.supportedServiceTiers).toEqual(expected);
+    },
+  );
+
+  it.each([
     { transport: "websocket", url: "ws://127.0.0.1:12345" },
     { transport: "stdio", args: ["app-server", "proxy", "--sock", "/fixture/server.sock"] },
   ])("does not infer $transport API-key identity from the requested login", async (appServer) => {
@@ -411,7 +452,7 @@ describe("Codex app-server model catalog", () => {
     },
   );
 
-  it("retains the advertised ceiling when attaching to an existing catalog without a known workspace", async () => {
+  it("keeps audio restrictions without imposing a global Fast limit for an unidentified catalog", async () => {
     mockDiscovery(() => ({ account: null, requiresOpenaiAuth: true }));
     listModelsMock.mockResolvedValue({
       models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
@@ -421,7 +462,7 @@ describe("Codex app-server model catalog", () => {
     });
     expect(row?.input).toEqual(["text"]);
     expect(Reflect.get(row!, catalogProfile)).toBeUndefined();
-    expect(row?.compat?.supportedServiceTiers).toEqual([]);
+    expect(row?.compat?.supportedServiceTiers).toBeUndefined();
   });
 
   it("keeps model/list available without profile exemptions when config/read fails", async () => {
@@ -445,7 +486,7 @@ describe("Codex app-server model catalog", () => {
     const [row] = await loadCodexAppServerModelCatalog(params, undefined);
     expect(row?.input).toEqual(["text"]);
     expect(Reflect.get(row!, catalogProfile)).toBeUndefined();
-    expect(row?.compat?.supportedServiceTiers).toEqual([]);
+    expect(row?.compat?.supportedServiceTiers).toBeUndefined();
     expect(read({ config: params.config })).toEqual({ accountType: "apiKey", authMode: "api_key" });
     rpc.epoch += 1;
     const [recovered] = await loadCodexAppServerModelCatalog(params, undefined);

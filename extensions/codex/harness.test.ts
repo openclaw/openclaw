@@ -181,25 +181,10 @@ describe("Codex agent harness supports()", () => {
     { appServer: { transport: "websocket", url: "ws://localhost:7100" }, supported: false },
     { appServer: { transport: "unix", homeScope: "user" }, supported: true },
   ])("checks recording ownership for $appServer", ({ appServer, supported }) => {
-    const runtime = makeHarness();
-    const config = codexConfig({ appServer });
-    for (const source of ["profile", "direct"] as const) {
-      expect(
-        runtime.supportsRecordingInput?.({
-          config,
-          preparedAuth: { source, requirement: "api-key" },
-        }),
-      ).toBe(supported);
-    }
-    expect(
-      runtime.supportsRecordingInput?.({
-        config,
-        preparedAuth: { source: "profile", requirement: "subscription" },
-      }),
-    ).toBe(true);
-    expect(runtime.supportsRecordingInput?.({ config, preparedAuth: { source: "harness" } })).toBe(
-      true,
-    );
+    const runtime = makeHarness({ pluginConfig: { appServer } });
+    expect(runtime.routeSupport).toMatchObject({
+      [Symbol.for("openclaw.internal.recording-account.v1")]: supported ? undefined : "chatgpt",
+    });
   });
 
   it.each([

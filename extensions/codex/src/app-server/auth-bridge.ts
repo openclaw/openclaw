@@ -510,12 +510,7 @@ export async function refreshCodexAppServerAuthTokens(
   ) {
     throw codexWorkspaceChangedError("during");
   }
-  const previousUser = params.authHandoff?.chatgptUserId;
-  if (previousUser && resolveCodexChatgptUserId(loginParams.accessToken) !== previousUser) {
-    throw new Error(
-      "ChatGPT user changed during token refresh. Select the original profile and retry.",
-    );
-  }
+  assertCodexRefreshUser(loginParams.accessToken, params.authHandoff?.chatgptUserId);
   return {
     accessToken: loginParams.accessToken,
     chatgptAccountId: loginParams.chatgptAccountId,
@@ -687,13 +682,28 @@ async function resolveOAuthCredentialForCodexAppServer(
     throw codexWorkspaceChangedError("before");
   }
   const expectedAccountId = callbackAccountId ?? selectedAccountId;
+  const currentUserId = currentCredential
+    ? resolveCodexChatgptUserId(currentCredential.access)
+    : undefined;
+  const expectedUserId = params.authHandoff?.chatgptUserId ?? currentUserId;
+  if (currentUserId && currentUserId !== expectedUserId) {
+    throw new Error(
+      "ChatGPT user changed before token refresh. Select the original profile and retry.",
+    );
+  }
+  const validate = (candidate: OAuthCredential) => {
+    assertCodexOAuthRefreshWorkspace(profileId, candidate, expectedAccountId);
+    if (candidate.access !== currentCredential?.access) {
+      assertCodexRefreshUser(candidate.access, expectedUserId);
+    }
+  };
   if (useScopedCredential && overlaidOAuthCredential) {
     return await resolveScopedOAuthCredential({
       store,
       profileId,
       credential: overlaidOAuthCredential,
       forceRefresh: params.forceRefresh && !reuseCompletedRotation,
-      expectedAccountId,
+      validate,
       config: params.config,
     });
   }
@@ -707,7 +717,7 @@ async function resolveOAuthCredentialForCodexAppServer(
         `Codex app-server auth profile "${profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
       );
     }
-    assertCodexOAuthRefreshWorkspace(profileId, refreshedRuntimeCredential, expectedAccountId);
+    validate(refreshedRuntimeCredential);
     store.profiles[profileId] = refreshedRuntimeCredential;
     return refreshedRuntimeCredential;
   }
@@ -719,12 +729,7 @@ async function resolveOAuthCredentialForCodexAppServer(
     forceRefresh:
       params.forceRefresh && Boolean(persistedOAuthCredential) && !reuseCompletedRotation,
     allowProfileFallback: false,
-    ...(expectedAccountId
-      ? {
-          validateOAuthCredential: (candidate: OAuthCredential) =>
-            assertCodexOAuthRefreshWorkspace(profileId, candidate, expectedAccountId),
-        }
-      : {}),
+    ...(expectedAccountId || expectedUserId ? { validateOAuthCredential: validate } : {}),
   });
   if (
     !resolved ||
@@ -735,6 +740,7 @@ async function resolveOAuthCredentialForCodexAppServer(
     throw unresolvedCodexOAuthError(profileId, [currentCredential, store.profiles[profileId]]);
   }
   const candidate = { ...resolved.credential, access: resolved.apiKey };
+  validate(candidate);
   if (isDeepStrictEqual(params.store.profiles[profileId], credential)) {
     params.store.profiles[profileId] = candidate;
   }
@@ -780,13 +786,13 @@ async function resolveScopedOAuthCredential(params: {
   profileId: string;
   credential: OAuthCredential;
   forceRefresh: boolean;
-  expectedAccountId?: string;
+  validate: (candidate: OAuthCredential) => void;
   config?: AuthProfileOrderConfig;
 }): Promise<OAuthCredential> {
   const existingRefresh = scopedOAuthRefreshQueues.get(params.store)?.get(params.profileId);
   if (existingRefresh) {
     const refreshed = await existingRefresh;
-    assertCodexOAuthRefreshWorkspace(params.profileId, refreshed, params.expectedAccountId);
+    params.validate(refreshed);
     return refreshed;
   }
   if (!params.forceRefresh && hasUsableOAuthCredential(params.credential)) {
@@ -807,11 +813,7 @@ async function resolveScopedOAuthCredential(params: {
         `Codex app-server auth profile "${params.profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
       );
     }
-    assertCodexOAuthRefreshWorkspace(
-      params.profileId,
-      refreshed,
-      resolveOpenAICodexAuthIdentity(credential).accountId?.trim(),
-    );
+    params.validate(refreshed);
     if (!isDeepStrictEqual(params.store.profiles[params.profileId], credential)) {
       throw new Error(
         `Codex app-server auth profile "${params.profileId}" changed while refreshing. Retry with the newly selected OpenAI profile.`,
@@ -823,12 +825,20 @@ async function resolveScopedOAuthCredential(params: {
   storeRefreshes.set(params.profileId, refresh);
   try {
     const refreshed = await refresh;
-    assertCodexOAuthRefreshWorkspace(params.profileId, refreshed, params.expectedAccountId);
+    params.validate(refreshed);
     return refreshed;
   } finally {
     if (storeRefreshes.get(params.profileId) === refresh) {
       storeRefreshes.delete(params.profileId);
     }
+  }
+}
+
+function assertCodexRefreshUser(access: string, expectedUserId: string | undefined) {
+  if (expectedUserId && resolveCodexChatgptUserId(access) !== expectedUserId) {
+    throw new Error(
+      "ChatGPT user changed during token refresh. Select the original profile and retry.",
+    );
   }
 }
 

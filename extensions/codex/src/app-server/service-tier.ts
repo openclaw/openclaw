@@ -1,5 +1,5 @@
 import type { CodexAppServerClient } from "./client.js";
-import { listAllCodexAppServerModels, type CodexModelListObserver } from "./models.js";
+import { listCodexThreadModels, type CodexModelListObserver } from "./models.js";
 import type { CodexServiceTier } from "./protocol.js";
 import {
   CodexAppServerScopedRequestRejectedError,
@@ -31,26 +31,23 @@ export async function resolveCodexUltrafastServiceTier(params: {
   params.assertCurrent();
   const deadline = performance.now() + params.timeoutMs;
   try {
-    const catalog = await listAllCodexAppServerModels({
-      includeHidden: true,
-      observe: params.observeModels,
-      request: (request) => {
-        const timeoutMs = deadline - performance.now();
-        if (timeoutMs <= 0) {
-          throw new Error("Codex Ultrafast catalog deadline exceeded");
-        }
-        return requestCodexAppServerClientJson({
-          ...request,
-          client: params.client,
-          signal: params.signal,
-          assertCurrent: params.assertCurrent,
-          timeoutMs,
-          config: params.config,
-        });
-      },
+    const catalog = await listCodexThreadModels(params.client, (request) => {
+      const timeoutMs = deadline - performance.now();
+      if (timeoutMs <= 0) {
+        throw new Error("Codex Ultrafast catalog deadline exceeded");
+      }
+      return requestCodexAppServerClientJson({
+        ...request,
+        client: params.client,
+        signal: params.signal,
+        assertCurrent: params.assertCurrent,
+        timeoutMs,
+        config: params.config,
+      });
     });
     params.signal.throwIfAborted();
     params.assertCurrent();
+    params.observeModels?.(catalog.excludesAudio);
     const model = catalog.models.find((entry) => entry.model === params.model);
     return model?.serviceTiers?.includes("ultrafast") ? "ultrafast" : params.serviceTier;
   } catch (error) {

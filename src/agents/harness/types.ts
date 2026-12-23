@@ -646,10 +646,6 @@ type AgentHarnessContract<
   loadModelCatalog?(
     params: AgentHarnessModelCatalogParams,
   ): Promise<AgentHarnessModelCatalogResult>;
-  supportsRecordingInput?(params: {
-    config: OpenClawConfig;
-    preparedAuth?: AgentHarnessPreparedAuthSupport;
-  }): boolean;
   filterModelServiceTiers?(params: {
     config: OpenClawConfig;
     agentId?: string;

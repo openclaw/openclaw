@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
-import { CODEX_MODEL_CACHE_TTL_MS } from "./access-program.js";
 import { closeCodexStartupClientBestEffort } from "./attempt-client-cleanup.js";
 import {
   isCodexAppServerLiveThreadBackgroundOnly,
@@ -10,7 +9,6 @@ import {
 } from "./client-runtime.js";
 import { injectCodexHistoryDelta } from "./context-engine-history.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
-import { codexCatalogExcludesAudio } from "./models.js";
 import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
@@ -86,20 +84,8 @@ export async function startOrResumeThread(
       ...input,
       assertCurrent: assert,
       authority,
-      observeModels: () => {
-        const { client } = input;
-        const revision = client.getModelCatalogRevision();
-        const listedAt = performance.now();
-        return (models) => {
-          (params.preparedAudioRestrictions ??= []).push(
-            (turnClient, model) =>
-              turnClient === client &&
-              !client.getCloseError() &&
-              client.getModelCatalogRevision() === revision &&
-              performance.now() - listedAt < CODEX_MODEL_CACHE_TTL_MS &&
-              codexCatalogExcludesAudio(models, model),
-          );
-        };
+      observeModels: (excludesAudio) => {
+        (params.preparedAudioRestrictions ??= []).push(excludesAudio);
       },
     };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;

@@ -6,7 +6,7 @@ import type {
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
 import type { CodexInferenceProviderRoutes } from "./inference-routing.js";
-import type { CodexModelListObserver } from "./models.js";
+import type { CodexAudioRestriction, CodexModelListObserver } from "./models.js";
 import type { CodexNativeModelInputTools } from "./native-model-input-tools.js";
 import type { CodexPluginThreadConfig } from "./plugin-thread-config.js";
 import type { CodexConfigReadResponse } from "./protocol-control-plane.js";
@@ -34,7 +34,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   liveThreadOwnership?: CodexAppServerLiveThreadOwnership;
   clearInheritedServiceTier?: true;
   preparedServiceTier?: CodexServiceTier | null;
-  preparedAudioRestrictions?: ((client: CodexAppServerClient, model: string) => boolean)[];
+  preparedAudioRestrictions?: CodexAudioRestriction[];
   preparedOpenClawBaseInstructions?: string;
   preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   preparedEffectiveConfig?: CodexConfigReadResponse;

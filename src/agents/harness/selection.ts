@@ -294,18 +294,16 @@ export async function runAgentHarnessAttempt(
   const requestedAudio = retained?.submitted ? "recording" : promptAudio;
   let inputAudio = false;
   if (requestedAudio && selection.ownerPluginId === harness.id) {
-    const { supportsRecordingRuntime, resolveAttemptProviderInput, recordingMatchesAttempt } =
-      await import("../model-input.js");
-    if (
-      supportsRecordingRuntime(harness.id) &&
-      harness.supportsRecordingInput?.({
-        config: params.config ?? {},
-        preparedAuth: resolveAgentHarnessPreparedAuthSupport({ plan: params.runtimePlan?.auth }),
-      }) !== false
-    ) {
+    const {
+      supportsRecordingRuntime,
+      runtimeRejectsRecording,
+      resolveAttemptProviderInput,
+      recordingMatchesAttempt,
+    } = await import("../model-input.js");
+    if (supportsRecordingRuntime(harness.id)) {
       const runtime = params.preparedModelRuntime;
       const profileId = params.authProfileId;
-      const credential = profileId && params.authProfileStore?.profiles[profileId];
+      const credential = profileId ? params.authProfileStore?.profiles[profileId] : undefined;
       const privateOutcomes =
         profileId && credential
           ? runtime?.accountCatalog?.readPublishedOutcomes(profileId, credential)
@@ -347,6 +345,16 @@ export async function runAgentHarnessAttempt(
             "The recording destination changed. Select the intended model and send the recording again.";
           throw new AgentHarnessPreflightError(message, { userMessage: message });
         }
+      }
+      if (
+        inputAudio &&
+        runtimeRejectsRecording(
+          harness.routeSupport,
+          resolveAgentHarnessPreparedAuthSupport({ plan: params.runtimePlan?.auth }),
+          credential,
+        )
+      ) {
+        inputAudio = false;
       }
     }
   }

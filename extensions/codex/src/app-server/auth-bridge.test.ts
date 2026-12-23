@@ -42,7 +42,7 @@ import {
 import { reconcileCodexComputerUseStartArtifacts as reconcileArtifacts } from "./computer-use-artifacts.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import type { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
-import { createClientHarness } from "./test-support.js";
+import { createClientHarness, createCodexTestOAuthProfile } from "./test-support.js";
 import { resolveCodexAppServerSpawnEnv } from "./transport-stdio.js";
 
 const agentDirs = useSessionStoreTempDirs(afterAll, "openclaw-codex-");
@@ -1108,6 +1108,30 @@ describe("Codex auth bridge", () => {
       vi.useRealTimers();
     }
   });
+
+  baseIt.each([false, true])(
+    "rejects same-workspace user replacement before settlement, persisted=%s",
+    async (persisted) => {
+      const agentDir = agentDirs.make();
+      const credential = createCodexTestOAuthProfile("account-a", "approved");
+      const f = authFixture(agentDir, credential, persisted);
+      oauth.refresh.mockResolvedValueOnce(createCodexTestOAuthProfile("account-a", "other"));
+      await expect(
+        f.refresh({
+          authHandoff: {
+            ...authHandoff(credential.access, "account-a"),
+            chatgptUserId: "approved",
+          },
+          previousAccountId: "account-a",
+        }),
+      ).rejects.toThrow(/user changed|different OAuth account/i);
+      expect(oauth.refresh).toHaveBeenCalledTimes(1);
+      expect(f.store.profiles["openai:work"]).toEqual(credential);
+      if (persisted) {
+        expect(f.read()).toEqual(credential);
+      }
+    },
+  );
 
   baseIt.each([false, true])("rejects workspace rotation for persisted=%s", async (persisted) => {
     const agentDir = agentDirs.make();

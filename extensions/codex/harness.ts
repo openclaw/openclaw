@@ -187,6 +187,14 @@ export function createCodexAppServerAgentHarness(
     unobservedModelProvider: normalizedHarnessRuntimeId === "codex" ? "openai" : undefined,
     acceptsNativeCommand: options.providerIds === undefined,
     availability,
+    [Symbol.for("openclaw.internal.recording-account.v1")]:
+      registrationAppServer?.homeScope !== "user" &&
+      !ownsCodexAppServerProcess({
+        transport: registrationAppServer?.transport ?? "stdio",
+        args: resolveArgs(registrationAppServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
+      })
+        ? "chatgpt"
+        : undefined,
   };
   const sessionCatalogControlFactory = options.sessionCatalogControlFactory;
   const sessionRuntime = options.runtime;
@@ -339,23 +347,6 @@ export function createCodexAppServerAgentHarness(
     },
     readModelCatalogReadiness: (params) =>
       modelCatalog?.read(params, resolveAttemptPluginConfig(params.config)),
-    supportsRecordingInput: ({ config, preparedAuth }) => {
-      if (
-        preparedAuth?.requirement !== "api-key" ||
-        preparedAuth.source === "harness" ||
-        preparedAuth.mode === "oauth"
-      ) {
-        return true;
-      }
-      const { appServer } = readWorkerPluginConfig(resolveAttemptPluginConfig(config));
-      return (
-        appServer?.homeScope === "user" ||
-        ownsCodexAppServerProcess({
-          transport: appServer?.transport ?? "stdio",
-          args: resolveArgs(appServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
-        })
-      );
-    },
     filterModelServiceTiers: ({ config, serviceTiers }) => {
       const appServer = asOptionalRecord(
         asOptionalRecord(resolveAttemptPluginConfig(config))?.appServer,

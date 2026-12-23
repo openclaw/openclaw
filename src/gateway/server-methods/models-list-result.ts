@@ -589,7 +589,7 @@ export async function prepareModelsListResult({
           route ?? entry,
         );
         const nativeDenied =
-          selectedRuntimeRejectsRecording(decisions, runtimeId, cfg, credential) ||
+          selectedRuntimeRejectsRecording(decisions, runtimeId, credential) ||
           nativeRuntimeRejectsAudio(nativeVariant, route ?? entry, evaluation.selectedProfileId);
         const recording =
           !nativeDenied &&

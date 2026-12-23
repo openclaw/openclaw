@@ -4,19 +4,24 @@ import {
   type ProviderModel,
   transportMedia,
 } from "@openclaw/ai/provider-types";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { decodeOpenAICodexJwtPayload } from "../plugin-sdk/provider-openai-chatgpt-auth.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
+import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import type { AgentHarnessPreparedAuthSupport, AgentHarnessRouteSupport } from "./harness/types.js";
 import type { SelectedModelCredential } from "./model-auth-selected-credential.js";
 import type { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
@@ -116,27 +121,56 @@ export function supportsRecordingRuntime(runtime: string): boolean {
   return runtime === OPENCLAW_AGENT_RUNTIME_ID || runtime === "codex";
 }
 
+const recordingAccount = Symbol.for("openclaw.internal.recording-account.v1");
+
+export function runtimeRejectsRecording(
+  route: AgentHarnessRouteSupport | undefined,
+  selected: Pick<AgentHarnessPreparedAuthSupport, "source" | "requirement"> | undefined,
+  profile: AuthProfileCredential | undefined,
+): boolean {
+  if (
+    !route ||
+    !(recordingAccount in route) ||
+    route[recordingAccount] !== "chatgpt" ||
+    !selected ||
+    selected.source === "harness" ||
+    selected.source === "none"
+  ) {
+    return false;
+  }
+  if (
+    selected.requirement === "api-key" ||
+    !profile ||
+    profile.type === "api_key" ||
+    (profile.type === "oauth" &&
+      (profile.authFlow === "chatgpt-token-sharing" || profile.authFlow === "chatgpt-identity"))
+  ) {
+    return true;
+  }
+  const access = profile.type === "oauth" ? profile.access : profile.token;
+  const claims = asNonArrayRecord(
+    access && decodeOpenAICodexJwtPayload(access)?.["https://api.openai.com/auth"],
+  );
+  const user = normalizeOptionalString(claims.chatgpt_user_id ?? claims.user_id);
+  const workspace = normalizeOptionalString(claims.chatgpt_account_id);
+  const stored = "accountId" in profile ? normalizeOptionalString(profile.accountId) : undefined;
+  return !user || !(stored ?? workspace) || Boolean(stored && workspace && stored !== workspace);
+}
+
 export function selectedRuntimeRejectsRecording(
   decisions: ReturnType<typeof createModelCatalogDecisions>,
   runtimeId: string,
-  config: OpenClawConfig,
   credential: SelectedModelCredential | undefined,
 ): boolean {
   const harness = decisions.pluginRegistry?.agentHarnesses.find(
     (registration) => registration.harness.id === runtimeId,
   )?.harness;
-  return (
-    harness?.supportsRecordingInput?.({
-      config,
-      preparedAuth:
-        credential && credential.source !== "harness"
-          ? {
-              source: credential.source,
-              mode: credential.mode,
-              requirement: credential.requirement,
-            }
-          : credential,
-    }) === false
+  return runtimeRejectsRecording(
+    harness?.routeSupport,
+    credential,
+    credential?.source === "profile"
+      ? decisions.authStore.profiles[credential.profileId]
+      : undefined,
   );
 }
 
@@ -237,12 +271,7 @@ export async function captureQueuedRecordingRevision(target: {
   if (
     evaluation.availability === false ||
     (pin && pin !== evaluation.selectedProfileId) ||
-    selectedRuntimeRejectsRecording(
-      decisions,
-      runtimeId,
-      owner.config,
-      evaluation.selectedCredential,
-    )
+    selectedRuntimeRejectsRecording(decisions, runtimeId, evaluation.selectedCredential)
   ) {
     return undefined;
   }
