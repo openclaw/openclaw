@@ -364,6 +364,12 @@ suite.define(() => {
             match: { message: "Check the time" },
           });
           expect(turn.params).toMatchObject({ context: { page: "chat" } });
+        } else {
+          expect(
+            await evaluateControlUiContext(page, (app) => app.assistantDock.openSessionKey),
+          ).toBe(CARD_SESSION_KEY);
+          await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+          await expect.poll(() => draft.inputValue()).toBe("Keep the original schedule");
         }
       });
     },
@@ -468,6 +474,8 @@ suite.define(() => {
       const card = await send("Use the card");
       expect(card.workContext).toMatchObject({ page: "board" });
       expect(card.workContext).not.toHaveProperty("sessionKey");
+      await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
       await page.setViewportSize(tablet.viewport);
       await navigateToControlUiSession(page, secondKey);
       await openCard(page);
@@ -482,7 +490,15 @@ suite.define(() => {
       await page.getByRole("button", { name: "Remove Card", exact: true }).waitFor();
       const key = () => evaluateControlUiContext(page, (app) => app.assistantDock.openSessionKey);
       expect(await key()).toBe(CARD_SESSION_KEY);
-      await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+      await evaluateControlUiContext(
+        page,
+        (app, sessionKey) => {
+          const latest = {};
+          app.assistantDock.openSession({ sessionKey, agentId: "main", label: "Card" }, latest);
+          app.assistantDock.close(latest);
+        },
+        CARD_SESSION_KEY,
+      );
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/plans" });
       expect(await key()).toBeNull();
 

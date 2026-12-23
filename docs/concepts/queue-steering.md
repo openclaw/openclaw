@@ -43,7 +43,10 @@ Skipped tools show as **Skipped** in the Control UI, with the result
 update arrives, such as a subagent report, so it does not always mean that a
 person sent a message.
 
-In the built-in runtime, each steered message gets its own answer, in order.
+In the built-in runtime, steered messages waiting at the same step can share a
+reply. Others may queue separately. Use `/followup <message>` to request a
+separate turn.
+
 Steering does not stop a running tool. Use `/stop` or `/queue interrupt` for that.
 
 ### When a run cannot be steered

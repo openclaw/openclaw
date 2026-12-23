@@ -13,7 +13,11 @@ import { personActivityRouting } from "../../components/person-activity-link.ts"
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
-import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  canCallGatewayMethod,
+  canPresentGatewayMethod,
+  isGatewayMethodAdvertised,
+} from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -606,7 +610,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         hello: state.hello,
       },
       contextGateway: this.context.gateway,
-      onOpenContext: this.openContextPanel,
+      onOpenContext: canPresentGatewayMethod(gatewaySnapshot, "sessions.usage", "operator.read", {
+        requireAdvertisement: false,
+      })
+        ? this.openContextPanel
+        : undefined,
       providerUsage: {
         basePath: state.basePath,
         modelAuthStatusResult: state.modelAuthStatusResult,
