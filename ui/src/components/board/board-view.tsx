@@ -89,9 +89,11 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     const activeNames = new Set(activeWidgets.map((widget) => widget.name));
     const activeRects = rects.filter((rect) => activeNames.has(rect.name));
     const fullWidth = activeWidgets.length === 1 && activeWidgets[0]?.sizeW === BOARD_GRID_COLUMNS;
+    const pluginPage = pluginPageName(activeWidgets) !== "";
     const page =
       fullWidth &&
-      (activeWidgets[0]?.name === props.pageWidgetName ||
+      (pluginPage ||
+        activeWidgets[0]?.name === props.pageWidgetName ||
         activeWidgets[0]?.pluginKind === "session:website" ||
         activeWidgets[0]?.pluginKind === "browser:dashboard");
     const loading = !snapshot || state.initialLoading;
@@ -182,7 +184,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       empty: activeRects.length === 0,
       fullWidth,
       page,
-      pluginPage: page && Boolean(pluginPageName(activeWidgets)),
+      pluginPage,
       loading,
       cells: [...entries.values()],
       state,

@@ -156,14 +156,28 @@ it("uses a prepared gallery session without describing it again", async () => {
 });
 
 it.each([
-  ["a plugin's full-bleed board", "ios", { presentation: "full-bleed" }, [], 0],
-  ["the same board in a browser", undefined, { presentation: "full-bleed" }, [], 1],
-  ["the same widget pinned without it", "ios", {}, [], 1],
-  ["a full-bleed board beside another widget", "ios", { presentation: "full-bleed" }, ["notes"], 2],
-  ["a full-bleed HTML widget", "ios", { contentKind: "html", presentation: "full-bleed" }, [], 1],
+  ["a plugin's full-bleed board", "ios", { presentation: "full-bleed" }, [], 0, true],
+  ["the same board in a browser", undefined, { presentation: "full-bleed" }, [], 1, true],
+  ["the same widget pinned without it", "ios", {}, [], 1, false],
+  [
+    "a full-bleed board beside another widget",
+    "ios",
+    { presentation: "full-bleed" },
+    ["notes"],
+    2,
+    false,
+  ],
+  [
+    "a full-bleed HTML widget",
+    "ios",
+    { contentKind: "html", presentation: "full-bleed" },
+    [],
+    1,
+    false,
+  ],
 ] as const)(
-  "draws the widget bar as expected for %s",
-  async (_, platform, widget, others, bars) => {
+  "draws the widget bar and page as expected for %s",
+  async (_, platform, widget, others, bars, page) => {
     vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", platform && { platform, formFactor: "phone" });
     const board = snapshot({
       tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
@@ -179,6 +193,7 @@ it.each([
     });
     await settleCells(await waitForView(element));
     expect(element.querySelectorAll(".board-widget__bar")).toHaveLength(bars);
+    expect(element.querySelector(".board-view--page") !== null).toBe(page);
   },
 );
 
