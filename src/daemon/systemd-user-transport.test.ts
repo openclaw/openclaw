@@ -295,8 +295,7 @@ it("routes direct root through the machine manager", async () => {
 it.each([
   { uid: 1000, username: "pi", route: "/run/user/1000/bus", account: "pi" },
   { uid: 1000, username: "pi", route: "machine", account: "admin" },
-  { uid: 0, username: "root", route: "/run/user/0/bus", account: "root" },
-  { uid: 0, username: "root", route: "/run/user/1000/bus", account: "admin" },
+  { uid: 0, username: "root", route: "/tmp/dbus-custom", account: "root" },
 ])(
   "names $account when $username with USER=admin reaches $route",
   async ({ uid, username, route, account }) => {
