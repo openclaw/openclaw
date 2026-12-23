@@ -55,7 +55,6 @@ export function createSessionTranscriptHistoryPool(
             options: {
               workerData: {
                 databaseEngineSelection: getDatabaseEngineSelection(),
-                cliHistoryTraceDir: process.env.OPENCLAW_TEST_CLI_HISTORY_TRACE_DIR,
               },
             },
           };
