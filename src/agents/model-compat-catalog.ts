@@ -1,5 +1,6 @@
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
+import { THINKING_PROFILE_COMPAT_FIELDS } from "../config/model-thinking-profile-fields.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 
 type ModelTransportRoute = {
@@ -105,15 +106,9 @@ export function resolveCatalogOwnedModelCompat(params: {
   const configured = params.configuredCompat;
   // Thinking-profile settings a config states explicitly win over the catalog's.
   const thinkingOverrides = Object.fromEntries(
-    (
-      [
-        "defaultThinkingLevel",
-        "thinkingLevels",
-        "adaptiveThinking",
-        "thinkingRequired",
-        "thinkingLevelLabels",
-      ] as const
-    ).flatMap((key) => (configured?.[key] === undefined ? [] : [[key, configured[key]]])),
+    THINKING_PROFILE_COMPAT_FIELDS.flatMap((key) =>
+      configured?.[key] === undefined ? [] : [[key, configured[key]]],
+    ),
   );
   const efforts = configured?.supportedReasoningEfforts;
   if (
