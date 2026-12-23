@@ -31,6 +31,7 @@ import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-fac
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -51,13 +52,19 @@ type Target = { agentId: string; storePath: string; sessionKey: string; sessionI
 const UNDELIVERED_SEND_NOTICE_SOURCE = "restart-undelivered-send";
 
 /** Tells the chat that sent a queued `sessions_send` message that the restart dropped it. */
-async function noticeUndeliveredSend(
+export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
-  target: Target,
-  row: SessionPendingInputRow,
-  assertCurrent: () => void,
+  target: Pick<Target, "sessionKey">,
+  send: {
+    provenance?: InputProvenance;
+    sourceAgentId?: string;
+    inputId: string;
+    runId: string;
+    acceptedAt: number;
+  },
+  assertCurrent?: () => void,
 ) {
-  const provenance = parseSessionPendingInputMessage(row.message_json).provenance;
+  const { provenance } = send;
   const sourceSessionKey = provenance?.sourceSessionKey;
   // An owner's request relayed through sessions_send is external_user and is not this chat's send.
   if (
@@ -70,6 +77,7 @@ async function noticeUndeliveredSend(
   const sender = await resolveGatewaySessionStoreTargetInWorker({
     cfg: context.getRuntimeConfig(),
     key: sourceSessionKey,
+    agentId: send.sourceAgentId,
     assertActive: assertCurrent,
     projection: "full",
   });
@@ -77,10 +85,10 @@ async function noticeUndeliveredSend(
   // A reset or /new keeps sessionId and createdAt but restarts sessionStartedAt; a missing value is not a new chat.
   if (
     !entry ||
-    (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > row.accepted_at)
+    (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
   ) {
     context.logGateway.warn(
-      `Queued message ${row.run_id} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+      `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
     );
     return;
   }
@@ -95,18 +103,18 @@ async function noticeUndeliveredSend(
       {
         kind: "custom",
         customTypes: ["openclaw.system-note"],
-        customRunId: row.input_id,
+        customRunId: send.inputId,
         selectReport: (earlier) =>
           earlier
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: `OpenClaw did not deliver a message this chat sent to ${target.sessionKey} (runId ${row.run_id}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
+                content: `OpenClaw did not deliver a message this chat sent to ${target.sessionKey} (runId ${send.runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
                 display: true,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,
-                  inputId: row.input_id,
-                  runId: row.input_id,
+                  inputId: send.inputId,
+                  runId: send.inputId,
                 },
               },
       },
@@ -126,7 +134,17 @@ async function failQueuedInput(
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable") {
-    await noticeUndeliveredSend(context, target, row, assertCurrent).catch((error: unknown) => {
+    await noticeUndeliveredSend(
+      context,
+      target,
+      {
+        provenance: parseSessionPendingInputMessage(row.message_json).provenance,
+        inputId: row.input_id,
+        runId: row.run_id,
+        acceptedAt: row.accepted_at,
+      },
+      assertCurrent,
+    ).catch((error: unknown) => {
       assertCurrent();
       context.logGateway.warn(
         `Could not tell the sender that queued message ${row.run_id} was dropped: ${String(error)}`,

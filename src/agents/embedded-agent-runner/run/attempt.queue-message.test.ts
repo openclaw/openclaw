@@ -10,6 +10,7 @@ import { createTestUserTurnTranscriptTarget } from "../../../sessions/user-turn-
 import { createDeferredCore as deferred } from "../../../shared/deferred.js";
 import type { AgentHarnessQuestionGatewayCall } from "../../harness/gateway-question-dispatch.js";
 import { runAgentHarnessGatewayQuestion } from "../../harness/gateway-question.js";
+import { createAgentRunRestartAbortError } from "../../run-termination.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -219,6 +220,7 @@ it.each([
         deliveryTimeoutMs: runtimeReason.endsWith("timeout") ? 120_000 : undefined,
         abortSignal: f.abort.signal,
         onQueueAccepted: f.accepted,
+        onQueueSettled: f.settled,
       },
       undefined,
       undefined,
@@ -236,7 +238,7 @@ it.each([
   } else if (runtimeReason === "session_ended" || runtimeReason === "session_handoff") {
     f.emit({ type: runtimeReason === "session_ended" ? "agent_settled" : "agent_handoff" });
   } else if (runtimeReason === "steering_closed") {
-    closed.abort();
+    closed.abort(createAgentRunRestartAbortError());
   } else {
     f.abort.abort();
   }
@@ -245,6 +247,7 @@ it.each([
     name: "MessageInjectionWithdrawnError",
     runtimeReason,
   });
+  expect(f.settled).toHaveBeenCalledExactlyOnceWith(waiting.result.error, closed.signal.reason);
   expect(
     resolveReplyMessageInjectionFailure(waiting.result.error, { accepted: true }),
   ).toMatchObject({
@@ -427,7 +430,12 @@ it.each(["message_end", "agent_handoff"] as const)(
     await vi.advanceTimersByTimeAsync(0);
     expect(f.queue).toEqual([unrelated]);
     expect(f.listeners).toHaveLength(0);
-    expect(f.settled).toHaveBeenCalledOnce();
+    expect(f.settled).toHaveBeenCalledExactlyOnceWith(
+      terminal === "message_end"
+        ? undefined
+        : expect.objectContaining({ name: "MessageInjectionWithdrawnError" }),
+      undefined,
+    );
     expect(f.retire).toHaveBeenCalledTimes(terminal === "message_end" ? 0 : 1);
     expect(f.accepted).toHaveBeenCalledExactlyOnceWith(true);
   },

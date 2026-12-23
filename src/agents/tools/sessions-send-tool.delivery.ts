@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
@@ -38,6 +39,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
+import { isAgentRunRestartAbortReason } from "../run-termination.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
 import {
@@ -47,6 +49,7 @@ import {
 import {
   bindAgentToolGatewayRequest,
   callInProcessGatewayToolWithCreation,
+  getInProcessGatewayToolContext,
   hasInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
@@ -257,6 +260,8 @@ export async function trySessionsSendActiveRunDelivery(
       if (!requesterOrigin && params.currentConversationOrigin !== "server-session") {
         return {};
       }
+      const context = getInProcessGatewayToolContext(caller?.gatewayContextResolver);
+      const acceptedAt = Date.now();
       let accepted = false;
       let assertSenderWrite = captureOwnedTranscriptSenderAssertion(
         params.sessionStoreTarget.canonicalKey,
@@ -291,6 +296,38 @@ export async function trySessionsSendActiveRunDelivery(
                 accepted = true;
                 assertSenderWrite = undefined;
               }
+            },
+            onQueueSettled: (error, closeReason) => {
+              if (
+                !context ||
+                childReport ||
+                !accepted ||
+                !(error instanceof MessageInjectionWithdrawnError) ||
+                !isAgentRunRestartAbortReason(closeReason)
+              ) {
+                return;
+              }
+              const release = activeOperation.retainExecution();
+              void import("../../gateway/queued-chat-inputs.js")
+                .then(({ noticeUndeliveredSend }) =>
+                  noticeUndeliveredSend(
+                    context,
+                    { sessionKey: params.sessionStoreTarget.canonicalKey },
+                    {
+                      provenance: inputProvenance,
+                      sourceAgentId: caller?.agentId,
+                      inputId: buildRunUserTurnIdempotencyKey(params.runId),
+                      runId: params.runId,
+                      acceptedAt,
+                    },
+                  ),
+                )
+                .catch((cause: unknown) =>
+                  context.logGateway.warn(
+                    `Could not record a withdrawn steering notice: ${String(cause)}`,
+                  ),
+                )
+                .finally(release);
             },
             ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
             waitForTranscriptCommit: false,

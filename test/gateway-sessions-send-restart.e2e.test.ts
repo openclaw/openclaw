@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
@@ -20,13 +19,14 @@ const chat = (name: string) => `agent:main:${name}`;
 const WAITING = "MESSAGE-THAT-WAITED";
 const STARTED = "MESSAGE-WHOSE-TURN-STARTED";
 
-it.skipIf(process.platform === "win32")(
-  "tells the sending chat once when its queued message is not delivered after a restart",
+it.skipIf(process.platform === "win32").for(["followup", "steer"] as const)(
+  "tells the sender once when its unread %s is dropped at restart and allows resending",
   { timeout: 600_000 },
-  async () => {
+  async (mode) => {
     const release = createDeferred();
     let holding = true;
     let step = 0;
+    let resendNotices = 0;
     const sendRunIds: string[] = [];
     const requests: Array<{ at: number; busy: boolean; waiting: number; started: number }> = [];
     const count = (body: string, text: string) => body.split(text).length - 1;
@@ -68,10 +68,22 @@ it.skipIf(process.platform === "win32")(
             writeToolCall(response, "sessions_send", {
               sessionKey: chat(step === 1 ? "busy" : "idle"),
               message: step === 1 ? WAITING : STARTED,
-              mode: "followup",
+              mode: step === 1 ? mode : "followup",
               timeoutSeconds: 0,
             });
             return;
+          }
+          if (body.includes("RESEND-CORRECTION")) {
+            resendNotices = count(body, "did not deliver a message this chat sent");
+            if (step === 4) {
+              writeToolCall(response, "sessions_send", {
+                sessionKey: chat("busy"),
+                message: WAITING,
+                mode: "followup",
+                timeoutSeconds: 0,
+              });
+              return;
+            }
           }
           reply("Sent.");
           return;
@@ -96,6 +108,10 @@ it.skipIf(process.platform === "win32")(
     delete config.agents!.defaults!.workspace;
     config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
     config.tools = { ...config.tools, sessions: { visibility: "all" } };
+    const proxyUrl = process.env.HTTPS_PROXY ?? process.env.https_proxy;
+    if (proxyUrl) {
+      config.proxy = { ...config.proxy, proxyUrl };
+    }
     const instance = await createOpenClawTestInstance({
       name: "session-message-restart",
       config: config as Record<string, unknown>,
@@ -165,6 +181,9 @@ it.skipIf(process.platform === "win32")(
     try {
       await instance.startGateway();
       client = await connect();
+      for (const name of ["idle", "busy", "sender"]) {
+        await client.request("sessions.create", { key: chat(name), agentId: "main" });
+      }
       await send("idle", "IDLE-TASK: a short first turn.");
       await vi.waitUntil(() => requests.length > 0, { timeout: 90_000 });
       await send("busy", "BUSY-TASK: a long turn.");
@@ -172,67 +191,88 @@ it.skipIf(process.platform === "win32")(
       await send("sender", "SENDER-TASK: tell the two other chats.");
       await vi.waitUntil(() => step >= 3, { timeout: 90_000 });
       await vi.waitUntil(() => requests.some((entry) => entry.started > 0), { timeout: 90_000 });
-      await delay(2_000);
       const waited = inputs().filter((input) => input.kind === "waited");
-      expect(waited).toMatchObject([{ state: "queued", consumed: 0, provenance: "sessions_send" }]);
+      if (mode === "steer") {
+        expect(waited).toEqual([]);
+      } else {
+        expect(waited).toMatchObject([
+          { state: "queued", consumed: 0, provenance: "sessions_send" },
+        ]);
+      }
 
       await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
+      const stopped = instance.child;
       await instance.stopGateway();
+      expect(stopped?.exitCode).toBe(0);
+      expect(stopped?.signalCode).toBeNull();
       const before = requests.length;
       holding = false;
       release.resolve();
       await instance.startGateway();
       client = await connect();
-      // Recovery has settled once the dropped row is cancelled and the busy chat has run again.
-      await vi.waitUntil(
-        () =>
-          inputs().some((input) => input.kind === "waited" && input.state === "cancelled") &&
-          requests.slice(before).some((entry) => entry.busy),
+      await vi.waitFor(
+        async () => {
+          expect(requests.slice(before).some((entry) => entry.busy)).toBe(true);
+          expect(await undeliveredNotices()).toHaveLength(1);
+        },
         { timeout: 60_000 },
       );
-      await delay(5_000);
       const after = requests.slice(before);
       // The dropped message never reaches the target.
       expect(after.every((entry) => entry.waiting === 0)).toBe(true);
       // The started message is in the history once, so no request may show it twice.
       expect(Math.max(...after.map((entry) => entry.started), 0)).toBeLessThanOrEqual(1);
-      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject([
-        { state: "cancelled", end_cause: "restart-unrecoverable" },
-      ]);
+      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
+        mode === "steer" ? [] : [{ state: "cancelled", end_cause: "restart-unrecoverable" }],
+      );
       // The sender learns once that its message did not arrive, without its text or a new turn.
       expect(await undeliveredNotices()).toEqual([expect.stringContaining(chat("busy"))]);
       // The notice names the runId the sender got back for the dropped message.
       expect(sendRunIds.length).toBeGreaterThan(0);
       expect((await undeliveredNotices())[0]).toContain(`runId ${sendRunIds[0]}`);
+      expect((await undeliveredNotices())[0]).not.toContain(`runId ${sendRunIds[1]}`);
       expect(step).toBe(3);
       expect((await undeliveredNotices()).join("")).not.toContain(WAITING);
 
-      // A crash between the notice and the cancel leaves the notice written and the row queued.
       await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.stopGateway();
-      const database = openNodeSqliteDatabase(
-        path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
-      );
-      try {
-        database
-          .prepare(
-            "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE instr(message_json, ?) > 0",
-          )
-          .run(WAITING);
-      } finally {
-        database.close();
+      if (mode === "followup") {
+        // A crash between the notice and the cancel leaves the notice written and the row queued.
+        const database = openNodeSqliteDatabase(
+          path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+        );
+        try {
+          database
+            .prepare(
+              "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE instr(message_json, ?) > 0",
+            )
+            .run(WAITING);
+        } finally {
+          database.close();
+        }
       }
-      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject([
-        { state: "queued" },
-      ]);
+      expect(inputs().filter((input) => input.kind === "waited")).toMatchObject(
+        mode === "steer" ? [] : [{ state: "queued" }],
+      );
       await instance.startGateway();
       client = await connect();
-      await vi.waitUntil(
-        () => inputs().some((input) => input.kind === "waited" && input.state === "cancelled"),
-        { timeout: 60_000 },
-      );
+      if (mode === "followup") {
+        await vi.waitUntil(
+          () => inputs().some((input) => input.kind === "waited" && input.state === "cancelled"),
+          { timeout: 60_000 },
+        );
+      }
       expect(await undeliveredNotices()).toHaveLength(1);
       expect(step).toBe(3);
+      const resendStart = requests.length;
+      await send("sender", "RESEND-CORRECTION: it still matters; send it again.");
+      await vi.waitUntil(
+        () => step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1),
+        { timeout: 60_000 },
+      );
+      expect(resendNotices).toBe(1);
+      expect(Math.max(...requests.slice(resendStart).map((entry) => entry.waiting))).toBe(1);
+      expect(await undeliveredNotices()).toHaveLength(1);
     } finally {
       holding = false;
       release.resolve();
