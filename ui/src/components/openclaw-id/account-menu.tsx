@@ -279,6 +279,7 @@ export function openClawIdMenuEntries(
         ? t("openclawId.signInUnconfigured")
         : undefined;
     return [
+      ...setup,
       ...(standbyWarning
         ? [
             {
@@ -326,7 +327,6 @@ export function openClawIdMenuEntries(
           </button>
         ),
       },
-      ...setup,
       ...enrollment,
       ...membershipDevices,
       ...(reset ? [reset] : []),

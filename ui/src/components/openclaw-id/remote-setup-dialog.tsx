@@ -221,6 +221,7 @@ export function showRemoteSetupDialog(options: Options) {
       const dialogLifetime = new AbortController();
       let account: OpenClawIdSignedIn;
       let ownerAccountId: string | undefined;
+      let signedInAs: string | undefined;
       let enrollmentCode: string;
       let checkAccount: () => void;
       let attempt = false;
@@ -590,7 +591,19 @@ export function showRemoteSetupDialog(options: Options) {
       const confirmOwner = async () => {
         const confirmed = await showConfirmDialog({
           title: t("openclawId.remoteOwnerTitle"),
-          message: t("openclawId.remoteOwnerBody", { account: account.email ?? account.sub }),
+          message: [
+            account.email
+              ? t(
+                  account.emailVerified
+                    ? "openclawId.remoteOwnerEmail"
+                    : "openclawId.remoteOwnerUnverified",
+                  { email: account.email },
+                )
+              : undefined,
+            t("openclawId.remoteOwnerBody", { id: account.sub }),
+          ]
+            .filter(Boolean)
+            .join(" "),
           confirmLabel: t("openclawId.remoteOwnerConfirm"),
         });
         guard();
@@ -694,6 +707,11 @@ export function showRemoteSetupDialog(options: Options) {
         if (step() === "expired" && signedIn.sub !== account.sub) {
           setMessage(t("openclawId.remoteExpiredAccount"));
           return;
+        }
+        if (signedInAs !== signedIn.sub) {
+          signedInAs = signedIn.sub;
+          ownerAccountId = undefined;
+          setChecked(null);
         }
         account = signedIn;
         checkAccount = guardOpenClawIdAccount(account);

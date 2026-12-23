@@ -1093,15 +1093,19 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
     accountSignIn: "device",
     remoteAccessSetup: "personal_admin",
   };
-  vi.spyOn(deviceSignIn, "showDeviceSignInDialog").mockResolvedValue({
+  const signedIn = (sub: string, emailVerified: boolean) => ({
     signedIn: {
-      sub: "owner",
+      sub,
       idToken: "held",
       email: "pat@example.test",
+      emailVerified,
       name: null,
       exp: Date.now() / 1000 + 360,
     },
   });
+  vi.spyOn(deviceSignIn, "showDeviceSignInDialog")
+    .mockResolvedValueOnce(signedIn("other", false))
+    .mockResolvedValueOnce(signedIn("owner", true));
   mockPrepared(Date.now() + 60_000);
   const prepare = vi.mocked(setup.prepareRemoteSetup);
   const refused = { details: { code: "account_unconfirmed" } };
@@ -1114,13 +1118,12 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
   await click("Continue");
   for (const attempt of [1, 2]) {
     await click("Sign in with OpenClaw ID");
-    if (attempt === 1) {
-      await click("Check name");
-    }
+    await click("Check name");
     await click("Continue");
     await waitForSolid(() => expect(ask).toHaveBeenCalledTimes(attempt));
   }
-  expect(ask.mock.calls[0]?.[0].message).toContain("pat@example.test");
+  expect(ask.mock.calls[0]?.[0].message).toMatch(/isn’t verified.*account ID other/);
+  expect(ask.mock.calls[1]?.[0].message).toMatch(/pat@example.test\..*account ID owner/);
   await shows("Save your recovery kit");
   expect(prepare.mock.calls.map((call) => call[4]?.())).toHaveLength(3);
   expect(prepare.mock.lastCall?.[4]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });

@@ -38,7 +38,9 @@ const enOpenClawIdDialogs = {
       "This browser can’t make a recovery kit here. Open this page over HTTPS, or on the computer that runs this claw, in Chrome 160 or later.",
     remoteOwnerTitle: "Is this your OpenClaw ID?",
     remoteOwnerBody:
-      "You signed in as {account}. OpenClaw can’t match that to your sign-in here. This account will own remote access to this claw and can unlink it. Continue only if it’s yours.",
+      "OpenClaw can’t match account ID {id} to your sign-in here. It will own remote access to this claw and can unlink it. Continue only if it’s yours.",
+    remoteOwnerEmail: "You signed in as {email}.",
+    remoteOwnerUnverified: "You signed in as {email}, but that email isn’t verified.",
     remoteOwnerConfirm: "It’s mine",
     remoteResumeAccount:
       "A different OpenClaw ID started this setup. Sign in with that one to finish.",
