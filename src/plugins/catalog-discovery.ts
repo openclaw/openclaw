@@ -162,7 +162,12 @@ export function joinClawHubPluginCatalog(params: {
         ...(plugin.trendingRank !== undefined ? { trendingRank: plugin.trendingRank } : {}),
         publishedToClawHub: true,
       },
-      local: projectLocalFacts(localPlugin, params.local.mutationAllowed),
+      local: {
+        ...projectLocalFacts(localPlugin, params.local.mutationAllowed),
+        ...(localPlugin?.installed && !matches(localPlugin.capabilities)
+          ? { publishedOnlyCapabilityMatch: true as const }
+          : {}),
+      },
     };
   });
   if ((!params.includeBundledOnly && params.intent !== "all") || params.cursor) {

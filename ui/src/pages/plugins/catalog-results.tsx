@@ -301,6 +301,12 @@ function CatalogCard(props: {
             )}
           </div>
         </div>
+        {installed() &&
+          props.plugin.local.publishedOnlyCapabilityMatch &&
+          renderPluginRowMessage({
+            kind: "info",
+            text: t("pluginsPage.publishedOnlyCapabilityMatch"),
+          })}
         {!installed() && dictationInstall(voiceDetail())?.notice}
         {!retry() &&
           renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
@@ -315,13 +321,18 @@ function CatalogCard(props: {
   );
 }
 
-function renderError(error: string, onRetry: () => void, warning = false): JSX.Element {
+function renderError(
+  error: string,
+  onRetry: () => void,
+  warning = false,
+  retryLabel = t("pluginsPage.tryAgain"),
+): JSX.Element {
   return (
     <InlineAlert
       tone={warning ? "warning" : "danger"}
       action={
         <button type="button" class="btn btn--sm" onClick={() => onRetry()}>
-          {t("pluginsPage.tryAgain")}
+          {retryLabel}
         </button>
       }
     >
@@ -769,7 +780,12 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         {connected() &&
         props.hasCurrentResult &&
         props.result?.capabilityFilterIncomplete === "unavailable"
-          ? renderError(t("pluginsPage.capabilityVerificationUnavailable"), props.onRetry, true)
+          ? renderError(
+              t("pluginsPage.capabilityVerificationUnavailable"),
+              props.onRetry,
+              true,
+              t("pluginsPage.retryCapabilityCheck"),
+            )
           : undefined}
         {connected() &&
         props.hasCurrentResult &&

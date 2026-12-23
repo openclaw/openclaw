@@ -70,12 +70,49 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         await remove.click();
       } else {
         await gateway.setMethodResponse("plugins.catalog.browse", { items: [later] });
-        await page.getByRole("button", { name: "Try again", exact: true }).click();
+        await page.getByRole("button", { name: "Retry capability check", exact: true }).click();
       }
       await page.getByRole("link", { name: "Published Reader", exact: true }).waitFor();
       expect(await page.getByText(/Results may be incomplete/).count()).toBe(0);
     },
   );
+
+  it("identifies when the published release, not the installed copy, matches the filter", async () => {
+    const published = {
+      ...matrixDiscoveryPlugin,
+      catalog: {
+        ...matrixDiscoveryPlugin.catalog,
+        name: "Page Reader",
+        summary: "Fetch the contents of a page by URL.",
+        categories: ["web"],
+        latestVersion: "2.0.0",
+      },
+      local: {
+        ...matrixDiscoveryPlugin.local,
+        pluginId: "page-reader",
+        present: true,
+        installed: true,
+        enabled: true,
+        state: "enabled",
+        action: "manage",
+        publishedOnlyCapabilityMatch: true,
+      },
+    };
+    const { page } = await setupPluginPage({
+      "plugins.list": inventory([]),
+      "plugins.catalog.browse": { items: [published] },
+    });
+    await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
+    await page.getByRole("link", { name: "Page Reader", exact: true }).waitFor();
+    await page.getByText("Installed", { exact: true }).last().waitFor();
+    await page
+      .getByText(
+        "Only the published release is verified to match these capabilities, not the installed copy.",
+        { exact: true },
+      )
+      .waitFor();
+    await captureScreenshot(page, "installed-release-after.png", "content");
+  });
 
   it("removes a linked web capability without losing the category", async () => {
     const items = [

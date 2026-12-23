@@ -404,6 +404,7 @@ export const PluginDiscoveryCatalogFactsSchema = closedObject({
 
 export const PluginDiscoveryLocalFactsSchema = closedObject({
   present: Type.Boolean(),
+  publishedOnlyCapabilityMatch: Type.Optional(Type.Literal(true)),
   installed: Type.Boolean(),
   enabled: Type.Boolean(),
   state: PluginCatalogEntrySchema.properties.state,
