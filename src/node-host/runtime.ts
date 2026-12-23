@@ -714,6 +714,8 @@ export async function prepareNodeHostRuntime(params?: {
           return cleanup;
         },
         tryPauseForUpdate: updatePause.tryPauseForUpdate,
+        localAgentSessionConfig: () =>
+          resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
         updateGatewayConnection(connection?: typeof gatewayConnection) {
           gatewayConnection = connection;

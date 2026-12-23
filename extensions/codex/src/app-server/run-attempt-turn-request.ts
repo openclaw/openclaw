@@ -504,6 +504,16 @@ export async function prepareCodexAttemptTurnRequest(
         }),
       );
       acceptedTurnId = startedTurn.turn.id;
+      for (const input of turnStartParams.input) {
+        if (input.type === "skill") {
+          params.hostCapabilities.recordNativeSkillUse?.({
+            path: input.path,
+            activation: "command",
+            toolName: "skill",
+            toolCallId: acceptedTurnId,
+          });
+        }
+      }
       if (prompt.contextHandoff) {
         emitContextHandoff({
           runId: params.runId,

@@ -121,7 +121,7 @@ On Unix, `--session-host` requires the state directory (`OPENCLAW_STATE_DIR`, or
 
 Packaged headless nodes check for updates hourly and on every reconnect. They wait until the node is idle, then restart with the same identity, pairing, and launch options, at most once every 12 hours. This does not update the global CLI package or a Gateway on the same machine.
 
-To opt out, set `nodeHost.autoUpdate.enabled: false` on the node; `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also apply. Source checkouts, native app nodes, private workers, `dev`, and `extended-stable` installs do not update themselves, and releases that need database migrations wait for a normal update. See [Headless node updates](/install/updating/automatic-updates#headless-node-updates).
+To opt out, set `nodeHost.autoUpdate.enabled: false` on the node; `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also apply. Source checkouts, native app nodes, private workers, `dev`, and `extended-stable` installs do not update themselves, and releases that migrate the shared state database wait for a normal update. Agent databases on the machine do not hold back a node update, unless the node shares sessions from them and the new release cannot read them yet. See [Headless node updates](/install/updating/automatic-updates#headless-node-updates).
 
 ### Pair + name
 

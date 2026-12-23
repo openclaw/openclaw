@@ -414,7 +414,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
         }
-        if (call.toolName === "read" && call.outcome === "completed") {
+        if (
+          call.outcome === "completed" &&
+          (call.toolName === "read" || call.toolName === "skills_read")
+        ) {
           recordCliMcpSkillRead(context, call);
         }
         const acceptedSessionSpawn =
@@ -688,7 +691,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       return {
         ...output,
         ...(shouldSuppressAssistantOutput()
-          ? { text: "", rawText: "", rawFinalText: "", textParts: undefined }
+          ? {
+              text: "",
+              rawText: "",
+              rawFinalText: "",
+              textParts: undefined,
+              streamedTextParts: undefined,
+            }
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),

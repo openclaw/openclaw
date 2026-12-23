@@ -212,7 +212,8 @@ Good to know:
 - Other cells see a write only after the writing cell completes. A failed, cancelled, or expired cell
   discards its writes.
 - If a write could not be saved, the cell completes with a warning.
-- Values are stored in the session transcript, survive compaction, and are not sent to the model.
+- Values are stored in the session transcript, survive compaction and session resets, and are not sent to the model.
+- Each person in a shared session has a separate store: the owner and each invited participant see only their own values, and the 1 MiB total applies to each person.
 - Cells without a session cannot use the store.
 - For larger data that you need only in this reply, use `results.save(value)`.
 

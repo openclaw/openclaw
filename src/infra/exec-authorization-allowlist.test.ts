@@ -190,6 +190,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["echo safe \\\nunsafe", ["echo"], "line-continuation", null],
     ["tr x\n\\id", ["tr"], "line-continuation", null],
     ["y='a[$(id)]'; x=$((y)); :", [], "dynamic-assignment", null],
+    ["label=blue; true", [], "dynamic-assignment", null],
+    ["for ((; 0; )); do true; done", [], "for", [["true"]]],
     ["x[y]=1; true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]=1); true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]+=1); true", [], "dynamic-assignment", null],
