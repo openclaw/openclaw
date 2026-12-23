@@ -41,12 +41,12 @@ function mockModel(id: string, name: string) {
   return { ...catalogModel(id, name), contextWindow: 16_000, maxTokens: 2048 };
 }
 
-export function reasoningRetryCapabilities() {
+export function reasoningRetryCapabilities(retryLevel: "minimal" | "low" = "minimal") {
   return {
     reasoning: true,
     compat: {
-      thinkingLevels: ["off", "minimal", "high"],
-      supportedReasoningEfforts: ["none", "minimal", "high"],
+      thinkingLevels: ["off", retryLevel, "high"],
+      supportedReasoningEfforts: ["none", retryLevel, "high"],
     },
   };
 }
