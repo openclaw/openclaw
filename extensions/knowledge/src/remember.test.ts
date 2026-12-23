@@ -365,6 +365,45 @@ it("remember replays an accepted request once and rejects changed payloads", asy
   expect(none.items[0]!.status).toBe("duplicate");
 });
 
+it.each([1, 2])(
+  "a grouped note save finishes an interrupted save of %i facts without repeating them",
+  async (interrupted) => {
+    const f = await fixture();
+    const access = accessFor(f.owner, true);
+    const facts = ["The lab closes on Mondays.", "Badges expire in June.", "Rowan runs intake."];
+    const group = (texts: string[]) => ({
+      input: archiveRequest(
+        texts.join("\n"),
+        texts.map((text) => ({ text, kind: "fact" as const })),
+        randomUUID(),
+      ),
+      lines: texts.map((_, n) => ({ start_line: n + 1, end_line: n + 1 })),
+    });
+    const save = (storage: KnowledgeStorage, { input, lines }: ReturnType<typeof group>) =>
+      storage.remember(input, access, "agent", undefined, undefined, undefined, lines);
+    const first = group(facts.slice(0, interrupted));
+    await expect(save(f.stopAt("after-accept"), first)).rejects.toThrow("interrupted");
+
+    const retried = await save(new KnowledgeStorage(f.config), group(facts));
+
+    expect(retried.receipt?.state).toBe("published");
+    expect(retried.items.map((item) => item.status)).toEqual(
+      facts.map((_, n) => (n < interrupted ? "duplicate" : "inserted")),
+    );
+    const { receipt } = await f.service.mutation(
+      { requestId: first.input.requestId!, includeFiles: false },
+      f.owner,
+    );
+    expect(receipt?.state).toBe("published");
+    expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(facts.length);
+    for (const [n, item] of retried.items.entries()) {
+      expect((await f.record(item.id)).evidence).toMatchObject([
+        { verified: true, excerpt: facts[n] },
+      ]);
+    }
+  },
+);
+
 it("remember preserves different assertion dates and origins within calls and against saved claims", async () => {
   const f = await fixture();
   const pairs: [

@@ -587,6 +587,19 @@ it.each([false, true])(
       expect(result.text).toContain("needs attention");
     } else {
       expect(hits).toHaveLength(25);
+      const { mutations } = await f.ui("history", {});
+      const commits = mutations.map(({ git }: { git?: { commit?: string } }) =>
+        expectDefined(git?.commit, "claim commit"),
+      );
+      expect(new Set(commits).size).toBe(2);
+      for (const { record } of hits) {
+        const { evidence } = await f.ui("record_detail", {
+          id: record.id,
+          metadataView: "full",
+          includeEvidence: true,
+        });
+        expect(evidence).toMatchObject([{ verified: true, excerpt: record.title }]);
+      }
       expect(await checkpoints.lookup(key)).toBe(file.sha256);
       expect(result.transcriptUsage.usageReport?.state).toBe("unavailable");
     }
