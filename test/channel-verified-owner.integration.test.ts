@@ -184,7 +184,7 @@ const cells: Record<string, Cell> = {
         senderId: "@owner:example.org",
         isRoom: false,
         conversationId: "@owner:example.org",
-        storeAllowFrom: [],
+        readStoreAllowFrom: async () => [],
         groupAllowFrom: [],
         roomUsers: [],
         ...open,

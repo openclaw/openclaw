@@ -146,7 +146,6 @@ export type WireNodeRead = {
   connected?: boolean;
   paired?: boolean;
   sessionHost?: boolean;
-  workerBundle?: { status: "installed"; version: string } | { status: "missing" };
 };
 export type PublishedWireWorkspace = {
   commit: string;
@@ -462,9 +461,21 @@ export type PairedNodeWorkerHost = {
   waitForInvokes(): Promise<void>;
   stopPluginCommands(): Promise<void>;
   waitForWorkersIdle(): Promise<void>;
-  installedBundleDirectory(bundleHash: string): Promise<string>;
   stop(): Promise<void>;
 };
+
+async function prepareCommandReviewState(label: string, wsUrl: string) {
+  const [{ ensureNodeHostStateReady }, { configureNodeHost }] = await Promise.all([
+    import("../../../../src/node-host/startup-state-readiness.js"),
+    import("../../../../src/node-host/config.js"),
+  ]);
+  const { hostname, port } = new URL(wsUrl);
+  await ensureNodeHostStateReady();
+  await configureNodeHost({
+    fallbackDisplayName: label,
+    gateway: { host: hostname, ...(port ? { port: Number(port) } : {}) },
+  });
+}
 
 export async function createPairedNodeWorkerHost(
   requested: WireWorkerHostOptions,
@@ -504,6 +515,9 @@ export async function createPairedNodeWorkerHost(
         }),
       };
   const label = options.label ?? "node";
+  if (options.pluginRuntime?.manifest.commands.includes("system.run")) {
+    await prepareCommandReviewState(label, options.gateway.wsUrl);
+  }
   const nodeStateDir = path.join(options.root, `${label}-state`);
   const nodeHostRoot = path.join(nodeStateDir, "node-host");
   const nodeEnv = {
@@ -866,25 +880,6 @@ export async function createPairedNodeWorkerHost(
           ? true
           : undefined;
       });
-    },
-    async installedBundleDirectory(bundleHash) {
-      const namespaces = await fs.readdir(nodeHostRoot, { withFileTypes: true });
-      const matches: string[] = [];
-      for (const entry of namespaces) {
-        if (!entry.isDirectory()) {
-          continue;
-        }
-        const candidate = path.join(nodeHostRoot, entry.name, "bundles", bundleHash);
-        try {
-          if ((await fs.stat(candidate)).isDirectory()) {
-            matches.push(candidate);
-          }
-        } catch {}
-      }
-      if (matches.length !== 1) {
-        throw new Error(`expected one proof-owned installed bundle, found ${matches.length}`);
-      }
-      return matches[0]!;
     },
     async stop() {
       closing = true;

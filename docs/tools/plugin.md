@@ -272,6 +272,7 @@ Find the `reason` in the output. If the error's `registryPath` differs from
 | `owner-ambiguous`       | Run `openclaw plugins registry --refresh` and remove the conflicting package before you reinstall.                                                        |
 | `provenance-invalid`    | Reinstall from the official source.                                                                                                                       |
 | `third-party-npm`       | The plugin is not official, so it cannot use these features. Use an official package if you need them.                                                    |
+| `community-clawhub`     | The community listing matches the install record but is not official. Reinstalling it cannot grant official privileges.                                   |
 
 ### Blocked plugin path ownership
 

@@ -159,7 +159,6 @@ const enNewSessionSetup = {
     nativeHostsUnavailable:
       "No devices are listed for this CLI. Install it on the Gateway host or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
-    terminalNodeFolder: "Existing absolute folder on this device",
     terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
@@ -220,6 +219,14 @@ const enNewSessionSetup = {
     disposableEnvironmentHint: "Disposable device",
     sessionHostingAction: "Session hosting is disabled. Run these commands on the paired device:",
     updateAction: "This device needs an update. Run the following command:",
+    updateNeeded: "This device needs an update.",
+    updateOlder: "This device runs an older OpenClaw version than the Gateway.",
+    updateDevice: "Update",
+    updatePreparing: "Preparing the update…",
+    updateWaiting: "Waiting for active work on this device to finish…",
+    updateRestarting: "Restarting into {version}…",
+    updateFailed: "Update failed: {reason}",
+    updateDone: "Updated to {version}",
     reconnectAction: "Then reconnect the device. For a headless device, run:",
     runsOnGateway: "Runs on this computer",
     autoDeviceHint: "Chooses the least-busy connected device",

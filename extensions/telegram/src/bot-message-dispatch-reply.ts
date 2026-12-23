@@ -12,6 +12,7 @@ import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-ru
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
   copyReplyPayloadMetadata,
+  hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
   isReplyPayloadNonTerminalToolErrorWarning,
   isReplyPayloadTerminalContent,
@@ -21,6 +22,7 @@ import {
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   deliverFinalAnswerText,
   handlePreviewFinalizedResult,
@@ -45,7 +47,11 @@ import {
   formatTelegramGroupThreadReply,
 } from "./bot-message-dispatch-payload.js";
 import { pushToolProgress, retainProgressDraft } from "./bot-message-dispatch-progress.js";
-import { deduplicateBlockSentMedia, trackBlockMedia } from "./bot-message-dispatch.media-dedup.js";
+import {
+  deduplicateBlockSentMedia,
+  recognizeBlockSentMedia,
+  trackBlockMedia,
+} from "./bot-message-dispatch.media-dedup.js";
 import type {
   TelegramDispatchTurn as Turn,
   TelegramReplyStateSlice,
@@ -138,6 +144,8 @@ export function createReplyState(): TelegramReplyStateSlice {
     reasoningStepState: createTelegramReasoningStepState(),
     bufferedFinalSettlement: undefined,
     sentBlockMediaUrls: new Set<string>(),
+    sentBlockMediaCopies: new Map<string, string[]>(),
+    failedMediaUrls: new Set<string>(),
     splitReasoningOnNextStream: false,
   };
 }
@@ -298,10 +306,13 @@ async function deliverReplyWithNormalization(
   if (!normalizedPayload) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
-  const deduped =
-    info.kind === "final"
-      ? deduplicateBlockSentMedia(normalizedPayload, turn.sentBlockMediaUrls)
-      : normalizedPayload;
+  if (info.kind === "final") {
+    await recognizeBlockSentMedia(turn, normalizedPayload);
+  }
+  const deduped = deduplicateBlockSentMedia(
+    normalizedPayload,
+    new Set([...turn.failedMediaUrls, ...(info.kind === "final" ? turn.sentBlockMediaUrls : [])]),
+  );
   if (!deduped) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
@@ -309,8 +320,7 @@ async function deliverReplyWithNormalization(
   const effectivePayload = controls.payload;
   const onMediaAccepted =
     info.kind === "block"
-      ? (mediaUrls: readonly string[]) =>
-          trackBlockMedia(turn.sentBlockMediaUrls, effectivePayload, mediaUrls)
+      ? (mediaUrls: readonly string[]) => trackBlockMedia(turn, effectivePayload, mediaUrls)
       : undefined;
   if (
     shouldSuppressLocalTelegramExecApprovalPrompt({
@@ -326,6 +336,15 @@ async function deliverReplyWithNormalization(
   const reply = resolveSendableOutboundReplyParts(effectivePayload);
   const hasExecApproval = effectivePayload.channelData?.execApproval !== undefined;
   const hasMediaOrControls = reply.hasMedia || telegramButtons !== undefined || hasExecApproval;
+  const telegramData = asOptionalRecord(effectivePayload.channelData?.telegram);
+  const hasContent =
+    reply.text.length > 0 ||
+    reply.hasMedia ||
+    hasOutboundReplyContent({
+      presentation: effectivePayload.presentation,
+      interactive: effectivePayload.interactive,
+    }) ||
+    Boolean(telegramButtons || asOptionalRecord(telegramData?.reaction)?.emoji);
   if (
     !hasMediaOrControls &&
     effectivePayload.interactive === undefined &&
@@ -347,7 +366,7 @@ async function deliverReplyWithNormalization(
       : effectivePayload;
   const split = splitTextIntoLaneSegments(turn, lanePayload.text, payload.isReasoning);
   const { segment } = split;
-  if (info.kind === "final" && (reply.text.length > 0 || reply.hasMedia)) {
+  if (info.kind === "final" && hasContent) {
     turn.previewLifecycle.beginFinalDelivery();
   }
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
@@ -595,7 +614,7 @@ async function deliverReplyWithNormalization(
   if (split.suppressedReasoningOnly && !reply.hasMedia) {
     return toTelegramReplyDeliveryResult(turn, false, undefined, { visibleReplySent: false });
   }
-  if (!reply.hasMedia && reply.text.length === 0) {
+  if (!hasContent) {
     if (info.kind === "final") {
       await flushBufferedFinalAnswer(turn);
     }

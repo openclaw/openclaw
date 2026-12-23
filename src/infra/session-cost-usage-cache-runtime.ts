@@ -232,8 +232,9 @@ export function createUsageCostPublicationDeadline(): number {
 }
 
 export function defaultCostUsageWindow(endMs: number) {
-  const start = new Date(endMs);
-  return { startMs: start.setDate(start.getDate() - 29), endMs };
+  const end = new Date(endMs);
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 29);
+  return { startMs: start.getTime(), endMs };
 }
 
 export async function loadCostUsageSummary(params: {

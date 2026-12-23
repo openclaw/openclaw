@@ -10,11 +10,9 @@ title: "Chat"
 sidebarTitle: "Chat"
 ---
 
-Use Chat to talk to your agent, follow its work, and open files, terminals, and other
-panels beside the conversation.
+Chat with your agent, follow its work, and open files, terminals, and other panels beside your messages.
 
-If your role or the session does not let you send messages, the composer is disabled and
-shows the reason. Your draft stays in place.
+If your role or session prevents sending, the disabled composer explains why and keeps your draft.
 
 <Warning>
 Making a session public asks **Make this session public?** first. Check the conversation
@@ -59,17 +57,17 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                              |
-| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                  |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                               |
-| `/clear`                          | Clears the conversation.                                                                                                                                |
-| `/new`                            | Creates and opens a fresh dashboard session. With `session.dmScope: "main"` and the agent's main session as parent, it resets the main session instead. |
-| `/reset`                          | Resets the current session in place.                                                                                                                    |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                          |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                         |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                     |
+| Command                           | Effect                                                                                                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                    |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                        |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                     |
+| `/clear`                          | Clears the conversation.                                                                                                                                      |
+| `/new`                            | Normally opens a separate chat, even from the main session. If you confirm **Reset conversation?**, the current conversation resets and your dashboard stays. |
+| `/reset`                          | Resets the current session in place.                                                                                                                          |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                               |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                           |
 
 ### Attachments and media
 
@@ -139,10 +137,9 @@ The model and thinking pickers change this session only. A change during a reply
 
 ### Context breakdown
 
-The ring beside the model picker shows how full the context is, tokens used by the latest
-run, and your plan quota or estimated cost. Select **View context** for a breakdown by
-messages, workspace memory, tool schemas, skills, and system prompt. The sizes are
-estimates.
+The ring beside the model picker shows context usage, latest-run tokens, and plan quota
+or estimated cost. Viewers with breakdown access also see **View context**, with estimates
+for messages, workspace memory, tool schemas, skills, and the system prompt.
 
 **Compact** frees space by summarizing older messages. It keeps your draft. You need
 permission, and no run can be active.
@@ -254,22 +251,23 @@ When a reply fails, a card explains why and offers what you can do:
 
 ### Chat transcript layout
 
-Your messages are on the right, and assistant and tool output is on the left. In shared
-sessions, other people's messages show their avatar and name. **Replying to** and **From**
-rows link to the original message or session.
+Your messages appear on the right. Assistant replies and tool output appear on the left.
+Shared sessions show other participants' names and avatars. **Replying to** and
+**From** link to the original message or session.
 
-- The chat follows new content while you are near the end. Scroll up to stop following; select **Latest** to resume.
-- On wide desktop panes, marks in the left margin jump to each message.
-- **Ctrl+F** (**Cmd+F** on Mac) searches the conversation, including closed sections. Escape closes it.
-- **Settings → Labs → Speech bubbles** (off by default) turns on bubble view. **View → Speech bubbles** in the session menu changes one conversation.
+- Chat scrolls automatically near the bottom. Scroll up to pause. Select the down arrow (**Scroll to latest**) to resume.
+- In wide desktop panes, select a mark in the left margin to jump to its message.
+- **Ctrl+F** (**Cmd+F** on Mac) searches the chat, including collapsed sections. Escape closes search.
+- Enable **Settings → Labs → Speech bubbles** (off by default). For one chat, use **View → Speech bubbles** in the session menu.
 
 #### Chat message width
 
-Set the width under **Settings → Appearance → Chat → Message width**, for example `960px`, `82%`, or a CSS expression such as `min(...)` or `clamp(...)`. It applies to this browser. **Reset** restores the default.
+Under **Settings → Appearance → Chat → Message width**, enter a CSS width for this browser,
+such as `960px`, `82%`, `min(...)`, or `clamp(...)`. **Reset** restores the default.
 
 ### Collaborator drafts
 
-In a shared session, another person's in-progress message appears as a temporary preview, labeled **is typing…** and then **Draft**.
+In shared sessions, draft previews switch from **is typing…** to **Draft** when someone pauses.
 
 ### Reactions
 
@@ -279,7 +277,7 @@ Hover a message and select **Add reaction**. Choose **…** for any emoji. Selec
 
 ### Math rendering
 
-Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. A message renders at most 200 expressions. Copying an equation copies its LaTeX.
+Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. In link labels, `\[text\]` shows literal brackets. Use `\(x^2\)` for math inside a link. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. A message renders at most 200 expressions. Copying an equation copies its LaTeX.
 
 ### JSON in chat
 
@@ -377,7 +375,7 @@ For files that cannot be previewed, use **Source** and **Download**.
 
 Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
 
-Official plugins install in chat. For community plugins and skills, open the card and install from the overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured.
+Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
 
 The agent requests cards through `message`:
 
@@ -419,7 +417,7 @@ While a session runs, a short status line appears as its headline and in session
 
 ### Titles
 
-New dashboard sessions get a title generated from the first message by the utility model. Click a title to rename it. The title can also name the branch of a new [managed worktree](/concepts/managed-worktrees).
+The utility model names chats from your first message. For a voice recording alone, it uses the first visible reply. Click to rename. Titles can name [worktree](/concepts/managed-worktrees) branches.
 
 ### Sidebar
 
@@ -428,7 +426,7 @@ The sidebar lists active sessions by agent and group. Drag a session onto **Pinn
 ### Search
 
 - **⌘K** (Mac) or **Ctrl+K** opens the command palette, which searches sessions across configured agents.
-- The **Sessions** page (`/sessions`) quick filter searches titles and other details. **Search transcripts** searches message content.
+- In **Sessions** (`/sessions`), use **Filters → Device** to search one device. Quick search matches titles and metadata; **Search transcripts** matches messages.
 
 ### Rewind, fork, and versions
 
@@ -548,7 +546,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ### Follow-ups while the agent is working
 
 - **Queue** waits until the reply ends.
-- **Steer** gives the agent your message after its current step.
+- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can

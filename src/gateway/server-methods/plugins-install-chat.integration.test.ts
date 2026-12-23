@@ -315,7 +315,7 @@ describe("plugin install from a chat card", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
-  it("continues after an enabled provider stays unloaded to preserve an existing default", async () => {
+  it("continues after an enabled provider stays unloaded without changing a default it cannot serve", async () => {
     await using f = await createFixture({ active: false });
     installedMetadata.mockReturnValueOnce(
       createPluginMetadataSnapshotFixture({
@@ -338,9 +338,11 @@ describe("plugin install from a chat card", () => {
         | Parameters<typeof dispatchInboundMessage>[0]
         | undefined
     )?.ctx.Body;
-    expect(text).toContain("studio/current");
-    expect(text).toContain("film");
-    expect(text).toContain("Offer to switch");
+    expect(text).toContain(
+      "video_generate provider film needs setup before it can be the default. agents.defaults.mediaModels.video is unchanged.",
+    );
+    expect(text).toContain("that you can switch any of them back if they ask");
+    expect(text).toContain("The plugin was not loaded when installation finished");
   });
 
   it("does not continue an ordinary plugin without a new, enabled, loaded install and an existing target", async () => {

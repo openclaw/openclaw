@@ -232,7 +232,7 @@ wait_for_gateway_health() {
   local deadline=$((SECONDS + timeout_seconds))
   echo "Waiting for gateway health..."
   until openclaw_host_timeout_cmd 15s docker compose "${COMPOSE_ARGS[@]}" \
-    exec -T openclaw-gateway node dist/docker-healthcheck.js >/dev/null 2>&1; do
+    exec -T openclaw-gateway node dist/docker-healthcheck.js </dev/null >/dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
       echo "WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail." >&2
       echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2
@@ -834,6 +834,7 @@ else
     --no-install-daemon \
     --gateway-auth token \
     --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
+    --skip-health \
     --skip-ui \
     --suppress-gateway-token-output
 fi

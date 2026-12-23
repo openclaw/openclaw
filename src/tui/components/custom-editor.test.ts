@@ -110,6 +110,63 @@ describe("CustomEditor", () => {
     expect(onBackspaceEmpty).toHaveBeenCalledTimes(1);
   });
 
+  it("recalls queued messages on Up from the first line only", () => {
+    const onRecallQueued = vi.fn(() => true);
+    editor.onRecallQueued = onRecallQueued;
+    editor.setText("line 1\nline 2");
+    editor.handleInput("\u001b[A");
+    expect(onRecallQueued).not.toHaveBeenCalled();
+    editor.handleInput("\u001b[A");
+    expect(onRecallQueued).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves up inside a wrapped draft before recalling queued messages", () => {
+    const onRecallQueued = vi.fn(() => true);
+    const tui = { requestRender: vi.fn(), terminal: { rows: 24 } } as unknown as TUI;
+    editor = new CustomEditor(tui, editorTheme);
+    editor.onRecallQueued = onRecallQueued;
+    editor.setText("word ".repeat(12).trim());
+    editor.render(24);
+    const end = editor.getCursor().col;
+    editor.handleInput("\u001b[A");
+    expect(onRecallQueued).not.toHaveBeenCalled();
+    expect(editor.getCursor().col).toBeLessThan(end);
+    editor.handleInput("\u001b[A");
+    editor.handleInput("\u001b[A");
+    editor.handleInput("\u001b[A");
+    expect(onRecallQueued).toHaveBeenCalled();
+  });
+
+  it("keeps input history on Up when nothing is queued", () => {
+    editor.onRecallQueued = vi.fn(() => false);
+    editor.addToHistory("earlier");
+    editor.handleInput("\u001b[A");
+    expect(editor.getText()).toBe("earlier");
+  });
+
+  it.each(["\u001b[13;5u", "\u001b[27;5;13~", "\u0018\u0013"])("sends now on %j", (keys) => {
+    const onSendNow = vi.fn(() => true);
+    editor.onSendNow = onSendNow;
+    editor.setText("urgent");
+    for (const key of keys.startsWith("\u001b") ? [keys] : keys) {
+      editor.handleInput(key);
+    }
+    expect(onSendNow).toHaveBeenCalledOnce();
+    expect(editor.getText()).toBe("urgent");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("types the key after an unfinished Ctrl+X chord", () => {
+    const onSendNow = vi.fn(() => true);
+    editor.onSendNow = onSendNow;
+    editor.setText("abc");
+    editor.handleInput("\u0018");
+    editor.handleInput("d");
+    editor.handleInput("\u0013");
+    expect(onSendNow).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("abcd");
+  });
+
   it("does not read the whole draft for a printable key", () => {
     editor.onBackspaceEmpty = vi.fn(() => true);
     editor.setText("first line\nsecond line");

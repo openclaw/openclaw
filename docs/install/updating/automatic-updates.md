@@ -16,6 +16,8 @@ default. Part of the [Updating](/install/updating) guide.
 Installed node services and foreground `openclaw node run` check for a new release
 after they connect, then hourly. The node downloads it separately and switches to it
 when idle. A node update does not change the global `openclaw` package or any Gateway.
+A node that the Gateway refuses because their protocols no longer match also checks for a
+compatible release.
 
 - The node waits for commands, terminals, worker sessions, and plugin work to finish. A busy node can postpone the update indefinitely.
 - Automatic restarts are at least 12 hours apart.
@@ -38,6 +40,26 @@ To opt out, set this on the node machine:
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn node updates off.
 `update.auto.enabled` controls only the Gateway.
 
+### Update a node now
+
+In the Control UI, open New Session and point to a device that runs an older OpenClaw
+version than the Gateway or needs an update, then select **Update**. An older device that
+is still compatible stays available for chats. The device downloads the release right away, without waiting for the
+next hourly check or the 12-hour gap between restarts. It still waits for active work to
+finish, and it still refuses a release that would change the state database schema.
+
+The device installs the Gateway's version when that version is published, newer than its
+own, and allowed on its `update.channel`. Otherwise it installs the newest release on its
+channel. If an automatic update is already downloading or waiting, the device uses that one.
+It never downgrades. If the new version cannot reconnect, the device goes back
+to the previous one and the tooltip shows why. If the new version runs but cannot be saved
+for the next start, the tooltip says that the next start may use the previous version.
+
+For a device that needs an update but cannot update itself, the tooltip shows terminal
+commands instead. This happens, for example, because it runs an older OpenClaw version, a native app, or a limited
+`--commands` list. If updates are turned off on the device, the request fails and names
+the setting.
+
 To check a node's running version, run `openclaw nodes status --json` against its Gateway
 and read `nodes[].version`. `openclaw --version` shows the installed CLI version, which
 can differ.
@@ -46,14 +68,15 @@ can differ.
 
 The node's stderr or service log shows why an update is waiting or was rolled back.
 
-| Problem                                                      | What to do                                                                                                                             |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| The release needs a migration or repair                      | Run `openclaw node stop`, `openclaw update`, then `openclaw node start`. For a foreground node, stop and relaunch `openclaw node run`. |
-| A plugin does not report that it is idle                     | Update the plugin, or finish its work, run `openclaw update`, and restart the node.                                                    |
-| The node refuses to start and names an installation          | Run `openclaw doctor --fix` with that installation. The node retries by itself.                                                        |
-| The service points directly at `dist/index.js`               | Run `openclaw doctor --fix` on the node machine.                                                                                       |
-| A Gateway on the same state directory rejects the newer node | Update that Gateway once.                                                                                                              |
-| Stale `node-runtime/activation.lock`                         | Confirm that no node update is running, remove the exact path from the message, and restart the node. Keep the other files there.      |
+| Problem                                                      | What to do                                                                                                                                                                                                       |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The release needs to migrate or repair the state database    | Run `openclaw node stop`, `openclaw update`, then `openclaw node start`. For a foreground node, stop and relaunch `openclaw node run`.                                                                           |
+| A plugin does not report that it is idle                     | Update the plugin, or finish its work, run `openclaw update`, and restart the node.                                                                                                                              |
+| The node refuses to start and names an installation          | Run `openclaw doctor --fix` with that installation. The node retries by itself.                                                                                                                                  |
+| The service points directly at `dist/index.js`               | Run `openclaw doctor --fix` on the node machine.                                                                                                                                                                 |
+| A Gateway on the same state directory rejects the newer node | Update that Gateway once.                                                                                                                                                                                        |
+| The Gateway refuses the node and it does not update itself   | Check that node updates are on and that the last update was more than 12 hours ago. Otherwise the installed `openclaw` package may be too old: run `openclaw update` on the node machine, then restart the node. |
+| A lock message for `node-runtime/activation.lock`            | The node clears a lock left by a crash. If the message stays, confirm that no node update is running, remove the exact path from the message, and restart the node. Keep the other files there.                  |
 
 ## Auto-updater
 
@@ -80,9 +103,26 @@ Turn on Gateway automatic updates in **Settings → Updates** (`/settings/update
 `OPENCLAW_NO_AUTO_UPDATE=1` also turns off automatic checks and updates. See
 [Usage telemetry and update checks](/gateway/telemetry) for what the daily check sends.
 
-Automatic installation needs a [managed Gateway service](/cli/gateway#manage-the-gateway-service).
-A Gateway running in a terminal, or under an external supervisor, only shows update hints.
-Stop it, run `openclaw update`, and start it again.
+With automatic updates enabled, both a [managed Gateway service](/cli/gateway#manage-the-gateway-service)
+and a Gateway running in a terminal can install an eligible update and restart.
+For update hints without automatic installation, leave `update.checkOnStart` on
+and set `update.auto.enabled` to `false`.
+
+<Warning>
+Do not make `openclaw gateway run` the command that a detached `tmux` or `screen`
+session starts, as in `tmux new-session -d "openclaw gateway run"`. The first update
+in that session succeeds, but the session can close and the Gateway can stop with it.
+This was confirmed with `openclaw update` from 2026.12.16; automatic updates restart the
+Gateway the same way.
+
+If the Gateway is down after an update, run the same `openclaw gateway run` command
+again, with the profile and options you used before. To prevent this, use a [managed Gateway service](/cli/gateway#manage-the-gateway-service),
+or open a shell in `tmux` or `screen` first and run the command there.
+</Warning>
+
+A Gateway under an external supervisor only shows update hints. Follow the
+[external supervisor update workflow](/cli/gateway/restart-and-supervision#external-supervisors)
+to stop the Gateway, replace OpenClaw, and start it again through the supervisor.
 
 | Channel           | Behavior                                                                     |
 | ----------------- | ---------------------------------------------------------------------------- |

@@ -194,7 +194,8 @@ openclaw automations runs --all --status error --limit 20
 ```
 
 - `list` shows enabled jobs of all agents. `--all` adds disabled jobs. `--query` searches IDs, names, descriptions, and agents, but not prompts.
-- `show` accepts a job ID or exact name and prints a readable view. `get` prints the stored job as JSON.
+- `show` accepts a job ID, an exact job name, or the full display name from `list`. Name matching ignores case. IDs take precedence. If several jobs match, retry with one of the listed IDs.
+- `show` prints a readable view. `get` prints the stored job as JSON.
 - `list`, `show`, and `scratch` need `--json` for JSON. Most other commands always print JSON.
 
 ### Manual runs

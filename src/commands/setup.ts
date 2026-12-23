@@ -289,6 +289,9 @@ async function setupUnderOwner(
     }
   }
 
+  const workspaceDir = resolveUserPath(workspace);
+  await fs.mkdir(workspaceDir, { recursive: true });
+
   if (plan.configChanged) {
     const { replaceConfigFile } = await import("../config/config.js");
     await replaceConfigFile({
@@ -318,8 +321,6 @@ async function setupUnderOwner(
     );
   }
 
-  const workspaceDir = resolveUserPath(workspace);
-  await fs.mkdir(workspaceDir, { recursive: true });
   if (!opts?.json) {
     runtime.log(
       `Workspace OK: ${displayPath(workspaceDir)} (${STARTER_FILES_NOTE[plan.starterFiles]})`,
