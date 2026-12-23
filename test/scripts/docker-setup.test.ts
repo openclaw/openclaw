@@ -702,8 +702,16 @@ describe("scripts/docker/setup.sh", () => {
     await expectMissingPath(path(overlay));
   });
 
-  it("waits for Gateway health before runtime CLI config writes", async () => {
-    const { result, lines } = await runLoggedSetup();
+  it.each(["healthy", "unhealthy"])("continues setup after a %s health wait", async (health) => {
+    const overrides: Record<string, string> = {};
+    if (health === "unhealthy") {
+      const clockPath = path("health-clock.sh");
+      await writeFile(clockPath, "sleep() { SECONDS=$((SECONDS + 180)); }\n");
+      overrides.BASH_ENV = clockPath;
+      overrides.DOCKER_STUB_FAIL_MATCH =
+        " exec -T openclaw-gateway node dist/docker-healthcheck.js";
+    }
+    const { result, lines } = await runLoggedSetup(overrides);
     expect(result.status).toBe(0);
     const gatewayStart = lines.findIndex(isGatewayStartLine);
     const healthWait = lines.findIndex((line) =>
@@ -715,6 +723,14 @@ describe("scripts/docker/setup.sh", () => {
     expect(gatewayStart).toBeGreaterThanOrEqual(0);
     expect(healthWait).toBeGreaterThan(gatewayStart);
     expect(firstRuntimeWrite).toBeGreaterThan(healthWait);
+    if (health === "unhealthy") {
+      expect(result.stdout).not.toContain("Gateway running");
+      expect(result.stderr).toContain("Gateway did not report healthy within 180s");
+      expect(result.stderr.trimEnd()).toMatch(/logs openclaw-gateway$/u);
+    } else {
+      expect(result.stdout).toContain("Gateway running with host port mapping.");
+      expect(result.stderr).not.toContain("Gateway did not report healthy");
+    }
   });
 
   it("does not pass setup stdin to the Gateway health probe", async () => {
