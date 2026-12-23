@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 
 export class ConversationScribeWork {
   private readonly listed = new Map<string, number | undefined>();
@@ -25,6 +26,7 @@ export class ConversationScribeWork {
     start: number;
   };
   private more = true;
+  private listOffset = 0;
   explicitPages = false;
   private lastHint?: string;
   private stalls = 0;
@@ -89,6 +91,15 @@ export class ConversationScribeWork {
       return;
     }
     if (name === "sessions_list" && !error && Array.isArray(data.sessions)) {
+      if (this.batch && data.batchInventory === true) {
+        return;
+      }
+      if (this.batch && typeof data.listOffset === "number") {
+        if (data.listOffset !== this.listOffset) {
+          throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
+        }
+        this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
+      }
       this.explicitPages = false;
       this.more = data.hasMore === true;
       for (const value of data.sessions) {
@@ -302,7 +313,10 @@ export class ConversationScribeWork {
     }
     let batchLimit = this.batch;
     for (const key of this.pending.keys()) {
-      if (!this.emptyHistory.has(key) && !this.missing.has(key) && !this.exhausted.has(key)) {
+      if (
+        this.published.has(key) ||
+        (!this.emptyHistory.has(key) && !this.missing.has(key) && !this.exhausted.has(key))
+      ) {
         batchLimit--;
       }
     }
@@ -345,16 +359,21 @@ export class ConversationScribeWork {
   }
 
   checkReply(finalText: string) {
-    const finalStatus = finalText
-      .trim()
-      .split("\n")
-      .at(-1)
-      ?.replace(/[*`>]/g, "")
-      .trim()
-      .replace(/^_+|_+$/g, "");
-    return /^Scribe status\s*:\s*failed\b/i.test(finalStatus ?? "")
-      ? undefined
-      : this.check(/^Scribe status\s*:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
+    const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
+    for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
+      const status = /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b/i
+        .exec(
+          line
+            .replace(/[*`>]/g, "")
+            .trim()
+            .replace(/^_+|_+$/g, ""),
+        )?.[1]
+        ?.toLowerCase();
+      if (status) {
+        return status === "failed" ? undefined : this.check(status.startsWith("needs"));
+      }
+    }
+    return this.check();
   }
 
   check(allowIncomplete = false): string | undefined {
