@@ -136,6 +136,13 @@ it("keeps a slot that is already selected, disabled or not ready", async () => {
   ready.value = false;
   const plans = await planInstalledProviderSlots({ metadata, pluginId, config: selected });
   expect(plans.every((plan) => !plan.apply)).toBe(true);
+  expect(plans.map((plan) => plan.notice)).toEqual([
+    undefined,
+    "video_generate was not changed because film needs setup. Finish the plugin's setup, then set agents.defaults.mediaModels.video.",
+    "music_generate was not changed because band needs setup. Finish the plugin's setup, then set agents.defaults.mediaModels.music.",
+    undefined,
+    undefined,
+  ]);
   expect(plans.map((plan) => plan.guidance)).toEqual([
     "image_generate already defaults to canvas/v2.",
     expect.stringContaining("video_generate provider film needs setup"),

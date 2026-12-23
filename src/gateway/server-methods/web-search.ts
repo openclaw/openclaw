@@ -95,7 +95,8 @@ export function planInstalledWebSearch(
   status: WebSearchStatusResult,
   pluginId: string,
   severalAgents = false,
-): { select?: string; ready?: string; guidance: string } | undefined {
+  shared?: readonly string[],
+): { select?: string; ready?: string; notice?: string; guidance: string } | undefined {
   const entries = status.providers.filter(
     (entry) => entry.pluginId === pluginId && entry.available,
   );
@@ -111,10 +112,16 @@ export function planInstalledWebSearch(
   if (route.kind === "disabled") {
     return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
   }
-  const ready = entries.filter((entry) => entry.configured);
+  const ready = entries.filter(
+    (entry) => entry.configured && (!shared || shared.includes(entry.id)),
+  );
   const next = ready.find((entry) => entry.requiresCredential) ?? ready[0];
   if (!next) {
-    return { guidance: "The plugin's web search requires setup. Do not claim that it is ready." };
+    return {
+      guidance: "The plugin's web search requires setup. Do not claim that it is ready.",
+      notice:
+        "Web search was not changed because this plugin's search needs setup. Finish the plugin's setup, then choose it in Settings → Search.",
+    };
   }
   const active = provider?.toLowerCase() ?? (route.kind === "managed" ? route.provider : undefined);
   const selected = ready.find((entry) => entry.id === active);

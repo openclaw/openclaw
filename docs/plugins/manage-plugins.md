@@ -181,9 +181,11 @@ entry is invalid, the install fails without rewriting it.
 A plugin that is ready to use becomes the default for the tools it serves when you install it
 from the Control UI, or with `openclaw plugins install` while the Gateway is running: web
 search, the `web_fetch` fallback, image, video, and music generation, and text-to-speech. The
-install result names what it replaced and how to switch back. With several agents, a default
-they share changes only if the provider is ready for all of them. The `/plugins install` chat
-command and installs made while the Gateway is stopped leave defaults unchanged.
+install result names what it replaced and how to switch back, or why a default was left
+alone. For these installs outside chat, a default that several agents share changes only if
+the provider is ready for all of them; an install from a chat card checks only that
+conversation's agent. The `/plugins install` chat command and installs made while the Gateway
+is stopped leave defaults unchanged.
 
 A package can contain several plugins. It is installed once, each ready child is enabled, and
 children you disabled stay disabled. Control each child through `plugins.entries.<child-id>`,

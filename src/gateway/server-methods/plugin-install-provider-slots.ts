@@ -14,6 +14,7 @@ export type ProviderSlotPlan = {
   slot: string;
   guidance: string;
   notice?: string;
+  kept?: true;
   apply?: (draft: OpenClawConfig) => void;
 };
 
@@ -66,7 +67,11 @@ export async function planInstalledProviderSlots(params: {
     const path = `agents.defaults.mediaModels.${kind}`;
     const primary = resolveAgentModelPrimaryValue(config.agents?.defaults?.mediaModels?.[kind]);
     if (primary && ids.includes(parseProviderModelRef(primary)?.provider ?? "")) {
-      plans.push({ slot: kind, guidance: `${tool} already defaults to ${displayRef(primary)}.` });
+      plans.push({
+        slot: kind,
+        kept: true,
+        guidance: `${tool} already defaults to ${displayRef(primary)}.`,
+      });
       continue;
     }
     const providers = listPluginProviders(key, config, ids);
@@ -98,6 +103,7 @@ export async function planInstalledProviderSlots(params: {
       plans.push({
         slot: kind,
         guidance: `${tool} provider ${displayList(ids)} needs setup before it can be the default. ${path} is unchanged.`,
+        notice: `${tool} was not changed because ${displayList(ids)} needs setup. Finish the plugin's setup, then set ${path}.`,
       });
       continue;
     }
@@ -124,6 +130,7 @@ export async function planInstalledProviderSlots(params: {
     if (current && ids.includes(current)) {
       plans.push({
         slot: "speech",
+        kept: true,
         guidance: `Text-to-speech already uses ${displayRef(current)}.`,
       });
     } else {
@@ -149,6 +156,7 @@ export async function planInstalledProviderSlots(params: {
           : {
               slot: "speech",
               guidance: `Text-to-speech provider ${displayList(ids)} needs setup before it can be the default. tts.provider is unchanged.`,
+              notice: `Text-to-speech was not changed because ${displayList(ids)} needs setup. Finish the plugin's setup, then set tts.provider.`,
             },
       );
     }
@@ -166,12 +174,14 @@ export async function planInstalledProviderSlots(params: {
     } else if (current && ids.includes(current.trim().toLowerCase())) {
       plans.push({
         slot: "fetch",
+        kept: true,
         guidance: `web_fetch already falls back to ${displayRef(current)}.`,
       });
     } else if (!ready) {
       plans.push({
         slot: "fetch",
         guidance: `web_fetch provider ${displayList(ids)} needs setup before it can be the fallback. tools.web.fetch.provider is unchanged.`,
+        notice: `web_fetch was not changed because ${displayList(ids)} needs setup. Finish the plugin's setup, then set tools.web.fetch.provider.`,
       });
     } else {
       const runtime = getActiveRuntimeWebToolsMetadataFromState()?.fetch;

@@ -19,6 +19,10 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from "./types.js";
 import { planInstalledWebSearch, prepareWebSearchStatus } from "./web-search.js";
 
+function outcomeRank(plan: ProviderSlotPlan): number {
+  return plan.kept ? 3 : plan.apply ? 2 : plan.notice ? 1 : 0;
+}
+
 function planInstalledSearch(
   statuses: readonly (WebSearchStatusResult | undefined)[],
   pluginId: string,
@@ -33,13 +37,23 @@ function planInstalledSearch(
         "Web search was not changed because its current setup could not be read. To use this plugin for search, choose it in Settings → Search.",
     };
   }
-  const candidates = known.map((entry) =>
-    planInstalledWebSearch(entry, pluginId, known.length > 1),
+  const readyIds = known.map((entry) =>
+    entry.providers
+      .filter(
+        (provider) => provider.pluginId === pluginId && provider.available && provider.configured,
+      )
+      .map((provider) => provider.id),
   );
-  const plan = candidates.find((candidate) => candidate?.select) ?? candidates[0];
+  const shared = (readyIds[0] ?? []).filter((id) => readyIds.every((ids) => ids.includes(id)));
+  const candidates = known.map((entry) =>
+    planInstalledWebSearch(entry, pluginId, known.length > 1, shared),
+  );
+  const plan =
+    candidates.find((candidate) => candidate?.select) ??
+    candidates.find((candidate) => candidate?.ready) ??
+    candidates[0];
   const select = plan?.select;
-  const usable = candidates.find((candidate) => candidate?.ready)?.ready;
-  if (candidates.some((candidate) => candidate?.ready !== usable)) {
+  if (!shared.length && readyIds.some((ids) => ids.length)) {
     return {
       slot: "search",
       guidance:
@@ -55,6 +69,8 @@ function planInstalledSearch(
   return {
     slot: "search",
     guidance: plan.guidance,
+    ...(plan.notice ? { notice: plan.notice } : {}),
+    ...(plan.ready && !select ? { kept: true as const } : {}),
     ...(select
       ? {
           apply(draft: OpenClawConfig) {
@@ -106,7 +122,7 @@ export async function setupInstalledProviderSlots(
     ];
     for (const plan of planned) {
       const settled = plan && bySlot.get(plan.slot);
-      if (plan && (!settled || (plan.apply && !settled.apply))) {
+      if (plan && (!settled || outcomeRank(plan) > outcomeRank(settled))) {
         bySlot.set(plan.slot, plan);
       }
     }

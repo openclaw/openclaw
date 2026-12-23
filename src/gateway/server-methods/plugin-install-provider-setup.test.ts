@@ -31,6 +31,9 @@ async function withInstall(
     notReady?: string;
     unreadable?: boolean;
     autoDetectedFor?: string;
+    saved?: string;
+    keyedFor?: string;
+    needsSetup?: boolean;
   },
   run: (install: {
     setup: (target: typeof chat | undefined, pluginIds: string[]) => Promise<unknown>;
@@ -41,7 +44,9 @@ async function withInstall(
   await withOpenClawTestState({ label: "install-slots" }, async (state) => {
     await state.writeConfig({
       gateway: { mode: "local" },
-      ...(options.autoDetectedFor ? {} : { tools: { web: { search: { provider: "brave" } } } }),
+      ...(options.autoDetectedFor
+        ? {}
+        : { tools: { web: { search: { provider: options.saved ?? "brave" } } } }),
       ...options.agents,
     });
     const cfg = (await readConfigFileSnapshot()).runtimeConfig;
@@ -60,7 +65,7 @@ async function withInstall(
             config: cfg,
             status: {
               enabled: true,
-              provider: options.autoDetectedFor ? null : "brave",
+              provider: options.autoDetectedFor ? null : (options.saved ?? "brave"),
               model: { runtime: "openclaw" },
               route: !options.autoDetectedFor
                 ? { kind: "managed", provider: "brave", label: "Brave" }
@@ -68,7 +73,20 @@ async function withInstall(
                   ? { kind: "managed", provider: "duckduckgo", label: "DuckDuckGo" }
                   : { kind: "native", provider: "anthropic", label: "Native web search" },
               providers: [
-                entry("example", "duckduckgo", "DuckDuckGo", request.agentId !== options.notReady),
+                entry(
+                  "example",
+                  "duckduckgo",
+                  "DuckDuckGo",
+                  !options.needsSetup && request.agentId !== options.notReady,
+                ),
+                ...(options.keyedFor
+                  ? [
+                      {
+                        ...entry("example", "kagi", "Kagi", request.agentId === options.keyedFor),
+                        requiresCredential: true,
+                      },
+                    ]
+                  : []),
                 entry("sibling", "exa", "Exa", true),
               ],
             },
@@ -110,6 +128,11 @@ it.each([
   ["in a chat", chat, {}],
   ["outside chat", undefined, {}],
   ["outside chat on a Gateway with several agents", undefined, { agents: twoAgents }],
+  [
+    "outside chat when only one agent has the key for the plugin's keyed provider",
+    undefined,
+    { agents: twoAgents, keyedFor: "research" },
+  ],
 ])(
   "replaces the saved search provider once %s and refuses a stale selection",
   async (_, target, options) => {
@@ -132,6 +155,17 @@ it("saves the provider for every agent when one of them already uses it automati
       expect(await provider()).toBe("duckduckgo");
     },
   );
+});
+
+it("keeps a saved provider that the package's first plugin already supplies", async () => {
+  await withInstall({ saved: "duckduckgo" }, async ({ setup, provider, writes }) => {
+    expect(await setup(undefined, ["example", "sibling"])).toEqual({
+      hints: ["Web search already uses DuckDuckGo (duckduckgo). No switch is needed."],
+      notices: [],
+    });
+    expect(await provider()).toBe("duckduckgo");
+    expect(writes()).toBe(0);
+  });
 });
 
 it("changes a slot once when two plugins in the package can serve it", async () => {
@@ -162,6 +196,11 @@ it.each([
     "the plugin's search is not ready for every agent",
     { agents: twoAgents, notReady: "main" },
     "Web search was not changed because this plugin's search is not ready for every agent. To use it, choose it in Settings → Search.",
+  ],
+  [
+    "the plugin's search needs setup",
+    { needsSetup: true },
+    "Web search was not changed because this plugin's search needs setup. Finish the plugin's setup, then choose it in Settings → Search.",
   ],
   [
     "search status cannot be read",
