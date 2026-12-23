@@ -5,7 +5,11 @@ import {
   toolGrantPolicy,
 } from "../shared/tool-grant.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
-import { readToolAllowlistIntersection, toolPolicyRestrictsTools } from "./tool-policy.js";
+import {
+  normalizeToolPolicyName,
+  readToolAllowlistIntersection,
+  toolPolicyRestrictsTools,
+} from "./tool-policy.js";
 
 type ToolPolicyScopePolicy = Pick<
   ResolvedConversationCapabilityProfile["policy"],
@@ -31,6 +35,20 @@ export function promptToolsAllowRestrictsTools(toolsAllow?: string[]): boolean {
   return toolPolicyRestrictsTools(resolveRequestedToolPolicy({ toolsAllow }));
 }
 
+function withoutDeniedNames(
+  policy: { allow?: string[]; deny?: string[] } | undefined,
+  names: readonly string[] | undefined,
+): { allow?: string[]; deny?: string[] } | undefined {
+  if (!policy?.deny || !names?.length) {
+    return policy;
+  }
+  const denied = new Set(names);
+  return {
+    allow: policy.allow,
+    deny: policy.deny.filter((name) => !denied.has(normalizeToolPolicyName(name))),
+  };
+}
+
 export function classifyToolPolicyScope(params: {
   disableTools?: boolean;
   requestedToolPolicy?: { allow?: string[]; deny?: string[] };
@@ -40,6 +58,7 @@ export function classifyToolPolicyScope(params: {
   swarmCollector?: boolean;
   policy: ToolPolicyScopePolicy;
   senderScopedGroupPolicy?: { deny?: string[] };
+  senderRoleDeny?: readonly string[];
 }): "turn" | "conversation" {
   const { policy } = params;
   return params.disableTools ||
@@ -48,7 +67,9 @@ export function classifyToolPolicyScope(params: {
     params.runtimePluginToolGrant !== undefined ||
     Boolean(policy.delegatedToolPolicy) ||
     (policy.requesterPolicySource === "completion-handoff" &&
-      toolPolicyRestrictsTools(policy.inheritedToolPolicy)) ||
+      toolPolicyRestrictsTools(
+        withoutDeniedNames(policy.inheritedToolPolicy, params.senderRoleDeny),
+      )) ||
     params.swarmCollector === true ||
     toolPolicyRestrictsTools(policy.senderPolicy) ||
     toolPolicyRestrictsTools(params.senderScopedGroupPolicy)

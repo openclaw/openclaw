@@ -15,6 +15,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecTarget } from "../../infra/exec-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
+} from "../../security/dangerous-tools.js";
+import {
   type ToolGrant,
   isExactToolGrant,
   readToolGrant,
@@ -57,6 +61,7 @@ import {
 } from "../web-search-tool-policy.js";
 import { AgentHarnessPreflightError, recordAgentHarnessPreflightOwner } from "./errors.js";
 import {
+  allowsConversationHarnessTools,
   collectHarnessSafeDeniedToolNames,
   policyDeniesAllTools,
   resolveHarnessSafeDenies,
@@ -708,24 +713,39 @@ export function resolvePluginHarnessToolPolicies(
     disableTools: params.disableTools,
     toolsAllow: grant,
   });
-  const explicitPolicies = [
-    policy.globalPolicy,
-    policy.globalProviderPolicy,
-    policy.agentPolicy,
-    policy.agentProviderPolicy,
-    policy.groupPolicy,
-    policy.senderPolicy,
-    policy.sandboxPolicy,
-    policy.subagentPolicy,
-    policy.inheritedToolPolicy,
-    policy.runtimeToolPolicyForInheritance,
-    requestedToolPolicy,
-  ];
-  const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
   const profilePolicies = [
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
     mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
   ];
+  const conversationPolicies = [
+    policy.globalPolicy,
+    policy.globalProviderPolicy,
+    policy.agentPolicy,
+    policy.agentProviderPolicy,
+  ];
+  const inheritedToolPolicy =
+    policy.requesterPolicySource === "completion-handoff" &&
+    policy.inheritedToolPolicySource !== "sender" &&
+    policy.inheritedToolPolicy?.allow &&
+    nativeToolNames &&
+    allowsConversationHarnessTools(
+      { allow: policy.inheritedToolPolicy.allow },
+      [...profilePolicies, ...conversationPolicies, policy.sandboxPolicy, policy.subagentPolicy],
+      nativeToolNames,
+    )
+      ? { deny: policy.inheritedToolPolicy.deny }
+      : policy.inheritedToolPolicy;
+  const explicitPolicies = [
+    ...conversationPolicies,
+    policy.groupPolicy,
+    policy.senderPolicy,
+    policy.sandboxPolicy,
+    policy.subagentPolicy,
+    inheritedToolPolicy,
+    policy.runtimeToolPolicyForInheritance,
+    requestedToolPolicy,
+  ];
+  const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
   const systemAgentOnlyAllowlist =
     isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(grant);
   const senderScopedGroupPolicy = resolveSenderScopedGroupToolPolicy(
@@ -744,8 +764,12 @@ export function resolvePluginHarnessToolPolicies(
           profilePolicies.some(toolPolicyRestrictsTools)),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
-      policy,
+      policy: { ...policy, inheritedToolPolicy },
       senderScopedGroupPolicy,
+      senderRoleDeny: [
+        ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
+        ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
+      ],
     }),
     sessionEventSteerEligible:
       !systemAgentOnlyAllowlist &&
@@ -764,10 +788,7 @@ export function resolvePluginHarnessToolPolicies(
     requesterPolicy: policy,
     runtimePolicies: [
       ...profilePolicies,
-      policy.globalPolicy,
-      policy.globalProviderPolicy,
-      policy.agentPolicy,
-      policy.agentProviderPolicy,
+      ...conversationPolicies,
       sandboxPolicy,
       policy.subagentPolicy,
       policy.inheritedToolPolicy,
