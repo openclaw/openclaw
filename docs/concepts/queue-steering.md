@@ -43,9 +43,9 @@ Skipped tools show as **Skipped** in the Control UI, with the result
 update arrives, such as a subagent report, so it does not always mean that a
 person sent a message.
 
-If several steers are waiting at the same step, the built-in runtime sends them
-to the model together. They can share one answer. For a separate turn after
-the current run finishes, send `/followup <message>`.
+In the built-in runtime, steered messages waiting at the same step can share a
+reply. Others may queue separately. Use `/followup <message>` to request a
+separate turn.
 
 Steering does not stop a running tool. Use `/stop` or `/queue interrupt` for that.
 
