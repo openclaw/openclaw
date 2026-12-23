@@ -163,6 +163,7 @@ export async function startClickClackGatewayAccount(
         account,
         config,
         message,
+        signal: ctx.abortSignal,
       });
       if (abortSignal.aborted) {
         return;
