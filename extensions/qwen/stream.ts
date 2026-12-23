@@ -77,10 +77,14 @@ function resolveQwenThinking(
     contract?.family === "qwen" &&
     (!format || format === "qwen" || format === "qwen-chat-template")
   ) {
-    const { allowed, mapped, disabled, override } = resolveOpenAICompatibleEffortTiers(
+    const tiers =
+      contract.modelGeneration === "3.8"
+        ? (["low", "medium", "xhigh"] as const)
+        : (["low", "high", "xhigh"] as const);
+    const { allowed, mapped, disabled, override, declared } = resolveOpenAICompatibleEffortTiers(
       model,
       level,
-      contract.modelGeneration === "3.8" ? ["low", "medium", "xhigh"] : ["low", "high", "xhigh"],
+      tiers,
       thinkingLevel,
       extraParams,
     );
@@ -94,7 +98,8 @@ function resolveQwenThinking(
           format,
           allowed,
           disabled,
-          override,
+          // Only a declared proxy can use a raw value outside Qwen's tiers.
+          override: declared || tiers.some((tier) => tier === override) ? override : undefined,
         };
   }
   if (!isTokenPlanEffortContract(contract)) {
@@ -222,6 +227,16 @@ function patchQwenEffortPayload(
     delete payload.reasoning_effort;
     return;
   }
+  // A proxy can accept an exact wire override such as max even though Qwen
+  // normally translates that logical choice to xhigh.
+  if (
+    override &&
+    override === payload.reasoning_effort &&
+    override !== "none" &&
+    override !== "off"
+  ) {
+    return;
+  }
   const middle = modelGeneration === "3.8" ? "medium" : "high";
   let effort: "low" | "medium" | "high" | "xhigh";
   if (thinkingLevel === "minimal" || thinkingLevel === "low") {
@@ -231,12 +246,8 @@ function patchQwenEffortPayload(
   } else {
     effort = thinkingLevel === "xhigh" || thinkingLevel === "max" ? "xhigh" : "high";
   }
-  // Hiding a generated level does not veto an account-approved wire
-  // override. Only accept it if the configured value survived the hook.
   const selected =
-    !allowed ||
-    allowed.includes(effort) ||
-    (effort === override && payload.reasoning_effort === override)
+    !allowed || allowed.includes(effort)
       ? effort
       : effort === "xhigh" && allowed.includes(middle)
         ? middle

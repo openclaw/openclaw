@@ -21,6 +21,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   streamWithPayloadPatch,
+  disableOpenAICompatibleThinkingFormat,
   resolveOpenAICompatibleEffortTiers,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
@@ -112,15 +113,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           if (!keepThinking) {
             payload.thinking = { type: "disabled" };
           }
-          if (
-            model.compat &&
-            "thinkingFormat" in model.compat &&
-            model.compat.thinkingFormat === "qwen"
-          ) {
-            payload.enable_thinking = false;
-          } else {
-            delete payload.enable_thinking;
-          }
+          disableOpenAICompatibleThinkingFormat(payload, model);
           const selected = applied ?? offEffort;
           if (selected) {
             payload.reasoning_effort = selected;

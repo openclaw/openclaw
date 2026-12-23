@@ -452,7 +452,38 @@ export function resolveOpenAICompatibleEffortTiers<
   const allowed = tiers.filter(
     (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
   );
-  return { allowed, mapped, disabled, override, configuredThinking: body?.thinking };
+  return {
+    allowed,
+    mapped,
+    disabled,
+    override,
+    configuredThinking: body?.thinking,
+    declared: efforts !== undefined,
+  };
+}
+
+/** @internal Keep the proxy's switch consistent with the provider's disabled control. */
+export function disableOpenAICompatibleThinkingFormat(
+  payload: Record<string, unknown>,
+  model: Pick<Model, "compat">,
+) {
+  const format =
+    model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
+  if (format === "qwen") {
+    payload.enable_thinking = false;
+  } else {
+    delete payload.enable_thinking;
+  }
+  // The nested switch and scalar can survive a replacement of the entire
+  // payload. Preserve unrelated template controls, including replay settings.
+  if (format === "qwen-chat-template") {
+    const template: Record<string, unknown> = {
+      ...asOptionalObjectRecord(payload.chat_template_kwargs),
+      enable_thinking: false,
+    };
+    delete template.reasoning_effort;
+    payload.chat_template_kwargs = template;
+  }
 }
 
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */

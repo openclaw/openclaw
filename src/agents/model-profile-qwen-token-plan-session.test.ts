@@ -216,6 +216,8 @@ const explicitThinking = { type: "enabled", clear_thinking: false };
 const hiddenUpper = { xhigh: null };
 const qwenUpper = { supportsReasoningEffort: true, supportedReasoningEfforts: ["medium", "xhigh"] };
 const explicitUpper = { reasoning_effort: "xhigh" };
+const proxyMax = { supportsReasoningEffort: true, supportedReasoningEfforts: ["medium", "max"] };
+const explicitMax = { reasoning_effort: "max" };
 const highOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["high"] };
 const disabledSwitch = { thinking: { type: "disabled" } };
 
@@ -253,6 +255,8 @@ it.each([
     undefined,
   ],
   ["qwen", "qwen3.8-flash", "low", disabledDefault, {}, { enable_thinking: true }, "low"],
+  ["qwen", "qwen3.8-flash", "medium", proxyMax, explicitMax, { enable_thinking: true }, "max"],
+  ["qwen", "qwen3.8-flash", "medium", {}, explicitMax, { enable_thinking: true }, "xhigh"],
   [
     "qwen",
     "qwen3.8-flash",
@@ -353,6 +357,7 @@ it.each([
   ["xiaomi", "mimo-v2.5", "off", "extraBody", offOrHigh, explicitHigh],
   ["xiaomi-token-plan", "mimo-v2.5", "high", "extraBody", lowOnly, { reasoning_effort: "low" }],
   ["qwen", "qwen3.8-flash", "medium", "extra_body", qwenUpper, explicitUpper, hiddenUpper],
+  ["qwen", "qwen3.8-flash", "medium", "extra_body", proxyMax, explicitMax],
   ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, disabledSwitch],
   [
     "xiaomi",

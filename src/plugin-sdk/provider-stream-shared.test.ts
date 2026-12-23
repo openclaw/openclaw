@@ -35,6 +35,7 @@ it("keeps proxy overrides distinct from generated effort tiers", () => {
       );
       expect(result.allowed).toEqual(tiers.filter((tier) => supported?.includes(tier) !== false));
       const excluded = supported?.includes(value) === false;
+      expect(result.declared).toBe(supported !== undefined);
       expect(result.override).toBe(excluded ? undefined : value);
       expect(result.disabled).toBe(excluded && value === "none");
     }
@@ -50,12 +51,14 @@ it("intersects declared aliases with every subset of account efforts", () => {
       compat: { reasoningEffortMap: { MAX: " xhigh " }, supportedReasoningEfforts },
     };
     expect(resolveOpenAICompatibleEffortTiers(row, "max", tiers)).toEqual({
+      declared: true,
       mapped: "xhigh",
       disabled: false,
       allowed: supportedReasoningEfforts,
     });
     const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
     expect(resolveOpenAICompatibleEffortTiers(excluded, "max", tiers)).toEqual({
+      declared: true,
       mapped: undefined,
       disabled: false,
       allowed: supportedReasoningEfforts.filter((tier) => tier !== "xhigh"),
@@ -79,7 +82,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
         tiers,
         "max",
       ),
-    ).toEqual({ mapped: undefined, disabled: true, allowed: ["high"] });
+    ).toEqual({ mapped: undefined, disabled: true, allowed: ["high"], declared: true });
   }
 });
 

@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   streamWithPayloadPatch,
+  disableOpenAICompatibleThinkingFormat,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleEffortTiers,
@@ -163,24 +164,7 @@ function wrapMiMoStream({
         }
         if (!enabled) {
           delete payload.reasoning;
-          const format =
-            model.compat && "thinkingFormat" in model.compat
-              ? model.compat.thinkingFormat
-              : undefined;
-          if (format === "qwen") {
-            payload.enable_thinking = false;
-          } else {
-            delete payload.enable_thinking;
-          }
-          // A chat-template proxy reads the nested switch even when the
-          // provider's top-level switch is off. Keep unrelated template keys.
-          if (format === "qwen-chat-template") {
-            const template = isRecord(payload.chat_template_kwargs)
-              ? { ...payload.chat_template_kwargs }
-              : {};
-            delete template.reasoning_effort;
-            payload.chat_template_kwargs = { ...template, enable_thinking: false };
-          }
+          disableOpenAICompatibleThinkingFormat(payload, model);
         }
       },
       ({ reasoning_effort }) =>

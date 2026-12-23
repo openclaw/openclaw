@@ -213,6 +213,35 @@ describe("zai provider plugin", () => {
     });
   });
 
+  it("disables the active GLM chat template even after a clamped alias and payload replacement", async () => {
+    const model: Model<"openai-completions"> = {
+      ...createGlm47Template(),
+      id: "glm-5.2",
+      baseUrl: "https://proxy.example.test/v1",
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportsReasoningEffort: true,
+        supportedReasoningEfforts: ["high"],
+        reasoningEffortMap: { max: "none" },
+      },
+    };
+    const capture = await createStreamCapture({ model, thinkingLevel: "max" });
+    const replacement = {
+      chat_template_kwargs: {
+        enable_thinking: true,
+        reasoning_effort: "high",
+        preserve_thinking: false,
+      },
+    };
+    const sent = capture(undefined, { reasoning: "high", onPayload: () => replacement });
+    for (const body of [sent, replacement]) {
+      expect(body).toHaveProperty("thinking.type", "disabled");
+      expect(body).toHaveProperty("chat_template_kwargs.enable_thinking", false);
+      expect(body).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+    }
+    expect(replacement.chat_template_kwargs.preserve_thinking).toBe(false);
+  });
+
   it("uses a changed binary default only for an omitted direct choice on its exact IDs", async () => {
     const levels = ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS;
     const fallback = vi
