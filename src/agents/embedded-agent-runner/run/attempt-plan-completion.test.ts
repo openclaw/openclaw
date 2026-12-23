@@ -499,6 +499,11 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
   page(1, false);
   expect(work.publicationWindow(key, 1000)).toBe(1046);
+  observe("sessions_history", { sessionKey: key, offset: 0, windowReset: true, messages: [] });
+  expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+  expect(work.check()).toContain("offset 0");
+  page(0, false);
+  expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
 it("skips a complete empty source and still checkpoints the readable source", () => {
@@ -506,7 +511,7 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
   const observe = (name: string, details: Record<string, unknown>) =>
     work.observe(name, { details }, false);
@@ -517,7 +522,10 @@ it("skips a complete empty source and still checkpoints the readable source", ()
     ],
     hasMore: false,
   });
+  work.inventory();
   observe("knowledge_plan_conversations", {
+    remaining: 0,
+    coveredCount: 0,
     pending: [empty, readable],
     covered: [],
     previousCursors: [{ sessionKey: empty, through: 500 }],
@@ -530,6 +538,11 @@ it("skips a complete empty source and still checkpoints the readable source", ()
     nextOffset: 1,
   });
   observe("sessions_history", { sessionKey: empty, messages: [], offset: 1, hasMore: false });
+  work.resumeAfterRefresh();
+  work.inventory();
+  work.observe("knowledge_plan_conversations", { details: { status: "error" } }, true);
+  expect(work.formatReport("Scribe status: on — 0 remaining")).toContain("1 remaining");
+  expect(work.check()).toContain(readable);
   observe("sessions_history", {
     sessionKey: readable,
     messages: [{ timestamp: 1234 }],
@@ -540,14 +553,34 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
   expect(work.check()).toContain(readable);
   expect(work.publicationWindow(readable, 1234)).toBe(3000);
-  observe("knowledge_finish_conversation", {
+  const receipt = {
     state: "published",
     sessionKey: readable,
     through: 1234,
     items: [{ key: "checkpoint" }],
-  });
+  };
+  observe("knowledge_finish_conversation", receipt);
+  observe("knowledge_finish_conversation", { ...receipt, alreadyPublished: true });
   expect(work.check()).toBeUndefined();
   expect(work.failure).toBeUndefined();
+  expect(
+    work.formatReport("Scribe status: on — 91 learned, 92 skipped, 93 incomplete, 0 remaining"),
+  ).toBe("Scribe status: on — 1 learned, 1 skipped, 0 incomplete, 0 remaining");
+  observe("sessions_list", { sessions: [{ key: readable, updatedAt: 4000 }], hasMore: false });
+  expect(work.inventory()?.sources).toEqual([{ sessionKey: readable, updatedAt: 4000 }]);
+  observe("knowledge_plan_conversations", {
+    pending: [readable],
+    covered: [],
+    remaining: 0,
+    coveredCount: 0,
+  });
+  expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
+  expect(work.check()).toContain(readable);
+  const listing = { fullInventory: true, archived: false, sessions: [] };
+  observe("sessions_list", { ...listing, listOffset: 0, hasMore: true, nextOffset: 200 });
+  expect(work.check()).toContain("offset 200");
+  observe("sessions_list", { ...listing, listOffset: 200, hasMore: false });
+  expect(work.inventory()).toMatchObject({ outstanding: [], sources: [] });
 });
 
 it("does not skip a terminal empty page after readable messages", () => {
@@ -578,6 +611,11 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
     "agent:main:scribe",
     "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
   )!;
+  for (const nextOffset of [200, 400, 600]) {
+    work.observe("sessions_list", { details: { sessions: [], hasMore: true, nextOffset } }, false);
+    expect(work.check()).toContain(`offset ${nextOffset}`);
+  }
+  expect(work.failure).toBeUndefined();
   work.observe("sessions_list", { details: { sessions: [{ key }], hasMore: false } }, false);
   work.observe("knowledge_plan_conversations", { details: { pending: [key], covered: [] } }, false);
   const { session } = await createTestSession();

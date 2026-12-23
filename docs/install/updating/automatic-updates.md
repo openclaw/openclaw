@@ -59,7 +59,8 @@ Resolve the reported issue and repeat the switch before restarting the node.
 In the Control UI, open New Session and point to a device that runs an older OpenClaw
 version than the Gateway or needs an update, then select **Update**. An older device that
 is still compatible stays available for chats. The device downloads the release right away, without waiting for the
-next hourly check or the 12-hour gap between restarts. It still waits for active work to
+next hourly check or the 12-hour gap between restarts. A node service whose installed `openclaw` package predates
+this feature keeps the 12-hour gap for this button too, until you update that package once. The device still waits for active work to
 finish, and it still refuses a release that would change the state database schema.
 
 The device installs the Gateway's version when that version is published, newer than its
@@ -78,19 +79,47 @@ To check a node's running version, run `openclaw nodes status --json` against it
 and read `nodes[].version`. `openclaw --version` shows the installed CLI version, which
 can differ.
 
+### Update a node by hand
+
+Run these on the node machine, with the same profile and state directory (`OPENCLAW_STATE_DIR`) as the node.
+
+**Service, with `openclaw` installed.** Run the last command even if the update fails, because the node stays offline until you do:
+
+```bash
+openclaw node stop
+openclaw update
+openclaw node start
+```
+
+**Service added with `npx`.** It has its own copy of OpenClaw, which `openclaw update` does not change. Use `beta` or an exact version instead of `latest` if needed:
+
+```bash
+npx -y openclaw@latest node install --force
+```
+
+Pairing, the Gateway address, the name, and session hosting are kept. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+
+**Node in a terminal.** Stop it there, run `openclaw update`, then run `openclaw node run`. Repeat other options such as `--session-host`, but leave out pairing codes and join links: the pairing is saved. If you started it with `npx`, skip `openclaw update` and run `npx -y openclaw@latest node run`.
+
+**OpenClaw app.** Update the app.
+
+If the update succeeds but the Gateway still asks for one, the Gateway may need a newer
+release than the device's `update.channel` offers. Wait for that release. If you accept
+prereleases on the device, you can use `openclaw update --channel beta` in the steps above instead (with `npx`: `openclaw@beta`).
+
 ### When a node update does not apply
 
 The node's stderr or service log shows why an update is waiting or was rolled back.
 
-| Problem                                                      | What to do                                                                                                                                                                                                       |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The release needs to migrate or repair the state database    | Run `openclaw node stop`, `openclaw update`, then `openclaw node start`. For a foreground node, stop and relaunch `openclaw node run`.                                                                           |
-| A plugin does not report that it is idle                     | Update the plugin, or finish its work, run `openclaw update`, and restart the node.                                                                                                                              |
-| The node refuses to start and names an installation          | Run `openclaw doctor --fix` with that installation. The node retries by itself.                                                                                                                                  |
-| The service points directly at `dist/index.js`               | Run `openclaw doctor --fix` on the node machine.                                                                                                                                                                 |
-| A Gateway on the same state directory rejects the newer node | Update that Gateway once.                                                                                                                                                                                        |
-| The Gateway refuses the node and it does not update itself   | Check that node updates are on and that the last update was more than 12 hours ago. Otherwise the installed `openclaw` package may be too old: run `openclaw update` on the node machine, then restart the node. |
-| A lock message for `node-runtime/activation.lock`            | The node clears a lock left by a crash. If the message stays, confirm that no node update is running, remove the exact path from the message, and restart the node. Keep the other files there.                  |
+| Problem                                                      | What to do                                                                                                                                                                                        |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The release needs to migrate or repair the state database    | [Update the node by hand](#update-a-node-by-hand).                                                                                                                                                |
+| A plugin does not report that it is idle                     | Update the plugin, or finish its work and [update the node by hand](#update-a-node-by-hand).                                                                                                      |
+| The node refuses to start and names an installation          | Run `openclaw doctor --fix` with that installation. The node retries by itself.                                                                                                                   |
+| The service points directly at `dist/index.js`               | Run `openclaw doctor --fix` on the node machine.                                                                                                                                                  |
+| A Gateway on the same state directory rejects the newer node | Update that Gateway once.                                                                                                                                                                         |
+| The Gateway refuses the node and it does not update itself   | Check that node updates are on and that the last update was more than 12 hours ago. Otherwise the installed `openclaw` package may be too old: [update the node by hand](#update-a-node-by-hand). |
+| A lock message for `node-runtime/activation.lock`            | The node clears a lock left by a crash. If the message stays, confirm that no node update is running, remove the exact path from the message, and restart the node. Keep the other files there.   |
 
 ## Auto-updater
 

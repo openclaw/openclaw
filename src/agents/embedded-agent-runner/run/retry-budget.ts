@@ -1,3 +1,5 @@
+import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+
 export type RunRetryKind = "progress_continuation" | "recovery";
 
 export type RunRetryBudget = {
@@ -30,6 +32,7 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 }
 
 export type RunModelWorkState = {
+  conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
 };
 
