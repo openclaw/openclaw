@@ -80,7 +80,7 @@ route. For an exclusively owned coordinator-backed Linux lease, use
 to keep the configured API key on the host while the application uses a protected
 egress bridge.
 
-A cloud profile is available to OpenClaw and Codex when its provider advertises `remote-exec`. The bundled Crabbox provider advertises it through its enrolled node transport, and SSH-backed providers can advertise it too. Codex can also use an explicitly authorized paired device; OpenClaw can use a paired device that supports sandbox exec. Older OpenClaw sessions recorded as `worker-turn` must be migrated with `openclaw doctor --fix` before their next turn.
+A cloud profile is available to OpenClaw and Codex when its provider advertises `remote-exec`. The bundled Crabbox provider advertises it through its enrolled node transport, and SSH-backed providers can advertise it too. Codex can also use an explicitly authorized paired device; OpenClaw can use a paired device that supports sandbox exec. The Gateway updates older `worker-turn` sessions at startup or when a new machine is assigned. See [Older placements](/gateway/config-cloud-workers#older-placements).
 
 After Crabbox setup, the cloud node dials the Gateway's public TLS endpoint over outbound WebSocket. Worker control, Codex remote execution, and workspace transfer use authenticated node or worker channels, not a Gateway-created reverse tunnel or rsync. Crabbox itself may still require SSH reachability while its CLI runs the provider-owned setup command. Outbound internet access and setup reachability follow the selected backend's network policy; configure them in Crabbox.
 

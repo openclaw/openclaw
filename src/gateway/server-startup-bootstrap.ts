@@ -502,6 +502,20 @@ async function prepareGatewayServerBootstrapSelected(input: {
     minimalTestGateway || opts.updateCanary
       ? Promise.resolve(undefined)
       : startupTrace.measure("worker-environments.store-import", async () => {
+          try {
+            const { migrateWorkerPlacementExecutionMode } =
+              await import("../commands/doctor-worker-placement-execution-mode.js");
+            const migrated = await migrateWorkerPlacementExecutionMode(process.env, {
+              config: cfgAtStart,
+              refusedOnly: true,
+            });
+            migrated.changes.forEach((change) => log.info(change));
+            migrated.warnings.forEach((warning) => log.warn(warning));
+          } catch (error) {
+            log.warn(
+              `Could not update chats from an older OpenClaw version: ${formatErrorMessage(error)}. Run openclaw doctor --fix.`,
+            );
+          }
           const workerModule = await loadWorkerEnvironmentStartupModule();
           return await workerModule.loadGatewayWorkerEnvironmentStartupState();
         }),

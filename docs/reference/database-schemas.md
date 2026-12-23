@@ -84,7 +84,7 @@ Missing skills return as private, disabled entries. The command never restores o
 
 For a retained repository, add `retained: { "expectedSha256": "<sha256>" }` to the request and include `expected.sqlite`, a closed capture of the destination taken while offline. Both images must use the current state schema.
 
-- The repair is refused if the destination's environment, placement, or workspace records differ from `expected.sqlite`.
+- The repair is refused if the destination's environment, placement, or workspace records differ from `expected.sqlite`. The execution mode of a `failed` or `reclaimed` placement without a turn claim is not compared.
 - The source must have no unfinished workspace result, placement move, or running session tool operation, and its profile must match current configuration.
 - The repair keeps the original disk receipt and workspace epoch. It clears turn claims and worker credentials and marks the runtime not ready. It does not recreate node pairing, roles, or grants; wake the session to revalidate the provider, node, and runtime.
 - A disk-only source may have no checkpoint artifact. The repair never falls back to a stale mirrored checkpoint.
