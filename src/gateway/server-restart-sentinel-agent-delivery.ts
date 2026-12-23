@@ -406,7 +406,12 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           sessionGeneration,
         );
         queueContext.admission.assertCurrent();
-        if (result.status === "sent") {
+        if (
+          result.status === "sent" ||
+          (result.status === "suppressed" &&
+            (result.reason === "cancelled_by_reply_payload_sending_hook" ||
+              result.reason === "empty_after_reply_payload_sending_hook"))
+        ) {
           return;
         }
         const receipt = await inspectReceipt();

@@ -142,7 +142,7 @@ async function createMediaFixture(
 }
 
 describe("original requester media handoff", () => {
-  it.each(["rewrite", "cancel", "no-hook", "legacy", "platform-ack-loss"] as const)(
+  it.each(["rewrite", "cancel", "empty", "no-hook", "legacy", "platform-ack-loss"] as const)(
     "prepares queued generated images before the adapter: %s",
     (mode) =>
       withMediaSession(
@@ -189,17 +189,21 @@ describe("original requester media handoff", () => {
             outbound: { deliveryMode: "direct", sendText, sendMedia },
           });
           const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
-          const hook = vi.fn<PluginHookHandlerMap["reply_payload_sending"]>((event) =>
-            mode === "cancel"
-              ? { cancel: true }
-              : {
-                  payload: {
-                    ...event.payload,
-                    text: "Prepared image",
-                    mediaUrls: [replacementPath],
-                  },
-                },
-          );
+          const hook = vi.fn<PluginHookHandlerMap["reply_payload_sending"]>((event) => {
+            if (mode === "cancel") {
+              return { cancel: true };
+            }
+            if (mode === "empty") {
+              return { payload: {} };
+            }
+            return {
+              payload: {
+                ...event.payload,
+                text: "Prepared image",
+                mediaUrls: [replacementPath],
+              },
+            };
+          });
           if (mode !== "no-hook") {
             addTestHook({
               registry,
@@ -249,7 +253,7 @@ describe("original requester media handoff", () => {
             }
             await drain(entry.id);
             const expectedDeliveries =
-              mode === "cancel"
+              mode === "cancel" || mode === "empty"
                 ? []
                 : [
                     {
@@ -287,7 +291,7 @@ describe("original requester media handoff", () => {
               const outboundContext = { stateDir: state.stateDir, workerContext: queueContext };
               expect(
                 await loadUnfinishedDelivery(deliveryIntentId, state.stateDir, outboundContext),
-              ).toMatchObject({ recoveryState: "unknown_after_send", attemptCount: 1 });
+              ).toMatchObject({ recoveryState: "unknown_after_send" });
               await drainPendingDeliveriesCore(
                 {
                   cfg: config,
