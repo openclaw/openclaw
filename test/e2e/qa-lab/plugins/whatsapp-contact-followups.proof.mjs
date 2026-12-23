@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { createRequire, registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
 const fromWhatsApp = createRequire(resolve("extensions/whatsapp/package.json"));
@@ -14,19 +15,25 @@ const { proto, initAuthCreds, BufferJSON, decodeBinaryNode } = await import(
   fromWhatsApp.resolve("baileys")
 );
 const packets = new Map();
+const readReceipts = new Set();
+const queuedRevoke = process.argv.includes("--queued-revoke");
+const queueMode = process.argv.find((arg) => arg.startsWith("--queue-mode="))?.slice(13);
+let blockedModel;
+let releaseModel;
 let installed = false;
 globalThis.fixturePacket = (key) => {
   assert(packets.has(key));
   return packets.get(key);
 };
 globalThis.decodeGroupQuery = async (frame, decode) => {
+  let node;
   try {
-    return await decode(frame);
+    node = await decode(frame);
   } catch (error) {
     if (!/^Unsupported WhatsApp (dictionary|single-byte) token: [0-9:]+\.$/.test(error.message)) {
       throw error;
     }
-    const node = await decodeBinaryNode(frame);
+    node = await decodeBinaryNode(frame);
     const query = node.content?.[0];
     if (
       node.tag !== "iq" ||
@@ -37,8 +44,18 @@ globalThis.decodeGroupQuery = async (frame, decode) => {
       throw error;
     }
     console.log("PROOF simulator group metadata query:", error.message);
-    return node;
   }
+  if (node.tag === "receipt" && node.attrs.type === "read") {
+    readReceipts.add(node.attrs.id);
+    for (const child of node.content ?? []) {
+      if (child.tag === "list") {
+        for (const item of child.content ?? []) {
+          readReceipts.add(item.attrs.id);
+        }
+      }
+    }
+  }
+  return node;
 };
 const hook = registerHooks({
   load(url, context, next) {
@@ -93,6 +110,11 @@ const model = createServer(async (req, res) => {
       )
       .join("\n"),
   );
+  if (blockedModel) {
+    const wait = blockedModel;
+    blockedModel = undefined;
+    await wait;
+  }
   const base = {
     id: "chatcmpl-proof",
     object: "chat.completion.chunk",
@@ -165,7 +187,11 @@ const config = {
       historyLimit: 10,
     },
   },
-  messages: { inbound: { debounceMs: 0, byChannel: { whatsapp: 0 } } },
+  messages: {
+    inbound: { debounceMs: 0, byChannel: { whatsapp: 0 } },
+    ...(queueMode ? { queue: { mode: queueMode, debounceMsByChannel: { whatsapp: 0 } } } : {}),
+  },
+  ...(process.env.HTTPS_PROXY ? { proxy: { proxyUrl: process.env.HTTPS_PROXY } } : {}),
   plugins: { entries: { whatsapp: { enabled: true } } },
 };
 writeFileSync(root + "/openclaw.json", JSON.stringify(config), { mode: 0o600 });
@@ -215,7 +241,7 @@ async function until(predicate, label, ms) {
     await delay(200);
   }
 }
-async function send(chatJid, messageId, message) {
+async function send(chatJid, messageId, message, authorJid = senderJid) {
   packets.set(
     messageId,
     Buffer.from(proto.Message.encode(proto.Message.fromObject(message)).finish()),
@@ -223,7 +249,13 @@ async function send(chatJid, messageId, message) {
   const response = await fetch(manifest.endpoints.adminInboundUrl, {
     method: "POST",
     headers: { "content-type": "application/json", "x-crabline-admin-token": manifest.adminToken },
-    body: JSON.stringify({ chatJid, senderJid, pushName: "Casey", messageId, text: messageId }),
+    body: JSON.stringify({
+      chatJid,
+      senderJid: authorJid,
+      pushName: authorJid === senderJid ? "Alice" : "Bob",
+      messageId,
+      text: messageId,
+    }),
     signal: AbortSignal.timeout(15000),
   });
   assert(response.ok, "simulated inbound HTTP " + response.status);
@@ -231,6 +263,117 @@ async function send(chatJid, messageId, message) {
   console.log("PROOF inbound", messageId, delivery);
   assert.equal(delivery, "delivered", "simulator did not deliver " + messageId);
 }
+async function proveQueuedRevoke() {
+  const chat = "120363000000000009@g.us";
+  const bob = "15550000002@s.whatsapp.net";
+  const name = "Deleted Contact Example";
+  const phone = "+12025550199";
+  const card = {
+    contactMessage: {
+      displayName: name,
+      vcard: [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "FN:" + name,
+        "TEL;TYPE=CELL:" + phone,
+        "END:VCARD",
+        "",
+      ].join("\r\n"),
+    },
+  };
+  const mention = { mentionedJid: [selfJid] };
+  const start = requests.length;
+  ({ promise: blockedModel, resolve: releaseModel } = Promise.withResolvers());
+  await send(
+    chat,
+    "BUSY",
+    {
+      extendedTextMessage: { text: "@15550000000 Start a long task", contextInfo: mention },
+    },
+    bob,
+  );
+  await until(() => requests.length === start + 1, "held model request", 120000);
+  await send(chat, "DELETEDCARD", card);
+  await until(() => readReceipts.has("DELETEDCARD"), "contact processed", 30000);
+  await send(
+    chat,
+    "QUEUEDQUESTION",
+    {
+      extendedTextMessage: {
+        text: "@15550000000 What number is on Alice's contact card?",
+        contextInfo: {
+          ...mention,
+          participant: senderJid,
+          stanzaId: "DELETEDCARD",
+          quotedMessage: card,
+        },
+      },
+    },
+    bob,
+  );
+  await send(chat, "REVOKE", {
+    protocolMessage: {
+      key: { remoteJid: chat, id: "DELETEDCARD", participant: senderJid, fromMe: false },
+      type: proto.Message.ProtocolMessage.Type.REVOKE,
+    },
+  });
+  await until(() => readReceipts.has("REVOKE"), "revoke processed", 30000);
+  assert.equal(requests.length, start + 1, "queued question started before revoke");
+  let questionIngressStatus;
+  try {
+    const state = new DatabaseSync(root + "/state/openclaw.sqlite", { readOnly: true });
+    try {
+      questionIngressStatus = state
+        .prepare("SELECT status FROM channel_ingress_events WHERE event_id LIKE ?")
+        .all("%QUEUEDQUESTION%")
+        .map((row) => row.status);
+    } finally {
+      state.close();
+    }
+  } catch (error) {
+    questionIngressStatus = "unavailable: " + error.message;
+  }
+  releaseModel();
+  await until(() => requests.length === start + 2, "queued question model request", 120000);
+  const prompt = requests[start + 1];
+  const result = {
+    scenario: "queued-quoted-contact-revoked",
+    transport: "Crabline simulator, real unmodified Gateway and bundled WhatsApp plugin",
+    queueMode: queueMode ?? "stock default (no messages.queue config)",
+    liveMeta: false,
+    questionDeferredWhenRevokeProcessed: true,
+    questionIngressStatusAfterRevoke: questionIngressStatus,
+    revokeProcessedBeforeModelRequest: true,
+    questionPresent: prompt.includes("What number is on Alice's contact card?"),
+    replyTargetPresent:
+      /reply target of current user message|reply chain of current user message/i.test(prompt),
+    historyPresent: /chat history since last reply|recent chat history/i.test(prompt),
+    contactNamePresent: prompt.includes(name),
+    contactNumberPresent: prompt.includes(phone),
+    rawVcardPresent: prompt.includes("BEGIN:VCARD"),
+    linesWithDeletedContact: prompt
+      .split("\n")
+      .filter((line) => line.includes(name) || line.includes(phone)),
+  };
+  const output = resolve(
+    process.env.OPENCLAW_PROOF_OUTPUT_DIR ?? ".artifacts/qa-e2e/whatsapp-contact-revoke",
+  );
+  mkdirSync(output, { recursive: true });
+  writeFileSync(
+    output + "/queued-revoke-" + (queueMode ?? "default") + ".json",
+    JSON.stringify(result, null, 2) + "\n",
+  );
+  console.log("PROOF " + JSON.stringify(result));
+  assert(result.questionPresent, "queued question missing");
+  assert(!result.rawVcardPresent, "raw vCard leaked into model request");
+  if (result.contactNamePresent || result.contactNumberPresent) {
+    console.log("PROOF RED deleted contact name or number reached the queued model request");
+    process.exitCode = 10;
+  } else {
+    console.log("PROOF GREEN queued model request excludes revoked contact details");
+  }
+}
+
 try {
   await until(
     () => log.includes("Listening for WhatsApp inbound messages"),
@@ -241,7 +384,10 @@ try {
     "PROOF Gateway listening for WhatsApp via local Crabline WebSocket, requireMention=true, model requests captured on loopback",
   );
   const rows = [];
-  for (const [index, scenario] of ["control", "quote", "combined", "history"].entries()) {
+  for (const [index, scenario] of (queuedRevoke
+    ? []
+    : ["control", "quote", "combined", "history"]
+  ).entries()) {
     const chat = "12036300000000000" + index + "@g.us";
     const id = "CARD0" + index;
     const name = "Robin Example " + index;
@@ -325,7 +471,9 @@ try {
       assert(row.question, "missing question in " + scenario);
     }
   }
-  if (rows.slice(1).every((row) => !row.name && row.phones === 0)) {
+  if (queuedRevoke) {
+    await proveQueuedRevoke();
+  } else if (rows.slice(1).every((row) => !row.name && row.phones === 0)) {
     console.log("PROOF RED reproduced on all three follow-ups, mentioned control passed");
     process.exitCode = 10;
   } else if (rows.every(complete)) {
@@ -350,6 +498,7 @@ try {
   );
   process.exitCode = 2;
 } finally {
+  releaseModel?.();
   const kill = (signal) => {
     try {
       process.kill(-gw.pid, signal);
@@ -364,4 +513,7 @@ try {
   model.closeAllConnections();
   model.close();
   rmSync(root, { recursive: true, force: true });
+  console.log(
+    "PROOF cleanup: isolated Gateway terminated, simulator and model closed, synthetic state removed",
+  );
 }
