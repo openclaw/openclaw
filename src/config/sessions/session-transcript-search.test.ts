@@ -174,9 +174,9 @@ describe("searchSessionTranscripts", () => {
         match: "prefix",
         includeMatchLines: true,
       });
-      expect(hits[0]?.matchLines).toEqual(expected);
+      expect(hits.map((hit) => hit.matchLines)).toEqual(expected ? [expected] : []);
       if (expected && query.includes("活用")) {
-        expect(hits[0]?.snippet).toContain("İ🚉\u0000生成ａｉ活用の事例です");
+        expect(hits[0]?.snippet).toContain("İ🚉 生成ａｉ活用の事例です");
       }
     }
   });
@@ -277,16 +277,22 @@ describe("searchSessionTranscripts", () => {
       }
       await appendTranscriptMessage(
         { agentId, env: env(), sessionId: "session-1", sessionKey, storePath },
-        { message: { role: "user", content: [{ type: "text", text: "readonly search needle" }] } },
+        {
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "readonly search needle 生成ａｉ活用の事例です" }],
+          },
+        },
       );
       const databasePath = storePath ?? resolveOpenClawAgentSqlitePath({ agentId, env: env() });
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
 
-      expect(
-        searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query: "needle", storePath })
-          .hits,
-      ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      for (const query of ["needle", "ＡＩ活用"]) {
+        expect(
+          searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query, storePath }).hits,
+        ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      }
       expect(isOpenClawAgentDatabaseOpen(databasePath)).toBe(false);
     },
   );

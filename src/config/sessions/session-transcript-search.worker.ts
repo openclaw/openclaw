@@ -262,7 +262,8 @@ function* readSessionTranscriptSearch(
     );
     const loweredText = expression.fn<string>("lower", ["text"]);
     let foldedText = loweredText;
-    if (!postgres) {
+    const hasFullWidth = !postgres && needles.some((needle) => /[ａ-ｚ]/.test(needle));
+    if (hasFullWidth) {
       for (const letter of new Set(needles.join("").match(/[ａ-ｚ]/g) ?? [])) {
         foldedText = expression.fn<string>("replace", [
           foldedText,
@@ -271,27 +272,29 @@ function* readSessionTranscriptSearch(
         ]);
       }
     }
-    const patterns: string[] = [];
-    const substringMatches = needles.flatMap((needle) => {
-      if (!postgres && /[ａ-ｚ]/.test(needle)) {
-        patterns.push(
-          Array.from(needle, (letter) =>
-            /[a-zａ-ｚ]/.test(letter) ? `[${letter}${letter.toUpperCase()}]` : escapeRegExp(letter),
-          ).join(""),
-        );
-        return [];
-      }
-      return [engineStringPosition(database.db, loweredText, expression.val(needle))];
-    });
-    if (patterns.length) {
+    const substringPositions = needles.map((needle) =>
+      engineStringPosition(database.db, foldedText, expression.val(needle)),
+    );
+    let substringMatches = substringPositions;
+    if (hasFullWidth) {
+      const patterns: string[] = [];
+      substringMatches = needles.flatMap((needle) => {
+        if (/[ａ-ｚ]/.test(needle)) {
+          patterns.push(
+            Array.from(needle, (letter) =>
+              /[a-zａ-ｚ]/.test(letter)
+                ? `[${letter}${letter.toUpperCase()}]`
+                : escapeRegExp(letter),
+            ).join(""),
+          );
+          return [];
+        }
+        return [engineStringPosition(database.db, loweredText, expression.val(needle))];
+      });
       substringMatches.push(
         expression.fn<number>("openclaw_transcript_match", [
           expression.ref("text"),
-          expression.val(
-            patterns.length === 1
-              ? patterns[0]!
-              : `^${patterns.map((pattern) => `(?=[\\s\\S]*?${pattern})`).join("")}`,
-          ),
+          expression.val(JSON.stringify(patterns)),
         ]),
       );
     }
@@ -424,10 +427,7 @@ function* readSessionTranscriptSearch(
       snippet,
       snippetFocus,
       snippetLine.as("snippet_line"),
-      (needles[0] === undefined
-        ? sql.lit(null)
-        : engineStringPosition(database.db, foldedText, expression.val(needles[0]))
-      ).as("substring_focus"),
+      (substringPositions[0] ?? sql.lit(null)).as("substring_focus"),
       substringTerms.length ? text.as("substring_text") : sql.lit(null).as("substring_text"),
       substringTerms.length && params.includeMatchLines
         ? foldedText.as("folded_text")
