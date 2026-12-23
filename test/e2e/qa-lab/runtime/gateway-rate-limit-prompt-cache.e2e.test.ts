@@ -60,12 +60,13 @@ async function writeSummaryEngine(root: string) {
   );
 }
 
-it.for(["legacy", "summary"])(
-  "keeps the provider input prefix across a rate-limited tool continuation retry (%s)",
+it.for(["legacy", "summary", "summary-initial"])(
+  "keeps the provider input prefix across a rate-limited retry (%s)",
   { timeout: 180_000 },
   async (engine, { onTestFinished }) => {
+    const initial = engine === "summary-initial";
     const root =
-      engine === "summary" ? await fs.mkdtemp(path.join(os.tmpdir(), "retry-summary-")) : undefined;
+      engine !== "legacy" ? await fs.mkdtemp(path.join(os.tmpdir(), "retry-summary-")) : undefined;
     if (root) {
       onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
       await writeSummaryEngine(root);
@@ -100,7 +101,9 @@ it.for(["legacy", "summary"])(
         const sessionKey = `agent:qa:gateway-rate-limit-cache-${randomUUID()}`;
         const marker = randomUUID();
         const turns = [
-          `Provider HTTP 429 after tool QA check ${marker}: read QA_KICKOFF_TASK.md, then reply.`,
+          initial
+            ? `Provider HTTP 429 initial QA check ${marker}: reply exactly FIRST_REQUEST_OK.`
+            : `Provider HTTP 429 after tool QA check ${marker}: read QA_KICKOFF_TASK.md, then reply.`,
           "Gateway chat RPC QA. Reply exactly `RATE_LIMIT_CACHE_TURN_TWO_OK`.",
         ];
 
@@ -116,7 +119,7 @@ it.for(["legacy", "summary"])(
           .toSorted((a, b) => a.cursor - b.cursor);
         expect(
           requests.filter((entry) => entry.errorCode === "rate_limit_exceeded"),
-          "the tool continuation was rate limited",
+          "one request was rate limited",
         ).toHaveLength(1);
         if (!root) {
           expect(requests.at(-1)?.raw).toContain("RATE_LIMIT_CACHE_TURN_TWO_OK");
@@ -130,6 +133,9 @@ it.for(["legacy", "summary"])(
             .map((item) => JSON.stringify(item));
         });
         const failed = requests.findIndex((entry) => entry.errorCode === "rate_limit_exceeded");
+        if (initial) {
+          expect(failed).toBe(0);
+        }
         const retry = expectDefined(inputs[failed + 1], "post-429 request");
         const facts = (items: string[]) => ({
           summary: items.filter((i) => i.includes("QA_PRIOR_SUMMARY")).length,
@@ -140,8 +146,8 @@ it.for(["legacy", "summary"])(
         expect(facts(inputs[failed]!)).toEqual({
           summary: root ? 1 : 0,
           user: 1,
-          calls: 1,
-          results: 1,
+          calls: initial ? 0 : 1,
+          results: initial ? 0 : 1,
         });
         expect(facts(retry)).toEqual(facts(inputs[failed]!));
         for (const [offset, current] of inputs.slice(1).entries()) {
