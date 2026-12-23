@@ -18,7 +18,6 @@ const anchor = sessionRow("anchor", { label: "Anchor", updatedAt: 10, pinned: tr
 const entries = (...rows: { key: string }[]) => rows.map((row) => `session:${row.key}`);
 const result = (awake: boolean) =>
   sessionsResult([{ ...target, pinned: awake }, recent, anchor], awake ? deadline : deadline - 1);
-// The paired browser follows its writable profile, not a native capability advertisement.
 const signed = gatewayHelloForMethods(["sessions.list"]);
 const negotiated = {
   ...signed,
@@ -32,8 +31,7 @@ async function mount(connection: Partial<ApplicationGatewaySnapshot>, awake = fa
   const context = createContext(gateway, createSessions());
   context.navigation.update({ sidebarEntries: entries(target, anchor) });
   const page = await createRenderedPage(context, result(awake), "all");
-  const order = () =>
-    [...page.querySelectorAll(".session-key-cell__primary")].map((el) => el.textContent);
+  const order = () => [...page.querySelectorAll(".session-row__title")].map((el) => el.textContent);
   return { page, order, emit, navigation: context.navigation };
 }
 
@@ -68,21 +66,18 @@ it("adopts a verified profile in place and keeps local edits live before the nex
   expect(order()).toEqual(["Target", "Anchor", "Recent"]);
 
   const archived = sessionRow("archived", { label: "Archived", archived: true });
-  const nested = sessionRow("child", { label: "Child", spawnedBy: anchor.key });
+  const nested = sessionRow("child", { label: "Child", parentSessionKey: anchor.key });
   page.result = sessionsResult([...result(true).sessions, archived, nested], deadline);
   page.onSortChange("key", "asc");
   page.onToggleSelect(target.key);
-  // Pin Recent and unpin Target before a roster reply; neither row's pinned flag has changed.
   navigation.update({ sidebarEntries: entries(archived, nested, recent, anchor) });
   await page.updateComplete;
   expect(order()).toEqual(["Recent", "Anchor", "Archived", "Child", "Target"]);
   navigation.update({ sidebarEntries: entries(anchor, recent) });
   await page.updateComplete;
   expect(order()).toEqual(["Anchor", "Recent", "Archived", "Child", "Target"]);
-  expect(page.querySelector("thead [aria-sort='ascending']")?.textContent).toContain("Session");
-  expect(page.querySelector("tbody input:checked")?.getAttribute("aria-label")).toBe(
-    "Select session: Target",
-  );
+  expect([page.sortColumn, page.sortDir]).toEqual(["key", "asc"]);
+  expect([...page.selectedKeys]).toEqual([target.key]);
 });
 
 it.each([

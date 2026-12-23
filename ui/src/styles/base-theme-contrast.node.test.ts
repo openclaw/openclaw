@@ -26,7 +26,6 @@ function required<T>(value: T | null | undefined, label: string): T {
   return value;
 }
 
-// Beacon promises AAA; the other themes promise AA.
 const AAA_THEMES = new Set(["beacon", "beacon-light"]);
 const AA_NORMAL_TEXT_MIN = 4.5;
 const contrastFloor = (theme: string) => (AAA_THEMES.has(theme) ? 7 : AA_NORMAL_TEXT_MIN);
@@ -129,22 +128,22 @@ describe("Control UI theme contrast", () => {
   const controls = (
     [
       ["components.css", ".btn.active", "var(--accent-subtle)"],
-      ["sessions.css", ".session-kind--direct"],
+      ["sessions.css", '.sessions-state__option[aria-pressed="true"]'],
     ] satisfies [string, string, string?][]
-  ).flatMap(([file, selector, tint]) =>
-    onSurfaces(
-      readPaint(readRule(cssRules(readStyle(file)), selector), "color"),
+  ).flatMap(([file, selector, tint]) => {
+    const rule = readRule(cssRules(readStyle(file)), selector);
+    return onSurfaces(
+      readPaint(rule, "color"),
       SURFACE_TOKENS,
       4.5,
-      tint,
-    ),
-  );
+      tint ?? rule.get("background"),
+    );
+  });
   const componentsRules = cssRules(readStyle("components.css"));
   const diffs = ["addition", "deletion"].map((kind) => {
     const rule = readRule(componentsRules, `.hljs-${kind}`);
     return rule;
   });
-  // Confirmations use paired action tokens, not per-theme overrides.
   const confirmation = readRule(
     groupedRules.filter((rule) => rule.selector === ".chat-confirm-popover__yes"),
     ".chat-confirm-popover__yes",
@@ -160,7 +159,6 @@ describe("Control UI theme contrast", () => {
       ["var(--selection-bg)", "var(--panel)", 3],
     ],
     "text tokens: AA on every surface, AAA where promised": (_theme, _tokens, floor) =>
-      // Previous palette edits dimmed --muted to 3.1–3.5:1 on dark surfaces.
       "text text-strong chat-text muted muted-strong muted-foreground"
         .split(" ")
         .flatMap((ink) => onSurfaces(`var(--${ink})`, SURFACE_TOKENS, floor)),
@@ -301,8 +299,6 @@ describe("Control UI theme contrast", () => {
   });
 
   it("keeps the markdown code chip separated from every surface it sits on", () => {
-    // --secondary matched --card and hid code chips in dark user bubbles. The chip
-    // has no outline, so its fill has to clear every host by itself.
     const rule = readRule(textRules, ".chat-text :where(:not(pre, a.markdown-file-link) > code)");
     const paint = required(readPaint(rule, "background").match(/var\(.+\)/u)?.[0], "background");
     for (const [theme, tokens] of themes) {
@@ -336,9 +332,9 @@ describe("Control UI theme contrast", () => {
         "--github-item-tone",
         readPaint(base, "--github-item-tone"),
       );
-      for (const tone of ["unknown", "neutral", "positive", "negative", "accent", "attention"]) {
+      for (const tone of ["unknown", "positive", "negative", "accent", "attention"]) {
         const rule =
-          tone === "unknown" || tone === "neutral"
+          tone === "unknown"
             ? base
             : readRule(textRules, selector + '[data-link-reader-tone="' + tone + '"]');
         const tokens = new Map(palette).set(
@@ -351,7 +347,6 @@ describe("Control UI theme contrast", () => {
             ...resolveColor(surface, neutralTokens),
             alpha: 1,
           });
-          // The opacity assertion makes every underlying host equivalent for chip ink.
           const ink = composite(resolveColor(foreground, tokens), fill.rgb);
           expectFloor(contrastRatio(ink, fill.rgb), contrastFloor(theme), `${theme}/${tone}`);
         }

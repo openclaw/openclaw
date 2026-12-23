@@ -12,6 +12,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createRequestGate } from "../server-methods.request-gate.test-support.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
@@ -23,7 +24,6 @@ import { handleSkillsStatus } from "./skills-status.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 const { discovery } = vi.hoisted(() => ({ discovery: vi.fn(async () => {}) }));
-// Library storage, workspace discovery, and exec-policy storage have separate owners.
 // mock-isolation: Discovery authority tests isolate exec-policy storage from the session authorization boundary.
 vi.mock("../../agents/exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -203,18 +203,11 @@ it.each(["commands.list", "skills.status"] as const)(
               policy: () =>
                 setConfig({
                   ...cfg,
-                  gateway: {
-                    roles: {
-                      default: "blocked",
-                      definitions: {
-                        blocked: {
-                          sessions: { others: "none" },
-                          agents: "*",
-                          scopes: ["operator.read", "operator.write"],
-                        },
-                      },
-                    },
-                  },
+                  gateway: gatewayWithRole("blocked", {
+                    sessions: { others: "none" },
+                    agents: "*",
+                    scopes: ["operator.read", "operator.write"],
+                  }),
                 }),
               session: () => {
                 replaceSessionEntrySync(scope, {
@@ -282,7 +275,6 @@ it.each(["ready", "rejected", "replaced"] as const)(
     await withDiscoveryState(async ({ call }) => {
       using gate = createRequestGate();
       const prepare = sharingRead.prepareSessionSharingRead;
-      // Pause after the committed read so a replacement lands between read and discovery.
       vi.spyOn(sharingRead, "prepareSessionSharingRead").mockImplementationOnce(async (params) => {
         const read = await prepare(params);
         await gate.pause();

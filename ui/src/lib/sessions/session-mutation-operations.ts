@@ -1,6 +1,6 @@
 import type { SessionConnectionOwner, SessionConnectionScope } from "./session-types.ts";
 
-export type SessionMutationOperations = Pick<
+type SessionMutationOperations = Pick<
   typeof import("./session-mutation-operations.runtime.ts"),
   | "reconcileConfirmedSessionConnection"
   | "runSessionPatch"
@@ -12,7 +12,6 @@ export type SessionMutationOperations = Pick<
 
 let runtime: SessionMutationOperations | undefined;
 
-/** Replay and settlement share this optional runtime; admission never waits for it. */
 export function registerSessionMutationOperations(value: SessionMutationOperations): void {
   runtime = value;
 }

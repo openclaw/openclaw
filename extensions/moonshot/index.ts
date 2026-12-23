@@ -18,7 +18,6 @@ import {
 import {
   isMoonshotAlwaysThinkingModelId,
   isMoonshotK3NativeVideoRoute,
-  isNativeMoonshotBaseUrl,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 import { createKimiWebSearchProvider } from "./src/kimi-web-search-provider.js";
@@ -72,25 +71,8 @@ export default defineSingleProviderPluginEntry({
     ],
     catalog: {
       discoveryMode: "strict",
-      buildProvider: buildMoonshotProvider,
-      buildStaticProvider: buildMoonshotProvider,
       allowExplicitBaseUrl: true,
       liveModelDiscovery: true,
-    },
-    resolveDynamicModel: (ctx) => {
-      const model = ctx.modelRegistry.find(PROVIDER_ID, ctx.modelId);
-      const baseUrl = ctx.providerConfig?.baseUrl;
-      if (
-        !model ||
-        model.api !== "openai-completions" ||
-        !isNativeMoonshotBaseUrl(model.baseUrl) ||
-        !baseUrl ||
-        !isNativeMoonshotBaseUrl(baseUrl) ||
-        (ctx.providerConfig?.api && ctx.providerConfig.api !== model.api)
-      ) {
-        return undefined;
-      }
-      return { ...model, baseUrl };
     },
     normalizeResolvedModel: (ctx) =>
       ({
@@ -117,6 +99,13 @@ export default defineSingleProviderPluginEntry({
     wrapStreamFn: wrapMoonshotStream,
     wrapSimpleCompletionStreamFn: (ctx) => wrapMoonshotStream(ctx, true),
     resolveThinkingProfile,
+    // Kimi's automatic cache: no documented lifetime; measured misses from 6 minutes idle, kept by
+    // reads every 4 minutes. Other hosts serving Kimi weights keep their own caches.
+    resolvePromptCacheLifetimeMs: ({ modelApi, baseUrl }) =>
+      modelApi === "openai-completions" &&
+      (baseUrl === MOONSHOT_BASE_URL || baseUrl === MOONSHOT_CN_BASE_URL)
+        ? 5 * 60_000
+        : undefined,
     isModernModelRef: ({ modelId }) => isMoonshotAlwaysThinkingModelId(modelId),
   },
   register(api) {

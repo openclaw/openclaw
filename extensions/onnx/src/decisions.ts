@@ -6,7 +6,6 @@ import type { DecisionProviderV1, DecisionProviderV2 } from "openclaw/plugin-sdk
 import { executeOnnxDecision } from "./decision-execution.js";
 import type { InferenceWorkerClient } from "./worker-client.js";
 
-/** The standalone CLI still consumes the V1 data contract. */
 export function createOnnxProvider(
   client: Pick<InferenceWorkerClient, "classify">,
   warn: (message: string) => void,
@@ -41,7 +40,6 @@ export function createPreparedOnnxProvider(
       label: "ONNX",
       auth: [],
       authScope: "plugin",
-      // This local marker satisfies the common auth contract; it never reaches a network.
       resolveSyntheticAuth: () => ({
         apiKey: "onnx-local",
         source: "onnx plugin",
@@ -54,8 +52,6 @@ export function createPreparedOnnxProvider(
             continue;
           }
           const inference = entry.inference;
-          // Canonical route facts win. Enrich only the documented V1 manifest input,
-          // preserving each model's token scope, limits, and billing declarations.
           if (!inference?.decision || inference.decision.protocol !== "decision-v1") {
             models.push(entry);
             continue;

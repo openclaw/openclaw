@@ -5,7 +5,6 @@ export type CodexAppServerPreparedAuthProfileSnapshot = {
   inferenceAuth?: "host-oauth";
   loginParams: CodexLoginAccountParams;
   secretFreeCacheKey: string;
-  /** Genuine ChatGPT principal id; email/profile fallbacks are not authorization identity. */
   chatgptAccountId?: string;
 };
 
@@ -24,7 +23,6 @@ export type CodexAppServerResolvedPreparedAuth =
       snapshot: CodexAppServerPreparedAuthProfileSnapshot;
     });
 
-/** Inference auth only: the hosted OAuth relay's native API key is a local placeholder. */
 export type CodexPreparedInferenceAuthKind = CodexLoginAccountParams["type"] | "host-oauth";
 
 export function codexPreparedInferenceAuthKind(
@@ -33,6 +31,16 @@ export function codexPreparedInferenceAuthKind(
   return prepared?.kind === "api-key"
     ? "apiKey"
     : (prepared?.snapshot?.inferenceAuth ?? prepared?.snapshot?.loginParams.type);
+}
+
+export function codexPreparedInferenceApi(
+  prepared: CodexAppServerPreparedAuth | undefined,
+  modelApi: string,
+): string {
+  const kind = codexPreparedInferenceAuthKind(prepared);
+  return kind === "chatgptAuthTokens" || kind === "host-oauth"
+    ? "openai-chatgpt-responses"
+    : modelApi;
 }
 
 export type CodexAppServerAuthRequirement =

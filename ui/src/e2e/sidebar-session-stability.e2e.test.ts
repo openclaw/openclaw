@@ -174,7 +174,6 @@ suite.define(() => {
       });
       await withPage(
         async (page) => {
-          // Isolate unrequested movement from the Updated sort intentionally reordering roots.
           await seedStorage(page, { "openclaw:sidebar:sessions:sort-mode": "created" });
           await page.clock.setFixedTime(baseTime + 9_000);
           if (textScale !== 100) {
@@ -229,7 +228,6 @@ suite.define(() => {
           const children = page.locator(
             `[data-session-tree="${parentKey}"] > .sidebar-session-tree__children`,
           );
-          // A read is not a chat. Announce it without borrowing a row from the list.
           expect(await childToggle.getAttribute("aria-busy")).toBe("true");
           expect(await children.evaluate((el) => el.getBoundingClientRect().height)).toBe(0);
           const proof = (state: string) =>

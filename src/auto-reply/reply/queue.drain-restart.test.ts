@@ -64,8 +64,7 @@ function enqueue(prompt: string, settings = defaults) {
   enqueueFollowupRun(key, createRun({ prompt }), settings);
 }
 const queuedState = () => getExistingFollowupQueue(key);
-const waitForRoots = (count = 0) =>
-  vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(count));
+const waitForRoots = () => vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
 it.each(
   [
@@ -95,7 +94,6 @@ it.each(
     const delivered = vi.fn();
     let attempts = 0;
     const retry = async (run: FollowupRun) => {
-      // Stop a broken wake consumer before it can starve the fake clock.
       if (attempts > 2) {
         clearFollowupQueue(key, "reset");
         return;
@@ -156,7 +154,6 @@ it("parks queued input when database admission closes until a fresh drain is req
   let closing = true;
   const runFollowup = async (run: FollowupRun) => {
     attempts += 1;
-    // Bound the broken implementation so the regression cannot starve Vitest.
     if (closing && attempts > 1) {
       clearFollowupQueue(key, "reset");
     }
@@ -306,7 +303,7 @@ it.each(["open", "draining", "pending restart"] as const)(
 );
 
 it.each(["followup", "collect"] as const)(
-  "waits for a normal drain kick after a restart signal rolls back (%s)",
+  "resumes by itself after a restart signal rolls back (%s)",
   async (mode) => {
     resetGatewayWorkAdmission();
     const queueKey = `test-restart-signal-rollback-${mode}`;
@@ -326,10 +323,6 @@ it.each(["followup", "collect"] as const)(
       expect(execute).not.toHaveBeenCalled();
       expect(getExistingFollowupQueue(queueKey)?.items).toEqual([run]);
       expect(signal.rollback()).toBe(true);
-      await vi.waitFor(() => expect(getExistingFollowupQueue(queueKey)?.draining).toBe(false));
-      expect(getActiveGatewayRootWorkCount()).toBe(0);
-      expect(execute).not.toHaveBeenCalled();
-      scheduleFollowupDrain(queueKey, execute);
       await delivered.promise;
       await run.controllerInput!.settlement.promise;
       await run.controllerInput!.claim?.settlement.promise;
@@ -581,7 +574,6 @@ it.each([
       expect((await liveItem.promise).prompt).toBe("second");
     }
     for (const run of deliveries) {
-      // A lone overflowed source runs as itself; a collect batch renders every source.
       expect(run.prompt).toEqual(
         mode === "collect"
           ? expect.stringMatching(/^\[Queued messages while agent was busy\][\s\S]*first/)

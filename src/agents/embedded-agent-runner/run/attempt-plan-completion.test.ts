@@ -21,6 +21,7 @@ import { createProgressCardTool } from "../../tools/progress-card-tool.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../runs.test-support.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 registerAgentSessionLoopTestLifecycle();
 const streams: ReturnType<typeof prepareCatalogExecutor>[] = [];
@@ -82,8 +83,6 @@ function payloadsFor({ subscription }: ReturnType<typeof prepareCatalogExecutor>
   });
 }
 
-// The check of an unfinished saved plan is the reply owner's next turn, after this answer is
-// delivered. Continuing here let a follow-up's text replace the answer on run-end channels.
 it.each([
   { nested: false, nonStreamedMedia: false },
   { nested: true, nonStreamedMedia: false },
@@ -193,7 +192,6 @@ it.each([
   },
 );
 
-// A plugin's explicit finalization ends the turn for good: no plan follow-up is requested.
 it("does not report an unfinished plan after a plugin finalizes the turn", async () => {
   const completionCheck = { unfinishedPlan: false };
   const plan = [{ step: "Remaining repair", status: "pending" as const }];
@@ -228,9 +226,6 @@ it("does not report an unfinished plan after a plugin finalizes the turn", async
   expect(completionCheck.unfinishedPlan).toBe(false);
 });
 
-// `openclaw agent` has no follow-up queue (accepted loss): a one-shot turn that saves an
-// unfinished plan and ends tool-only stops there. No hidden recheck runs; the terminal owner's
-// one-shot missing-answer warning (terminal-resolution.settled-request.test.ts) reports it.
 it("ends a one-shot CLI turn that saved an unfinished plan without a hidden recheck", async () => {
   const completionCheck = { unfinishedPlan: false };
   const plan = [{ step: "Remaining repair", status: "pending" as const }];
@@ -260,9 +255,6 @@ it("ends a one-shot CLI turn that saved an unfinished plan without a hidden rech
   expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
 });
 
-// A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
-// and answered is finished: that answer is delivered once, with no hidden follow-up turn
-// whose text could replace it.
 it("delivers a channel tool turn's final answer once", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
@@ -291,7 +283,6 @@ it("delivers a channel tool turn's final answer once", async () => {
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
 });
 
-// A parent turn woken by a settled child delivers its reply without a hidden follow-up.
 it("ends a parent turn after a child settles at its reply", async () => {
   const { session } = await createTestSession();
   const prepared = prepare({
@@ -322,7 +313,56 @@ it("ends a parent turn after a child settles at its reply", async () => {
   ]);
 });
 
-it("does not settle a missing-source Scribe until its remaining source is read and checkpointed", async () => {
+it("tracks scheduled conversation checkpoints without continuing an optional reply", async () => {
+  const key = "agent:main:source";
+  const prompt = "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.";
+  const completionCheck: EmbeddedRunCompletionCheck = { unfinishedPlan: false };
+  const tool = (name: string, details: Record<string, unknown>) => ({
+    ...createStubTool(name),
+    execute: async () => ({
+      content: [{ type: "text" as const, text: JSON.stringify(details) }],
+      details,
+    }),
+  });
+  const { session } = await createTestSession({
+    customTools: [
+      tool("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false }),
+      tool("knowledge_plan_conversations", {
+        pending: [key],
+        covered: [],
+        previousCursors: [{ sessionKey: key, through: 500 }],
+      }),
+      tool("sessions_history", {
+        sessionKey: key,
+        offset: 0,
+        messages: [{ timestamp: 1000 }],
+        hasMore: false,
+      }),
+    ],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      prompt,
+      completionCheck,
+      terminalReplyExpectation: "optional",
+      toolBindings: { knowledge_scribe: "conversations" },
+    },
+  });
+  const requests = mockTurns(
+    [toolCall("list", "sessions_list")],
+    [toolCall("plan", "knowledge_plan_conversations")],
+    [toolCall("read", "sessions_history")],
+    "Scribe status: done",
+  );
+  await session.prompt(prompt);
+  await prepared.subscription.waitForPendingEvents();
+  expect(completionCheck.conversationScribe?.historyAfter(key)).toBe(500);
+  expect(completionCheck.conversationScribe?.publicationWindow(key, 1000)).toBe(2000);
+  expect(requests()).toBe(4);
+});
+
+it.each(["missing", "incomplete"])("finishes readable work after a %s source", async (kind) => {
   const sessionKey = replyOperation.key;
   const remaining = "agent:main:remaining";
   const missing = "agent:main:cron:removed";
@@ -333,7 +373,18 @@ it("does not settle a missing-source Scribe until its remaining source is read a
   });
   const history = vi.fn(async (_id: string, args: { sessionKey: string }) =>
     args.sessionKey === missing
-      ? result({ status: "error", error: "No session found: " + missing })
+      ? result(
+          kind === "missing"
+            ? { status: "error", error: "No session found: " + missing }
+            : {
+                sessionKey: missing,
+                offset: 0,
+                hasMore: false,
+                messages: [{ timestamp: 1, content: "clipped" }],
+                truncated: true,
+                contentTruncated: true,
+              },
+        )
       : result({
           sessionKey: remaining,
           offset: 0,
@@ -399,7 +450,14 @@ it("does not settle a missing-source Scribe until its remaining source is read a
       completionCheck,
     },
   });
-  const premature = "Scribe status: done — no further work";
+  const premature =
+    kind === "missing"
+      ? "Scribe status: done — no further work"
+      : "Scribe status: needs attention — incomplete source";
+  const final =
+    kind === "missing"
+      ? "Scribe status: done — readable source checkpointed"
+      : "Scribe status: needs attention — 1 learned, 1 incomplete";
   mockTurns(
     [toolCall("list", "sessions_list")],
     [toolCall("plan", "knowledge_plan_conversations")],
@@ -409,15 +467,13 @@ it("does not settle a missing-source Scribe until its remaining source is read a
     [toolCall("next", "sessions_history", { sessionKey: remaining })],
     premature,
     [toolCall("save", "knowledge_finish_conversation")],
-    "Scribe status: done — readable source checkpointed",
+    final,
   );
   await session.prompt(prompt);
   await prepared.subscription.waitForPendingEvents();
   expect(history.mock.calls.map(([, args]) => args.sessionKey)).toEqual([missing, remaining]);
   expect(publish).toHaveBeenCalledOnce();
-  expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([
-    "Scribe status: done — readable source checkpointed",
-  ]);
+  expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
 });
 
 it("does not checkpoint a final history page reached across a gap", () => {
@@ -443,6 +499,77 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
   page(1, false);
   expect(work.publicationWindow(key, 1000)).toBe(1046);
+});
+
+it("skips a complete empty source and still checkpoints the readable source", () => {
+  const empty = "agent:main:empty";
+  const readable = "agent:main:readable";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", {
+    sessions: [
+      { key: empty, updatedAt: 2000 },
+      { key: readable, updatedAt: 3000 },
+    ],
+    hasMore: false,
+  });
+  observe("knowledge_plan_conversations", {
+    pending: [empty, readable],
+    covered: [],
+    previousCursors: [{ sessionKey: empty, through: 500 }],
+  });
+  observe("sessions_history", {
+    sessionKey: empty,
+    messages: [],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 1,
+  });
+  observe("sessions_history", { sessionKey: empty, messages: [], offset: 1, hasMore: false });
+  observe("sessions_history", {
+    sessionKey: readable,
+    messages: [{ timestamp: 1234 }],
+    offset: 0,
+    hasMore: false,
+  });
+  expect(() => work.publicationWindow(empty, 500)).toThrow("No complete read");
+  expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
+  expect(work.check()).toContain(readable);
+  expect(work.publicationWindow(readable, 1234)).toBe(3000);
+  observe("knowledge_finish_conversation", {
+    state: "published",
+    sessionKey: readable,
+    through: 1234,
+    items: [{ key: "checkpoint" }],
+  });
+  expect(work.check()).toBeUndefined();
+  expect(work.failure).toBeUndefined();
+});
+
+it("does not skip a terminal empty page after readable messages", () => {
+  const key = "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
+  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  observe("sessions_history", {
+    sessionKey: key,
+    messages: [{ timestamp: 1000 }],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 1,
+  });
+  observe("sessions_history", { sessionKey: key, messages: [], offset: 1, hasMore: false });
+  expect(work.publicationWindow(key, 1000)).toBe(2000);
+  expect(work.check()).toContain("knowledge_finish_conversation");
 });
 
 it("rejects repeated Scribe success with an unread planned source", async () => {

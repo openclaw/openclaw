@@ -3,6 +3,16 @@ import OpenClawChatUI
 import XCTest
 
 final class TranscriptSessionLinkTests: XCTestCase {
+    func testChatAndDashboardLinksKeepTheirDestinationForTheSameSession() throws {
+        for (path, destination) in [("chat", OpenClawChatSessionLink.Destination.chat), ("dashboard", .dashboard)] {
+            for route in ["/\(path)/research/~key/planning", "/\(path)?session=agent%3Aresearch%3Aplanning"] {
+                let link = try XCTUnwrap(OpenClawChatSessionLink.parse(XCTUnwrap(URL(string: route)), context: nil))
+                XCTAssertEqual(link.reference, .key("agent:research:planning"))
+                XCTAssertEqual(link.destination, destination)
+            }
+        }
+    }
+
     func testControlUISessionLinksStayWithinTheConnectedGateway() throws {
         let context = try OpenClawChatSourceContext(
             gatewayURL: XCTUnwrap(URL(string: "https://gateway.example:8448")),

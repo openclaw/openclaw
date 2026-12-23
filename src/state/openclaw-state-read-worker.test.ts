@@ -1,4 +1,3 @@
-// Register shared pool mocks before modules that consume them.
 // oxfmt-ignore
 import { emptyReply, mock, queueTask, source, tempDirs } from "./openclaw-state-read-worker.test-harness.js";
 import fs from "node:fs";
@@ -101,7 +100,6 @@ it.each(["complete", "cancel", "revoke", "consumer-error", "worker-failure"] as 
       const closing = transport.startClose();
       const settled = vi.fn();
       void closing.then(settled, settled);
-      // Let native close settle; an accepted consumer still owns its pending callback.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -187,7 +185,6 @@ it("captures queued read routing and schema facts without reading unrelated envi
       OPENCLAW_SUPERVISOR_MODE: "external",
     });
     expect(request.context.existingSchemaPath).toBe(pathname);
-    // Windows captures case-insensitive environment semantics before selecting these facts.
     if (process.platform !== "win32") {
       expect(unrelatedReads).toBe(0);
     }
@@ -203,7 +200,6 @@ it("captures queued read routing and schema facts without reading unrelated envi
 it("lets an active reader's host callback finish a nested read before the parent settles", async () => {
   const { pathname, options } = source();
   if (threadId === 0) {
-    // Native hosts publish real admission; raw Worker hosts intentionally retain native checks.
     fs.unlinkSync(pathname);
     openOpenClawStateDatabase(options);
   }
@@ -256,7 +252,6 @@ it("retains the shared pool after a resource drain fails until canonical retry",
   try {
     await expect(closeOpenClawStateDatabaseAsync()).rejects.toBe(failure);
     expect(mock.closePool).not.toHaveBeenCalled();
-    // The retained pool stays live, so reads resume until the retry seals again.
     captureOpenClawStateWorkerContext(options);
     await closeOpenClawStateDatabaseAsync();
     expect(close).toHaveBeenCalledTimes(2);
@@ -310,8 +305,6 @@ it.each(["task", "source"] as const)(
     expect(task.close).toHaveBeenCalledExactlyOnceWith({ retire: true });
     expect(mock.closePool).not.toHaveBeenCalled();
 
-    // Result and native settlement are separate: the initial close reports the
-    // cached first stop failure; only a later lifecycle close retries that stop.
     await expect(closeOpenClawStateDatabaseByPathAsync(pathname)).rejects.toBe(retryFailure);
     expect(task.close).toHaveBeenCalledTimes(2);
     await closeOpenClawStateDatabaseByPathAsync(pathname);
@@ -414,7 +407,6 @@ it("closes one read path without aborting its sibling", async () => {
     type: "backup.runs",
   });
   const assertion = expect(firstRead).rejects.toThrow(/read admission (?:is )?closed/i);
-  // Bind the FIFO task before the sibling source probe can overtake it.
   await first.captured;
   const siblingRead = executeExistingOpenClawStateRead(siblingSource.options, {
     type: "backup.runs",
@@ -563,7 +555,6 @@ it.each(captures)(
     const baseline = baselineTransport
       ? baselineTransport.startRead(location, authority)
       : executeExistingOpenClawStateRead(options, { type: "backup.runs" });
-    // Bind the FIFO baseline before another filesystem probe can overtake it.
     await baselineTask.submitted;
     const result = transport
       ? transport.startRead(location, authority)

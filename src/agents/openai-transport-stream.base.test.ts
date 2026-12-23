@@ -6,6 +6,7 @@ import {
   observeResponsesTransportFailure,
   ResponsesStreamFailure,
 } from "../../packages/ai/src/transports/openai-responses-debug.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   resolveAzureOpenAIApiVersion,
   makeResponsesModel,
@@ -52,11 +53,7 @@ const itemEvent = (phase: "added" | "done", item: object, output_index?: number)
   output_index,
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreTimersMocksAndEnvs);
 
 describe("openai transport stream", () => {
   it("fails Azure Responses streams when headers arrive but no first event follows", async () => {

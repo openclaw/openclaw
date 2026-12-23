@@ -183,7 +183,6 @@ it("restores a sealed missing retained owner through the offline command without
       patch: { activeOwnerEpoch: environment.ownerEpoch },
       repositoryDiskWorkspaceId: workspace.workspaceId,
     });
-    // A retained disk may have no local checkpoint; preserve only its original resource authority.
     runOpenClawStateWriteTransaction(
       ({ db }) => {
         executeSqliteQuerySync(
@@ -304,7 +303,6 @@ it("restores a sealed missing retained owner through the offline command without
       "Current worker profile differs",
     );
     await fs.writeFile(state.configPath, configBytes);
-    // Separate CLI invocations do not share the first invocation's resident configuration.
     clearRuntimeConfigSnapshot();
     await expect(restoreSessionDependencies({ input, sha256 })).resolves.toMatchObject({
       ok: true,

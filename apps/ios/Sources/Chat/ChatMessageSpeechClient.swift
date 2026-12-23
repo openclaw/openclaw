@@ -14,7 +14,10 @@ enum ChatMessageSpeechClient {
         gateway: GatewayNodeSession) async throws -> OpenClawChatSpeechClip
     {
         try await self.synthesize(text: text) { method, paramsJSON, timeoutSeconds in
-            try await gateway.request(
+            #if DEBUG
+            if let response = try await ResourceTileFixture.speechResponse() { return response }
+            #endif
+            return try await gateway.request(
                 method: method,
                 paramsJSON: paramsJSON,
                 timeoutSeconds: timeoutSeconds)

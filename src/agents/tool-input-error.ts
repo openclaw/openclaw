@@ -1,4 +1,3 @@
-// Only host construction records trust; error names and prototypes are forgeable.
 const trustedToolInputErrors = new WeakSet<object>();
 
 export class ToolInputError extends Error {

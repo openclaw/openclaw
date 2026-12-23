@@ -6,16 +6,11 @@ import type { PostgresSyncConnection } from "./postgres-sync/connection.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { resolveUpdateSqlitePath } from "./update-database-path.js";
 
-// Generic database paths only need to know whether an update capture is active. The capture
-// owner registers its migration attribution when it starts, so workers that open databases
-// never load update inspection code.
 export type UpdateDoctorMigrationCapture = {
-  /** Physical-fingerprint updaters can keep their shared ledger open while waiting for Doctor. */
-  legacyLedger?: { path: string; readerPinned: boolean };
-  /** Captured SQLite sources admitted by this Doctor session. */
+  verifiedDatabases?: Map<string, string>;
+  sharedLedger?: { path: string; readerPinned: boolean };
   openedSqlitePaths?: Set<string>;
   expected(pathname: string): string | null | undefined;
-  /** The generation an index rebuilt over the expected WAL frames binds without a commit. */
   rebuiltIndex(pathname: string): string | undefined;
   assertCurrent(): void;
   accept(pathname: string, before: string | null, after: string | null): void;
@@ -45,7 +40,6 @@ export function hasUpdateDoctorMigrationCapture(): boolean {
   return updateDoctorMigrationContext.getStore()?.capture !== undefined;
 }
 
-/** A source proof exists only within its verified migration's lexical interval. */
 export function getUpdateDoctorMigrationSource(pathname: string) {
   const context = updateDoctorMigrationContext.getStore();
   const key = resolveUpdateSqlitePath(pathname);
@@ -71,8 +65,6 @@ export function getDoctorMigrationBackup(
       throw new Error("Updater migration requires its captured source generation.");
     }
     context.capture.refuse("The migration source path is outside the updater's captured paths.");
-    // Relocation cannot certify the installed driver's old path keys. A fresh Doctor
-    // backup may still preserve this source without becoming that updater's baseline.
     return updateDoctorMigrationContext.run(
       { ...context, capture: undefined, source: undefined },
       () => context.backup?.(db, options),
@@ -82,13 +74,10 @@ export function getDoctorMigrationBackup(
 }
 
 export type UpdateSqliteMigrationOptions = {
-  /** Prepare the admitted connection after verifying its preimage, before native exclusion. */
   beforeExclusive?: () => void;
-  /** Close a one-shot native owner before publishing its final generation. */
   close?: () => void;
   retainExclusive?: boolean;
   created?: boolean;
-  /** Already-open companion custody stays held through this synchronous native phase. */
   companions?: readonly { database: DatabaseSync; path: string; created?: boolean }[];
 };
 
@@ -121,7 +110,6 @@ type UpdateMigrationAttribution = {
 
 let attribution: UpdateMigrationAttribution | undefined;
 
-/** Only the update capture owner registers; a capture cannot exist before it does. */
 export function registerUpdateMigrationAttribution(owner: UpdateMigrationAttribution): void {
   attribution = owner;
 }
@@ -136,13 +124,11 @@ function capturedAttribution(): UpdateMigrationAttribution | undefined {
   return attribution;
 }
 
-/** Retain the source's native exclusion across its commits and isolated postimage read. */
 export function runUpdateSqliteMigration<T>(...args: SqliteMigrationArgs<T>): T {
   const owner = capturedAttribution();
   return owner ? owner.runSqlite(...args) : args[2]();
 }
 
-/** Await observations outside transactions while the native migration owner stays held. */
 export async function runUpdateSqliteMigrationAsync<T>(
   ...args: SqliteMigrationArgs<T>
 ): Promise<T> {
@@ -158,7 +144,6 @@ export async function runUpdateSqliteMigrationAsync<T>(
   return value;
 }
 
-/** Called inside the engine's migration transaction, before its first mutation. */
 export function beginUpdatePostgresMigration(
   db: PostgresSyncConnection,
   assertMigrationCurrent?: () => void,
@@ -166,7 +151,6 @@ export function beginUpdatePostgresMigration(
   return capturedAttribution()?.beginPostgres(db, assertMigrationCurrent);
 }
 
-/** Companion custody attaches to the source migration that the capture already verified. */
 export function beginUpdateSqliteCompanion(db: DatabaseSync, pathname: string, created: boolean) {
   return capturedAttribution()?.beginSqliteCompanion(db, pathname, created);
 }

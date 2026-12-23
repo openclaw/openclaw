@@ -23,6 +23,7 @@ import {
   projectProcesses,
   projectWindows,
   windowObservation,
+  windowStepsResult,
 } from "./driver-result.js";
 import type { CuaExecutionState } from "./execution-state.js";
 import {
@@ -188,9 +189,6 @@ async function handleTargetedAct(
   return JSON.stringify(actionEnvelope(result));
 }
 
-/// Entry point for `computer.act` on the CUA driver. Owns every window- and
-/// element-scoped action (targeted input, discovery, app/window lifecycle) and
-/// hands screen-scoped desktop actions to the injected `handleDesktop`.
 export async function handleWindowAct(
   platform: NodeJS.Platform,
   driver: CuaDriverSession,
@@ -464,6 +462,32 @@ export async function handleWindowAct(
         details: projectedToolDetails(result, "get_cursor_position"),
       });
     }
+    case "run_steps": {
+      const { ref, target } = requireWindowTarget(driver, state, input);
+      resolveObservation(state, input.observationId!, ref);
+      const steps = input.steps!.map((step) => {
+        const elementRef = "click" in step ? step.click : step.elementRef;
+        const targetArgs = elementArgs(state, { ...input, elementRef }, ref);
+        return "click" in step
+          ? { click: targetArgs }
+          : { type_text: { text: step.type, ...targetArgs } };
+      });
+      const stoppedAt = steps.findIndex((step, i) => step.type_text && steps[i - 1]?.click);
+      state.observation = undefined;
+      const result = await callWindowTool(
+        driver,
+        state,
+        "run_steps",
+        {
+          pid: target.pid,
+          window_id: target.windowId,
+          steps: stoppedAt < 0 ? steps : steps.slice(0, stoppedAt),
+          observe: { include_screenshot: false, tree_format: "both", since: null },
+        },
+        signal,
+      );
+      return JSON.stringify(windowStepsResult(result, state, ref, target, stoppedAt));
+    }
     case "get_window_state": {
       verifyGeneration(state, driver.generation);
       const window = resolveWindowRef(state, input.windowRef!);
@@ -474,7 +498,7 @@ export async function handleWindowAct(
         {
           pid: window.pid,
           window_id: window.windowId,
-          tree_format: "elements",
+          tree_format: input.includeScreenshot === false ? "both" : "elements",
           include_screenshot: input.includeScreenshot ?? true,
           max_elements: input.maxElements ?? 2_000,
           ...(input.depth !== undefined ? { max_depth: Math.max(1, input.depth) } : {}),

@@ -1,4 +1,3 @@
-// Google provider test helpers assert converted message and stream payloads.
 import type { Model } from "../types.js";
 import { buildGoogleGenerateContentParams } from "./google-shared.js";
 import { makeProviderModel } from "./provider-model.test-support.js";

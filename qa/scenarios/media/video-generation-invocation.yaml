@@ -19,7 +19,7 @@ scenario:
   docsRefs:
     - docs/tools/video-generation.md
     - docs/tools/media-overview.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/tools/video-generate-tool.ts
     - src/video-generation/runtime.ts

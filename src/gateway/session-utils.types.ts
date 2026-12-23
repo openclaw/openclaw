@@ -23,8 +23,6 @@ import type {
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type { PreparedGatewayModelCatalog } from "./server-model-catalog.types.js";
 
-// Shared Gateway session response contracts. Server methods, UI adapters, and
-// tests import these types so list/patch/preview payloads evolve together.
 export type GatewaySessionsDefaults = {
   communication?: Required<NonNullable<SessionEntry["communication"]>>;
   modelProvider: string | null;
@@ -40,10 +38,6 @@ export type GatewaySessionsDefaults = {
   modelSelectionTarget?: ModelSelectionScope;
 };
 
-/**
- * The child's current registry run. `paused` is a yielded run awaiting a continuation;
- * its `status` stays the terminal-looking value older clients already render.
- */
 type SubagentRunState = "active" | "paused" | "interrupted" | "historical";
 
 export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "worktree"> & {
@@ -79,13 +73,15 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   verboseLevel?: string;
   traceLevel?: string;
   reasoningLevel?: string;
-  /** Configured agent or global reasoning default inherited when reasoningLevel is unset. */
   reasoningDefault?: "on" | "off" | "stream";
   elevatedLevel?: string;
   sendPolicy?: "allow" | "deny";
   goal?: SessionGoal;
+  goalRunState?: "continuing" | "waiting" | "idle";
   hasActiveRun?: boolean;
   backgroundProcessCount?: number;
+  waitingForBackgroundProcess?: boolean;
+  yieldWaitReasons?: SessionRow["yieldWaitReasons"];
   activeRunIds?: string[];
   hasAutomation?: boolean;
   subagentRunState?: SubagentRunState;
@@ -109,11 +105,6 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   pluginExtensions?: PluginSessionExtensionProjection[];
 };
 
-/**
- * Compile-time drift guard: fails typecheck when the Gateway projection stops
- * matching the protocol schema's documented row fields. Value-level so the
- * unused-export scan sees a consumer.
- */
 const sessionRowSchemaDriftGuard: Pick<GatewaySessionRow, keyof SessionRow> extends SessionRow
   ? true
   : false = true;
@@ -139,11 +130,6 @@ export type SessionsPreviewResult = {
 
 export type SessionsListResult = SessionsListResultBase<GatewaySessionsDefaults, GatewaySessionRow>;
 
-/**
- * Per-agent completed model catalogs for a session listing. Scoped listings
- * carry exactly one agent's catalog; unscoped listings carry one per configured
- * agent so row projections stay owner-scoped.
- */
 export type SessionListModelCatalog = ReadonlyMap<string, PreparedGatewayModelCatalog | undefined>;
 
 export type SessionsPatchResult = SessionsPatchResultBase<SessionEntry> & {

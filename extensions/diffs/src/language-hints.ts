@@ -22,7 +22,6 @@ export async function normalizeSupportedLanguageHint(
   value?: string,
   options: { languagePackAvailable?: boolean } = {},
 ): Promise<SupportedLanguages | undefined> {
-  // The curated viewer bundles this module outside Plugin SDK package resolution.
   if (typeof value !== "string") {
     return undefined;
   }

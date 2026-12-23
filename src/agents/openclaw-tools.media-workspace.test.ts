@@ -206,7 +206,6 @@ it("rejects image/png as a PDF after reading within the session root", async () 
     ...options,
   });
 
-  // Reaching content validation proves file access without invoking a PDF provider.
   for (const pdf of [imagePath, "../reference.png"]) {
     await expect(tool.execute("read-reference", { pdf })).rejects.toThrow(
       "Expected PDF but got image/png",
@@ -237,7 +236,6 @@ it("image_generate shared reference loader follows the task cwd and session boun
 it.runIf(process.platform !== "win32")(
   "reports a missing folder under a symlinked state dir as not found (#194406)",
   async () => {
-    // The reporter's state dir is an alias (/data/.openclaw -> /data/stronghold-wm/...).
     const base = tempDirs.make("openclaw-media-alias-");
     const realState = path.join(base, "stronghold");
     const aliasState = path.join(base, "openclaw");
@@ -255,7 +253,6 @@ it.runIf(process.platform !== "win32")(
     });
     await expect(missing).rejects.toThrow(/Local media file not found/);
     await expect(missing).rejects.not.toThrow(/allowed directory/);
-    // Outside controls stay denied whether or not the target exists.
     await expectOutside(tool.execute("outside", { path: path.join(base, "secret.png") }));
     await expectOutside(tool.execute("outside", { path: path.join(base, "gone", "p-1.png") }));
   },

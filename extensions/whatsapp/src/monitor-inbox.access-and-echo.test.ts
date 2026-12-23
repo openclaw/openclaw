@@ -1,4 +1,3 @@
-// WhatsApp monitor inbox access and echo behavior.
 import { cleanMessage } from "baileys";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -198,7 +197,6 @@ describe("web monitor inbox", () => {
     await listener.close();
   });
 
-  // WhatsApp keeps identifying many Brazilian mobiles by their number before the ninth digit.
   it.each([
     {
       name: "admits a sender WhatsApp reports without the ninth digit",

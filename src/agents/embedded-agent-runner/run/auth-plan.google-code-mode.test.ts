@@ -223,7 +223,6 @@ it("preserves preferred Code Mode through cold Google subscription-route materia
               transformSystemPrompt: (text) => text,
             });
             return buildGoogleInteractionsParams(
-              // Host compat chose the tool surface; Google has no wire compat schema.
               { ...model, api: "google-interactions", compat: undefined },
               {
                 systemPrompt: prompt.systemPrompt,

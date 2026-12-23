@@ -30,7 +30,6 @@ vi.mock("./one-shot-exit.js", () => ({
 vi.mock("../secrets/store/secret-store.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../secrets/store/secret-store.js")>();
   return {
-    // Keep validation real while observing whether the CLI reaches a store mutation.
     SecretStoreValidationError: actual.SecretStoreValidationError,
     assertSecretStoreValue: actual.assertSecretStoreValue,
     normalizeSecretAllowedHosts: actual.normalizeSecretAllowedHosts,

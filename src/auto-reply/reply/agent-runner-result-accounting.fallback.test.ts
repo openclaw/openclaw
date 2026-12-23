@@ -218,7 +218,6 @@ it.each([false, true])(
       text: "recovered",
       stopReason: "length",
     });
-    // The newer completed primary answer rejects the old notice even before accounting clears it.
     const recovered = fixture.read()!;
     expect(recovered.fallbackNotice).toEqual(stored.fallbackNotice);
     expect(await project(recovered)).toMatchObject({

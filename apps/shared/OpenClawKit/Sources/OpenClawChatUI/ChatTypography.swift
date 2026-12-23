@@ -22,6 +22,10 @@ public enum OpenClawChatTypography {
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 
+    #if os(iOS)
+    static let phoneSlashCommand = mono(size: 14, weight: .medium, relativeTo: .subheadline)
+    #endif
+
     /// Chat text reads at the system text styles, like Messages: body is 17 pt at the default Dynamic
     /// Type size and follows every setting, up and down. Each role names its style; `readable` keeps a
     /// size from rendering under 11 pt at the smallest setting.
@@ -41,8 +45,9 @@ public enum OpenClawChatTypography {
         /// holding code is no taller than the lines around it.
         static let inlineCode: CGFloat = 0.92
         /// Block code sits a step under the prose; its glyphs are half again as wide.
-        static let codeBlock: CGFloat = 0.8
-        static let codeBlockLineSpacing: CGFloat = 0.18
+        static func codeBlock(isAnswer: Bool) -> (scale: CGFloat, lineSpacing: CGFloat) {
+            isAnswer ? (14 / transcriptBodySize, 0.11) : (0.8, 0.18)
+        }
 
         static let paragraphGap: CGFloat = 12
         /// A heading belongs to what follows it: more space above than below.
@@ -52,8 +57,14 @@ public enum OpenClawChatTypography {
         static let belowMinorHeading: CGFloat = 6
         static let ruleGap: CGFloat = 16
         static let cardPadding: CGFloat = 12
-        /// Bullets and numbers step back so the item text leads the line.
-        static let listMarkerOpacity = 0.62
+        /// Bullets, numbers and struck text step back so the rest of the line leads.
+        static let quietInkOpacity = 0.62
+        static let linkUnderlineOpacity = 0.35
+        /// Inline code sits on a fill that reaches this far past its glyphs, in prose ems.
+        static let inlineCodeInset: CGFloat = 0.27
+        static let inlineCodeRadius: CGFloat = 5
+        static let quoteRuleWidth: CGFloat = 3
+        static let disclosureRuleWidth: CGFloat = 1.5
     }
 
     static var transcriptBody: Font {
@@ -112,17 +123,22 @@ public enum OpenClawChatTypography {
     }
 
     static func headingSpec(level: Int, transcript: Bool = false) -> HeadingSpec {
-        if transcript, level >= 4 {
-            return HeadingSpec(size: self.transcriptBodySize, weight: .semibold, relativeTo: .body, isDisplay: false)
+        if transcript {
+            let scale = self.transcriptBodySize / self.bodySize
+            return switch level {
+            case 1: HeadingSpec(size: 28 * scale, weight: .heavy, relativeTo: .title2, isDisplay: true)
+            case 2: HeadingSpec(size: 22 * scale, weight: .bold, relativeTo: .title3, isDisplay: true)
+            case 3: HeadingSpec(size: 17 * scale, weight: .semibold, relativeTo: .headline, isDisplay: true)
+            default: HeadingSpec(size: self.transcriptBodySize, weight: .semibold, relativeTo: .body, isDisplay: false)
+            }
         }
-        let reduction = transcript ? self.bodySize - self.transcriptBodySize : 0
         return switch level {
         case 1:
-            HeadingSpec(size: 24 - reduction, weight: .bold, relativeTo: .title2, isDisplay: true)
+            HeadingSpec(size: 24, weight: .bold, relativeTo: .title2, isDisplay: true)
         case 2:
-            HeadingSpec(size: 21 - reduction, weight: .bold, relativeTo: .title3, isDisplay: true)
+            HeadingSpec(size: 21, weight: .bold, relativeTo: .title3, isDisplay: true)
         case 3:
-            HeadingSpec(size: 19 - reduction, weight: .semibold, relativeTo: .headline, isDisplay: true)
+            HeadingSpec(size: 19, weight: .semibold, relativeTo: .headline, isDisplay: true)
         case 4:
             HeadingSpec(size: 17, weight: .semibold, relativeTo: .body, isDisplay: false)
         case 5:
@@ -217,8 +233,20 @@ public enum OpenClawChatTypography {
         settings(size: 17, weight: 400, relativeTo: .body)
     }
 
+    static var settingsSubhead: Font {
+        settings(size: 15, weight: 400, relativeTo: .subheadline)
+    }
+
     static var settingsFootnote: Font {
         settings(size: 13, weight: 400, relativeTo: .footnote)
+    }
+
+    static var settingsBodyEmphasized: Font {
+        settings(size: 17, weight: 500, relativeTo: .body)
+    }
+
+    static var settingsControl: Font {
+        settings(size: 15, weight: 500, relativeTo: .subheadline)
     }
 
     static var settingsSectionHeader: Font {

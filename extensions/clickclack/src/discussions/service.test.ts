@@ -85,7 +85,6 @@ describe("ClickClack discussion service", () => {
     arm();
     const opening = h.service.open(sessionKey);
     await entered.promise;
-    // Another callback submits work as the worker reply passes through promise continuations.
     const info = release.promise.then(() =>
       Promise.resolve().then(() => h.service.info(sessionKey)),
     );
@@ -113,7 +112,6 @@ describe("ClickClack discussion service", () => {
       }
       const { displayTitle: _displayTitle, ...legacyBinding } = originalBinding;
       h.store.register(sessionKey, legacyBinding);
-      // This unchanged legacy title needs the sibling-support scan even if ordinary scans are removed.
       h.store.register("agent:main:prepared-metadata-sibling", {
         ...originalBinding,
         channelId: "chn_sibling",
@@ -131,7 +129,6 @@ describe("ClickClack discussion service", () => {
       h.updateChannel.mockClear();
       h.setSessionEntry({ label: "Title", category: "Next" });
       arm();
-      // info passes resolved.account: there is no older network await between these guards and the scan.
       const operation = h.service.info(sessionKey);
       try {
         await entered.promise;
@@ -142,7 +139,6 @@ describe("ClickClack discussion service", () => {
         } else if (change === "revoked") {
           await markClickClackDiscussionChannelRevoked(h.runtime, sessionKey, legacyBinding);
         } else {
-          // Bypass local routing indexes, as another native writer can, then reset the session.
           h.store.register(sessionKey, replacement);
           h.setSessionEntry({ sessionId: replacement.sessionId, label: "Title", category: "Next" });
         }
@@ -543,7 +539,6 @@ describe("ClickClack discussion session events", () => {
   });
   afterEach(async () => {
     try {
-      // Vitest can time out before the test body unwinds; release and join its work first.
       await finishScenario?.();
       await Promise.all(services.splice(0).map((service) => service.cleanup()));
     } finally {
@@ -656,8 +651,6 @@ describe("ClickClack discussion session events", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(reconcile).toHaveBeenCalledOnce();
 
-    // Event during the in-flight run: must not arm a fresh 250ms timer that
-    // would outlive (and undercut) the failure's backoff floor.
     gateway.emit({ sessionKey, label: "Slow renamed again", reason: "rename" });
     reconcile.mockResolvedValue(undefined);
     pending.reject(new Error("outage"));

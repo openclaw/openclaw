@@ -16,9 +16,8 @@ export async function resolveCronSkillsSnapshot(params: {
   librarySelections?: SkillSnapshot["librarySelections"];
   isFastTestEnv: boolean;
 }): Promise<SkillSnapshot> {
-  if (params.isFastTestEnv) {
-    // Fast unit-test mode skips filesystem scans and snapshot refresh writes.
-    return params.existingSnapshot ?? { prompt: "", skills: [] };
+  if (params.isFastTestEnv && !params.existingSnapshot) {
+    return { prompt: "", skills: [] };
   }
 
   const runtime = await skillsSnapshotRuntimeLoader.load();
@@ -44,7 +43,6 @@ export async function resolveCronSkillsSnapshot(params: {
         }),
       }),
       watch: false,
-      hydrateExisting: false,
     })
   ).snapshot;
 }

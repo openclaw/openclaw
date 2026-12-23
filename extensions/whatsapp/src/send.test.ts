@@ -1,4 +1,3 @@
-// Whatsapp tests cover send plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -191,6 +190,26 @@ describe("web outbound", () => {
     expect(onDeliveryResult).toHaveBeenCalledTimes(sentText.length);
   });
 
+  it.each(["length", "newline"] as const)(
+    "preserves all inline code spaces across WhatsApp sends in %s mode",
+    async (chunkMode) => {
+      const code = `${"A".repeat(29)}    B`;
+      await sendText(`\`${code}\``, {
+        cfg: { channels: { whatsapp: { textChunkLimit: 32, streaming: { chunkMode } } } },
+      });
+
+      const sentText = (sendMessage.mock.calls as unknown as Array<[string, string]>).map(
+        ([, chunk]) => chunk,
+      );
+      expect(sentText.length).toBeGreaterThan(1);
+      for (const chunk of sentText) {
+        expect(chunk).toMatch(/^```.+```$/u);
+        expect(chunk.length).toBeLessThanOrEqual(32);
+      }
+      expect(sentText.map((chunk) => chunk.slice(3, -3)).join("")).toBe(code);
+    },
+  );
+
   it("checks send readiness before composing or sending direct messages", async () => {
     const assertSendReady = rejectReachout();
 
@@ -308,7 +327,8 @@ describe("web outbound", () => {
       expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
       expect(error).toMatchObject({
         code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-        message: expect.stringMatching(/No active WhatsApp Web listener.*reconnecting.*retry/),
+        retryWhenConnected: true,
+        message: expect.stringMatching(/No active WhatsApp Web listener.*reconnecting/),
       });
       expect((error as Error).message).not.toContain("channels login");
       expect(sendMessage).not.toHaveBeenCalled();

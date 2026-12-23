@@ -12,7 +12,6 @@ const fixtureRoot = process.argv[2];
 assert.ok(fixtureRoot, "native executable policy requires an isolated fixture root");
 const root = await fs.realpath(fixtureRoot);
 const addons = process.argv[3] === "true";
-// Local cross-runtime proof can require the exact documented optional-addon outcome.
 const executeOnlyFallback = process.argv[4];
 assert.ok([undefined, "present", "absent"].includes(executeOnlyFallback));
 const actual = path.join(root, "actual");
@@ -65,7 +64,6 @@ try {
           );
         }
         if (mode === "auto" && !addons) {
-          // The command fast path needs no worker for a readable file; exercise reuse after require failed.
           assert.equal(
             await resolveExecRealpathInWorker(`${rawPath}/readable`, mode),
             path.join(actual, "readable"),

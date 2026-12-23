@@ -1,5 +1,3 @@
-// SQLite row mapping for device pairing and bootstrap-token snapshots.
-// The worker owns runtime mutations; native callers hold offline or boot custody.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolvePairingSetupAccess } from "../shared/device-bootstrap-profile.js";
 import {
@@ -9,7 +7,6 @@ import {
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import type {
   DB as OpenClawStateKyselyDatabase,
-  DeviceBootstrapTokens,
   DevicePairingPaired,
 } from "../state/openclaw-state-db.generated.js";
 import {
@@ -57,19 +54,6 @@ import { getSqliteWorkerStateContext } from "./sqlite-worker-state-context.js";
 
 export type { DevicePairingStoreState } from "./device-pairing.types.js";
 
-const DEVICE_BOOTSTRAP_TOKEN_COLUMNS_WITHOUT_SETUP = [
-  "device_id",
-  "issued_at_ms",
-  "last_used_at_ms",
-  "pending_profile_json",
-  "profile_json",
-  "public_key",
-  "redeemed_profile_json",
-  "token",
-  "token_key",
-  "ts",
-] as const satisfies readonly (keyof DeviceBootstrapTokens)[];
-
 type DevicePairingStoreMutation<T> = {
   mutated: boolean;
   pairedChanged?: boolean;
@@ -87,7 +71,6 @@ const boundDatabase = new AsyncLocalStorage<{
   revision?: { value: string };
 }>();
 
-/** Keep nested domain kernels on the broker's admitted physical connection. */
 export function withDevicePairingStoreDatabase<T>(
   database: OpenClawStateDatabase,
   operate: () => T,
@@ -102,7 +85,6 @@ function transactionPairedRecords(db: EngineConnection): Record<string, PairedDe
   return bound?.database.db === db ? bound.paired : undefined;
 }
 
-/** Route an explicit pairing base dir (tests, alternate state roots) to that dir's DB. */
 function resolveDevicePairingStateDbOptions(baseDir?: string): OpenClawStateDatabaseOptions {
   const database = boundDatabase.getStore()?.database;
   if (database) {
@@ -125,7 +107,6 @@ function runDevicePairingStoreMutation<T>(
       }
     }
     if (result.mutated) {
-      // Transaction-local reads bypass the cache; only real commits invalidate it.
       stageSqliteTransactionState(transactionDatabase.db, {
         commit: () => {
           invalidateDevicePairingStoreCache(transactionDatabase);
@@ -136,8 +117,6 @@ function runDevicePairingStoreMutation<T>(
     return result.value;
   };
   if (bound) {
-    // Bound failures abort the outer transaction; callers that catch and continue
-    // need their own savepoint to keep PostgreSQL usable.
     return apply(bound.database);
   }
   const databaseOptions = resolveDevicePairingStateDbOptions(baseDir);
@@ -175,7 +154,6 @@ function devicePairingRevisionQuery(db: EngineConnection) {
     .where("state_key", "=", DEVICE_PAIRING_REVISION_KEY);
 }
 
-/** The pairing owner advances this row atomically with its paired-device writes. */
 function bumpDevicePairingStoreRevision(db: EngineConnection): string {
   const kysely = getNodeSqliteKysely<OpenClawStateKyselyDatabase>(db);
   return executeSqliteQuerySync(
@@ -190,7 +168,6 @@ function bumpDevicePairingStoreRevision(db: EngineConnection): string {
       .onConflict((conflict) =>
         conflict.column("state_key").doUpdateSet((eb) => ({
           value_json: eb.cast<string>(
-            // A bound JavaScript number uses SQLite REAL arithmetic; keep integer text.
             eb(eb.cast<number>("config_machine_state.value_json", "bigint"), "+", eb.lit(1)),
             "text",
           ),
@@ -201,7 +178,6 @@ function bumpDevicePairingStoreRevision(db: EngineConnection): string {
   ).rows[0]!.value_json;
 }
 
-/** One statement keeps the selected rows and their revision in the same snapshot. */
 export function readPairedDevicePairingSnapshotFromDatabase(
   db: EngineConnection,
   deviceId?: string,
@@ -220,7 +196,6 @@ export function readPairedDevicePairingSnapshotFromDatabase(
     .selectAll("paired")
     .select("revision.pairing_revision");
   const rows = executeSqliteQuerySync(db, query).rows;
-  // The seeded revision survives missing devices; a matched primary key proves a complete row.
   const paired = rows.filter(
     (row): row is typeof row & DevicePairingPaired => row.device_id !== null,
   );
@@ -270,7 +245,6 @@ export function loadDevicePairingStoreState(baseDir?: string): DevicePairingStor
   );
 }
 
-/** Load one paired-device row from an existing shared-state transaction. */
 export function loadPairedDevicePairingStoreRecordFromDatabase(
   db: OpenClawStateDatabase["db"],
   deviceId: string,
@@ -296,7 +270,6 @@ export function loadPairedDevicePairingStoreRecordFromDatabase(
   return row ? fromPairedRow(row) : null;
 }
 
-/** Read and patch one device under the worker's transaction and commit admission. */
 export function updatePairedDeviceInTransaction<T>(
   deviceId: string,
   update: (device: PairedDevice | null) => PairedDeviceUpdate<T>,
@@ -305,7 +278,6 @@ export function updatePairedDeviceInTransaction<T>(
     const normalizedDeviceId = deviceId.trim();
     const device = loadPairedDevicePairingStoreRecordFromDatabase(db, normalizedDeviceId);
     const paired = transactionPairedRecords(db);
-    // Kernels may mutate their cloned row; only the untouched owner row backs the receipt.
     const stored = paired?.[normalizedDeviceId];
     const result = update(device);
     const patch = result.patch;
@@ -342,7 +314,6 @@ export function updatePairedDeviceInTransaction<T>(
   });
 }
 
-/** Replace the pending and/or paired table contents with the given snapshot. */
 export function persistDevicePairingStoreState(
   state: DevicePairingStoreState,
   baseDir: string | undefined,
@@ -401,22 +372,16 @@ export function readDeviceBootstrapTokenRecordsFromDatabase(
 ): Record<string, DeviceBootstrapTokenRecord> {
   const kysely = getNodeSqliteKysely<OpenClawStateKyselyDatabase>(db);
   const state: Record<string, DeviceBootstrapTokenRecord> = {};
-  const hasSetupId = tableHasColumn(db, "device_bootstrap_tokens", "setup_id");
-  const rows: DeviceBootstrapTokens[] = hasSetupId
-    ? executeSqliteQuerySync(db, kysely.selectFrom("device_bootstrap_tokens").selectAll()).rows
-    : executeSqliteQuerySync(
-        db,
-        kysely
-          .selectFrom("device_bootstrap_tokens")
-          .select(DEVICE_BOOTSTRAP_TOKEN_COLUMNS_WITHOUT_SETUP),
-      ).rows.map((row) => Object.assign(row, { setup_id: null }));
+  const rows = executeSqliteQuerySync(
+    db,
+    kysely.selectFrom("device_bootstrap_tokens").selectAll(),
+  ).rows;
   for (const row of rows) {
     state[row.token_key] = fromBootstrapRow(row);
   }
   return state;
 }
 
-/** Replace the bootstrap token table contents with the given snapshot. */
 export function persistDeviceBootstrapTokenRecords(
   state: Record<string, DeviceBootstrapTokenRecord>,
   baseDir?: string,
@@ -444,7 +409,6 @@ export function persistDeviceBootstrapTokenRecords(
   }, resolveDevicePairingStateDbOptions(baseDir));
 }
 
-/** Consume one bound bootstrap credential and record its setup outcome atomically. */
 export function consumeDeviceBootstrapTokenWithSetupCompletionInTransaction(params: {
   token: string;
   deviceId: string;
@@ -467,8 +431,6 @@ export function consumeDeviceBootstrapTokenWithSetupCompletionInTransaction(para
     ensureDevicePairSetupBootstrapSchema(db);
     ensureDevicePairSetupCompletionSchema(db);
     const kysely = getNodeSqliteKysely<OpenClawStateKyselyDatabase>(db);
-    // Verification precedes async pairing work, so expiry must be checked again
-    // against the authoritative row before consumption becomes terminal.
     const tokenRow = executeSqliteQueryTakeFirstSync(
       db,
       kysely.selectFrom("device_bootstrap_tokens").selectAll().where("token_key", "=", token),
@@ -500,8 +462,6 @@ export function consumeDeviceBootstrapTokenWithSetupCompletionInTransaction(para
         }
       : undefined;
 
-    // Cloud workers can retry an undelivered hello only with this exact bound bearer;
-    // delivery confirmation retires it atomically with the confirmed completion.
     if (!completion || record.profile?.purpose !== "cloud-worker") {
       executeSqliteQuerySync(
         db,
@@ -546,7 +506,6 @@ export function consumeDeviceBootstrapTokenWithSetupCompletionInTransaction(para
   }, resolveDevicePairingStateDbOptions());
 }
 
-/** Mark one consumed setup handoff as delivered without reviving an expired or replaced row. */
 export function confirmDevicePairSetupCompletionDeliveryInTransaction(params: {
   setupId: string;
   deviceId: string;
@@ -584,7 +543,6 @@ export function confirmDevicePairSetupCompletionDeliveryInTransaction(params: {
   }, resolveDevicePairingStateDbOptions());
 }
 
-/** The host retains this deadline until a shared-state writer receipt changes. */
 export function readDevicePairSetupCompletionExpiryInDatabase(
   db: EngineConnection,
 ): number | undefined {
@@ -601,7 +559,6 @@ export function readDevicePairSetupCompletionExpiryInDatabase(
   )?.retain_until_ms;
 }
 
-/** The maintenance command owns the write transaction and its live admission. */
 export function pruneExpiredDevicePairSetupCompletionsInDatabase(
   db: EngineConnection,
   nowMs: number,
@@ -618,7 +575,6 @@ export function pruneExpiredDevicePairSetupCompletionsInDatabase(
   return Number(result.numAffectedRows ?? 0);
 }
 
-/** Prune elapsed setup completions, then read one live record. */
 export function loadDevicePairSetupCompletionRecord(
   setupId: string,
   nowMs: number,

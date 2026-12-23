@@ -8,7 +8,6 @@ const runtimeStore = createPluginRuntimeStore<PluginRuntime>({
 const setWhatsAppRuntime = runtimeStore.setRuntime;
 const getWhatsAppRuntime = runtimeStore.getRuntime;
 const getOptionalWhatsAppRuntime = runtimeStore.tryGetRuntime;
-// A registry reload may require reconnecting; keep lookups on the injected runtime.
 const getOptionalWhatsAppChannelRuntime = () => getOptionalWhatsAppRuntime()?.channel;
 const getWhatsAppChannelRuntime = () => {
   const channel = getOptionalWhatsAppChannelRuntime();

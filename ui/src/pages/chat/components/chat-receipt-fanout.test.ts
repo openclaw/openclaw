@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { updateLinkReaderDisplay } from "../../../components/markdown-link-display.ts";
 import { extractText } from "../../../lib/chat/message-extract.ts";
 import type { ChatDisplayFacts, ChatRowDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
@@ -7,15 +7,15 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createProps } from "../chat-thread.test-support.ts";
 import { buildCachedChatItems } from "../chat-thread.ts";
 import { render } from "../test-helpers/chat-transcript-native.tsx";
+import * as activityProjection from "./chat-activity-projection.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
   transcriptMessage as msg,
   requireElement as required,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 const click = (root: ParentNode, selector: string) => required(root, selector).click();
 const selectedSession = (props: ReturnType<typeof threadProps>) => ({
@@ -24,47 +24,117 @@ const selectedSession = (props: ReturnType<typeof threadProps>) => ({
   updatedAt: 1,
 });
 function updatingThread(props: ReturnType<typeof threadProps>) {
-  const fixture = threadFixture(props);
-  return {
-    ...fixture,
-    rerender: () => {
-      fixture.rerender();
-      fixture.transcript.update();
-    },
-  };
+  const { transcript, container, rerender } = threadFixture(props);
+  onTestFinished(() => {
+    render(null, container);
+    transcript.dispose();
+  });
+  function update() {
+    rerender();
+    transcript.update();
+  }
+  update();
+  transcript.start();
+  return { container, rerender: update };
 }
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 describe("receipt fanout", () => {
+  it("keeps unrelated tool rows idle and discards through the current owner", async () => {
+    const firstDiscard = vi.fn();
+    const currentDiscard = vi.fn();
+    const props = threadProps(
+      "retained-discard",
+      "agent:main:direct:retained-discard",
+      [
+        msg("user", "Pending submission", 1_000, {
+          __openclaw: { id: "pending-send", kind: "pending-send", state: "failed" },
+        }),
+        msg("user", "Inspect the workspace", 2_000, {
+          __openclaw: { id: "tool-request", idempotencyKey: "tools:user" },
+        }),
+      ],
+      {
+        onDiscardQueuedMessage: firstDiscard,
+        runId: "tools",
+        runActive: true,
+        runWorking: true,
+        showToolCalls: true,
+      },
+    );
+    const { container, rerender } = updatingThread(props);
+    const discard = await waitForSolid(() => required(container, ".chat-send-status__discard"));
+
+    for (const index of [1, 2, 3]) {
+      const narration = `Checking file ${index}`;
+      props.onDiscardQueuedMessage = vi.fn();
+      props.messages = [
+        ...props.messages,
+        msg(
+          "assistant",
+          [
+            { type: "text", text: narration },
+            {
+              type: "toolCall",
+              id: `read-${index}`,
+              name: "read",
+              arguments: { path: `file-${index}.txt` },
+            },
+          ],
+          3_000 + index * 2,
+          { __openclaw: { id: `call-${index}`, runId: "tools" } },
+        ),
+        msg("toolResult", `File ${index} contents`, 3_001 + index * 2, {
+          toolCallId: `read-${index}`,
+          toolName: "read",
+          __openclaw: { id: `result-${index}`, runId: "tools" },
+        }),
+      ];
+      rerender();
+      await waitForSolid(() => expect(container.textContent).toContain(narration));
+      expect(required(container, ".chat-send-status__discard")).toBe(discard);
+    }
+
+    await settleToolBridges(container);
+    const segmentActivity = vi.spyOn(activityProjection, "segmentActivityGroup");
+    onTestFinished(() => segmentActivity.mockRestore());
+    props.onDiscardQueuedMessage = currentDiscard;
+    props.messages = [
+      ...props.messages.slice(0, -1),
+      msg("toolResult", "Updated third result", 3_007, {
+        toolCallId: "read-3",
+        toolName: "read",
+        __openclaw: { id: "result-3", runId: "tools" },
+      }),
+    ];
+    rerender();
+    await settleToolBridges(container);
+    expect(segmentActivity).toHaveBeenCalledOnce();
+
+    discard.click();
+    expect(currentDiscard).toHaveBeenCalledExactlyOnceWith("pending-send");
+    expect(firstDiscard).not.toHaveBeenCalled();
+  });
+
   it("keeps tool identity, focus and disclosure state while dispatching current file actions", async () => {
-    const first = msg(
-      "assistant",
+    const readPair = (id: string, output: string, at: number) =>
       [
-        { type: "text", text: "Inspect the first file." },
-        { type: "toolCall", id: "first", name: "read", arguments: { path: "src/first.ts" } },
-      ],
-      1_000,
-      { __openclaw: { id: "first-call", runId: "tools" } },
-    );
-    const firstResult = msg("toolResult", "First output", 2_000, {
-      toolCallId: "first",
-      toolName: "read",
-      __openclaw: { id: "first-result", runId: "tools" },
-    });
-    const second = msg(
-      "assistant",
-      [
-        { type: "text", text: "Inspect the second file." },
-        { type: "toolCall", id: "second", name: "read", arguments: { path: "src/second.ts" } },
-      ],
-      3_000,
-      { __openclaw: { id: "second-call", runId: "tools" } },
-    );
-    const secondResult = msg("toolResult", "Second output", 4_000, {
-      toolCallId: "second",
-      toolName: "read",
-      __openclaw: { id: "second-result", runId: "tools" },
-    });
+        msg(
+          "assistant",
+          [
+            { type: "text", text: `Inspect the ${id} file.` },
+            { type: "toolCall", id, name: "read", arguments: { path: `src/${id}.ts` } },
+          ],
+          at,
+          { __openclaw: { id: `${id}-call`, runId: "tools" } },
+        ),
+        msg("toolResult", output, at + 1_000, {
+          toolCallId: id,
+          toolName: "read",
+          __openclaw: { id: `${id}-result`, runId: "tools" },
+        }),
+      ] as const;
+    const [first, firstResult] = readPair("first", "First output", 1_000);
+    const [second, secondResult] = readPair("second", "Second output", 3_000);
     const oldOpen = vi.fn();
     const newOpen = vi.fn();
     const props = threadProps(
@@ -80,13 +150,7 @@ describe("receipt fanout", () => {
       },
     );
     props.selectedSession = selectedSession(props);
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     await settleToolBridges(container);
     const summary = await waitForSolid(() => {
       const element = required(container, ".chat-activity-group__summary");
@@ -187,13 +251,7 @@ describe("receipt fanout", () => {
         displayFacts: displayOwner(oldWrite),
       },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     const link = await waitForSolid(() => required(container, "a.markdown-github-item"));
     expect(link.getAttribute("aria-description")).toBe("Open");
     props.displayFacts = displayOwner(newWrite);
@@ -284,13 +342,7 @@ describe("receipt fanout", () => {
       ],
       { replyMessageAccess: access },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     await waitForSolid(() =>
       expect(container.querySelector(".chat-reply-attribution--pending")).not.toBeNull(),
     );

@@ -47,7 +47,6 @@ export async function captureTelegramPostingRestrictions(
           return { accountId, conversations };
         }
       } catch (error) {
-        // Unavailable bindings limit this bot. The job can still use its own accounts.
         logWarn(
           `cron: Could not capture Telegram bindings for account "${accountId}": ${formatErrorMessage(error)}`,
         );

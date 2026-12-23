@@ -44,6 +44,44 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it.each(["\r", "\v", "\f"])(
+    "requires approval for shell text containing %j",
+    async (separator) => {
+      if (process.platform === "win32") {
+        return;
+      }
+      const dir = makeExecApprovalsTempDir();
+      const toolPath = makeExecutable(dir, "tool");
+      for (const { command, allowlist } of [
+        { command: `true${separator}#; printf unexpected`, allowlist: [] },
+        { command: `tool arg${separator}#; printf unexpected`, allowlist: [{ pattern: toolPath }] },
+        { command: `sh -c 'true${separator}#; printf unexpected'`, allowlist: [] },
+        {
+          command: `sh -c $'true\\x${separator.charCodeAt(0).toString(16)}#; printf unexpected'`,
+          allowlist: [],
+        },
+      ]) {
+        const result = await evaluate(command, {
+          allowlist,
+          cwd: dir,
+          env: makePathEnv(dir),
+        });
+        expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+        expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(
+          true,
+        );
+      }
+    },
+  );
+
+  it("keeps POSIX whitespace eligible for builtin authorization", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const result = await evaluate("true \t# comment\ntrue");
+    expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+  });
+
   it.each([
     { command: `echo "$HOME"; python3 -c 'print(1)'`, analysisOk: false, first: ["echo", "$HOME"] },
     { command: `sh -c 'echo ok; python3 -c "print(1)"'`, analysisOk: true, first: ["echo", "ok"] },
@@ -81,6 +119,45 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ).toEqual({ kind: "one-shot", reasons: expect.arrayContaining(["no-reusable-pattern"]) });
   });
 
+  const controlReason = "Shell command contains unsupported control characters";
+  const separatorReason = "ambiguous-token-separator";
+  it.each([
+    ["tool -s \v#;touch x", controlReason],
+    ["tool -s \f#;touch x", controlReason],
+    ["tool -s \r#;touch x", controlReason],
+    ["tool -s \\ #;touch x", separatorReason],
+    ["tool -s \\\t#;touch x", separatorReason],
+    ["\v#;touch x", controlReason],
+    ["tool -s ==\ntouch x", separatorReason],
+    ["tool -s ==\r\ntouch x", controlReason],
+    ["tool -s =~\ntouch x", separatorReason],
+  ])(
+    "requires approval when the shell may split tokens differently: %j",
+    async (command, reason) => {
+      const dir = makeExecApprovalsTempDir();
+      const result = await evaluate(command, {
+        allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+        cwd: dir,
+        env: makePathEnv(dir),
+      });
+      expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+      expect(result.authorizationPlan).toMatchObject({
+        ok: false,
+        reason,
+      });
+    },
+  );
+
+  it("keeps ordinary separators and comments eligible for the allowlist", async () => {
+    const dir = makeExecApprovalsTempDir();
+    const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {
+      allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+      cwd: dir,
+      env: makePathEnv(dir),
+    });
+    expect(result).toMatchObject({ allowlistSatisfied: true });
+  });
+
   it.each(["NODE_OPTIONS=--x tool", "NODE_OPTIONS+=--x tool"])(
     "keeps env-assignment preludes prompt-only for allowlisted executables: %s",
     async (command) => {
@@ -113,6 +190,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["echo safe \\\nunsafe", ["echo"], "line-continuation", null],
     ["tr x\n\\id", ["tr"], "line-continuation", null],
     ["y='a[$(id)]'; x=$((y)); :", [], "dynamic-assignment", null],
+    ["label=blue; true", [], "dynamic-assignment", null],
+    ["for ((; 0; )); do true; done", [], "for", [["true"]]],
     ["x[y]=1; true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]=1); true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]+=1); true", [], "dynamic-assignment", null],

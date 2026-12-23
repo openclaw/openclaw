@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: amazon-bedrock-ergo
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/ab3af9fa365df007961e0d085f9e5484b944b4cb/extensions/amazon-bedrock/thinking-policy.ts#L60-L71
+      revision: ab3af9fa365df007961e0d085f9e5484b944b4cb
+extends: openclaw/base
+appliesTo:
+  providers: [amazon-bedrock]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:amazon-bedrock-ergo"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: medium

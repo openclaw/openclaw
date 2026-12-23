@@ -1,81 +1,52 @@
 ---
 name: openclaw-testing
-description: Choose proportional OpenClaw tests/checks, diagnose failures, route environment-sensitive or release proof to its owner.
+description: Choose what to verify, which OpenClaw tests to keep or add, and how to run checks or diagnose failures.
 ---
 
 # OpenClaw Testing
 
+## What to keep
+
+Verify user-visible changes through the actual product. Repeat the affected flow and recovery with the same inputs. Report the result in the PR. A demonstration need not become a permanent test.
+
+For a fix, cite an existing test that fails on the original defect, not setup, and passes after the repair. Otherwise commit the cheapest regression that does. Report unavailable baseline evidence.
+
+Before you add or update a test, review the existing cases for that behavior as a group. Treat nearby code as an example, not a template. Include the cleanup in your patch, not a follow-up:
+
+- When cases repeat the same steps with different inputs, share the steps and keep each distinct scenario visible. Remove obsolete setup. Leave unrelated tests alone.
+- Ask what wrong implementation would still pass. Fix weak checks where they are. Keep expected values independent of mutable inputs. Make negative cases fail for the intended reason.
+- Before replacing a fixture, check which failures the replacement would miss. For example, a fixed answer can hide a caller dropping an argument. Check the relevant inputs instead of copying the implementation.
+
+Extend a case first. Add a layer only for a distinct failure existing coverage misses. A new function or type guarantee alone needs no runtime test. If a helper passes while its caller is broken, test the caller.
+
+## Cost budget
+
+Reuse available timings. Distinguish test duration, wall time and CI job time. Measure separately for new expensive setup, suspected slowdowns or performance claims.
+
+Aim below five seconds per file. Seconds-long tests must catch a failure no cheaper layer can. Above 30 seconds, explain why. Keep long end-to-end compositions in release checks.
+
 ## Proof policy
 
-- **PR CI = default broad proof.** Change builds + focused tests pass → open
-  ready PR. CI runs broad suites; never delay PR for pre-PR suite runs.
-- **Build unavailable before publication:** when publication is already authorized,
-  remote capacity is unavailable, and local execution is unqualified, push/open a
-  draft PR with the exact missing build and capacity gap recorded. Defer that build
-  to exact-head CI. Require its success before marking ready or merging. This
-  changes proof timing only, not publication authority, source trust, credentials,
-  owner approval, or merge gates.
-  Automatic CI skips drafts. For a trusted canonical PR targeting `main`, use
-  `scripts/pr ci-dispatch <PR>`. This maintainer-only route binds the pushed head
-  and selects PR-shaped CI through the existing workflow qualification.
-  Verify the selected checkout SHA and successful `build-artifacts` job cover the
-  required build. CI's `build:ci-artifacts` omits full declaration emission. Keep
-  uncovered proof pending. A skipped job or workflow-ref SHA is not build proof.
-  Link the run in the PR, then use normal ready-PR CI and landing gates.
-  Untrusted source keeps its secretless route.
-- **Before PR, prove narrowly:** touched tests with
-  `pnpm test <file> --maxWorkers=1`, targeted typecheck, lint, format.
-  Prefer local proof for trusted, bounded work when dependencies and current
-  host capacity are qualified. Local execution is optional: a focused command
-  can still load a large compiler graph or expand to broad lanes.
-- **Choose remote proof deliberately.** Use PR CI for broad proof; Crabbox/Testbox
-  may cover expensive checks, a busy or unqualified local host, another OS/device,
-  live providers/channels, long E2E, or heavy benchmarks. Acquire only when the
-  command is ready and capacity is granted promptly. If queued, stop only the
-  task-owned allocation; use PR CI or a safe local scope. Keep uncovered
-  platform-specific proof pending. Never force heavy work onto a busy machine
-  or chain providers. Use the smallest profile proven for the selected workload.
-- **Never rerun or re-push just for green.** Fix real failures; read available
-  CI failure classification before attributing red.
-
-- Reuse valid proof; complete required gates within user/host limits. Broaden
-  or repeat for changed inputs, failures or named risks. Report gaps.
-- Follow scoped `AGENTS.md`; authoring/reviewing tests: use
-  [boundary guide](../../../docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary)
-  and [test-audit](../test-audit/SKILL.md).
+- Follow scoped `AGENTS.md`. Run touched tests (`pnpm test <file> --maxWorkers=1`), targeted types, lint and formatting. PR CI owns broad checks. Repeat or expand only for changed inputs, failures or named risks.
+- Use a local host only for trusted work that fits its dependencies and capacity. Even a focused command can load a large compiler graph. For expensive checks, another platform or live tests, see [remote setup](../../../contributing/reference/test/remote-proof.md) and [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md).
+- Request the smallest suitable remote host when ready. If queued, stop only your allocation. Use CI or a safe local scope. Don’t chain providers or overload a host. Report uncovered checks.
+- With publication authority, mark ready after required builds and focused checks pass. If neither host can build, open a draft and name the gap. Require exact-head CI build success before ready or merge.
+- Drafts skip automatic CI. For trusted canonical PRs to `main`, maintainers can use `scripts/pr ci-dispatch <PR>`. Verify the pushed SHA and successful `build-artifacts` coverage. Skips and workflow-ref SHAs don’t count. `build:ci-artifacts` omits full declarations. Link the run and keep unmet gates pending.
 
 ## Select the proof
 
-- Runtime defect: reproduce real entry point; rerun it + relevant siblings.
-- Trusted source: use `pnpm changed:lanes --json` to select lanes; `pnpm check:changed` is optional.
-- Public SDK/plugin contract: representative consumers, not all-plugin sweep.
-- Build output, lazy imports, package boundaries: include `pnpm build` or the
-  repository CI build that covers the changed contract. Record uncovered
-  packaging/platform/declaration requirements. Required full package or release
-  builds still need their matching proof.
-- Workflow: `git diff --check` + `pnpm check:workflows`.
-- Docs only: relevant docs/link/format checks + `git diff --check`; no runtime tests.
-
-- Read on demand: [local commands](../../../docs/reference/test.md),
-  [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md), [OpenClaw remote setup](../../../docs/reference/test/remote-proof.md),
-  [package/Docker proof](references/package-and-docker.md),
-  [release CI](../release-openclaw-ci/SKILL.md),
-  [plugin release matrix](../release-openclaw-plugin-testing/SKILL.md),
-  [Docker authoring](../openclaw-docker-e2e-authoring/SKILL.md), channel skill/
-  [Control UI E2E](../control-ui-e2e/SKILL.md)/[iOS E2E](../ios-e2e/SKILL.md).
-- An isolated mock-Gateway harness is valid channel boundary proof; state live
-  gaps. Prove user-visible behavior through the real flow when feasible;
-  external APIs require live contract proof. Read the scoped channel/platform
-  guide for live-channel or native-app work. Telegram claims require
-  [Test Server userbot proof with Convex-leased credentials](../telegram-e2e-userbot/SKILL.md).
-  Platform claims require real-device evidence; macOS permission proof requires
-  a stable [signed app](../../../docs/platforms/mac/signing.md#permission-evidence).
-- Release proof: preserve candidate/Tooling SHAs; never grants publication authority.
+- Runtime fix: reproduce at the real entry point and rerun affected siblings. For requests, paid work, recovery, defaults or performance use [scenario contracts](../../../contributing/help/testing/boundary-scenarios.md#scenario-contracts).
+- Update, Doctor, config or state: verify an upgrade from latest stable. SDK or plugin contract: choose representative consumers.
+- Trusted source: `pnpm changed:lanes --json` selects lanes. `pnpm check:changed` is optional. See [local commands](../../../contributing/reference/test.md).
+- Build output, lazy imports or package boundaries: `pnpm build` or the matching CI build. Record missing platform, package or declaration coverage. Required [package](references/package-and-docker.md) and [release](../release-openclaw-ci/SKILL.md) builds still apply, including the plugin release matrix when relevant. Preserve candidate and tooling SHAs. Verification never authorizes publication.
+- Workflow: `git diff --check` and `pnpm check:workflows`. Docs only: relevant docs, link and format checks and `git diff --check`, no runtime tests.
+- Use the real Gateway, channel or Control UI when it owns the behavior. Follow the scoped channel or platform guide. A mock Gateway proves only the channel boundary. Report live gaps. External APIs need live contract proof. Telegram requires [Test Server proof with leased credentials](../telegram-e2e-userbot/SKILL.md).
+- Platform claims require real devices. For macOS permissions use a stable [signed app](../../../docs/platforms/mac/signing.md#permission-evidence). For [iOS](../ios-e2e/SKILL.md) or [Docker](../openclaw-docker-e2e-authoring/SKILL.md), use the matching workflow.
 
 ## Source and state boundaries
 
 - Never execute untrusted contributor/fork code, wrappers, config locally.
-  Use secretless fork CI or the [AWS build warmup](../../../docs/reference/test/remote-proof.md#untrusted-aws-builds)
+  Use secretless fork CI or the [AWS build warmup](../../../contributing/reference/test/remote-proof.md#untrusted-aws-builds)
   from trusted `main`: `node scripts/crabbox-wrapper.mjs warmup --provider aws`
   with the required isolation flags. Never use a credential-hydrated Testbox.
   Credentialed execution: maintainer approval after review required; never hydrate untrusted lease.
@@ -89,41 +60,20 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 
 ## CI failures
 
-- PR CI fails → `pnpm test:ci-failed <pr>`; read pre-existing/new/unknown classification.
-- Fix new failures; investigate unknown → `pnpm test:ci-failed <pr> --run` until selected tests pass locally → push once.
-- `--run` enables `OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE=1`: collect ordinary failures across selected configs, while infrastructure failures still stop; use the same opt-in for manual focused reruns.
-- Pre-existing failures: [failure-table landing rule](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures). Matching signatures ≠ job-name-only attribution.
-- Never `gh run rerun` to chase green; never local full suite for CI repair.
-- Bind diagnosis to exact SHA + job. Fetch failed logs once; prefer exact run/job
-  state over stale PR rollups.
-- Distinguish product, harness, infrastructure, credentials, superseded-run
-  cancellation. Snapshots pass macOS/fail CI: reproduce Linux/Node bytes before
-  regenerating.
+- Use `pnpm test:ci-failed <pr>` to classify failures. Check the exact SHA and job over stale summaries. Fetch logs once. Distinguish product, harness, infrastructure, credentials and superseded runs. Before regenerating a snapshot, reproduce the mismatch on the failing job’s OS and runtime.
+- Investigate unknowns. Fix new failures and rerun with `pnpm test:ci-failed <pr> --run` on a [permitted host](#source-and-state-boundaries). Push once when authorized and passing. Never run the local full suite for CI repair. Don’t rerun CI or re-push just to chase green.
+- `--run` sets `OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE=1` to collect ordinary failures across configs. Infrastructure failures still stop. Use the same opt-in for manual focused reruns.
+- For [pre-existing failures](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures), match failure signatures, not just job names.
 
 ### Baseline and expected-failure exceptions
 
-Narrow baseline, snapshot, ignore, and expected-failure exceptions are implementer
-decisions only when each entry is verified against source and the PR records its
-reason (for example, tool-owned metadata in an upgrade snapshot while user data
-stays exact). Never mask a real regression or user-data change. Blanket or
-unverified exceptions need approval. Exact shrink-only ratchet updates are
-maintenance. For test runtime costs, see the
-[cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
+Implementers may approve narrow baseline, snapshot, ignore or expected-failure entries only after verifying each against source and recording its reason in the PR. Blanket or unverified exceptions require approval. Never mask regressions or user-data changes. Exact shrink-only updates are maintenance.
 
-For module mocks, follow the
-[fixture contract](../../../docs/help/testing/fixtures.md#module-mocks-and-export-completeness).
-When an isolation annotation retires an existing baseline entry, commit the annotation and corresponding baseline removal together.
-Inspect the full baseline diff because `--prune` scans the whole checkout.
-Verify the updated baseline with a guard run without `--prune`.
+Follow the [mock contract](../../../contributing/help/testing/fixtures.md#module-mocks-and-export-completeness). Commit isolation annotations with their baseline removals. Inspect the entire `--prune` diff and verify without `--prune`.
 
 ### Test failure policy
 
-- Failures = defects. Bounded reproduction attempt (same shard order first);
-  identify owner; fix product, fixture, shared-state, ordering bugs.
-- Proven repair: add regression; cite another owner's fix when applicable.
-- Safe fix cannot be established/completed: record original failure, attempts,
-  evidence, uncertainty in PR; continue under normal CI/review gates.
-- Unresolved failure alone neither blocks landing nor requires extra approval.
-  Passing replay ≠ proven fix.
-- Never hide failures with retries, longer timeouts, weaker assertions, broader
-  mocks, altered baselines.
+- Make a bounded reproduction attempt in the original shard order. Fix the product, fixture, shared state or ordering defect. Follow [what to keep](#what-to-keep) and credit the owner.
+- If blocked, record the failure, attempts, evidence and uncertainty. A passing retry proves no fix. Never weaken assertions, broaden mocks or change baselines to hide failures.
+- Optional gaps don’t block landing. Required gates still apply. Treat unknowns as PR-caused until [attributed](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
+- Wait for actual completion on fast and slow machines. A longer timeout is only a temporary unblock.

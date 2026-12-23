@@ -127,7 +127,6 @@ it.each(["2025", "2025-01"])(
   async (period) => {
     const f = await fixture();
     const id = "legacy_period";
-    // Valid inline file metadata can exceed the descriptor byte limit once JSON-escaped.
     const origin = {
       filename: "\u0001".repeat(200),
       mediaType: "\u0002".repeat(200),
@@ -152,6 +151,8 @@ it.each(["2025", "2025-01"])(
         { kind: "fact" as const, text: "An additional note." },
       ],
     };
+    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+      excerpt === input.excerpt ? excerpt : undefined;
     const saved = await f.service.remember(input, f.owner);
     expect(saved.items[0]).toMatchObject({ id, status: "duplicate" });
     expect((await f.service.remember(input, f.owner)).items).toEqual(saved.items);
@@ -363,9 +364,7 @@ it("group source derives an entity Timeline from relationship notes and sourced 
     }),
     "The launch review took place.",
   );
-  // A superseded note never outranks the current one, even when listed first.
   await putBody("rel_0_old", { ...attended, lifecycle: "superseded" }, "Old note.");
-  // A past event the review reports keeps its own date and row.
   await putBody("event_past", event("2019-01-15", review), "Alice founded the team.");
   await f.put("event_partial_past", {
     ...sourced("meeting_review", ["person_alice"]),
@@ -373,8 +372,6 @@ it("group source derives an entity Timeline from relationship notes and sourced 
   });
   await f.put("claim_one", sourced("meeting_review", ["person_alice"]));
   await f.put("claim_two", sourced("meeting_review", ["person_alice"]));
-  // The partial source-event sorts first. Both the entity and cross-entity
-  // lookups must still find the source-event with an authored day.
   const article = { ...aliceEntity, source_page: "note_article", source_event: true };
   await f.put("event_0_partial", {
     ...article,
@@ -391,7 +388,6 @@ it("group source derives an entity Timeline from relationship notes and sourced 
     ...sourced("note_article", ["person_alice"]),
     claim_occurrence: { format: "knowledge-occurrence-v1", period: "2020-05" },
   });
-  // Claims from an undated source, or with no source, keep their own dated rows.
   await putBody("event_loose", event("2020-04-01", aliceEntity), "Loose event.");
   await f.put(
     "event_undated_source",
@@ -410,7 +406,6 @@ it("group source derives an entity Timeline from relationship notes and sourced 
     ["event_undated_source", "2020-03-01", "Launch review evidence", undefined, undefined],
     ["event_past", "2019-01-15", "Alice founded the team.", undefined, undefined],
   ]);
-  // A standalone claim keeps its source reference and source summary.
   const past = await timeline("person_alice", {
     includeSources: true,
     since: "2019-01-15",
@@ -424,7 +419,6 @@ it("group source derives an entity Timeline from relationship notes and sourced 
   expect(history.items.find((row) => row.record.id === "meeting_review")?.noteRecord).toBe(
     "rel_attended",
   );
-  // A note's links resolve within scope; unknown targets are left out.
   await putBody(
     "rel_note_links",
     edge("person_bobby", "meeting_review", "attended"),
@@ -436,7 +430,6 @@ it("group source derives an entity Timeline from relationship notes and sourced 
   ]);
   await rm(path.join(f.root, "private", "relationships", "rel_note_links.md"));
 
-  // An undated source is dated by its event claim even when that claim lists only Alice.
   await putBody(
     "rel_article_bobby",
     edge("note_article", "person_bobby", "discusses"),
@@ -636,7 +629,6 @@ it("unprovisioned operator temporal reads stay empty without creating storage", 
     service.chronicle_day({ date: "2026-10-04", timezone: "Not/AZone" }, operator),
   ).rejects.toThrow();
   await expect(service.timeline({ since: "2026-02-30" }, operator)).rejects.toThrow();
-  // Deliberately omits the required `since`.
   await expect(service.chronicle_since({} as SinceInput, operator)).rejects.toThrow();
 });
 

@@ -1,8 +1,8 @@
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { Portal, render } from "@solidjs/web";
 import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
-import { escapeChatSelectionText } from "../../../lib/chat/chat-selection-quote.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -26,7 +26,6 @@ export function showChatSelectionToolbar(
   const container = range.commonAncestorContainer;
   const selectionElement = container instanceof Element ? container : container.parentElement;
   const bubble = selectionElement?.closest<HTMLElement>(".chat-bubble");
-  // A cross-message range has no single source message.
   if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
@@ -55,7 +54,7 @@ export function showChatSelectionToolbar(
       text: parts?.join("") ?? text,
       ...(parts && {
         quoteText: parts
-          .map((part, index) => (index % 2 ? part : escapeChatSelectionText(part)))
+          .map((part, index) => (index % 2 ? part : escapeChatMarkdownText(part)))
           .join(""),
       }),
       start,
@@ -89,10 +88,7 @@ export function showChatSelectionToolbar(
             </button>
           ) : undefined}
           {actions.onAddToHomeAgent ? (
-            <button
-              type="button"
-              onClick={() => activate((source) => actions.onAddToHomeAgent?.(source))}
-            >
+            <button type="button" onClick={() => activate(actions.onAddToHomeAgent)}>
               {t("chat.messages.addToHomeAgent")}
             </button>
           ) : (
@@ -155,9 +151,6 @@ export function mountChatSelectionPopup(
   paneId: string,
   dispose: () => void,
   onEscape?: () => void,
-  // A layout-driven transcript scroll must not dismiss in-progress input. The
-  // annotation editor supplies its own policy; the selection toolbar keeps the
-  // default scroll dismissal.
   shouldDismissOnScroll: () => boolean = () => true,
 ) {
   const signal = registerChatSelectionPopup(popup, paneId, dispose);

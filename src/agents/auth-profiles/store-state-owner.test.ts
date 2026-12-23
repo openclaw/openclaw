@@ -389,7 +389,6 @@ describe("explicit auth state ownership", () => {
     const freshAgentDir = tempDirs.make("openclaw-auth-owner-fresh-agent-");
     await update(first, freshAgentDir, { profiles: { oauth } });
     expect(readPersistedStore(freshAgentDir)?.profiles.oauth).toBeUndefined();
-    // Existing local ownership is intentionally preserved, not retroactively deduplicated.
     expect(readPersistedStore(first.agentDir)?.profiles.oauth).toEqual(oauth);
     expect(readSharedStore(first.env)?.profiles.oauth).toEqual(oauth);
   });
