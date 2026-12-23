@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   createConfigReadError,
   createInvalidConfigError,
@@ -293,6 +294,35 @@ export function preparePostgresRestore({ assertCurrent, ...params }: Restore) {
       ReturnType<typeof import("./database-backup.operations.js").preparePostgresRestoreInWorker>
     >
   >({ operation: "restore", params }, assertCurrent);
+}
+
+export async function verifyPostgresCaptureRows(
+  config: OpenClawConfig,
+  manifest: PostgresExportEnvelope,
+) {
+  const { schema, source, verification } = manifest;
+  if (!schema) {
+    throw new Error("Expected a PostgreSQL server capture.");
+  }
+  const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
+  const { loadDatabasePortDescriptor } =
+    await import("../infra/database-engine/port-provider-descriptor.js");
+  const { inspectDatabasePort } = await import("../infra/database-engine/port.worker.js");
+  const descriptor = await loadDatabasePortDescriptor(source.owner, config, {
+    version: source.schemaVersion,
+  });
+  await withDatabasePortConnection(config, async (db) => {
+    const { catalog: _catalog, ...actual } = await inspectDatabasePort(
+      { engine: "postgres", db, namespace: schema },
+      descriptor,
+      source.storeId,
+      false,
+      !verification.digest,
+    );
+    if (!isDeepStrictEqual(actual, verification)) {
+      throw new Error("PostgreSQL capture data differs from its manifest.");
+    }
+  });
 }
 
 export async function prunePostgresSchemaCaptures(

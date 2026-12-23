@@ -303,6 +303,7 @@ export async function pruneOrphanedPostgresCaptures(
     assertCurrent: () => void | Promise<void>;
     dropped?: string[];
     retained?: Map<string, string>;
+    protectedSchema?: string;
   },
 ) {
   const marked = await client.query<{ schema: string; note: string }>(
@@ -331,13 +332,18 @@ export async function pruneOrphanedPostgresCaptures(
     }
     const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
     const existing = await fs.lstat(directory).catch(ignoreMissingPath);
-    if (existing && !params.retained) {
+    if ((existing && !params.retained) || (!existing && schema === params.protectedSchema)) {
       continue;
     }
-    const meta = await client.query<{ store_id: string }>(
-      `SELECT store_id FROM "${schema}".openclaw_schema_meta`,
-    );
-    if (meta.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
+    const meta = await client
+      .query<{ store_id: string }>(`SELECT store_id FROM "${schema}".openclaw_schema_meta`)
+      .catch((error: unknown) => {
+        if (existing) {
+          return undefined;
+        }
+        throw error;
+      });
+    if (meta?.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
       if (existing) {
         params.retained?.set(directory, schema);
         continue;

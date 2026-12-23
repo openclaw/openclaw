@@ -745,39 +745,70 @@ it.skipIf(!connection).each(["clock reversal", "timestamp tie", "third capture",
 
 it
   .skipIf(!connection)
-  .each(["pending", "anchor", "timestamp", "unreadable", "missing schema", "wrong marker"])(
-  "does not count or retire an unverifiable %s capture",
-  (failure) =>
-    withSeededWorkboard(async (seeded) => {
-      const good = await captureDoctorServer(seeded);
-      const bad = await captureDoctorServer(seeded);
-      await dateCapture(bad.directory, "2099-01-01T00:00:00.000Z");
-      if (failure === "pending") {
-        await fs.writeFile(path.join(bad.directory, ".pending"), "");
-      } else if (failure === "anchor") {
-        await fs.appendFile(path.join(bad.directory, "anchor.sqlite"), "invalid artifact");
-      } else if (failure === "timestamp") {
-        await dateCapture(bad.directory, "not-a-date");
-      } else if (failure === "missing schema") {
-        await seeded.client.query(`DROP SCHEMA "${bad.schema}" CASCADE`);
-      } else if (failure === "wrong marker") {
-        await seeded.client.query(`COMMENT ON SCHEMA "${bad.schema}" IS NULL`);
-      } else {
-        const manifest = path.join(bad.directory, "manifest.json");
-        await fs.rename(manifest, path.join(bad.directory, "unavailable.json"));
-        await fs.mkdir(manifest);
-      }
-      const newest = await withDoctorRetention({ maxEntries: 2 }, () =>
-        captureDoctorServer(seeded),
+  .each([
+    "pending",
+    "anchor",
+    "timestamp",
+    "unreadable",
+    "missing schema",
+    "wrong marker",
+    "changed rows",
+    "missing metadata",
+  ])("does not count or retire an unverifiable %s capture", (failure) =>
+  withSeededWorkboard(async (seeded) => {
+    const expired = await captureDoctorServer(seeded);
+    await dateCapture(expired.directory, "2000-01-01T00:00:00.000Z");
+    const good = await captureDoctorServer(seeded);
+    const bad = await captureDoctorServer(seeded);
+    await dateCapture(bad.directory, "2099-01-01T00:00:00.000Z");
+    if (failure === "pending") {
+      await fs.writeFile(path.join(bad.directory, ".pending"), "");
+    } else if (failure === "anchor") {
+      await fs.appendFile(path.join(bad.directory, "anchor.sqlite"), "invalid artifact");
+    } else if (failure === "timestamp") {
+      await dateCapture(bad.directory, "not-a-date");
+    } else if (failure === "missing schema") {
+      await seeded.client.query(`DROP SCHEMA "${bad.schema}" CASCADE`);
+    } else if (failure === "wrong marker") {
+      await seeded.client.query(`COMMENT ON SCHEMA "${bad.schema}" IS NULL`);
+    } else if (failure === "changed rows") {
+      await seeded.client.query(`UPDATE "${bad.schema}".workboard_cards SET title = 'Changed'`);
+    } else if (failure === "missing metadata") {
+      await seeded.client.query(`DROP TABLE "${bad.schema}".openclaw_schema_meta`);
+    } else {
+      const manifest = path.join(bad.directory, "manifest.json");
+      await fs.rename(manifest, path.join(bad.directory, "unavailable.json"));
+      await fs.mkdir(manifest);
+    }
+    const newest = await withDoctorRetention({ maxEntries: 2 }, () => captureDoctorServer(seeded));
+    expect(newest.cleanupWarnings).toEqual([expect.stringContaining(bad.directory)]);
+    expect(await present(expired.directory)).toBe(false);
+    expect(await schemaExists(seeded.client, expired.schema)).toBe(false);
+    for (const copy of [good, bad, newest]) {
+      expect(await present(copy.directory)).toBe(true);
+      expect(await schemaExists(seeded.client, copy.schema)).toBe(
+        copy !== bad || failure !== "missing schema",
       );
-      expect(newest.cleanupWarnings).toEqual([expect.stringContaining(bad.directory)]);
-      for (const copy of [good, bad, newest]) {
-        expect(await present(copy.directory)).toBe(true);
-        expect(await schemaExists(seeded.client, copy.schema)).toBe(
-          copy !== bad || failure !== "missing schema",
-        );
-      }
-    }),
+    }
+  }),
+);
+
+it.skipIf(!connection)("protects the original schema even if its directory was moved", () =>
+  withSeededWorkboard(async (seeded) => {
+    await withDoctorRetention({ maxEntries: 2 }, async () => {
+      const first = await captureDoctorServer(seeded);
+      const moved = seeded.state.path("moved-original");
+      await fs.rename(first.directory, moved);
+      const second = await captureDoctorServer(seeded);
+      expect(second.cleanupWarnings).toHaveLength(1);
+      expect(await schemaExists(seeded.client, first.schema)).toBe(true);
+      expect(await schemaExists(seeded.client, second.schema)).toBe(true);
+      await fs.rename(moved, first.directory);
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(seeded.client, first.schema)).toBe(true);
+      expect(await schemaExists(seeded.client, second.schema)).toBe(false);
+    });
+  }),
 );
 
 it.skipIf(!connection)("finishes a partially removed retired capture on retry", () =>

@@ -15,6 +15,7 @@ import {
   prunePostgresSchemaCaptures,
   retiringPostgresCapturePath,
   verifyMatchedPostgresBackup,
+  verifyPostgresCaptureRows,
 } from "../snapshot/database-backup.js";
 import { readSnapshotExportEnvelope } from "../snapshot/export-envelope.js";
 import {
@@ -27,6 +28,7 @@ const DAY_MS = 86_400_000;
 async function retireExpiredServerCaptures(params: {
   sourcePath: string;
   newest: string;
+  config: Parameters<typeof verifyPostgresCaptureRows>[0];
   storeId: string;
   retained: Map<string, string>;
   retention: DoctorPostgresRetention;
@@ -36,21 +38,28 @@ async function retireExpiredServerCaptures(params: {
 }) {
   const { sourcePath, newest, storeId, retention, warn } = params;
   const { originals, limits } = retention;
-  const first = originals.get(storeId) ?? newest;
-  if (first !== newest) {
-    const original = await verifyMatchedPostgresBackup(first, "exact");
+  const first = originals.get(storeId);
+  if (!first) {
+    throw new Error("Missing original recovery capture.");
+  }
+  if (first.directory !== newest) {
+    const original = await verifyMatchedPostgresBackup(first.directory, "exact");
     if (
-      !original.schema ||
+      original.schema !== first.schema ||
       original.source.storeId !== storeId ||
-      params.retained.get(first) !== original.schema
+      params.retained.get(first.directory) !== first.schema
     ) {
       throw new Error("The protected original recovery capture changed.");
     }
   }
-  originals.set(storeId, first);
-  const protectedNames = new Set([path.basename(first), path.basename(newest)]);
+  const protectedNames = new Set([path.basename(first.directory), path.basename(newest)]);
   const folder = path.dirname(sourcePath);
-  const captures: { directory: string; schema: string; createdAt: number }[] = [];
+  const captures: {
+    directory: string;
+    schema: string;
+    createdAt: number;
+    manifest: Awaited<ReturnType<typeof verifyMatchedPostgresBackup>>;
+  }[] = [];
   for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
     const directory = path.join(folder, entry.name);
     if (
@@ -82,6 +91,7 @@ async function retireExpiredServerCaptures(params: {
       captures.push({
         directory,
         schema: verified.schema,
+        manifest: verified,
         createdAt: Date.parse(verified.createdAt),
       });
     } catch (error) {
@@ -90,14 +100,19 @@ async function retireExpiredServerCaptures(params: {
   }
   const now = Date.now();
   captures.sort((a, b) => b.createdAt - a.createdAt || a.directory.localeCompare(b.directory));
-  for (const [index, { directory, schema, createdAt }] of captures.entries()) {
-    if (
-      (limits.maxEntries === undefined || index + protectedNames.size < limits.maxEntries) &&
-      (limits.maxAgeDays === undefined || now - createdAt <= limits.maxAgeDays * DAY_MS)
-    ) {
-      continue;
-    }
+  let slots = (limits.maxEntries ?? Infinity) - protectedNames.size;
+  for (const [index, { directory, schema, createdAt, manifest }] of captures.entries()) {
     try {
+      if (
+        slots > 0 &&
+        (limits.maxAgeDays === undefined || now - createdAt <= limits.maxAgeDays * DAY_MS)
+      ) {
+        if (captures.length - index > slots) {
+          await verifyPostgresCaptureRows(params.config, manifest);
+        }
+        slots--;
+        continue;
+      }
       const files = await fs.readdir(directory);
       if (
         files.length !== 2 ||
@@ -168,6 +183,7 @@ export async function backupDoctorPostgresMigration(
       assertCurrent,
       dropped: pruned,
       retained: inventory,
+      protectedSchema: retention?.originals.get(anchor.storeId)?.schema,
     }).catch((error: unknown) => {
       inventory?.clear();
       warn(sourcePath, error);
@@ -199,11 +215,18 @@ export async function backupDoctorPostgresMigration(
     throw new Error(`PostgreSQL changed during its pre-migration backup: ${sourcePath}`);
   }
   if (manifest.carrier === "postgres-schema" && retention && retained) {
-    await verifyMatchedPostgresBackup(directory, "exact", anchor);
+    const verified = await verifyMatchedPostgresBackup(directory, "exact", anchor);
+    if (!verified.schema || verified.schema !== manifest.schema) {
+      throw new Error("PostgreSQL recovery capture changed after backup.");
+    }
     await assertCurrent();
+    if (!retention.originals.has(anchor.storeId)) {
+      retention.originals.set(anchor.storeId, { directory, schema: verified.schema });
+    }
     await retireExpiredServerCaptures({
       sourcePath,
       newest: directory,
+      config,
       storeId: anchor.storeId,
       retained,
       retention,
