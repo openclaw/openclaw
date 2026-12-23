@@ -18,6 +18,7 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
+import { prepareEmbeddedAttemptTimeout } from "./embedded-agent-runner/run/attempt-timeout-prepare.js";
 import type { ExtensionContext } from "./sessions/extensions/types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -219,4 +220,53 @@ it("passes the run trigger to before_tool_call hooks beside the requester", asyn
     requester,
   });
   expect(hookRunner.runBeforeToolCall.mock.calls[1]?.[1]).not.toHaveProperty("trigger");
+});
+
+it("keeps the attempt deadline armed while checking an unavailable approval surface", async () => {
+  const runId = "surface-lookup";
+  const release = Promise.withResolvers<{ kind: "disabled" }>();
+  const started = Promise.withResolvers<void>();
+  approvalChannel("slack", "Slack", {
+    getActionAvailabilityStateAsync: () => {
+      started.resolve();
+      return release.promise;
+    },
+  });
+  requireApproval("policy");
+  const timeout = prepareEmbeddedAttemptTimeout({
+    attempt: { runId, sessionId: "s", timeoutMs: 30_000 },
+    activeSession: { isStreaming: false, isCompacting: false },
+    compactionState: { isCompacting: () => false },
+    compactionTimeoutMs: 1_000,
+    runAbortSignal: new AbortController().signal,
+    isProbeSession: true,
+    abortRun: vi.fn(),
+    markTimedOutDuringCompaction: vi.fn(),
+    markTimedOutByRunBudget: vi.fn(),
+  });
+  try {
+    const result = runBeforeToolCallHook({
+      toolName: "diffs",
+      params: {},
+      ctx: {
+        runId,
+        sessionId: "s",
+        sessionKey: "agent:main:main",
+        trigger: "user",
+        turnSourceChannel: "slack",
+      },
+    });
+    await started.promise;
+    const deadline = timeout.getRunAbortDeadlineAtMs();
+    release.resolve({ kind: "disabled" });
+    await expect(result).resolves.toMatchObject({
+      blocked: true,
+      deniedReason: "plugin-approval-unavailable",
+    });
+    expect(mockCallGateway).not.toHaveBeenCalled();
+    expect(deadline).toEqual(expect.any(Number));
+  } finally {
+    release.resolve({ kind: "disabled" });
+    timeout.clearTimers();
+  }
 });
