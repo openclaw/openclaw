@@ -14,6 +14,7 @@ import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.j
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { runClientCredentialOperationAsync } from "./client-credential-async.js";
 import { requestClientCredentialsFromApp } from "./client-credential-ipc.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
@@ -391,6 +392,32 @@ mac.each([
     }
   },
 );
+
+it.each(["Work", "gateway"])(
+  "starts from the local store when macOS profile %s has no app endpoint",
+  async (profile) => {
+    const home = dirs.make("cc-profile-");
+    const env = { HOME: home, USERPROFILE: home, OPENCLAW_PROFILE: profile };
+    const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+    runClientCredentialOperation(env, { kind: "identity.create", identity });
+    await withMockedPlatform("darwin", async () => {
+      await prepareStartupClientCredentials({ env });
+      await expect(runClientCredentialOperationAsync(env, identityRead)).resolves.toEqual({
+        kind: "identity",
+        identity,
+      });
+    });
+  },
+);
+
+it("refuses to look for a macOS app under a profile name the CLI rejects", async () => {
+  const { env } = fixture();
+  await withMockedPlatform("darwin", () =>
+    expect(
+      requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: "../work" }, identityRead),
+    ).rejects.toThrow("require a valid"),
+  );
+});
 
 mac("rejects unsafe app credentials before dispatch", async () => {
   const { root, env } = fixture();
