@@ -420,6 +420,24 @@ export function createMarkdownParser(
             (open.type === "text" && /^[\s,·]*$/u.test(open.content));
           continue;
         }
+        if (open.markup === "linkify") {
+          const textToken = children[index + 1]!;
+          const displayText = textToken.content;
+          let end = displayText.length;
+          while (end > 0 && CJK_CHARACTER_RE.test(displayText[end - 1]!)) {
+            end--;
+          }
+          if (end > 0 && end < displayText.length) {
+            const trimmed = displayText.slice(0, end);
+            const href = String(open.attrGet("href") ?? "");
+            const prefix = href.indexOf(displayText);
+            open.attrSet("href", (prefix > 0 ? href.slice(0, prefix) : "") + trimmed);
+            textToken.content = trimmed;
+            const suffixToken = new state.Token("text", "", 0);
+            suffixToken.content = displayText.slice(end);
+            children.splice(index + 3, 0, suffixToken);
+          }
+        }
         let end = index + 1;
         let label: Token | undefined;
         while (children[end]!.type !== "link_close") {
@@ -506,29 +524,6 @@ export function createMarkdownParser(
           }
           children.push(...content);
         }
-      }
-      for (let index = 0; index < children.length; index++) {
-        const token = children[index]!;
-        if (token.type !== "link_open" || token.markup !== "linkify") {
-          continue;
-        }
-        const textToken = children[index + 1]!;
-        const displayText = textToken.content;
-        let end = displayText.length;
-        while (end > 0 && CJK_CHARACTER_RE.test(displayText[end - 1]!)) {
-          end--;
-        }
-        if (end === 0 || end === displayText.length) {
-          continue;
-        }
-        const trimmed = displayText.slice(0, end);
-        const href = String(token.attrGet("href") ?? "");
-        const prefix = href.indexOf(displayText);
-        token.attrSet("href", (prefix > 0 ? href.slice(0, prefix) : "") + trimmed);
-        textToken.content = trimmed;
-        const suffixToken = new state.Token("text", "", 0);
-        suffixToken.content = displayText.slice(end);
-        children.splice(index + 3, 0, suffixToken);
       }
     }
   });

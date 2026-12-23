@@ -90,6 +90,11 @@ describe("toSanitizedMarkdownHtml links", () => {
   describe("explicit protocol links", () => {
     it.each([
       [
+        `请访问 ${repoUrl}了解更多.`,
+        `请访问 <a href="${repoUrl}" class="markdown-bare-url markdown-github-link" title="${repoUrl}"`,
+        "openclaw/openclaw</a>了解更多.",
+      ],
+      [
         "Visit http://github.com/openclaw",
         'Visit <a href="http://github.com/openclaw" class="markdown-bare-url markdown-github-link" title="http://github.com/openclaw"',
         "github.com/openclaw</a>",
