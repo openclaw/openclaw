@@ -682,7 +682,23 @@ export function createSessionsListTool(opts?: {
           opts?.compact?.({
             ...result,
             listOffset: initialOffset,
-            listScope: { ...params, agentId, archived, limit: undefined, offset: undefined },
+            archived,
+            fullInventory:
+              agentId === requesterAgentId &&
+              params.excludeSubagents === true &&
+              !allowedKinds &&
+              !activeMinutes &&
+              params.activeOnly !== true &&
+              !search &&
+              !label &&
+              !relationship &&
+              !ownerId &&
+              !creatorId &&
+              !projectId &&
+              !workspaceDir &&
+              typeof params.group !== "string" &&
+              typeof params.pinned !== "boolean" &&
+              typeof params.hasBoard !== "boolean",
           })
         ) {
           const page = { ...result, sessions: [], batchInventory: true as const };

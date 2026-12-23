@@ -2,6 +2,7 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
+import { statusFromText, type ScribeResult } from "./scribe-status.js";
 import {
   checkRunMessage,
   previousMemorySources,
@@ -91,11 +92,6 @@ export type ScribeRun = {
   sessionId?: string;
 };
 
-type ScribeResult = {
-  state: "on" | "done" | "failed" | "needs-attention";
-  summary: string;
-};
-
 export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
@@ -144,26 +140,6 @@ function messageText(message: unknown): string {
       .join("\n");
   }
   return "";
-}
-
-const STATUS_LINE =
-  /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
-
-function statusFromText(text: string): ScribeResult | undefined {
-  for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
-    const match = STATUS_LINE.exec(
-      line
-        .replace(/[*`>]/g, "")
-        .trim()
-        .replace(/^_+|_+$/g, ""),
-    );
-    if (match) {
-      // SAFETY: the pattern only matches the four states.
-      const state = match[1]!.toLowerCase().replace(" ", "-") as ScribeResult["state"];
-      return { state, summary: match[2]!.trim() };
-    }
-  }
-  return undefined;
 }
 
 function parseScribeResult(

@@ -27,7 +27,7 @@ export class ConversationScribeWork {
   };
   private more = true;
   private listOffset = 0;
-  private listScope?: string;
+  statusFromText?: (text: string) => { state: string } | undefined;
   explicitPages = false;
   private lastHint?: string;
   private stalls = 0;
@@ -36,6 +36,7 @@ export class ConversationScribeWork {
   private constructor(
     private readonly sessionKey: string,
     readonly batch: number,
+    private readonly activeOnly: boolean,
     private readonly eligible: (row: Record<string, unknown>) => boolean,
   ) {}
 
@@ -69,6 +70,7 @@ export class ConversationScribeWork {
     return new ConversationScribeWork(
       sessionKey,
       Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
+      activeOnly,
       (row) => {
         if (activeOnly && row.archived === true) {
           return false;
@@ -99,18 +101,11 @@ export class ConversationScribeWork {
         if (data.listOffset !== this.listOffset) {
           throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
         }
-        const scope = asOptionalRecord(data.listScope);
-        const query = JSON.stringify(
-          Object.entries(scope ?? {})
-            .filter(([, v]) => v !== undefined)
-            .toSorted(([a], [b]) => a.localeCompare(b)),
-        );
-        if (this.listScope !== undefined && this.listScope !== query) {
+        if (!data.fullInventory || data.archived !== (this.activeOnly ? false : "all")) {
           throw new Error(
-            `Keep the same sessions_list filters and retry offset ${this.listOffset}.`,
+            `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
           );
         }
-        this.listScope = query;
         this.lastHint = undefined;
         this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
       }
@@ -374,20 +369,14 @@ export class ConversationScribeWork {
 
   checkReply(finalText: string) {
     const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
-    for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
-      const status = /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b/i
-        .exec(
-          line
-            .replace(/[*`>]/g, "")
-            .trim()
-            .replace(/^_+|_+$/g, ""),
-        )?.[1]
-        ?.toLowerCase();
-      if (status) {
-        return status === "failed" ? undefined : this.check(status.startsWith("needs"));
-      }
+    const state = this.statusFromText?.(text)?.state;
+    if (state === "failed" || (!this.statusFromText && /^Scribe status: failed\b/im.test(text))) {
+      return undefined;
     }
-    return this.check();
+    return this.check(
+      state === "needs-attention" ||
+        (!this.statusFromText && /^Scribe status: needs[ -]attention\b/im.test(text)),
+    );
   }
 
   check(allowIncomplete = false): string | undefined {
@@ -464,6 +453,12 @@ export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
 ) {
   return {
+    knowledge_conversation_status: (parse: ConversationScribeWork["statusFromText"]) => {
+      const work = getWork();
+      if (work) {
+        work.statusFromText = parse;
+      }
+    },
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
