@@ -64,16 +64,39 @@ function injectForeignUndo(root: string, pathname = "conflict.txt") {
   git(root, "add", pathname);
 }
 
-function validate(root: string, target: string) {
+function validate(root: string, target: string, env = process.env) {
   const source = git(root, "rev-parse", "HEAD");
   const before = readFileSync(join(root, ".git/index"));
   const result = spawnSync(process.execPath, [validator, source, target], {
     cwd: root,
     encoding: "utf8",
+    env,
   });
   expect(readFileSync(join(root, ".git/index"))).toEqual(before);
   return result;
 }
+
+it("reads a shared transition tree once and still rejects working tree edits", () => {
+  const { root, pathname } = resolvedFixture("merge");
+  const head = git(root, "rev-parse", "HEAD");
+  const trace = join(root, ".git", "transition.trace");
+  const result = validate(root, head, { ...process.env, GIT_TRACE2_EVENT: trace });
+  expect(result.status, result.stderr).toBe(0);
+  const listings = readFileSync(trace, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+    .filter(
+      (event) =>
+        event.event === "start" && event.argv?.includes("ls-tree") && event.argv.includes("-r"),
+    );
+  expect(listings).toHaveLength(1);
+
+  writeFileSync(join(root, pathname), "uncommitted user work\n");
+  const dirty = validate(root, head);
+  expect(dirty.status).toBe(1);
+  expect(dirty.stderr).toContain("Working-tree entry");
+});
 
 type Case = {
   operation: "merge" | "rebase";

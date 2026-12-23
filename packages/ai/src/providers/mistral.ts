@@ -15,6 +15,14 @@ import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
+import {
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderContext,
+  type ProviderMessage,
+  type ProviderModel,
+  type ProviderStreamOptions,
+} from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import {
   awaitProviderLifecycleCallback,
@@ -28,7 +36,6 @@ import type {
   Message,
   SimpleStreamOptions,
   StreamFunction,
-  StreamOptions,
   TextContent,
   ThinkingContent,
   ToolCall,
@@ -71,7 +78,7 @@ export function createBoundedMistralFetcher(upstreamFetch: Fetcher): Fetcher {
   };
 }
 
-interface MistralOptions extends StreamOptions {
+interface MistralOptions extends ProviderStreamOptions {
   toolChoice?:
     | "auto"
     | "none"
@@ -115,17 +122,27 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         retryConfig: { strategy: "none" },
       });
 
+      const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
+      const requestModel: ProviderModel<"mistral-conversations"> =
+        input === model.input ? model : { ...model, input };
+      const requestContext: ProviderContext = input.includes("audio")
+        ? await resolveProviderContext(context, options)
+        : context;
       const normalizeMistralToolCallId = createMistralToolCallIdNormalizer();
       const transformedMessages = transformMessages(
-        context.messages,
-        model,
+        requestContext.messages,
+        requestModel,
         normalizeMistralToolCallId,
       );
 
       let payload: ChatCompletionStreamRequest = {
         model: model.id,
         stream: true,
-        messages: toChatMessages(transformedMessages, model.input.includes("image")),
+        messages: toChatMessages(
+          transformedMessages,
+          requestModel.input.includes("image"),
+          requestModel.input.includes("audio"),
+        ),
       };
       let convertedToolNames: Set<string> | undefined;
 
@@ -616,8 +633,9 @@ function resolveMistralPromptCacheKey(options?: MistralOptions): string | undefi
 }
 
 function toChatMessages(
-  messages: Message[],
+  messages: readonly (Message | ProviderMessage)[],
   supportsImages: boolean,
+  supportsAudio: boolean,
 ): ChatCompletionStreamRequestMessage[] {
   const result: ChatCompletionStreamRequestMessage[] = [];
 
@@ -629,10 +647,18 @@ function toChatMessages(
       }
       const hadImages = msg.content.some((item) => item.type === "image");
       const content: ContentChunk[] = msg.content
-        .filter((item) => item.type === "text" || supportsImages)
-        .map((item) => {
+        .filter(
+          (item) =>
+            item.type === "text" ||
+            (item.type === "image" && supportsImages) ||
+            (item.type === "audio" && supportsAudio),
+        )
+        .map((item): ContentChunk => {
           if (item.type === "text") {
             return { type: "text", text: sanitizeSurrogates(item.text) };
+          }
+          if (item.type === "audio") {
+            return { type: "input_audio", inputAudio: item.data };
           }
           return { type: "image_url", imageUrl: `data:${item.mimeType};base64,${item.data}` };
         });

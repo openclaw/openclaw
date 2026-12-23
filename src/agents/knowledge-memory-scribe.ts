@@ -21,7 +21,11 @@ import {
 } from "./embedded-agent-runner/usage-accumulator.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
-import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import {
+  isMemoryScribeSelection,
+  memoryImportResult,
+  type MemoryScribeSource,
+} from "./knowledge-scribe-scope.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
@@ -37,7 +41,9 @@ type NoteExtraction = {
     value: unknown,
     source: string,
     path: string,
-  ) => { noDurableFacts: string } | { excerpt: string; items: unknown[] }[];
+  ) =>
+    | { noDurableFacts: string }
+    | { batches: { excerpt: string; items: unknown[] }[]; incomplete: boolean };
   maxBytes: number;
   defaultPrompt: string;
 };
@@ -203,6 +209,7 @@ export class MemoryScribeWork {
         ...(cursor ? { cursor } : {}),
       });
       if (refusal) {
+        memoryImportResult.getStore()?.(false, refusal.reason);
         return {
           text: `Scribe status: failed — ${refusal.reason}`,
           usage: undefined,
@@ -238,6 +245,7 @@ export class MemoryScribeWork {
       try {
         let position: Record<string, unknown> = {};
         let pending: Record<string, unknown> | undefined;
+        let incomplete = false;
         let review: Record<string, unknown> = { noDurableFacts: "Empty note." };
         for (;;) {
           const { details: page } = await invoke(read, { path: readPath, ...position });
@@ -293,15 +301,15 @@ export class MemoryScribeWork {
               throw new Error("Couldn’t extract facts from this note.");
             }
             const result = extraction.readResult(JSON.parse(json), excerpt, path);
-            if (!Array.isArray(result)) {
+            if ("noDurableFacts" in result) {
               review = result;
               continue;
             }
-            for (const batch of result) {
-              if (pending) {
-                await invoke(progress, { operation: "save", file, result: pending });
-              }
-              pending = batch;
+            incomplete ||= result.incomplete;
+            const batches = pending ? [pending, ...result.batches] : result.batches;
+            pending = incomplete ? undefined : batches.pop();
+            for (const batch of batches) {
+              await invoke(progress, { operation: "save", file, result: batch });
             }
           }
           if (page.kind === "text") {
@@ -314,7 +322,7 @@ export class MemoryScribeWork {
           position = { offset, ...(next !== undefined ? { cursor: next } : {}) };
         }
         const readReceipt = this.reads.get(readPath)?.readReceipt;
-        if (readReceipt) {
+        if (readReceipt && !incomplete) {
           await invoke(progress, {
             operation: "complete",
             file,
@@ -346,10 +354,11 @@ export class MemoryScribeWork {
       ...usage?.cost,
       status: usage?.cost ? "complete" : "unavailable",
     };
-    const text = saved?.refusal
-      ? `Scribe status: failed — ${saved.refusal.reason}`
-      : this.report(blockedReason);
-    return { text, usage, transcriptUsage, modelIterations };
+    const outcome = saved?.refusal
+      ? { complete: false, text: `Scribe status: failed — ${saved.refusal.reason}` }
+      : this.outcome(blockedReason);
+    memoryImportResult.getStore()?.(outcome.complete, saved?.refusal?.reason ?? blockedReason);
+    return { text: outcome.text, usage, transcriptUsage, modelIterations };
   }
 
   observe = async (
@@ -603,7 +612,11 @@ export class MemoryScribeWork {
     return /^Scribe status\s*:\s*done\b/i.test(status ?? "") ? this.report() : undefined;
   };
 
-  report(blockedReason?: string): string {
+  report(): string {
+    return this.outcome().text;
+  }
+
+  private outcome(blockedReason?: string) {
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
@@ -654,12 +667,13 @@ export class MemoryScribeWork {
         .join(" ");
     }
     const summary = [counts, issues].filter(Boolean).join(" ");
-    if (issues && this.extraction) {
-      return `Scribe status: failed — ${summary}`;
-    }
-    return issues || unverified > 0
-      ? `Scribe status: needs attention — ${summary} ${blockedReason || "Try again."}`
-      : `Scribe status: done — ${summary}`;
+    const complete = !issues && !unverified;
+    const text = complete
+      ? `Scribe status: done — ${summary}`
+      : issues && this.extraction
+        ? `Scribe status: failed — ${summary}`
+        : `Scribe status: needs attention — ${summary} ${blockedReason || "Try again."}`;
+    return { complete, text };
   }
 }
 

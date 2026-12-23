@@ -20,6 +20,7 @@ type ThinkingSeed = {
 };
 const catalogSeeds = new WeakMap<object, ThinkingSeed>();
 const defaultedReasoningRows = new WeakSet<object>();
+const defaultedInputValues = new WeakMap<object, readonly string[]>();
 
 export function recordDefaultedReasoning(row: object): void {
   defaultedReasoningRows.add(row);
@@ -27,6 +28,52 @@ export function recordDefaultedReasoning(row: object): void {
 
 export function hasDefaultedReasoning(row: object | undefined): boolean {
   return row !== undefined && defaultedReasoningRows.has(row);
+}
+
+export function recordDefaultedInput(row: Pick<ModelDefinitionConfig, "input">): void {
+  if (Array.isArray(row.input)) {
+    defaultedInputValues.set(row, row.input.slice());
+  }
+}
+
+export function copyDefaultedInput(source: object, target: object): void {
+  const defaulted = defaultedInputValues.get(source);
+  if (defaulted) {
+    defaultedInputValues.set(target, defaulted);
+  }
+}
+
+export function hasDefaultedInput(row: object | undefined): boolean {
+  const defaulted = row ? defaultedInputValues.get(row) : undefined;
+  const input = isRecord(row) ? row.input : undefined;
+  return (
+    defaulted !== undefined &&
+    Array.isArray(input) &&
+    input.length === defaulted.length &&
+    defaulted.every((value, index) => value === input[index])
+  );
+}
+
+export function captureDefaultedModelInputs(
+  providers: Record<string, ModelProviderConfig> | undefined,
+) {
+  return Object.entries(providers ?? {}).flatMap(([provider, config]) =>
+    (config.models ?? []).flatMap((row, index) =>
+      hasDefaultedInput(row) ? [{ provider, index }] : [],
+    ),
+  );
+}
+
+export function restoreDefaultedModelInputs(
+  providers: Record<string, ModelProviderConfig> | undefined,
+  defaults: ReturnType<typeof captureDefaultedModelInputs>,
+) {
+  for (const { provider, index } of defaults) {
+    const row = providers?.[provider]?.models?.[index];
+    if (row) {
+      recordDefaultedInput(row);
+    }
+  }
 }
 
 function modelRoute(row: ThinkingRow, provider: ModelTransportRoute): ModelTransportRoute {
@@ -124,6 +171,7 @@ export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
       if (defaultedReasoningRows.has(row)) {
         defaultedReasoningRows.add(copy);
       }
+      copyDefaultedInput(row, copy);
       for (const field of ["thinkingLevelMap", "compat"]) {
         const original = row[field];
         const target = copy[field];
@@ -140,12 +188,28 @@ export function getProviderModelId(model: ModelDefinitionConfig): string | undef
   return typeof model.id === "string" && model.id.trim() ? model.id : undefined;
 }
 
+export function mergeProviderModelRows<T extends { id: string }>(existing: T, incoming: T): T {
+  const defaulted = hasDefaultedInput(existing);
+  const incomingInput = asOptionalRecord(incoming)?.input;
+  const useIncoming =
+    incomingInput !== undefined &&
+    (asOptionalRecord(existing)?.input === undefined ||
+      (defaulted && !hasDefaultedInput(incoming)));
+  const merged = { ...incoming, ...existing, ...(useIncoming ? { input: incomingInput } : {}) };
+  copyDefaultedInput(useIncoming ? incoming : existing, merged);
+  return merged;
+}
+
 export function mergeNormalizedProviderModel(
   existing: ModelDefinitionConfig,
   incoming: ModelDefinitionConfig,
 ): ModelDefinitionConfig {
+  const merged = mergeProviderModelRows(existing, incoming);
   const cost = mergeModelCost(incoming.cost, existing.cost);
-  return { ...incoming, ...existing, ...(cost ? { cost } : {}) };
+  if (cost) {
+    merged.cost = cost;
+  }
+  return merged;
 }
 
 export function materializeConfiguredProviderModelRows<
@@ -184,7 +248,20 @@ export function materializeConfiguredProviderModelRows<
     seen.add(id);
     const selected = selectedRows.get(id)!;
     const row = selected.id === id ? selected : { ...selected, id };
-    return [providerId ? projectModelThinkingDefaults(row, providerId, provider) : row];
+    if (row !== selected) {
+      if (defaultedReasoningRows.has(selected)) {
+        defaultedReasoningRows.add(row);
+      }
+      copyDefaultedInput(selected, row);
+    }
+    const projected = providerId ? projectModelThinkingDefaults(row, providerId, provider) : row;
+    if (projected !== row) {
+      if (defaultedReasoningRows.has(row)) {
+        defaultedReasoningRows.add(projected);
+      }
+      copyDefaultedInput(row, projected);
+    }
+    return [projected];
   });
   return models.length === provider.models.length &&
     models.every((model, index) => model === provider.models[index])

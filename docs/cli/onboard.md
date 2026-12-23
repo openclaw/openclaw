@@ -77,6 +77,8 @@ afterward and can be retried. For dry runs, overwrites, and backups, use
 | `--remote-url <url>`                                     | Remote Gateway WebSocket URL.                                                                                                                                                   |
 | `--remote-token <token>`, `--remote-password <password>` | Credential for the remote Gateway. Pass one, not both.                                                                                                                          |
 
+In interactive setup, if the service install or restart you requested with `--install-daemon` fails, setup leaves the recovery steps on screen and exits with code 1. Terminal chat stays closed even if an older Gateway still responds.
+
 ### Skip steps and control output
 
 | Flag                              | Effect                                                                                                                                                             |
