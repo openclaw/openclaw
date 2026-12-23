@@ -5,6 +5,7 @@ import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
+import { FilePreviewDocument, filePreviewDocumentLink } from "./file-preview-document.tsx";
 import { ImageLightboxHost } from "./image-lightbox-context.ts";
 import {
   downloadLightboxImage,
@@ -26,6 +27,7 @@ import {
   lightboxImageStyle,
 } from "./image-lightbox-view.tsx";
 import type { ImageLightboxProps } from "./image-lightbox.types.ts";
+import "../styles/sidebar-markdown.css";
 import "./modal-dialog.tsx";
 import { Icon } from "./solid/icon.tsx";
 import imageLightboxStyles from "./image-lightbox.css?inline";
@@ -43,7 +45,13 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
   const gallery = createImageLightboxGallery();
   const galleryState = gallery.state;
   const hasGallery = () => galleryState().count > 1;
-  const currentImage = () => galleryState().current;
+  const imageGallery = () => props.mediaKind === "image" && !props.gallery?.initial;
+  const currentImage = () => galleryState().current ?? props.gallery?.initial;
+  const preview = () => currentImage()?.document;
+  const scrollsSideways = (event: Event) => {
+    const block = event.target instanceof Element && event.target.closest("pre, table");
+    return block && block.scrollWidth > block.clientWidth;
+  };
   const [originalRead, setOriginalRead] = createSignal(
     { result: Promise.resolve("") },
     { ownedWrite: true },
@@ -199,6 +207,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
       gallery.peek().count > 1 &&
       !gallery.peek().busy &&
       scale() <= 1 &&
+      !scrollsSideways(event) &&
       (props.mediaKind !== "video" || canSwipeLightboxVideo(video(), event))
     ) {
       slideAnimation?.cancel();
@@ -209,7 +218,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
         offset: 0,
         horizontal: false,
       };
-      if (props.mediaKind !== "video") {
+      if (!preview() && props.mediaKind !== "video") {
         target.setPointerCapture(event.pointerId);
       }
     } else if (background) {
@@ -378,7 +387,8 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
-      (event.key === "ArrowLeft" || event.key === "ArrowRight")
+      (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+      !scrollsSideways(event)
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -518,7 +528,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
 
   const description = () => (props.gallery ? undefined : props.imageDescription);
   const title = () =>
-    (hasGallery() ? (currentImage()?.title ?? props.imageTitle) : props.imageTitle).trim() ||
+    (props.gallery ? (currentImage()?.title ?? props.imageTitle) : props.imageTitle).trim() ||
     t("chat.imageLightbox.untitled");
   return (
     <>
@@ -529,9 +539,11 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
         }
         class="mobile-edge-to-edge viewport-edge-to-edge"
         label={
-          props.mediaKind === "video"
-            ? t("chat.mediaPlayer.videoPreview", { title: title() })
-            : t("chat.imageLightbox.label", { title: title() })
+          preview()
+            ? title()
+            : props.mediaKind === "video"
+              ? t("chat.mediaPlayer.videoPreview", { title: title() })
+              : t("chat.imageLightbox.label", { title: title() })
         }
         onModal-cancel={emitClose}
         ref={nativeListener("keydown", handleKeydown, true)}
@@ -542,7 +554,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
           originalUrl={originalRead().result}
           externalImageUrl={externalLightboxImageUrl(currentImage() ?? props)}
           hasGallery={hasGallery()}
-          isVideo={props.mediaKind === "video"}
+          kind={preview() ? "document" : props.mediaKind}
           onDownloadImage={downloadCurrentImage}
           onClose={emitClose}
         >
@@ -570,7 +582,8 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
               "stage",
               {
                 "stage--video": props.mediaKind === "video",
-                "stage--gallery": props.mediaKind !== "video" && hasGallery(),
+                "stage--gallery": !preview() && props.mediaKind !== "video" && hasGallery(),
+                "stage--files": Boolean(props.gallery?.initial),
               },
             ]}
             ref={[
@@ -594,21 +607,39 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
                     slideElement = element;
                   }}
                 >
-                  <LightboxImage
-                    class={["image", { zoomed: scale() > 1 }]}
-                    ref={(element) => {
-                      imageElement = element;
-                    }}
-                    style={lightboxImageStyle(currentImage())}
-                    src={currentImage()?.src ?? props.src}
-                    alt={title()}
-                    description={description()}
-                    referrerpolicy="no-referrer"
-                    decoding="async"
-                    onLoad={handleImageLoad}
-                    onError={handleImageError}
-                    onDragStart={(event) => event.preventDefault()}
-                  />
+                  <Show
+                    when={preview()}
+                    keyed
+                    fallback={
+                      <LightboxImage
+                        class={["image", { zoomed: scale() > 1 }]}
+                        ref={(element) => {
+                          imageElement = element;
+                        }}
+                        style={lightboxImageStyle(currentImage())}
+                        src={currentImage()?.src ?? props.src}
+                        alt={title()}
+                        description={description()}
+                        referrerpolicy="no-referrer"
+                        decoding="async"
+                        onLoad={handleImageLoad}
+                        onError={handleImageError}
+                        onDragStart={(event) => event.preventDefault()}
+                      />
+                    }
+                  >
+                    {(file) => (
+                      <section class="preview-document sidebar-markdown">
+                        <strong>{title()}</strong>
+                        <FilePreviewDocument
+                          path={title()}
+                          content={file.contents}
+                          markdown
+                          onClick={(event) => filePreviewDocumentLink(event, title())}
+                        />
+                      </section>
+                    )}
+                  </Show>
                 </div>
               }
             >
@@ -635,9 +666,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
             <LightboxAction
               focusableRef={focusableRef}
               class="navigation previous"
-              label={
-                props.mediaKind === "video" ? "common.previous" : "chat.imageLightbox.previous"
-              }
+              label={imageGallery() ? "chat.imageLightbox.previous" : "common.previous"}
               disabled={galleryState().busy || galleryState().index === 0}
               action={() => navigate(-1)}
             >
@@ -646,7 +675,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
             <LightboxAction
               focusableRef={focusableRef}
               class="navigation next"
-              label={props.mediaKind === "video" ? "common.next" : "chat.imageLightbox.next"}
+              label={imageGallery() ? "chat.imageLightbox.next" : "common.next"}
               disabled={galleryState().busy || galleryState().index + 1 >= galleryState().count}
               action={() => navigate(1)}
             >
@@ -684,7 +713,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
               </Show>
             </p>
           </Show>
-          <Show when={props.mediaKind === "image"}>
+          <Show when={!preview() && props.mediaKind === "image"}>
             <div class="zoom-controls">
               <LightboxAction
                 focusableRef={focusableRef}

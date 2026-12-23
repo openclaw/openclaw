@@ -5,7 +5,7 @@ import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { afterModalHidden } from "../test-helpers/modal-dialog.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 
-it("keeps plugin dialog content and cancellation policy across handle updates", async () => {
+function setup() {
   const gateway = createGateway(createTestGatewayClient(() => ({})));
   const context = createContext(gateway, createSessions("main", []));
   const lifetime = new AbortController();
@@ -21,6 +21,38 @@ it("keeps plugin dialog content and cancellation policy across handle updates", 
     signal: lifetime.signal,
     onError,
   });
+  return { components, container, onError };
+}
+
+it("browses a plugin item's files in order and returns focus to the plugin", async () => {
+  const { components, container } = setup();
+  const trigger = container.appendChild(document.createElement("button"));
+  trigger.focus();
+  const canvas = document.createElement("canvas");
+  const image = await fetch(canvas.toDataURL()).then((response) => response.blob());
+  const dispose = components.mountFilePreview!(container, {
+    files: [
+      { name: "notes.txt", contents: "# Notes" },
+      { name: "lake.png", image },
+      { name: "trail.md", contents: "# Trail" },
+    ],
+    index: 1,
+    onClose: () => dispose(),
+  });
+  const picture = () => container.querySelector<HTMLImageElement>("img")?.naturalWidth;
+  await expect.poll(picture).toBe(canvas.width);
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(() => container.querySelector("h1")?.textContent).toBe("Trail");
+  await userEvent.keyboard("{ArrowRight}{ArrowLeft}");
+  await expect.poll(picture).toBe(canvas.width);
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(() => container.querySelector("pre")?.textContent).toBe("# Notes");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.activeElement).toBe(trigger);
+});
+
+it("keeps plugin dialog content and cancellation policy across handle updates", async () => {
+  const { components, container, onError } = setup();
   const content = document.createElement("input");
   content.setAttribute("aria-label", "Draft");
   content.autofocus = true;

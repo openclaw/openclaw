@@ -4,7 +4,7 @@ import type { ImageLightboxGallery, ImageLightboxItem } from "./image-lightbox.t
 const decodedImages = new WeakMap<ImageLightboxItem, HTMLImageElement>();
 
 async function decodeImage(item: ImageLightboxItem | null): Promise<ImageLightboxItem | null> {
-  if (!item || item.kind === "video") {
+  if (!item || item.document || item.kind === "video") {
     return item;
   }
   const image = new Image();
@@ -46,9 +46,10 @@ export function createImageLightboxGallery() {
     setState(selection);
   };
 
-  function reset(nextGallery: ImageLightboxGallery | undefined, initial: ImageLightboxItem) {
+  function reset(nextGallery: ImageLightboxGallery | undefined, fallback: ImageLightboxItem) {
     dispose();
     gallery = nextGallery;
+    const initial = gallery?.initial ?? fallback;
     selection = initialSelection(initial, gallery);
     const preview = { ...initial, release: undefined };
     if (initial.loadDisplayImage) {

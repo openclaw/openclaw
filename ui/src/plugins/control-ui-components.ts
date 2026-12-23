@@ -8,6 +8,7 @@ import type {
 } from "../../../src/plugin-sdk/control-ui-components.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
+import type { ImageLightboxItem } from "../components/image-lightbox.types.ts";
 import { listen as listenTo } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import {
@@ -122,34 +123,32 @@ export function createControlUiComponents(options: {
   }
 
   return {
-    mountFilePreview(container, file) {
-      if ("image" in file) {
-        return component(
-          "openclaw-image-lightbox",
-          () => import("../components/image-lightbox.tsx"),
-          () => ({ "prop:imageTitle": file.name }),
-          (element) => {
-            const url = URL.createObjectURL(file.image);
-            element.src = url;
-            const stop = listenTo(element, "image-lightbox-close", file.onClose);
-            return () => {
-              stop();
-              URL.revokeObjectURL(url);
-            };
-          },
-        )(container, file).dispose;
+    mountFilePreview(container, { files, index = 0, onClose }) {
+      const load = (file: (typeof files)[number]): ImageLightboxItem => {
+        if ("contents" in file) {
+          return { title: file.name, src: "", document: { contents: file.contents } };
+        }
+        const src = URL.createObjectURL(file.image);
+        return { title: file.name, src, release: () => URL.revokeObjectURL(src) };
+      };
+      const selected = files[index];
+      if (!selected) {
+        throw new RangeError("Choose a file in the preview list.");
       }
       return component(
-        "openclaw-file-preview-modal",
-        () => import("../components/file-preview-modal.tsx"),
-        () => ({
-          "prop:layout": "document",
-          "prop:label": file.name,
-          "prop:activePath": file.name,
-          "prop:files": [{ path: file.name, contents: file.contents, size: "" }],
-        }),
-        (element) => listenTo(element, "file-preview-close", file.onClose),
-      )(container, file).dispose;
+        "openclaw-image-lightbox",
+        () => import("../components/image-lightbox.tsx"),
+        () => ({}),
+        (element) => {
+          const initial = load(selected);
+          element.gallery = { index, initial, items: files.map((file) => async () => load(file)) };
+          const stop = listenTo(element, "image-lightbox-close", onClose);
+          return () => {
+            stop();
+            initial.release?.();
+          };
+        },
+      )(container, files).dispose;
     },
     resolveAppearanceColor(value) {
       options.current();
