@@ -143,6 +143,7 @@ describe("sessions.search gateway method", () => {
       accountId: "default",
       conversationId: "-100001",
       messageThreadId: "31",
+      currentEntryId: "active-question",
     };
     const request = bindSessionRecovery({ agentId: "main", query: "needle", limit: 5 }, topic);
     expect((await callSearch(structuredClone(request))).mock.calls[0]?.[0]).toBe(false);

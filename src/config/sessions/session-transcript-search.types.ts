@@ -21,7 +21,7 @@ export type SessionRecoveryTopic = Readonly<{
   conversationId: string;
   messageThreadId?: string;
   groupSpace?: string;
-  currentEntryId?: string;
+  currentEntryId: string;
   verifyRoot?: true;
 }>;
 

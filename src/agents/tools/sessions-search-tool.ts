@@ -27,7 +27,6 @@ import {
   parseThreadSessionSuffix,
 } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { RequesterOrigin } from "../requester-origin.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
 import { getSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import {
@@ -45,6 +44,7 @@ import {
 } from "./common.js";
 import {
   getGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
   wrapGatewayPersonalToolExecution,
 } from "./gateway-caller-context.js";
 import {
@@ -235,10 +235,16 @@ function capSearchHits(
 function resolveRecoveryTopic(
   key: string,
   bound: string | number | undefined,
-  origin: RequesterOrigin | undefined,
-  entry: string | (() => string | undefined) | undefined,
+  caller: ReturnType<typeof getGatewayToolCallerIdentity>,
 ): SessionRecoveryTopic | undefined {
+  const current = caller?.requesterOrigin;
+  const selection = resolveGatewayToolOperatorSelection();
+  const origin = selection.requesterOrigin;
+  const entry = caller?.userTurnEntryId;
+  const currentEntryId = typeof entry === "function" ? entry() : entry;
   if (
+    !currentEntryId?.trim() ||
+    current?.sessionKey !== key ||
     origin?.sessionKey !== key ||
     !origin.messageProvider ||
     !origin.accountId ||
@@ -250,6 +256,15 @@ function resolveRecoveryTopic(
   const { messageProvider, accountId, chatType, conversationId } = origin;
   const messageThreadId = normalizeOptionalStringifiedId(origin.messageThreadId);
   if (
+    (origin !== current &&
+      (!selection.operatorAuthority ||
+        origin.operatorProfileId !== selection.operatorAuthority.profileId ||
+        current.messageProvider !== messageProvider ||
+        current.accountId !== accountId ||
+        current.chatType !== chatType ||
+        current.conversationId !== conversationId ||
+        current.groupSpace !== origin.groupSpace ||
+        normalizeOptionalStringifiedId(current.messageThreadId) !== messageThreadId)) ||
     (bound != null && normalizeOptionalStringifiedId(bound) !== messageThreadId) ||
     (origin.messageThreadId != null && !messageThreadId)
   ) {
@@ -261,7 +276,7 @@ function resolveRecoveryTopic(
   }
   const messageAddressed = plugin.threading?.threadAddressing === "message";
   const topic = {
-    currentEntryId: typeof entry === "function" ? entry() : entry,
+    currentEntryId,
     sessionKey: key,
     messageProvider,
     accountId,
@@ -319,7 +334,7 @@ function resolveRecoveryTopic(
     return routedThread === messageThreadId ? topic : undefined;
   }
   if (messageAddressed) {
-    return topic.currentEntryId ? { ...topic, verifyRoot: true } : undefined;
+    return { ...topic, verifyRoot: true };
   }
   if (!messageThreadId) {
     return topic;
@@ -397,14 +412,7 @@ export function createSessionsSearchTool(opts?: {
           const caller = getGatewayToolCallerIdentity();
           const inherited = getSessionReadInvocationPolicy();
           recoveryTopic =
-            key && parsed
-              ? resolveRecoveryTopic(
-                  key,
-                  opts?.agentThreadId,
-                  caller?.requesterOrigin,
-                  caller?.userTurnEntryId,
-                )
-              : undefined;
+            key && parsed ? resolveRecoveryTopic(key, opts?.agentThreadId, caller) : undefined;
           if (
             !key ||
             !parsed ||

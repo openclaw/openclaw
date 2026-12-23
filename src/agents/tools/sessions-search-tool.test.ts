@@ -16,7 +16,9 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { buildAgentPeerSessionKey, resolveThreadSessionKeys } from "../../routing/session-key.js";
+import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
 import type { RequesterOrigin } from "../requester-origin.js";
 import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
@@ -193,7 +195,7 @@ describe("sessions_search tool", () => {
   async function asCaller<T>(
     run: () => Promise<T>,
     requesterOrigin = telegram,
-    userTurnEntryId: string | (() => string) = () => "active-question",
+    userTurnEntryId: string | (() => string | undefined) = () => "active-question",
   ) {
     const registry = captureActivePluginRegistrySnapshot();
     try {
@@ -529,6 +531,60 @@ describe("sessions_search tool", () => {
     );
     expect(requests).toEqual([]);
     expect(result.details).toMatchObject({ status: "forbidden" });
+  });
+
+  it("refuses a verified topic when the live entry has not been admitted", async () => {
+    const { requests, result } = await asCaller(
+      () => searchFixture({ agentSessionKey: topic }, { recoverCurrent: true }),
+      telegram,
+      () => undefined,
+    );
+    expect(requests).toEqual([]);
+    expect(result.details).toMatchObject({ status: "forbidden" });
+  });
+
+  it("binds recovery to the selected participant and the active topic together", async () => {
+    const operator = (profileId: string) =>
+      createTestOperatorAuthority({ profileId, scopes: ["operator.read"] });
+    const owner = operator("alice");
+    const participants = createReplyTurnParticipants({
+      operatorAuthority: owner,
+      requesterOrigin: telegram,
+    });
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({ agentSessionKey: topic, requests });
+    try {
+      for (const [profileId, origin] of [
+        ["other", { ...telegram, messageThreadId: 32 }],
+        ["absent", undefined],
+        ["same", telegram],
+      ] as const) {
+        participants.accept({
+          operatorAuthority: operator(profileId),
+          requesterOrigin: origin && { ...origin, operatorProfileId: profileId },
+        });
+      }
+      const run = (user: string) =>
+        asCaller(() =>
+          withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: topic,
+              operatorAuthority: owner,
+              personalToolParticipants: participants,
+            },
+            () => search(tool, { recoverCurrent: true, user }),
+          ),
+        );
+      for (const user of ["other", "absent"]) {
+        expect((await run(user)).details).toMatchObject({ status: "forbidden" });
+      }
+      expect(requests).toEqual([]);
+      expect((await run("same")).details).toMatchObject({ results: [] });
+      expect(requests).toHaveLength(1);
+    } finally {
+      participants.close();
+    }
   });
 
   it("requires an active entry to distinguish a root from a delivery anchor", async () => {
