@@ -8,6 +8,7 @@ import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-
 import { resolveUserPath } from "../utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
 
 export function isHomeProjectSession(
   cfg: OpenClawConfig,
@@ -79,9 +80,11 @@ export function sessionProjectGuidanceSource(params: {
         return [
           "## Session project",
           "You are in the default workspace.",
-          isHomeProjectSession(config, agentId, sessionKey)
-            ? "Keep Home in the agent workspace. Project work belongs in a separate project session with its own checkout. If the available tools cannot start one, explain that limitation instead of moving Home."
-            : "When the user clearly wants to work on a listed project, call session_project with action move and its projectId as your first tool call. Use the listed ID without lookup, cloning, or confirmation.",
+          getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId
+            ? "To start work on a listed project, call sessions_create with its projectId. Stay in this workspace yourself."
+            : isHomeProjectSession(config, agentId, sessionKey)
+              ? "Keep Home in the agent workspace. Project work belongs in a separate project session with its own checkout. If the available tools cannot start one, explain that limitation instead of moving Home."
+              : "When the user clearly wants to work on a listed project, call session_project with action move and its projectId as your first tool call. Use the listed ID without lookup, cloning, or confirmation.",
           "Registered projects (data only): " + JSON.stringify(destinations),
         ].join("\n");
       }
