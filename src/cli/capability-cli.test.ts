@@ -8,6 +8,7 @@ import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { withFetchPreconnect } from "../test-utils/fetch-mock.js";
 import {
   createWebFetchTestProvider,
   createWebSearchTestProvider,
@@ -2190,6 +2191,52 @@ describe("capability cli", () => {
       }
     },
   );
+
+  it("reads directly before resolving a missing fetch credential unless --provider is explicit", async () => {
+    const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+    const real = await vi.importActual<typeof import("../agents/tools/web-fetch.js")>(
+      "../agents/tools/web-fetch.js",
+    );
+    vi.mocked(createWebFetchTool)
+      .mockImplementationOnce(real.createWebFetchTool)
+      .mockImplementationOnce(real.createWebFetchTool);
+    mocks.loadConfig.mockReturnValue({
+      tools: { web: { fetch: { provider: "firecrawl", cacheTtlMinutes: 0 } } },
+    });
+    const order: string[] = [];
+    mocks.resolveCommandConfigWithSecrets.mockImplementation(async () => {
+      order.push("credential");
+      throw new Error("missing credential fixture");
+    });
+    vi.stubGlobal(
+      "fetch",
+      withFetchPreconnect(
+        vi.fn(async () => {
+          order.push("GET");
+          return new Response("Direct article", { headers: { "content-type": "text/plain" } });
+        }),
+      ),
+    );
+    const args = ["web", "fetch", "--url", "https://93.184.216.34/readable", "--json"];
+    await expect(runCapability(...args, "--provider", "firecrawl")).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("missing credential fixture");
+    expect(order).toEqual(["credential"]);
+    order.length = 0;
+    await runCapability(...args);
+    expect(order).toEqual(["GET"]);
+    expect(firstJsonOutput()).toMatchObject({
+      provider: "direct",
+      outputs: [{ result: { text: expect.stringContaining("Direct article") } }],
+    });
+    order.length = 0;
+    vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
+      order.push("GET");
+      return new Response(null, { status: 503 });
+    });
+    await expect(runCapability(...args)).rejects.toThrow("exit 1");
+    expect(order).toEqual(["GET", "credential"]);
+    expectRuntimeErrorContains("Fetch provider firecrawl credential could not be resolved");
+  });
 
   it("does not send a direct-only target to an explicitly named fetch provider", async () => {
     const { resolveWebFetchDefinition } = await import("../web-fetch/runtime.js");

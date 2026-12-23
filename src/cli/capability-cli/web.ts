@@ -109,24 +109,24 @@ export function registerWebCapabilityCommands(capability: Command): void {
         const provider = opts.provider as string | undefined;
         const format = opts.format as string | undefined;
         const { captureRuntimeConfigAsyncReader } = await import("../../config/config.js");
-        const { getCapabilityWebFetchCommandSecretTargets } =
-          await import("../command-secret-targets.js");
-        const { resolveLocalCapabilityRuntimeConfig } = await import("./shared.js");
         const rawConfig = await captureRuntimeConfigAsyncReader()();
-        const scopedTargets = getCapabilityWebFetchCommandSecretTargets(rawConfig, {
-          providerId: provider,
-        });
-        const cfg = await resolveLocalCapabilityRuntimeConfig({
-          commandName: "infer web fetch",
-          ...scopedTargets,
-          config: rawConfig,
-        });
+        const resolveProviderConfig = async (providerId: string) => {
+          const { getCapabilityWebFetchCommandSecretTargets } =
+            await import("../command-secret-targets.js");
+          const { resolveLocalCapabilityRuntimeConfig } = await import("./shared.js");
+          return resolveLocalCapabilityRuntimeConfig({
+            commandName: "infer web fetch",
+            ...getCapabilityWebFetchCommandSecretTargets(rawConfig, { providerId }),
+            config: rawConfig,
+          });
+        };
         const disabledMessage =
           "web.fetch is disabled. Set tools.web.fetch.enabled=true to enable it.";
-        if (cfg.tools?.web?.fetch?.enabled === false) {
-          throwExpectedCliError(disabledMessage);
-        }
         if (provider !== undefined) {
+          const cfg = await resolveProviderConfig(provider);
+          if (cfg.tools?.web?.fetch?.enabled === false) {
+            throwExpectedCliError(disabledMessage);
+          }
           const config = {
             ...cfg,
             tools: {
@@ -150,7 +150,10 @@ export function registerWebCapabilityCommands(capability: Command): void {
           return { provider: resolved.provider.id, result };
         }
         const { createWebFetchTool } = await import("../../agents/tools/web-fetch.js");
-        const tool = createWebFetchTool({ config: cfg });
+        const tool = createWebFetchTool({
+          config: rawConfig,
+          resolveFallbackConfig: resolveProviderConfig,
+        });
         if (!tool) {
           throwExpectedCliError(disabledMessage);
         }

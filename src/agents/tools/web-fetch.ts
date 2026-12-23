@@ -533,6 +533,7 @@ async function buildWebFetchPayload(params: {
 
 export function createWebFetchTool(options?: {
   config?: OpenClawConfig;
+  resolveFallbackConfig?: (providerId: string) => Promise<OpenClawConfig>;
   sandboxed?: boolean;
   sandboxRoot?: string;
   sandboxFsBridge?: SandboxFsBridge;
@@ -724,10 +725,34 @@ export function createWebFetchTool(options?: {
               }
             }
             const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
-            const providerFallback = resolveWebFetchDefinition({ config, runtimeWebFetch });
+            const resolveFallbackConfig = options?.resolveFallbackConfig;
+            let providerFallback =
+              explicitProvider && resolveFallbackConfig
+                ? null
+                : resolveWebFetchDefinition({ config, runtimeWebFetch });
             throwIfFetchAborted(signal);
-            if (!(await hasPublicTargets(Boolean(explicitProvider && providerFallback)))) {
+            if (
+              !(await hasPublicTargets(
+                Boolean(explicitProvider && (resolveFallbackConfig || providerFallback)),
+              ))
+            ) {
               return null;
+            }
+            if (explicitProvider && resolveFallbackConfig) {
+              let fallbackConfig: OpenClawConfig;
+              try {
+                fallbackConfig = await resolveFallbackConfig(explicitProvider);
+              } catch {
+                throwIfFetchAborted(signal);
+                recovery = "credential";
+                unavailableFallbackHint = ` Fetch provider ${explicitProvider} credential could not be resolved.`;
+                throw new Error(`${unavailableFallbackHint.trim()} ${nextStep()}`);
+              }
+              throwIfFetchAborted(signal);
+              providerFallback = resolveWebFetchDefinition({
+                config: fallbackConfig,
+                runtimeWebFetch,
+              });
             }
             if (!explicitProvider || !providerFallback) {
               recovery = "setup";
