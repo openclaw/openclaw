@@ -1,6 +1,10 @@
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import {
+  formatCliCommand,
+  formatRecoveryCommand,
+  formatRecoveryCommandForGateway,
+} from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -259,20 +263,7 @@ function collectPairedRecordFindings(snapshot: DoctorPairingSnapshot): HealthFin
 
 function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): HealthFinding {
   const inspectCommand = formatCliArgs(["openclaw", "devices", "list"]);
-  const inheritedDevProfile =
-    process.env.OPENCLAW_PROFILE?.trim() === "dev" &&
-    !process.env.OPENCLAW_GATEWAY_PORT?.trim() &&
-    !process.env.OPENCLAW_CONTAINER_HINT?.trim();
-  let doctorCommand = formatRecoveryCommand(
-    "openclaw doctor",
-    inheritedDevProfile ? { ...process.env, OPENCLAW_PROFILE: undefined } : process.env,
-  );
-  if (inheritedDevProfile) {
-    doctorCommand =
-      process.platform === "win32"
-        ? `cmd /d /c "set OPENCLAW_PROFILE=dev&& ${doctorCommand}"`
-        : `env OPENCLAW_PROFILE=dev ${doctorCommand}`;
-  }
+  const doctorCommand = formatRecoveryCommandForGateway("openclaw doctor");
   return {
     checkId: DEVICE_PAIRING_CHECK_ID,
     severity: "warning",
