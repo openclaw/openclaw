@@ -310,7 +310,6 @@ async function deliverReplyWithNormalization(
     !turn.previewLifecycle.finalDelivered &&
     !turn.answerLane.finalized &&
     !turn.activeAnswerDraftIsToolProgressOnly &&
-    !turn.rotateAnswerLaneWhenQueuedBlocksSettle &&
     (!payload.text?.trim() || payload.presentationTextMode === "fallback") &&
     !(payload.interactive || payload.presentation?.title) &&
     (payload.presentation?.blocks ?? []).every(isMessagePresentationInteractiveBlock) &&
@@ -319,7 +318,7 @@ async function deliverReplyWithNormalization(
   ) {
     await turn.answerLane.stream?.flush();
     const text =
-      turn.streamMode === "progress"
+      turn.streamMode === "progress" || turn.answerLane.stream?.messageId() === undefined
         ? turn.activeAnswerBlockDelivery?.text
         : turn.answerLane.lastPartialText;
     if (text) {

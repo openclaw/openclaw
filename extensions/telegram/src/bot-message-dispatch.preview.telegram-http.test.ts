@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginHookReplyPayloadSendingEvent } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -459,32 +461,151 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     },
   );
 
-  it("does not add the preview to a final that writes its own prompt", async () => {
-    const answer = "The report is ready. Which version should I send to the team?";
-    const url = "https://example.com/short";
-    await runTurn(
-      async (options) => {
-        await options?.onPartialReply?.({ text: answer });
-        await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
-      },
-      {
-        finalReply: {
-          presentation: {
-            blocks: [
-              { type: "text", text: "Choose an option." },
-              { type: "buttons", buttons: [{ label: "Short", url }] },
-            ],
-          },
+  type LateButtonsCase = {
+    name: string;
+    mode?: "partial" | "progress";
+    events?: string;
+    final?: {
+      text?: string;
+      title?: string;
+      blocks?: NonNullable<ReplyPayload["presentation"]>["blocks"];
+      file?: boolean;
+      disabled?: boolean;
+      first?: string;
+    };
+    expected: string[];
+  };
+  it.each<LateButtonsCase>([
+    { name: "an unseen fragment", events: "fragment", expected: ["Choose an option. [Short]"] },
+    {
+      name: "a short finished block",
+      events: "short block",
+      expected: ["All done.", "Choose an option. [Short]"],
+    },
+    {
+      name: "a final with its own text",
+      final: { text: "Pick a version." },
+      expected: ["Pick a version. [Short]"],
+    },
+    {
+      name: "a final with a text block",
+      final: { blocks: [{ type: "text", text: "Pick a version." }] },
+      expected: ["Pick a version. [Short]"],
+    },
+    {
+      name: "a final with a title",
+      final: { title: "Pick a version" },
+      expected: ["Pick a version [Short]"],
+    },
+    {
+      name: "a final with a file",
+      final: { file: true },
+      expected: ["Choose an option. [Short]", "file"],
+    },
+    {
+      name: "a final with a disabled button",
+      final: { disabled: true },
+      expected: ["Actions:\n\n• Short"],
+    },
+    { name: "tool progress", events: "tool", expected: ["Choose an option. [Short]"] },
+    {
+      name: "tool progress after an answer",
+      mode: "progress",
+      events: "block, tool",
+      expected: ["Choose an option. [Short]"],
+    },
+    {
+      name: "a question that was already asked",
+      events: "question",
+      expected: ["ANSWER [Open]", "Choose an option. [Short]"],
+    },
+    {
+      name: "an answer in the previous message",
+      events: "block, new message",
+      expected: ["ANSWER [Short]"],
+    },
+    {
+      name: "a progress answer in the previous message",
+      mode: "progress",
+      events: "block, new message",
+      expected: ["ANSWER [Short]"],
+    },
+    {
+      name: "a second final",
+      mode: "progress",
+      events: "block",
+      final: { first: "All sent." },
+      expected: ["All sent.", "Choose an option. [Short]"],
+    },
+  ])(
+    "shows the right text above the buttons for $name",
+    async ({ mode = "partial", events = "partial", final = {}, expected }) => {
+      const answer = "The report is ready. Which version should I send to the team?";
+      const waitForAnswer = () =>
+        waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+      const workspace = http.state.workspaceDir;
+      const file = path.join(workspace, "report.txt");
+      await fs.writeFile(file, "Report\n");
+      const button = { label: "Short", url: "https://example.com/short", disabled: final.disabled };
+      const buttonsOnly: ReplyPayload = {
+        text: final.text,
+        mediaUrl: final.file ? file : undefined,
+        presentation: {
+          title: final.title,
+          blocks: [...(final.blocks ?? []), { type: "buttons", buttons: [button] }],
         },
-      },
-    );
-    const withButtons = [...visibleMessages.entries()].filter(([id]) =>
-      JSON.stringify(visibleMarkup.get(id) ?? null).includes(url),
-    );
-    expect(withButtons).toHaveLength(1);
-    expect(JSON.stringify(withButtons[0]![1])).toContain("Choose an option.");
-    expect(JSON.stringify(withButtons[0]![1])).not.toContain(answer);
-  });
+      };
+      await runTurn(
+        async (options) => {
+          if (events === "fragment") {
+            await options?.onPartialReply?.({ text: "I'll check" });
+          } else if (events === "partial") {
+            await options?.onPartialReply?.({ text: answer });
+            await waitForAnswer();
+          } else if (events === "short block") {
+            await options?.onBlockReply?.({ text: "All done." });
+          } else if (events === "question") {
+            await options?.onBlockReply?.({
+              text: answer,
+              channelData: { askUser: { questionId: "ask_0123456789abcdef0123456789abcdef" } },
+              presentation: {
+                blocks: [
+                  {
+                    type: "buttons",
+                    buttons: [{ label: "Open", url: "https://example.com/open" }],
+                  },
+                ],
+              },
+            });
+            await waitForAnswer();
+          } else if (events.startsWith("block")) {
+            await options?.onBlockReply?.({ text: answer });
+          }
+          if (events.endsWith("new message")) {
+            if (mode === "partial") {
+              await waitForAnswer();
+            }
+            await options?.onAssistantMessageStart?.();
+          }
+          if (events.endsWith("tool")) {
+            await tool(options, "exec", "first");
+            await waitForBotApiCall((call) => call.method === "sendMessage");
+          }
+        },
+        {
+          mode,
+          toolProgress: events.endsWith("tool"),
+          cfg: { agents: { entries: { default: { workspace } } } },
+          finalReply: final.first ? [{ text: final.first }, buttonsOnly] : buttonsOnly,
+        },
+      );
+      const visible = [...visibleMessages.entries()].map(([id, message]) => {
+        const labels = JSON.stringify(visibleMarkup.get(id) ?? "").match(/(?<="text":")[^"]*/g);
+        return `${message || "file"}${labels ? ` [${labels.join()}]` : ""}`;
+      });
+      expect(visible).toEqual(expected.map((text) => text.replace("ANSWER", answer)));
+    },
+  );
 
   it.each(["control-only", "immediate", "buffered"] as const)(
     "delivers presentation controls through %s",
