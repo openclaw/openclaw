@@ -473,7 +473,7 @@ describe("findOcPaths — Markdown", () => {
 
   it.each([false, true])("edits only the exact Unicode spelling (reversed: %s)", (reversed) => {
     const headings = ["## Résumé\n- name: Anna\n", "## Re\u0301sume\u0301\n- name: Ben\n"];
-    const raw = (reversed ? headings.reverse() : headings).join("\n");
+    const raw = (reversed ? headings.toReversed() : headings).join("\n");
     const ast = parseMd(raw);
     const set = (section: string) =>
       setOcPath(ast, parseOcPath("oc://notes.md/" + section + "/name/name"), "Carl").raw;
