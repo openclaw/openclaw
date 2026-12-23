@@ -96,8 +96,10 @@ describe("toSanitizedMarkdownHtml links", () => {
       ["http://github.com:80/openclaw/openclaw", "詳細はこちら"],
       ["https://github.com:443/openclaw/openclaw/pull/3434", "了解更多"],
       [`${repoUrl}/issues/3434`, "詳細はこちら"],
+      [`${repoUrl}/issues/3434/`, "詳細はこちら"],
       [pullUrl, "了解更多"],
       [`${repoUrl}/commit/abcdef1234567`, "詳細はこちら"],
+      [`${repoUrl}/commit/abcdef1234567/`, "詳細はこちら"],
     ])("keeps CJK prose outside GitHub navigation targets: %s", (href, suffix) => {
       for (const renderer of [render, renderStreaming]) {
         for (const linkFavicons of [false, true]) {
@@ -171,6 +173,7 @@ describe("toSanitizedMarkdownHtml links", () => {
       ],
       ["https://example.test/report中文", true, "https://example.test/report%E4%B8%AD%E6%96%87"],
       ["https://example.test/report中文", false, "https://example.test/report"],
+      [repoUrl + "/日本語.md", true, repoUrl + "/%E6%97%A5%E6%9C%AC%E8%AA%9E.md"],
     ] as const)(
       "keeps existing destinations for %s with favicons %s",
       (input, linkFavicons, href) => {
