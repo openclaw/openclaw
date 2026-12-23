@@ -212,6 +212,16 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == original)
     }
 
+    @Test func `literal details use normal clipping and real disclosures preserve crossing labels`() throws {
+        let prose = "Use `<details>` for a summary. " + String(repeating: "forecast ", count: 200)
+        let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(prose))
+        #expect(!ChatUserMessageDisclosurePolicy.hasDisclosure(shown))
+        #expect(shown.utf16.count > 700)
+        let details = "<details>\n<summary>Route</summary>\nMap\n</details>\n\nSee "
+        let text = details + "[Trail map](https://example.org/" + String(repeating: "a", count: 1800) + ")"
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == details + "Trail map")
+    }
+
     @Test func `remote images rendered as links keep their favicon`() {
         #expect(ChatMarkdownInlineChips
             .faviconHosts(in: "![Trail map](https://example.org/map.png)") == ["example.org"])

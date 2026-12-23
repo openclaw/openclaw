@@ -783,21 +783,27 @@ enum ChatUserMessageDisclosurePolicy {
 
     static func collapsedPreview(_ text: String) -> String? {
         guard let original = self.prefix(text) else { return nil }
-        if original.localizedCaseInsensitiveContains("<details") {
-            if original.utf16.count == self.collapsedCharacterLimit,
-               let next = text.dropFirst(original.count).first, !next.isWhitespace,
-               let space = original.lastIndex(where: \.isWhitespace)
-            {
-                return String(original[..<space])
-            }
-            return original
-        }
+        if self.hasDisclosure(original) { return self.prefix(text, finishWord: true) }
         return self
             .prefix(
                 text,
                 lines: self.collapsedLineLimit + 1,
                 characters: self.collapsedCharacterLimit * 2,
                 finishWord: true) ?? text
+    }
+
+    static func hasDisclosure(_ excerpt: String) -> Bool {
+        guard excerpt.localizedCaseInsensitiveContains("<details") else { return false }
+        func containsDisclosure(_ blocks: [ChatMarkdownBlock]) -> Bool {
+            blocks.contains { block in
+                switch block {
+                case .disclosure: true
+                case let .quote(nested): containsDisclosure(nested)
+                default: false
+                }
+            }
+        }
+        return containsDisclosure(ChatMarkdownBlockSegmenter.segments(markdown: excerpt, isComplete: true))
     }
 
     static func accessiblePreview(_ prefix: String, shown: String, source: String) -> String {
@@ -849,7 +855,10 @@ enum ChatUserMessageDisclosurePolicy {
                 end = link.range.lowerBound
             } else if !text[end].isWhitespace {
                 let boundary = max(space, link?.range.upperBound ?? text.startIndex)
-                if units.distance(from: units.startIndex, to: boundary) >= self.collapsedCharacterLimit {
+                if boundary > text.startIndex, characters == self.collapsedCharacterLimit || units.distance(
+                    from: units.startIndex,
+                    to: boundary) >= self.collapsedCharacterLimit
+                {
                     end = boundary
                 }
             }
@@ -1215,7 +1224,7 @@ extension ChatMessageBubble {
         let shown = collapsed ? preview ?? text : text
         let fits = self.previewFits && shown == text
 
-        let interactive = collapsed && !self.isForwardedRun && shown.localizedCaseInsensitiveContains("<details")
+        let interactive = collapsed && !self.isForwardedRun && ChatUserMessageDisclosurePolicy.hasDisclosure(shown)
         let rendered = self.messageMarkdown(shown, textColor: textColor, includeMentions: shown == text)
             .modifier(ChatPreviewFade(
                 isCollapsed: collapsed,
