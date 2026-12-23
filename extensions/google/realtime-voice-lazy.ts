@@ -27,9 +27,13 @@ const loadGoogleRealtimeVoiceProvider = createLazyRuntimeSurface(
 const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGES = 128;
 const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGE_BYTES = 256 * 1024;
 
+type GoogleRealtimeVoiceBridge = RealtimeVoiceBridge & {
+  withdrawToolResult?: (callId: string) => boolean;
+};
+
 function createLazyGoogleRealtimeVoiceBridge(
   req: RealtimeVoiceBridgeCreateRequest,
-): RealtimeVoiceBridge {
+): GoogleRealtimeVoiceBridge {
   const model = normalizeOptionalString(req.providerConfig.model) ?? "";
   const duplex = isGoogleLiveDuplexModel(model);
   let bridgeReady = false;
@@ -160,6 +164,10 @@ function createLazyGoogleRealtimeVoiceBridge(
         return undefined;
       }
       return requireBridge().submitToolResult(callId, result, options);
+    },
+    withdrawToolResult: (callId) => {
+      const bridge: GoogleRealtimeVoiceBridge | undefined = lifecycle.bridge;
+      return bridge?.withdrawToolResult?.(callId) ?? false;
     },
     acknowledgeMark: () => {},
     close: lifecycle.close,

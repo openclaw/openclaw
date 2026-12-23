@@ -1134,6 +1134,65 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
   });
 
+  it.each([
+    { label: "accepts once it is sent", end: "sent", outcome: "resolved" },
+    { label: "rejects when sending fails", end: "refused", outcome: "rejected" },
+    { label: "rejects when the call closes first", end: "closed", outcome: "rejected" },
+    { label: "settles when Google cancels the call", end: "cancelled", outcome: "resolved" },
+  ])("$label: a final result queued for a reconnect", async ({ end, outcome }) => {
+    vi.useFakeTimers();
+    const bridge = await connectBridge({ onToolCall: vi.fn(), onError });
+    disconnectWithTools();
+    const settled = vi.fn();
+    void Promise.resolve(bridge.submitToolResult("call-1", { result: "ok" })).then(
+      () => settled("resolved"),
+      () => settled("rejected"),
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).not.toHaveBeenCalled();
+
+    if (end === "refused") {
+      session.sendToolResponse.mockImplementationOnce(() => {
+        throw new Error("socket refused");
+      });
+    }
+    if (end === "closed") {
+      void bridge.close();
+    } else {
+      const resumed = connection().callbacks;
+      resumed.onopen();
+      resumed.onmessage({
+        setupComplete: {},
+        ...(end === "cancelled" ? { toolCallCancellation: { ids: ["call-1"] } } : {}),
+      });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(settled).toHaveBeenCalledExactlyOnceWith(outcome);
+  });
+
+  it("replaces a result withdrawn from the reconnect queue", async () => {
+    vi.useFakeTimers();
+    const bridge = await connectBridge({ onToolCall: vi.fn() });
+    disconnectWithTools();
+    const withdrawable = bridge as typeof bridge & {
+      withdrawToolResult: (callId: string) => boolean;
+    };
+    const stale = bridge.submitToolResult("call-1", { result: "stale" });
+    expect(withdrawable.withdrawToolResult("call-1")).toBe(true);
+    await stale;
+    void bridge.submitToolResult("call-1", { status: "cancelled" });
+    await vi.advanceTimersByTimeAsync(250);
+    activate();
+
+    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
+      functionResponses: [
+        expect.objectContaining({ id: "call-1", response: { status: "cancelled" } }),
+      ],
+    });
+    expect(withdrawable.withdrawToolResult("call-1")).toBe(false);
+  });
+
   it("fails closed when resumable tool responses exceed the reconnect buffer", async () => {
     vi.useFakeTimers();
     const bridge = await connectBridge({

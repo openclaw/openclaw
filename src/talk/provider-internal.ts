@@ -36,6 +36,14 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   browserSessionProtocol?: string;
 };
 
+export type InternalRealtimeVoiceBridge = RealtimeVoiceBridge & {
+  /**
+   * Takes back a final tool result that is still held for a reconnect. Returns false once it was
+   * sent. The pending submission then resolves and the call accepts another result.
+   */
+  withdrawToolResult?: (callId: string) => boolean;
+};
+
 export function resolveRealtimeVoiceProviderBrain(
   capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
   surface: "browser-session" | "gateway-relay",

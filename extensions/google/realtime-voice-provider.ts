@@ -407,6 +407,7 @@ type GoogleLiveConnectionAttempt = {
 type GooglePendingToolResponse = {
   payload: FunctionResponse;
   byteLength: number;
+  settlement?: ReturnType<typeof createDeferred<void>>;
 };
 
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
@@ -686,7 +687,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     callId: string,
     result: unknown,
     options?: RealtimeVoiceToolResultOptions,
-  ): void {
+  ): void | Promise<void> {
     const name = this.pendingFunctionNames.get(callId);
     if (!name) {
       if (this.seenFunctionCallIds.has(callId)) {
@@ -742,6 +743,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       );
     }
 
+    const final = options?.willContinue !== true;
+    let queued: Promise<void> | undefined;
     try {
       const session = this.session;
       if (session && (!this.resumingSession || this.sessionConfigured)) {
@@ -749,11 +752,12 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
           functionResponses: [normalizedResponse],
         });
       } else {
-        this.queueToolResponseForReconnect(normalizedResponse, serializedResponse);
+        queued = this.queueToolResponseForReconnect(normalizedResponse, serializedResponse, final);
       }
-      if (options?.willContinue !== true) {
+      if (final) {
         this.pendingFunctionNames.delete(callId);
       }
+      return queued;
     } catch (error) {
       const sendError =
         error instanceof Error ? error : new Error("Failed to send Google Live function response");
@@ -764,6 +768,20 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       }
       throw sendError;
     }
+  }
+
+  withdrawToolResult(callId: string): boolean {
+    const held = this.pendingToolResponses.find(
+      ({ payload, settlement }) => payload.id === callId && settlement,
+    );
+    if (!held?.payload.name) {
+      return false;
+    }
+    this.pendingToolResponses = this.pendingToolResponses.filter((response) => response !== held);
+    this.pendingToolResponseBytes -= held.byteLength;
+    this.pendingFunctionNames.set(callId, held.payload.name);
+    held.settlement?.resolve();
+    return true;
   }
 
   acknowledgeMark(_markName?: string): void {}
@@ -1064,11 +1082,21 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   private resetToolCallOwnership(): void {
     this.pendingFunctionNames.clear();
     this.seenFunctionCallIds.clear();
+    const unsent = this.pendingToolResponses;
     this.pendingToolResponses = [];
     this.pendingToolResponseBytes = 0;
+    for (const { settlement } of unsent) {
+      settlement?.reject(
+        this.terminalError ?? new Error("Google Live closed before sending a function response"),
+      );
+    }
   }
 
-  private queueToolResponseForReconnect(payload: FunctionResponse, serialized: string): void {
+  private queueToolResponseForReconnect(
+    payload: FunctionResponse,
+    serialized: string,
+    final: boolean,
+  ): Promise<void> | undefined {
     const payloadBytes = Buffer.byteLength(serialized, "utf8");
     if (
       this.pendingToolResponses.length >= GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSES ||
@@ -1076,8 +1104,12 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     ) {
       throw new Error("Google Live reconnect tool-response buffer limit exceeded");
     }
-    this.pendingToolResponses.push({ payload, byteLength: payloadBytes });
+    const settlement = final ? createDeferred() : undefined;
+    // Callers that ignore the submission still get the failure through onError.
+    settlement?.promise.catch(() => {});
+    this.pendingToolResponses.push({ payload, byteLength: payloadBytes, settlement });
     this.pendingToolResponseBytes += payloadBytes;
+    return settlement?.promise;
   }
 
   private removePendingToolResponses(callId: string): boolean {
@@ -1086,6 +1118,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     for (const response of this.pendingToolResponses) {
       if (response.payload.id === callId) {
         this.pendingToolResponseBytes -= response.byteLength;
+        response.settlement?.resolve();
         removed = true;
       } else {
         retained.push(response);
@@ -1111,6 +1144,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         });
         this.pendingToolResponses.shift();
         this.pendingToolResponseBytes -= response.byteLength;
+        response.settlement?.resolve();
       }
       return true;
     } catch (error) {

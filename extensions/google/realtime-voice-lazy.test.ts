@@ -128,6 +128,18 @@ describe("Google lazy realtime voice", () => {
     expect(calls().map(([value]) => value)).toEqual(values);
   });
 
+  it("passes a result withdrawal to the loaded provider", async () => {
+    const withdrawToolResult = vi.fn(() => true);
+    loaded.bridge.withdrawToolResult = withdrawToolResult;
+    const bridge: typeof loaded.bridge = createLazyRealtimeBridge().bridge;
+
+    expect(bridge.withdrawToolResult?.("call-1")).toBe(false);
+    await bridge.connect();
+    expect(bridge.withdrawToolResult?.("call-1")).toBe(true);
+    expect(withdrawToolResult).toHaveBeenCalledExactlyOnceWith("call-1");
+    await bridge.close();
+  });
+
   it("copies lazy audio and evicts oldest chunks to enforce the byte limit", async () => {
     const { bridge } = createLazyRealtimeBridge();
     const backing = Buffer.alloc(2 * 1024 * 1024, 0x02);

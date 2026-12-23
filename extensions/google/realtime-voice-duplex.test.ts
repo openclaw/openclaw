@@ -223,6 +223,41 @@ describe("Google Live Duplex relay", () => {
     await closed;
   });
 
+  it("replaces a result withdrawn while the transport reattaches", async () => {
+    const { bridge, socket, onError } = setup();
+    const next = makeSocket();
+    interactions.connect.mockResolvedValueOnce(socket).mockResolvedValueOnce(next);
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    socket.events.write({ event_type: "function_call", call_id: "lookup", name: "consult" });
+    socket.events.end({ event_type: "interaction.requires_reconnection" });
+    await vi.waitFor(() => expect(interactions.connect).toHaveBeenCalledTimes(2));
+
+    const withdrawable = bridge as typeof bridge & {
+      withdrawToolResult: (callId: string) => boolean;
+    };
+    const stale = bridge.submitToolResult("lookup", { result: "stale" });
+    expect(withdrawable.withdrawToolResult("lookup")).toBe(true);
+    await stale;
+    const replacement = bridge.submitToolResult("lookup", { status: "cancelled" });
+    next.events.write({ event_type: "interaction.connected" });
+    await replacement;
+
+    expect(next.send.mock.calls.map(([event]) => event)).toEqual([
+      {
+        event_type: "function_result",
+        call_id: "lookup",
+        name: "consult",
+        result: { status: "cancelled" },
+      },
+    ]);
+    expect(withdrawable.withdrawToolResult("lookup")).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    const closed = bridge.close();
+    next.events.end({ event_type: "interaction.completed" });
+    await closed;
+  });
+
   it("drains the last committed words through the lazy provider before completing", async () => {
     const { socket, providerConfig } = setup();
     const seen: string[] = [];
