@@ -1960,16 +1960,72 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
   });
 
-  it("satisfies late native forced calls without suppression or duplicate speech", async () => {
-    const fixture = await createForcedConsultFixture([]);
-    await fixture.submit({ result: "checked" });
-    expect(fixture.sendUserMessage).toHaveBeenCalledTimes(1);
-    expect(fixture.sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("checked"));
-    expect(fixture.submitToolResult).not.toHaveBeenCalled();
+  it.each([false, true])(
+    "satisfies late native forced calls without suppression or duplicate speech (held speech=%s)",
+    async (heldSpeech) => {
+      const fixture = await createForcedConsultFixture([]);
+      if (heldSpeech) {
+        providerEvent(fixture.bridgeRequest, "response.created", {
+          responseId: "earlier-response",
+        });
+      }
+      const final = fixture.submit({ result: "checked" });
+      if (heldSpeech) {
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+      } else {
+        await final;
+      }
+      expect(fixture.submitToolResult).not.toHaveBeenCalled();
+      consultCall(fixture.bridgeRequest, "late-item", "late-call", "Can you check this?");
+      expect(eventPayloads(fixture.events, "toolCall")).toHaveLength(1);
+      expect(fixture.submitToolResult).toHaveBeenCalledWith(
+        "late-call",
+        DELIVERED_RESULT,
+        undefined,
+      );
+      if (heldSpeech) {
+        fixture.bridgeRequest?.onResponseDone?.({
+          status: "completed",
+          responseId: "earlier-response",
+        });
+        await final;
+      }
+      expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("checked"),
+      );
+    },
+  );
 
-    consultCall(fixture.bridgeRequest, "late-item", "late-call", "Can you check this?");
-    expect(fixture.submitToolResult).toHaveBeenCalledWith("late-call", DELIVERED_RESULT, undefined);
-    expect(fixture.sendUserMessage).toHaveBeenCalledTimes(1);
+  it("keeps queued speech when a late native continuation changes delivery", async () => {
+    const fixture = await createForcedConsultFixture([], { supportsToolResultContinuation: true });
+    providerEvent(fixture.bridgeRequest, "response.created", { responseId: "earlier-response" });
+    const first = fixture.submit({ result: "forty-two" }, { willContinue: true });
+    consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
+    const accepted = createDeferred();
+    fixture.submitToolResult.mockReturnValueOnce(accepted.promise);
+    const second = fixture.submit({ result: "Second reply" }, { willContinue: true });
+    const final = fixture.submit({ result: "Original task complete" });
+    accepted.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
+      "native-call",
+      { result: "Original task complete" },
+      undefined,
+    );
+    fixture.bridgeRequest?.onResponseDone?.({
+      status: "completed",
+      responseId: "earlier-response",
+    });
+    await Promise.all([first, second, final]);
+    expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("forty-two"),
+    );
+    expect(fixture.submitToolResult.mock.calls.map(([, result]) => result)).toEqual([
+      WORKING_RESULT,
+      { result: "Second reply" },
+      { result: "Original task complete" },
+    ]);
   });
 
   it("rejects unsupported suppression before submitting a relay result", async () => {
