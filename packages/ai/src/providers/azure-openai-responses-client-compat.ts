@@ -1,3 +1,5 @@
+import { DEFAULT_AZURE_OPENAI_API_VERSION } from "../transports/openai-responses-contracts.js";
+
 export function isTraditionalAzureOpenAIHost(hostname: string): boolean {
   return (
     hostname.endsWith(".openai.azure.com") || hostname.endsWith(".cognitiveservices.azure.com")
@@ -20,6 +22,29 @@ export function isOpenAICompatibleAzureResponsesBaseUrl(baseUrl: string): boolea
 
   const normalizedPath = url.pathname.replace(/\/+$/, "");
   return normalizedPath === "/openai/v1" || normalizedPath.endsWith("/openai/v1");
+}
+
+type AzureResponsesClientRoute = { baseUrl: string; apiVersion: string | undefined };
+
+function resolveAzureResponsesClientRoute(
+  baseUrl: string,
+  version: string,
+): AzureResponsesClientRoute {
+  return {
+    baseUrl,
+    apiVersion: isOpenAICompatibleAzureResponsesBaseUrl(baseUrl) ? undefined : version,
+  };
+}
+
+export function resolveAzureOpenAIApiVersion(env = process.env): string {
+  return env.AZURE_OPENAI_API_VERSION?.trim() || DEFAULT_AZURE_OPENAI_API_VERSION;
+}
+
+export function resolveManagedAzureResponsesConfig(baseUrl: string): AzureResponsesClientRoute {
+  return resolveAzureResponsesClientRoute(
+    baseUrl.replace(/\/+$/u, ""),
+    resolveAzureOpenAIApiVersion(),
+  );
 }
 
 export function normalizeAzureBaseUrl(baseUrl: string): string {
@@ -45,7 +70,7 @@ export function normalizeAzureBaseUrl(baseUrl: string): string {
 export function resolveAzureResponsesConfig(
   modelBaseUrl: string | undefined,
   options?: { azureApiVersion?: string; azureResourceName?: string; azureBaseUrl?: string },
-): { baseUrl: string; apiVersion: string } {
+): AzureResponsesClientRoute {
   const apiVersion = options?.azureApiVersion || process.env.AZURE_OPENAI_API_VERSION || "v1";
 
   const baseUrl =
@@ -64,10 +89,7 @@ export function resolveAzureResponsesConfig(
     );
   }
 
-  return {
-    baseUrl: normalizeAzureBaseUrl(resolvedBaseUrl),
-    apiVersion,
-  };
+  return resolveAzureResponsesClientRoute(normalizeAzureBaseUrl(resolvedBaseUrl), apiVersion);
 }
 
 const resourceHost =
@@ -83,14 +105,17 @@ export function isAzureWebIQEndpoint(
   let endpoint = baseUrl;
   if (azureTransport) {
     try {
-      const resolved = resolveAzureResponsesConfig(baseUrl);
+      const route = resolveManagedAzureResponsesConfig(baseUrl);
+      const packageRoute = resolveAzureResponsesConfig(baseUrl);
       if (
-        resolved.baseUrl !== normalizeAzureBaseUrl(baseUrl) ||
-        (resolved.apiVersion !== "v1" && resolved.apiVersion !== "preview")
+        packageRoute.baseUrl !== normalizeAzureBaseUrl(route.baseUrl) ||
+        (route.apiVersion !== undefined &&
+          route.apiVersion !== "v1" &&
+          route.apiVersion !== "preview")
       ) {
         return false;
       }
-      endpoint = resolved.baseUrl;
+      endpoint = route.baseUrl;
     } catch {
       return false;
     }

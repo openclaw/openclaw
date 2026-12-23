@@ -1,17 +1,13 @@
 import OpenAI, { AzureOpenAI } from "openai";
 import type { ModelFetchOptions } from "../host.js";
 import { buildGuardedModelFetch } from "../transports/host-policy.js";
-import { resolveAzureOpenAIApiVersion } from "../transports/openai-responses-replay-internal.js";
 import { buildOpenAISdkClientOptions } from "../transports/openai-transport-params.js";
 import {
   resolveOpenAIClientBaseUrl,
   withOpenAIErrorResponseHook,
 } from "../transports/openai-transport-shared.js";
 import type { Model, ModelRequestHeaders, StreamOptions } from "../types.js";
-import {
-  isOpenAICompatibleAzureResponsesBaseUrl,
-  normalizeAzureBaseUrl,
-} from "./azure-openai-responses-client-compat.js";
+import { resolveManagedAzureResponsesConfig } from "./azure-openai-responses-client-compat.js";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.js";
 
 export function createOpenAIProviderClient(
@@ -74,7 +70,7 @@ export function createAzureOpenAIClient(
   defaultHeaders: ModelRequestHeaders,
   fetchOverride?: typeof globalThis.fetch,
 ) {
-  const baseURL = model.baseUrl && normalizeAzureBaseUrl(model.baseUrl);
+  const { baseUrl: baseURL, apiVersion } = resolveManagedAzureResponsesConfig(model.baseUrl);
   const clientOptions = {
     apiKey,
     dangerouslyAllowBrowser: true,
@@ -84,12 +80,12 @@ export function createAzureOpenAIClient(
     ...buildOpenAISdkClientOptions(model),
   };
 
-  if (isOpenAICompatibleAzureResponsesBaseUrl(baseURL)) {
+  if (apiVersion === undefined) {
     return new OpenAI(clientOptions);
   }
 
   return new AzureOpenAI({
     ...clientOptions,
-    apiVersion: resolveAzureOpenAIApiVersion(),
+    apiVersion,
   });
 }

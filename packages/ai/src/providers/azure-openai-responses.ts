@@ -20,7 +20,6 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { resolveAzureDeploymentNameFromMap } from "./azure-deployment-map.js";
 import {
-  isOpenAICompatibleAzureResponsesBaseUrl,
   normalizeAzureBaseUrl,
   resolveAzureResponsesConfig,
 } from "./azure-openai-responses-client-compat.js";
@@ -103,7 +102,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
         ),
         maxRetries: 0,
       };
-      return isOpenAICompatibleAzureResponsesBaseUrl(baseUrl)
+      return apiVersion === undefined
         ? new OpenAI(clientOptions)
         : new AzureOpenAI({ ...clientOptions, apiVersion });
     },

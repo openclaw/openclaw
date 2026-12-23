@@ -1,27 +1,62 @@
 import { describe, expect, it, vi } from "vitest";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
 
-it("resolves equivalent Azure resource roots without moving deployment metadata to a different resource", () => {
-  const base = "https://example.openai.azure.com";
-  const active = {
-    modelProvider: "azure-openai-responses",
-    modelApi: "azure-openai-responses",
-    modelId: "gpt-5.5",
-    modelBaseUrl: base,
-    config: { tools: { web: { search: { azureWebIQ: { enabled: true } } } } },
-  };
-  try {
-    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", undefined);
-    for (const endpoint of [undefined, base, base + "/openai", base + "/openai/v1/"]) {
-      vi.stubEnv("AZURE_OPENAI_BASE_URL", endpoint);
-      expect(resolveNativeWebSearchRoute(active).kind).toBe("native");
+const resource = "https://example.openai.azure.com";
+const v1 = resource + "/openai/v1";
+const compatible = "https://example.services.ai.azure.com/openai/v1";
+const dated = "2024-12-01-preview";
+
+it.each([
+  { name: "explicit v1", baseUrl: v1, expected: "native" },
+  { name: "equivalent override root", baseUrl: v1, override: resource, expected: "native" },
+  {
+    name: "equivalent override prefix",
+    baseUrl: v1,
+    override: resource + "/openai",
+    expected: "native",
+  },
+  { name: "equivalent override v1", baseUrl: v1, override: v1 + "/", expected: "native" },
+  { name: "managed resource root", baseUrl: resource, expected: "managed" },
+  {
+    name: "legacy managed path",
+    baseUrl: resource + "/openai",
+    version: dated,
+    expected: "managed",
+  },
+  { name: "dated version on a versioned client", baseUrl: v1, version: dated, expected: "managed" },
+  {
+    name: "dated image version on a compatible v1 client",
+    baseUrl: compatible,
+    version: dated,
+    expected: "native",
+  },
+  {
+    name: "different resource override",
+    baseUrl: v1,
+    override: "https://other.openai.azure.com/openai/v1",
+    expected: "managed",
+  },
+])(
+  "selects Web IQ from the embedded Azure client's actual route: $name",
+  ({ baseUrl, override, version, expected }) => {
+    try {
+      vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", undefined);
+      vi.stubEnv("AZURE_OPENAI_BASE_URL", override);
+      vi.stubEnv("AZURE_OPENAI_API_VERSION", version);
+      expect(
+        resolveNativeWebSearchRoute({
+          modelProvider: "azure-openai-responses",
+          modelApi: "azure-openai-responses",
+          modelId: "gpt-5.5",
+          modelBaseUrl: baseUrl,
+          config: { tools: { web: { search: { azureWebIQ: { enabled: true } } } } },
+        }).kind,
+      ).toBe(expected);
+    } finally {
+      vi.unstubAllEnvs();
     }
-    vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://other.openai.azure.com/openai/v1");
-    expect(resolveNativeWebSearchRoute(active).kind).toBe("managed");
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+  },
+);
 
 describe.each([
   {

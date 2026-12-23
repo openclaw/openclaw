@@ -154,24 +154,47 @@ function createManagedFixtureStream(
 const managedOpenAIStream = createOpenAIResponsesTransportStreamFn();
 const managedAzureStream = createAzureOpenAIResponsesTransportStreamFn();
 
-it("sends both Azure Responses executors to the v1 route for a traditional resource root", async () => {
-  vi.stubEnv("AZURE_OPENAI_BASE_URL", undefined);
-  vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", undefined);
-  const target = { ...traditionalAzureModel, baseUrl: "https://resource.openai.azure.com" };
-  const urls: string[] = [];
-  configureAiTransportHost({
-    buildModelFetch: () => async (input, init) => {
-      urls.push(new Request(input, init).url);
-      return Response.json({ error: { message: "captured" } }, { status: 400 });
-    },
-  });
-  await createManagedFixtureStream(managedAzureStream, target).result();
-  await streamAzureOpenAIResponses(target, context, { apiKey: "fixture-token" }).result();
-  expect(urls.map((url) => new URL(url).pathname)).toEqual([
-    "/openai/v1/responses",
-    "/openai/v1/responses",
-  ]);
-});
+it.each([
+  {
+    url: "https://resource.openai.azure.com/openai",
+    managedPath: "/openai/responses",
+    packagePath: "/openai/v1/responses",
+    query: "2024-12-01-preview",
+  },
+  {
+    url: "https://resource.openai.azure.com",
+    managedPath: "/responses",
+    packagePath: "/openai/v1/responses",
+    query: "2024-12-01-preview",
+  },
+  {
+    url: "https://project.services.ai.azure.com/openai/v1",
+    managedPath: "/openai/v1/responses",
+    packagePath: "/openai/v1/responses",
+    query: null,
+  },
+])(
+  "preserves each Azure client's path and wire version for $url",
+  async ({ url, managedPath, packagePath, query }) => {
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", undefined);
+    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", undefined);
+    vi.stubEnv("AZURE_OPENAI_API_VERSION", "2024-12-01-preview");
+    const target = { ...traditionalAzureModel, baseUrl: url };
+    const requests: URL[] = [];
+    configureAiTransportHost({
+      buildModelFetch: () => async (input, init) => {
+        requests.push(new URL(new Request(input, init).url));
+        return Response.json({ error: { message: "captured" } }, { status: 400 });
+      },
+    });
+    await createManagedFixtureStream(managedAzureStream, target).result();
+    await streamAzureOpenAIResponses(target, context, { apiKey: "fixture-token" }).result();
+    expect(requests.map((r) => [r.pathname, r.searchParams.get("api-version")])).toEqual([
+      [managedPath, query],
+      [packagePath, query],
+    ]);
+  },
+);
 
 const fixtures = {
   openai: {
