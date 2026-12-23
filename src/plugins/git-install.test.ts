@@ -255,6 +255,13 @@ describe("parseGitPluginSpec", () => {
     });
   });
 
+  it("treats an encoded backslash as a Git path separator only on Windows", () => {
+    const url = pathToFileURL(path.resolve("checkouts")).href + "%5Cdemo";
+    expect(resolveLocalGitSourcePath(expectParsedGitSpec(`git:${url}`).url)).toBe(
+      path.resolve("checkouts\\demo"),
+    );
+  });
+
   it("rejects a file URL whose local checkout cannot be resolved", () => {
     const url = pathToFileURL(path.resolve("repo")).href;
     expect(parseGitPluginSpec(`git:${url}%ZZ`)).toBeNull();

@@ -70,7 +70,8 @@ export function resolveLocalGitSourcePath(url: string): string | undefined {
   if (/^file:\/\//i.test(url)) {
     try {
       // Git decodes escaped separators before opening a local repository.
-      return fileURLToPath(url.replace(/%2f/gi, "/"));
+      const separator = path.sep === "\\" ? /%2f|%5c/gi : /%2f/gi;
+      return fileURLToPath(url.replace(separator, "/"));
     } catch {
       return undefined;
     }
